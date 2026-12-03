@@ -324,6 +324,9 @@ fn probe_tells_thermograms_from_ordinary_images() {
     let bmt_bytes = Bmt::ramp(4, 3, 8000, 9000).bytes();
     let bmt = write("probe.bmt", &bmt_bytes);
     assert!(planck_thermogram::probe(&bmt));
+    // A .bmt that only mentions the header, or whose sizes run past its end, is not offered for browsing.
+    assert!(!planck_thermogram::probe(&write("probe-marker.bmt", &jpeg_then(b"<ToFo"))));
+    assert!(!planck_thermogram::probe(&write("probe-cut.bmt", &bmt_bytes[..bmt_bytes.len() - 20])));
     // Only files named .bmt are searched for the container behind their JPEG preview.
     assert!(!planck_thermogram::probe(&write("probe-bmt.jpg", &bmt_bytes)));
     assert!(Thermogram::open(&temp_path("probe-bmt.jpg")).is_ok());
@@ -665,6 +668,19 @@ fn bmt_reads_the_same_in_both_byte_orders_with_photo_palette_and_tools() {
         assert_eq!(labels, ["Hot spot", "Centre box"]);
         assert_eq!(t.measurements[0].read(t).unwrap().max, t.stats().unwrap().max);
     }
+}
+
+#[test]
+fn bmt_metadata_is_kept_to_a_displayable_size() {
+    let long = Bmt { device_name: "M".repeat(10_000), colors: 5_000, ..Bmt::ramp(4, 3, 8000, 9000) };
+    let t = Thermogram::from_bytes(&long.bytes()).unwrap();
+    assert!(t.metadata.camera_model.as_ref().is_some_and(|m| m.len() <= 64));
+    assert!(t.metadata.camera_palette.is_none());
+    assert!(t.metadata.notes.iter().any(|n| n.contains("palette")), "{:?}", t.metadata.notes);
+    // Real sizes are kept whole.
+    let real = Thermogram::from_bytes(&Bmt { colors: 120, ..Bmt::ramp(4, 3, 8000, 9000) }.bytes()).unwrap();
+    assert_eq!(real.metadata.camera_palette.map(|p| p.colors.len()), Some(120));
+    assert_eq!(real.metadata.camera_model.as_deref(), Some("Test camera"));
 }
 
 #[test]

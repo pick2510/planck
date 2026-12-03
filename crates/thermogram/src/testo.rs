@@ -22,6 +22,9 @@ const MAX_SCHEMA: usize = 4 * 1024 * 1024;
 const MAX_FIELDS: usize = 10_000;
 const MAX_DEPTH: usize = 32;
 const MAX_NAME: usize = 256;
+/// Longest text kept (camera model, palette name) and most palette colours kept (real files: 9 to 120).
+const MAX_TEXT: usize = 64;
+const MAX_COLORS: usize = 1024;
 /// The fields planck uses (paths below the root group); the others are only skipped over.
 const WANTED: &[&str] = &[
     "Images/Ir",
@@ -75,15 +78,22 @@ struct Field {
     size: usize,
 }
 
-/// Reads a BMT file whose container header starts at `at`.
-pub fn read(data: &[u8], at: usize) -> Result<Thermogram> {
-    let rest = data.get(at..).ok_or_else(|| Error::Malformed("BMT header outside the file".to_owned()))?;
+/// The container header: where the schema starts (relative to the header), the schema and data sizes, and the
+/// byte order.
+struct Header {
+    end: usize,
+    schema_len: usize,
+    data_len: usize,
+    order: Order,
+}
+
+fn header(rest: &[u8]) -> Result<Header> {
     // Without a closed header and its sizes this is not a BMT container (an ordinary JPEG can contain `<ToFo`).
     let end = find(rest, b"ToFo>").ok_or_else(|| Error::NotThermal("no BMT container".to_owned()))?.saturating_add(5);
-    let header = std::str::from_utf8(rest.get(..end).unwrap_or_default()).map_err(|_| Error::Malformed("BMT header is not text".to_owned()))?;
+    let text = std::str::from_utf8(rest.get(..end).unwrap_or_default()).map_err(|_| Error::NotThermal("BMT header is not text".to_owned()))?;
     let tag = |name: &str| -> Option<&str> {
-        let i = header.find(&format!("<{name} "))?;
-        header.get(i..).and_then(|s| s.get(..s.find('>')?))
+        let i = text.find(&format!("<{name} "))?;
+        text.get(i..).and_then(|s| s.get(..s.find('>')?))
     };
     let number = |name: &str| -> Result<usize> {
         tag(name)
@@ -100,6 +110,23 @@ pub fn read(data: &[u8], at: usize) -> Result<Thermogram> {
         Some("big") => Order::Big,
         Some(other) => return Err(Error::Unsupported(format!("BMT data in {other:?} byte order"))),
     };
+    Ok(Header { end, schema_len, data_len, order })
+}
+
+/// Whether `start` (the first bytes of a file of `file_len` bytes) holds a complete BMT container header whose
+/// schema and data fit in the file. For folder browsing: files that only mention `<ToFo` are not opened.
+pub fn container_fits(start: &[u8], file_len: u64) -> bool {
+    let Some(at) = find_container(start) else { return false };
+    let Ok(h) = header(start.get(at..).unwrap_or_default()) else { return false };
+    let needed =
+        at.checked_add(h.end).and_then(|n| n.checked_add(h.schema_len)).and_then(|n| n.checked_add(1)).and_then(|n| n.checked_add(h.data_len));
+    needed.and_then(|n| u64::try_from(n).ok()).is_some_and(|n| n <= file_len)
+}
+
+/// Reads a BMT file whose container header starts at `at`.
+pub fn read(data: &[u8], at: usize) -> Result<Thermogram> {
+    let rest = data.get(at..).ok_or_else(|| Error::Malformed("BMT header outside the file".to_owned()))?;
+    let Header { end, schema_len, data_len, order } = header(rest)?;
     // The schema starts right after the header; one separator byte follows it.
     let schema_at = at.checked_add(end).ok_or_else(|| Error::Malformed("BMT offsets overflow".to_owned()))?;
     let r = Reader::new(data, order, "BMT file");
@@ -160,8 +187,13 @@ impl<'a> Fields<'a> {
     }
 
     fn text(&self, path: &str) -> Option<String> {
-        let s: String =
-            self.vec(path)?.iter().take_while(|&&c| c != 0).map(|&c| if c.is_ascii_graphic() || c == b' ' { char::from(c) } else { '?' }).collect();
+        let s: String = self
+            .vec(path)?
+            .iter()
+            .take_while(|&&c| c != 0)
+            .take(MAX_TEXT)
+            .map(|&c| if c.is_ascii_graphic() || c == b' ' { char::from(c) } else { '?' })
+            .collect();
         let s = s.trim().to_owned();
         (!s.is_empty()).then_some(s)
     }
@@ -210,8 +242,10 @@ impl<'a> Fields<'a> {
             m.camera_range_celsius = Some((lo as f32, hi as f32));
         }
         if let Some(c) = self.vec("Palette/Colors") {
-            let colors: Vec<[u8; 3]> = c.as_chunks::<3>().0.to_vec();
-            if colors.len() >= 2 {
+            let colors: Vec<[u8; 3]> = c.as_chunks::<3>().0.iter().take(MAX_COLORS.saturating_add(1)).copied().collect();
+            if colors.len() > MAX_COLORS {
+                notes.push(format!("camera palette with more than {MAX_COLORS} colours not used"));
+            } else if colors.len() >= 2 {
                 m.camera_palette = Some(CameraPalette { name: self.text("Palette/ActivePalette"), colors });
             }
         }

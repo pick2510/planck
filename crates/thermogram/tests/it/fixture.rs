@@ -402,6 +402,9 @@ pub struct Bmt {
     pub depth: i32,
     pub hot_spot: (i32, i32),
     pub broken_photo: bool,
+    pub device_name: String,
+    /// Number of palette colours (blue to red).
+    pub colors: usize,
 }
 
 impl Bmt {
@@ -409,7 +412,18 @@ impl Bmt {
     pub fn ramp(width: i32, height: i32, lo: u16, hi: u16) -> Bmt {
         let raw =
             (0..height).flat_map(|_| (0..width).map(move |x| lo + ((u32::from(hi - lo) * x as u32) / (width.max(2) - 1) as u32) as u16)).collect();
-        Bmt { width, height, raw, big_endian: false, photo: None, depth: 2, hot_spot: (width - 1, 0), broken_photo: false }
+        Bmt {
+            width,
+            height,
+            raw,
+            big_endian: false,
+            photo: None,
+            depth: 2,
+            hot_spot: (width - 1, 0),
+            broken_photo: false,
+            device_name: "Test camera".to_owned(),
+            colors: 3,
+        }
     }
 
     /// The fields in schema order: path, type, bytes.
@@ -424,10 +438,16 @@ impl Bmt {
             ir.extend(if be { r.to_be_bytes() } else { r.to_le_bytes() });
         }
         let serial: Vec<u8> = if be { 4242u64.to_be_bytes().to_vec() } else { 4242u64.to_le_bytes().to_vec() };
-        let colors: Vec<u8> = [0u8, 0, 255, 0, 255, 0, 255, 0, 0].to_vec();
+        let n = self.colors.max(1);
+        let colors: Vec<u8> = (0..n)
+            .flat_map(|i| {
+                let r = (i * 255 / n.max(2).saturating_sub(1).max(1)).min(255) as u8;
+                [r, 0, 255 - r]
+            })
+            .collect();
         let mut v = vec![
             ("Unknown/Thing", "SomethingNew", vec![7u8; 5]),
-            ("DeviceInfo/DeviceName", "string", text("Test camera")),
+            ("DeviceInfo/DeviceName", "string", text(&self.device_name)),
             ("Serial", "uint64", serial),
             ("ActiveMeasRange/Bottom", "Temperature&lt;MarkedFloat&gt;", f32b(243.15)),
             ("ActiveMeasRange/Top", "Temperature&lt;MarkedFloat&gt;", f32b(373.15)),

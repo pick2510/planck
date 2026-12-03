@@ -330,10 +330,10 @@ pub fn probe(path: &Path) -> bool {
     // container header lies within the first megabyte. Only files named .bmt are searched.
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmt")) {
         let mut start = Vec::new();
-        if f.seek(SeekFrom::Start(0)).and_then(|_| f.take(1024 * 1024).read_to_end(&mut start)).is_err() {
+        if f.seek(SeekFrom::Start(0)).and_then(|_| (&mut f).take(1024 * 1024).read_to_end(&mut start)).is_err() {
             return false;
         }
-        return testo::find_container(&start).is_some();
+        return std::fs::metadata(path).is_ok_and(|m| testo::container_fits(&start, m.len()));
     }
     // Walk the segments like the reader does: 0xFF fill bytes and stand-alone markers carry no length.
     let mut at = 2u64;
