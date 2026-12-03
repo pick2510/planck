@@ -232,10 +232,13 @@ impl<'a> Fields<'a> {
             if conditions.is_empty() { String::new() } else { format!(" ({})", conditions.join(", ")) }
         ));
 
-        if let Some(jpeg) = self.vec("Images/Vis") {
-            match decode_image_max(jpeg, MAX_PHOTO_PIXELS) {
-                Ok(photo) => t.visible = Some(std::sync::Arc::new(photo.to_rgb8())),
-                Err(e) => notes.push(format!("visible photo not shown: {e}")),
+        if self.values.contains_key("Images/Vis") {
+            match self.vec("Images/Vis") {
+                Some(jpeg) => match decode_image_max(jpeg, MAX_PHOTO_PIXELS) {
+                    Ok(photo) => t.visible = Some(std::sync::Arc::new(photo.to_rgb8())),
+                    Err(e) => notes.push(format!("visible photo not shown: {e}")),
+                },
+                None => notes.push("visible photo not shown: its length does not fit its field".to_owned()),
             }
         }
         t.measurements = self.measurements();

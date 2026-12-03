@@ -401,6 +401,7 @@ pub struct Bmt {
     /// Matrix depth code (2 = 16-bit unsigned).
     pub depth: i32,
     pub hot_spot: (i32, i32),
+    pub broken_photo: bool,
 }
 
 impl Bmt {
@@ -408,7 +409,7 @@ impl Bmt {
     pub fn ramp(width: i32, height: i32, lo: u16, hi: u16) -> Bmt {
         let raw =
             (0..height).flat_map(|_| (0..width).map(move |x| lo + ((u32::from(hi - lo) * x as u32) / (width.max(2) - 1) as u32) as u16)).collect();
-        Bmt { width, height, raw, big_endian: false, photo: None, depth: 2, hot_spot: (width - 1, 0) }
+        Bmt { width, height, raw, big_endian: false, photo: None, depth: 2, hot_spot: (width - 1, 0), broken_photo: false }
     }
 
     /// The fields in schema order: path, type, bytes.
@@ -444,7 +445,9 @@ impl Bmt {
         if let Some(p) = &self.photo {
             let mut jpeg = Vec::new();
             p.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
-            v.push(("Images/Vis", "vecuint8", [u32b(jpeg.len() as u32), jpeg].concat()));
+            // A broken photo field claims more bytes than it holds.
+            let claimed = if self.broken_photo { jpeg.len() as u32 + 100 } else { jpeg.len() as u32 };
+            v.push(("Images/Vis", "vecuint8", [u32b(claimed), jpeg].concat()));
         }
         v
     }

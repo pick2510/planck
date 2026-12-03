@@ -197,19 +197,25 @@ From [bmt-own] alone (the sample reads these differently or not at all): `string
 `MarkedFloat` can mark the value as under-/over-range or invalid, but calls the coding unclear; planck ignores
 these bits (they change a value near room temperature by less than 0.001 K).
 
-Fields used (paths below the root group):
+Fields used (paths below the root group). All names appear in the testo 883 files [bmt-own]; Testo's sample file
+(a testo 872) lacks `ActiveLens`, `MeasPoint1`–`5` and `ProtectiveGlass` [testo-sample]. Testo's sample code
+treats only `Ir`, `Vis` and `Colors` specially and decodes the other fields by type without saying what they mean;
+their meaning comes from their names and from checking their values in [bmt-own], as the last column says.
 
-| Field                                    | Use                                                              |
-|------------------------------------------|------------------------------------------------------------------|
-| `Images/Ir` (cvmat, depth 2 = 16-bit unsigned) | thermal image; super-resolution files hold 640 × 480 [bmt-own] |
-| `Images/Vis` (vecuint8)                  | the visible-light photo, a JPEG (2592 × 1944 on a testo 883)     |
-| `DeviceInfo/DeviceName`, `Serial`, `DeviceInfo/FirmwareVersion` | camera model, serial number, firmware   |
-| `ActiveLens/FovHorizontal` (uint16)      | horizontal field of view, degrees                                |
-| `ActiveMeasRange/Bottom`, `…/Top`        | the camera's measuring range                                     |
-| `Palette/ActivePalette`, `Palette/Colors` | palette name; colours as RGB bytes, cold to hot (9 for the 883's Hotcold, 120 for the sample's Ironbow); the camera's preview blends smoothly between them [bmt-own], so planck does too |
-| `MeasPoints/<name>/Position`, `…/Visible` | spots (centre, hot, cold, points 1–5, …), shown ones only       |
-| `MeasAreas/CenterArea/Rect`, `…/Visible` | the centre box                                                   |
-| `Environment/EmissivityValue`, `Environment/ReflectedTemperature`, `ProtectiveGlass/*` | shown as information |
+| Field                                    | Use                                                  | Source |
+|------------------------------------------|------------------------------------------------------|--------|
+| `Images/Ir` (cvmat, depth 2 = 16-bit unsigned) | thermal image; super-resolution files hold 640 × 480 | [testo-sample]; size [bmt-own] |
+| `Images/Vis` (vecuint8)                  | the visible-light photo, a JPEG (2592 × 1944 on a testo 883) | [testo-sample]; size [bmt-own] |
+| `Palette/Colors` (vecuint8)              | colours as RGB bytes, cold to hot (9 for the 883's Hotcold, 120 for the sample's Ironbow) | [testo-sample]; order [bmt-own]: blue first, red last; the preview's cold areas are blue |
+| `Palette/ActivePalette`                  | palette name                                         | [bmt-own]: `Hotcold`, whose colours match the preview |
+| `DeviceInfo/DeviceName`, `Serial`, `DeviceInfo/FirmwareVersion` | camera model, serial number, firmware | [bmt-own]: `testo 883`, a serial number, `1.1.14`; not compared with the camera |
+| `ActiveLens/FovHorizontal` (uint16)      | horizontal field of view, degrees (30 in the files) | [bmt-own] |
+| `ActiveMeasRange/Bottom`, `…/Top`        | the camera's measuring range                         | [bmt-own]: −30 to 100 °C; not compared with the camera |
+| `MeasPoints/<name>/Position`, `…/Visible` | spots (centre, hot, cold, points 1–5), shown ones only | [bmt-own]: the hot and cold spots sit on the image's maximum and minimum |
+| `MeasAreas/CenterArea/Rect`, `…/Visible` | the centre box                                       | [bmt-own]: 80, 60, 160, 120 on a 320 × 240 image |
+| `Environment/EmissivityValue`, `Environment/ReflectedTemperature`, `ProtectiveGlass/*` | shown as information | [bmt-own]: 0.95, 20 °C and 95 % in the files; not compared with the camera |
+
+The camera's preview blends smoothly between the palette colours [bmt-own], so planck does too.
 
 **Temperatures** [testo-sample]: `T = −101 °C + value × 1102 / 65535`, i.e. 0 → −101 °C and 65535 → 1001 °C. The
 values are the temperatures the camera shows, with its emissivity and reflected temperature already applied

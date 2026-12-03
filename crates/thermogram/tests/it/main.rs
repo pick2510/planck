@@ -668,6 +668,17 @@ fn bmt_reads_the_same_in_both_byte_orders_with_photo_palette_and_tools() {
 }
 
 #[test]
+fn bmt_with_a_broken_photo_field_opens_and_says_the_photo_is_missing() {
+    let photo = Some(image::RgbImage::new(16, 12));
+    let good = Thermogram::from_bytes(&Bmt { photo: photo.clone(), ..Bmt::ramp(4, 3, 8000, 9000) }.bytes()).unwrap();
+    let bad = Thermogram::from_bytes(&Bmt { photo, broken_photo: true, ..Bmt::ramp(4, 3, 8000, 9000) }.bytes()).unwrap();
+    assert!(good.visible.is_some() && bad.visible.is_none());
+    assert_eq!(good.celsius(), bad.celsius());
+    assert!(bad.metadata.notes.iter().any(|n| n.starts_with("visible photo not shown")), "{:?}", bad.metadata.notes);
+    assert!(!good.metadata.notes.iter().any(|n| n.starts_with("visible photo")));
+}
+
+#[test]
 fn bmt_files_that_cannot_be_read_say_why() {
     let full = Bmt::ramp(4, 3, 8000, 9000).bytes();
     // Cut inside the data block.
