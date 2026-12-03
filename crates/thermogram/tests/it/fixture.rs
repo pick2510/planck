@@ -405,6 +405,9 @@ pub struct Bmt {
     pub device_name: String,
     /// Number of palette colours (blue to red).
     pub colors: usize,
+    /// Emissivity and reflected temperature (K) set later in PC software; the camera's (0.9, 293.15 K) are then
+    /// kept as the originals.
+    pub changed_later: Option<(f32, f32)>,
 }
 
 impl Bmt {
@@ -423,6 +426,7 @@ impl Bmt {
             broken_photo: false,
             device_name: "Test camera".to_owned(),
             colors: 3,
+            changed_later: None,
         }
     }
 
@@ -451,7 +455,8 @@ impl Bmt {
             ("Serial", "uint64", serial),
             ("ActiveMeasRange/Bottom", "Temperature&lt;MarkedFloat&gt;", f32b(243.15)),
             ("ActiveMeasRange/Top", "Temperature&lt;MarkedFloat&gt;", f32b(373.15)),
-            ("Environment/EmissivityValue", "float", f32b(0.9)),
+            ("Environment/EmissivityValue", "float", f32b(self.changed_later.map_or(0.9, |c| c.0))),
+            ("Environment/ReflectedTemperature", "Temperature&lt;MarkedFloat&gt;", f32b(self.changed_later.map_or(293.15, |c| c.1))),
             ("Images/Ir", "cvmat", ir),
             ("MeasAreas/CenterArea/Rect", "cvrect", [i32b(1), i32b(1), i32b(2), i32b(2)].concat()),
             ("MeasAreas/CenterArea/Visible", "bool", vec![1]),
@@ -462,6 +467,12 @@ impl Bmt {
             ("Palette/ActivePalette", "string", text("Test colours")),
             ("Palette/Colors", "vecuint8", [u32b(colors.len() as u32), colors].concat()),
         ];
+        // Like the camera, write the settings twice; PC software overwrites the plain ones and marks the file.
+        v.push(("Environment/EmissivityValueOriginal", "float", f32b(0.9)));
+        v.push(("Environment/ReflectedTemperatureOriginal", "Temperature&lt;MarkedFloat&gt;", f32b(293.15)));
+        if self.changed_later.is_some() {
+            v.push(("WAS_SAVED_BY_IRSOFT", "vecuint8", [u32b(1), vec![1]].concat()));
+        }
         if let Some(p) = &self.photo {
             let mut jpeg = Vec::new();
             p.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();

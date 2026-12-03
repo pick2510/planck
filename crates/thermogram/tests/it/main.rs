@@ -671,6 +671,29 @@ fn bmt_reads_the_same_in_both_byte_orders_with_photo_palette_and_tools() {
 }
 
 #[test]
+fn bmt_changed_later_in_pc_software_names_the_camera_settings_and_says_what_changed() {
+    let camera = Thermogram::from_bytes(&Bmt::ramp(4, 3, 8000, 9000).bytes()).unwrap();
+    let later = Thermogram::from_bytes(&Bmt { changed_later: Some((0.6, 273.15)), ..Bmt::ramp(4, 3, 8000, 9000) }.bytes()).unwrap();
+    // Same image, same camera note; only the later file says what was changed.
+    assert_eq!(camera.celsius(), later.celsius());
+    let first = |t: &Thermogram| t.metadata.notes.iter().find(|n| n.starts_with("temperatures as the camera")).cloned();
+    assert_eq!(first(&camera), first(&later));
+    assert!(first(&later).is_some_and(|n| n.contains("emissivity 0.90") && n.contains("reflected temperature 20.0")));
+    assert!(!camera.metadata.notes.iter().any(|n| n.contains("saved again")), "{:?}", camera.metadata.notes);
+    assert!(
+        later.metadata.notes.iter().any(|n| n.contains("saved again by the PC software with emissivity 0.60, reflected temperature 0.0 °C")),
+        "{:?}",
+        later.metadata.notes
+    );
+    // Saved again with the camera's own values (e.g. only air temperature changed): still said, nothing named.
+    let same = Thermogram::from_bytes(&Bmt { changed_later: Some((0.9, 293.15)), ..Bmt::ramp(4, 3, 8000, 9000) }.bytes()).unwrap();
+    assert!(same.metadata.notes.iter().any(|n| n.starts_with("the file was saved again by the PC software;")), "{:?}", same.metadata.notes);
+    // A change too small to show is not named.
+    let tiny = Thermogram::from_bytes(&Bmt { changed_later: Some((0.902, 293.16)), ..Bmt::ramp(4, 3, 8000, 9000) }.bytes()).unwrap();
+    assert!(!tiny.metadata.notes.iter().any(|n| n.contains("software with")), "{:?}", tiny.metadata.notes);
+}
+
+#[test]
 fn bmt_metadata_is_kept_to_a_displayable_size() {
     let long = Bmt { device_name: "M".repeat(10_000), colors: 5_000, ..Bmt::ramp(4, 3, 8000, 9000) };
     let t = Thermogram::from_bytes(&long.bytes()).unwrap();
