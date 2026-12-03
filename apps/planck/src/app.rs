@@ -1107,7 +1107,10 @@ impl App {
             if let Some(r) = new_radiometry {
                 doc.t.set_radiometry(r);
                 doc.refresh_stats();
-                self.status = "Temperatures recomputed".to_owned();
+                self.status = match r.problem() {
+                    None => "Temperatures recomputed".to_owned(),
+                    Some(p) => format!("No temperatures: {p}"),
+                };
                 dirty = true;
             }
         }

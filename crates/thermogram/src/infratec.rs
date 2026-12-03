@@ -90,14 +90,8 @@ pub fn read(data: &[u8]) -> Result<Thermogram> {
     m.camera_range_celsius = h.text(image::RANGE.0, image::RANGE.1).as_deref().and_then(parse_range);
     let radiometry = read_radiometry(&h)?;
     m.radiometry = Some(radiometry);
-    let conditions_ok = radiometry.conditions_usable();
-    if !radiometry.calibration.is_usable() {
-        notes.push("calibration table is unusable: no temperatures".to_owned());
-    } else if !conditions_ok {
-        notes.push(format!(
-            "stored emissivity ({}) or reflected temperature ({} °C) is out of range: no temperatures",
-            radiometry.emissivity, radiometry.reflected_c
-        ));
+    if let Some(problem) = radiometry.problem() {
+        notes.push(format!("stored {problem}: no temperatures"));
     } else {
         thermogram.set_radiometry(radiometry);
         if let Some((lo, hi)) = radiometry.calibration.raw_range() {

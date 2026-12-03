@@ -32,6 +32,8 @@ pub struct Builder {
     pub photo_bytes: Option<Vec<u8>>,
     /// Photo-to-thermal field-of-view ratio for the PiP record.
     pub real_to_ir: f32,
+    /// Emissivity written to the file instead of the one the raw values were made with.
+    pub stored_emissivity: Option<f64>,
 }
 
 impl Builder {
@@ -52,6 +54,7 @@ impl Builder {
             photo: None,
             photo_bytes: None,
             real_to_ir: 1.25,
+            stored_emissivity: None,
         }
     }
 
@@ -112,7 +115,7 @@ impl Builder {
         let mut v = vec![0u8; 0x400];
         put_u16(&mut v, 0, 2);
         let f = |v: &mut Vec<u8>, at: usize, x: f64| v[at..at + 4].copy_from_slice(&(x as f32).to_le_bytes());
-        f(&mut v, 0x20, r.emissivity);
+        f(&mut v, 0x20, self.stored_emissivity.unwrap_or(r.emissivity));
         f(&mut v, 0x24, r.distance_m);
         f(&mut v, 0x28, r.reflected_c + 273.15);
         f(&mut v, 0x2c, r.atmosphere_c + 273.15);

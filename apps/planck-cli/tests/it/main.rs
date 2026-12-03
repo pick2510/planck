@@ -62,6 +62,9 @@ fn irb_files_take_emissivity_but_refuse_atmosphere_parameters() {
     let cal = &v["metadata"]["radiometry"]["calibration"];
     assert_eq!(cal["kind"], "table", "{v}");
     assert_eq!(cal["points"].as_array().map(Vec::len), Some(2));
+    // Temperatures at or below absolute zero are usage errors.
+    assert_eq!(cli(&["at", input.as_str(), "1", "0", "--reflected", "-300"]).status.code(), Some(2));
+    assert_eq!(cli(&["at", input.as_str(), "1", "0", "--reflected", "-273.15"]).status.code(), Some(2));
     for flag in ["--distance", "--air", "--humidity"] {
         let o = cli(&["at", input.as_str(), "1", "0", flag, "10"]);
         assert_eq!(o.status.code(), Some(1), "{flag}");

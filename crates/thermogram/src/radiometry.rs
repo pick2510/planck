@@ -263,12 +263,26 @@ impl Radiometry {
 
     /// Whether the constants can produce temperatures at all.
     pub fn is_usable(&self) -> bool {
-        self.calibration.is_usable() && self.conditions_usable()
+        self.problem().is_none()
     }
 
-    /// Whether emissivity (0 < ε ≤ 1) and reflected temperature (above absolute zero) are physically possible.
-    pub fn conditions_usable(&self) -> bool {
-        self.emissivity > 0.0 && self.emissivity <= 1.0 && self.reflected_c.is_finite() && self.reflected_c > -KELVIN
+    /// Why these values cannot give temperatures (for the user), or `None` if they can: an unusable
+    /// calibration, an emissivity outside 0 < ε ≤ 1, or a temperature that takes part at or below absolute zero.
+    pub fn problem(&self) -> Option<String> {
+        let possible = |c: f64| c.is_finite() && c > -KELVIN;
+        if !self.calibration.is_usable() {
+            Some("calibration is unusable".to_owned())
+        } else if !(self.emissivity > 0.0 && self.emissivity <= 1.0) {
+            Some(format!("emissivity {:.3} is outside 0..1", self.emissivity))
+        } else if !possible(self.reflected_c) {
+            Some(format!("reflected temperature {:.1} °C is not above absolute zero", self.reflected_c))
+        } else if self.models_atmosphere() && !possible(self.atmosphere_c) {
+            Some(format!("air temperature {:.1} °C is not above absolute zero", self.atmosphere_c))
+        } else if (self.window_transmission - 1.0).abs() >= 1e-9 && !possible(self.window_c) {
+            Some(format!("window temperature {:.1} °C is not above absolute zero", self.window_c))
+        } else {
+            None
+        }
     }
 }
 
