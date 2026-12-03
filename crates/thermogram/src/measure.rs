@@ -153,10 +153,65 @@ impl Acc {
     }
 }
 
-/// Name for a new spot: the first of `Sp1`, `Sp2`, … not used by any measurement (as displayed).
-pub fn next_spot_label(existing: &[Measurement]) -> String {
+/// Name for a new measurement: the first of `{prefix}1`, `{prefix}2`, … not used by any measurement (as
+/// displayed, ignoring case). Use [`Shape::prefix`] for the kind's usual prefix.
+pub fn next_label(existing: &[Measurement], prefix: &str) -> String {
     let used: Vec<String> = existing.iter().map(|m| m.display_label().to_ascii_lowercase()).collect();
-    (1..).map(|n: u32| format!("Sp{n}")).find(|l| !used.contains(&l.to_ascii_lowercase())).unwrap_or_else(|| "Sp".to_owned())
+    (1..).map(|n: u32| format!("{prefix}{n}")).find(|l| !used.contains(&l.to_ascii_lowercase())).unwrap_or_else(|| prefix.to_owned())
+}
+
+/// Whole pixel containing a coordinate, clamped to `0..len`; `None` for an empty image or a non-finite value.
+fn pixel(v: f32, len: usize) -> Option<f32> {
+    let last = len.checked_sub(1)? as f32;
+    v.is_finite().then(|| v.floor().clamp(0.0, last))
+}
+
+/// The box covering the pixels under two points (thermal coordinates) and every pixel between them, clamped to a
+/// `width × height` image. `None` if the image is empty or a coordinate is not a number.
+pub fn box_between(a: (f32, f32), b: (f32, f32), width: usize, height: usize) -> Option<Shape> {
+    let (ax, bx) = (pixel(a.0, width)?, pixel(b.0, width)?);
+    let (ay, by) = (pixel(a.1, height)?, pixel(b.1, height)?);
+    Some(Shape::Area { x: ax.min(bx), y: ay.min(by), w: (ax - bx).abs() + 1.0, h: (ay - by).abs() + 1.0 })
+}
+
+impl Shape {
+    /// A box with a negative width or height (a file may store one) as the same box with positive ones; other
+    /// shapes unchanged.
+    pub fn normalized(self) -> Shape {
+        match self {
+            Shape::Area { x, y, w, h } => Shape::Area { x: x.min(x + w), y: y.min(y + h), w: w.abs(), h: h.abs() },
+            other => other,
+        }
+    }
+
+    /// The same shape with its top-left corner (a spot: its centre) at `x, y`. A box snaps to whole pixels and
+    /// stays inside a `width × height` image where it fits; other shapes move freely.
+    pub fn moved_to(self, x: f32, y: f32, width: usize, height: usize) -> Shape {
+        let place = |v: f32, size: f32, len: usize| {
+            let room = (len as f32 - size).max(0.0);
+            if v.is_finite() { v.round().clamp(0.0, room) } else { 0.0 }
+        };
+        match self.normalized() {
+            Shape::Spot { .. } => Shape::Spot { x, y },
+            Shape::Area { w, h, .. } => Shape::Area { x: place(x, w, width), y: place(y, h, height), w, h },
+            Shape::Ellipse { x1, y1, x2, y2 } => Shape::Ellipse { x1: x, y1: y, x2: x + (x2 - x1), y2: y + (y2 - y1) },
+            Shape::Line { x1, y1, x2, y2 } => Shape::Line { x1: x, y1: y, x2: x + (x2 - x1), y2: y + (y2 - y1) },
+        }
+    }
+}
+
+/// Reads `X,Y` (a spot) or `X,Y,W,H` (a box) in thermal pixels, as typed on the command line.
+pub fn parse_shape(s: &str) -> std::result::Result<Shape, String> {
+    let n: Vec<f32> = s
+        .split(',')
+        .map(|v| v.trim().parse::<f32>().ok().filter(|v| v.is_finite()).ok_or(format!("{:?} is not a number", v.trim())))
+        .collect::<std::result::Result<_, _>>()?;
+    match n.as_slice() {
+        [x, y] => Ok(Shape::Spot { x: *x, y: *y }),
+        [x, y, w, h] if *w > 0.0 && *h > 0.0 => Ok(Shape::Area { x: *x, y: *y, w: *w, h: *h }),
+        [_, _, _, _] => Err("a box needs a width and height above 0".to_owned()),
+        _ => Err("use X,Y for a spot or X,Y,W,H for a box".to_owned()),
+    }
 }
 
 /// Most tools read from one record.

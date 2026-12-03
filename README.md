@@ -11,10 +11,12 @@ Linux, Windows and macOS.
 - **Palettes:** the camera's own palette stored in the file, plus hot metal, turbo, inferno, magma, plasma,
   viridis, cividis, white hot and black hot
 - **Temperature range** fitted to the image or set by hand, with a colour bar
-- **Measurements:** the camera's spots, boxes, ellipses and lines with their temperatures. Spots can be moved by
-  dragging, added by double-clicking the image (or with **+ Spot**), and removed. Labels show the name with the
-  temperature below it; bare numbers stored by some cameras get their type prefix (`1` → `Sp1`). Changes stay
-  on screen; the file is never modified.
+- **Measurements:** the camera's spots, boxes, ellipses and lines with their temperatures, plus your own spots and
+  boxes. Double-click the image (or **+ Spot**) to add a spot; Shift+drag on the image (or **+ Box**) to draw a box,
+  which shows its maximum, minimum and mean. Drag a spot, or a box's border or label, to move it; drag a box's corner
+  to resize it. This works for the camera's boxes too, in the Thermal and Overlay views, for every file planck
+  opens. Bare numbers stored by some cameras get their type prefix (`1` → `Sp1`). Changes stay on screen; the file
+  is never modified.
 - **Three views:** *Thermal*, *Overlay* (the visible-light photo with the thermal image inset where the camera
   places it) and *Visible photo*. Measurements and the cursor readout work on the thermal part of the overlay too.
 - **Edges:** fine detail from the visible-light photo blended onto the thermal image (Thermal and Overlay view),
@@ -65,6 +67,7 @@ planck-cli render IR_0001.jpg -o view.jpg --mode overlay --edges 50 --palette tu
 planck-cli export IR_0001.jpg -o temps.tiff       # 32-bit float °C (.png: 16-bit centikelvin)
 planck-cli align IR_0001.jpg                      # stored vs. fitted photo alignment
 planck-cli inspect IR_0001.jpg --emissivity 0.9 --distance 3
+planck-cli inspect IR_0001.jpg --box 40,30,80,60 --spot 120,90   # own measurements (thermal pixels)
 ```
 
 Exit status: 0 success, 1 failure, 2 usage error. With `--json`, stdout holds only JSON.

@@ -85,6 +85,36 @@ fn at_reads_the_temperature_of_a_pixel_in_any_unit() {
 }
 
 #[test]
+fn inspect_measures_added_spots_and_boxes() {
+    // 20 °C on the left half, 30 °C on the right: a box across the middle spans both.
+    let out = cli(&["inspect", &thermal_png(), "--json", "--spot", "1,1", "--box", "2,0,4,2", "--box", "6,2,2,2"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let m = v["measurements"].as_array().unwrap();
+    let labels: Vec<&str> = m.iter().map(|m| m["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["Sp1", "Bx1", "Bx2"]);
+    let c = |i: usize, k: &str| m[i]["celsius"][k].as_f64().unwrap();
+    assert!(c(1, "min") < c(1, "mean") && c(1, "mean") < c(1, "max"), "the middle box spans both halves");
+    assert!((c(1, "mean") - (c(1, "min") + c(1, "max")) / 2.0).abs() < 0.01, "half its pixels on each side");
+    assert_eq!(c(2, "min"), c(2, "max"), "the right box lies in one half");
+    assert!(c(2, "mean") > c(0, "mean"));
+    let text = String::from_utf8(cli(&["inspect", &thermal_png(), "--box", "2,0,4,2"]).stdout).unwrap();
+    assert!(text.lines().any(|l| l.starts_with("measurement Bx1: min ")), "{text}");
+    // Shapes not on the image fail instead of reporting nothing (the image is 8×4).
+    for bad in [["--spot", "8,1"], ["--spot", "-1,0"], ["--box", "6,0,3,2"], ["--box", "0,3,1,2"]] {
+        let o = cli(&["inspect", &thermal_png(), bad[0], bad[1]]);
+        assert_eq!(o.status.code(), Some(1), "{bad:?}");
+        assert!(String::from_utf8_lossy(&o.stderr).starts_with("error: "), "{bad:?}");
+        assert!(o.stdout.is_empty());
+    }
+    assert!(cli(&["inspect", &thermal_png(), "--box", "0,0,8,4", "--spot", "7.9,3.9"]).status.success(), "the whole image is fine");
+    // Malformed shapes are usage errors.
+    for bad in [["--box", "1,2"], ["--spot", "1,2,3,4"], ["--box", "1,2,0,3"]] {
+        assert_eq!(cli(&["inspect", "/nonexistent.jpg", bad[0], bad[1]]).status.code(), Some(2), "{bad:?}");
+    }
+}
+
+#[test]
 fn inspect_json_is_only_json() {
     let out = cli(&["inspect", &thermal_png(), "--json"]);
     assert!(out.status.success());
