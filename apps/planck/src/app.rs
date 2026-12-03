@@ -997,27 +997,35 @@ impl App {
                 ui.label("Emissivity");
                 ui.add(egui::DragValue::new(&mut e.emissivity).speed(0.005).range(0.01..=1.0).clamp_existing_to_range(false).fixed_decimals(3));
                 ui.end_row();
-                ui.label("Distance");
-                ui.add(
-                    egui::DragValue::new(&mut e.distance_m)
-                        .speed(0.05)
-                        .range(0.0..=10_000.0)
-                        .clamp_existing_to_range(false)
-                        .fixed_decimals(2)
-                        .suffix(" m"),
-                );
-                ui.end_row();
-                temperature_field(ui, "Reflected temperature", &mut e.reflected_c, unit);
-                temperature_field(ui, "Air temperature", &mut e.atmosphere_c, unit);
-                ui.label("Relative humidity");
-                let mut rh = e.humidity * 100.0;
-                if ui
-                    .add(egui::DragValue::new(&mut rh).speed(0.5).range(0.0..=100.0).clamp_existing_to_range(false).fixed_decimals(0).suffix(" %"))
-                    .changed()
-                {
-                    e.humidity = rh / 100.0;
+                // Distance, air and humidity only matter where the file describes the atmosphere.
+                let atmosphere = r.models_atmosphere();
+                if atmosphere {
+                    ui.label("Distance");
+                    ui.add(
+                        egui::DragValue::new(&mut e.distance_m)
+                            .speed(0.05)
+                            .range(0.0..=10_000.0)
+                            .clamp_existing_to_range(false)
+                            .fixed_decimals(2)
+                            .suffix(" m"),
+                    );
+                    ui.end_row();
                 }
-                ui.end_row();
+                temperature_field(ui, "Reflected temperature", &mut e.reflected_c, unit);
+                if atmosphere {
+                    temperature_field(ui, "Air temperature", &mut e.atmosphere_c, unit);
+                    ui.label("Relative humidity");
+                    let mut rh = e.humidity * 100.0;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut rh).speed(0.5).range(0.0..=100.0).clamp_existing_to_range(false).fixed_decimals(0).suffix(" %"),
+                        )
+                        .changed()
+                    {
+                        e.humidity = rh / 100.0;
+                    }
+                    ui.end_row();
+                }
                 ui.label("Window transmission");
                 ui.add(
                     egui::DragValue::new(&mut e.window_transmission).speed(0.005).range(0.01..=1.0).clamp_existing_to_range(false).fixed_decimals(3),

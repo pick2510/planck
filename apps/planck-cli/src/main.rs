@@ -160,6 +160,9 @@ impl Params {
         let Some(mut r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) else {
             return Err("measurement parameters need a radiometric file (this one holds temperatures already)".to_owned());
         };
+        if !r.models_atmosphere() && (self.distance.is_some() || self.air.is_some() || self.humidity.is_some()) {
+            return Err("this file has no atmosphere model: --distance, --air and --humidity would change nothing".to_owned());
+        }
         // Values were range-checked when the arguments were parsed.
         if let Some(e) = self.emissivity {
             r.emissivity = e;
@@ -409,10 +412,16 @@ fn inspect_text(t: &Thermogram) -> String {
     field("captured", m.captured.map(|d| d.to_rfc3339()));
     if let Some(r) = m.radiometry {
         field("emissivity", Some(format!("{:.3}", r.emissivity)));
-        field("distance", Some(format!("{:.2} m", r.distance_m)));
-        field("reflected temperature", Some(format!("{:.1} °C", r.reflected_c)));
-        field("air temperature", Some(format!("{:.1} °C", r.atmosphere_c)));
-        field("relative humidity", Some(format!("{:.0} %", r.humidity * 100.0)));
+        #[allow(clippy::cast_possible_truncation)] // temperatures fit f32
+        let deg = |v: f64| Unit::Celsius.format(Some(v as f32));
+        if r.models_atmosphere() {
+            field("distance", Some(format!("{:.2} m", r.distance_m)));
+        }
+        field("reflected temperature", Some(deg(r.reflected_c)));
+        if r.models_atmosphere() {
+            field("air temperature", Some(deg(r.atmosphere_c)));
+            field("relative humidity", Some(format!("{:.0} %", r.humidity * 100.0)));
+        }
     }
     if let Some(g) = m.gps {
         lines.push(format!("location: {:.6}, {:.6} ({})", g.latitude, g.longitude, g.map_url()));

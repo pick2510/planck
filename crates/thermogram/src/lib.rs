@@ -8,6 +8,7 @@
 //! | FFF container                  | yes          | yes           | yes      |
 //! | Single-band TIFF (°C)          | yes          |               |          |
 //! | 16-bit grayscale PNG (cK)      | yes          |               |          |
+//! | InfraTec IRB (uncompressed)    | yes          |               | yes      |
 //!
 //! Every input is treated as hostile: malformed files return an [`Error`], never a panic.
 
@@ -18,6 +19,7 @@ pub mod align;
 mod bytes;
 pub mod compose;
 pub mod flir;
+pub mod infratec;
 pub mod measure;
 pub mod palette;
 pub mod plain;
@@ -31,7 +33,7 @@ use serde::Serialize;
 pub use compose::Mode;
 pub use measure::{Measurement, Shape};
 pub use palette::Palette;
-pub use radiometry::Radiometry;
+pub use radiometry::{Calibration, Radiometry};
 pub use units::Unit;
 
 /// Largest thermal image accepted, in pixels (far above any camera; caps allocations from hostile sizes).
@@ -69,6 +71,8 @@ pub enum SourceFormat {
     Tiff,
     /// 16-bit grayscale PNG holding centikelvin.
     Png16,
+    /// InfraTec IRB file.
+    Irb,
 }
 
 impl SourceFormat {
@@ -78,6 +82,7 @@ impl SourceFormat {
             Self::Fff => "FFF container",
             Self::Tiff => "Single-band TIFF",
             Self::Png16 => "16-bit PNG",
+            Self::Irb => "InfraTec IRB",
         }
     }
 }
@@ -251,6 +256,8 @@ impl Thermogram {
             plain::read_tiff(data)
         } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
             plain::read_png16(data)
+        } else if data.starts_with(infratec::MAGIC) {
+            infratec::read(data)
         } else {
             Err(Error::NotThermal("unknown file type".to_owned()))
         }
@@ -296,7 +303,7 @@ pub fn probe(path: &Path) -> bool {
     let mut head = [0u8; 26];
     let Ok(n) = f.read(&mut head) else { return false };
     let head = head.get(..n).unwrap_or_default();
-    if head.starts_with(b"FFF\0") || head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
+    if head.starts_with(b"FFF\0") || head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") || head.starts_with(infratec::MAGIC) {
         return true;
     }
     if head.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -328,4 +335,4 @@ pub fn probe(path: &Path) -> bool {
 }
 
 /// File extensions planck opens (for folder browsing and file dialogs).
-pub const EXTENSIONS: &[&str] = &["jpg", "jpeg", "fff", "tif", "tiff", "png"];
+pub const EXTENSIONS: &[&str] = &["jpg", "jpeg", "fff", "tif", "tiff", "png", "irb"];
