@@ -21,7 +21,9 @@ rules that fit a small, single-purpose viewer. planck is not a Craft app.
    alignment, parameters).
 6. **Clean room.** Format knowledge comes from public documentation and from our own files, never from another
    implementation's source. Do not read Blackbody's or libblackbody's code (EUPL-1.2), or any GPL/LGPL/AGPL
-   code. Record where every fact comes from in [`docs/formats.md`](docs/formats.md).
+   code. Record where every fact comes from in [`docs/formats.md`](docs/formats.md). Exception, decided by the
+   maintainer: sample code a camera maker publishes about its own format counts as documentation (facts only;
+   no code is copied, and such samples are often unlicensed). Third-party readers stay off-limits.
 7. **Dependencies** use licences on the craft-contrib allowlist (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, …);
    `cargo deny check licenses` enforces it.
 8. **Assets** are our own work or openly licensed, and listed in [`ATTRIBUTION.md`](ATTRIBUTION.md) in the same

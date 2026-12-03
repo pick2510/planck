@@ -5,7 +5,7 @@ mod fixture;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
 
-use fixture::{Builder, Irb, Tool};
+use fixture::{Bmt, Builder, Irb, Tool};
 use planck_thermogram::Radiometry;
 use planck_thermogram::align::{self, Geometry};
 use planck_thermogram::compose::{self, Mode};
@@ -153,6 +153,12 @@ fn camera_palette_runs_from_cold_to_hot_colours() {
     let lut = Palette::Camera.lut_for(&t);
     let brightness = |c: [u8; 3]| u32::from(c[0]) + u32::from(c[1]) + u32::from(c[2]);
     assert!(brightness(lut[255]) > brightness(lut[0]));
+    // A palette of a few colours keeps them at its ends and blends between them.
+    let few = planck_thermogram::palette::CameraPalette { name: None, colors: vec![[0, 0, 0], [200, 100, 0], [255, 255, 255]] };
+    let lut = few.lut();
+    assert_eq!((lut[0], lut[255]), ([0, 0, 0], [255, 255, 255]));
+    assert!(lut.windows(2).all(|w| w[1][0] >= w[0][0]), "no steps backwards");
+    assert!(lut.iter().filter(|c| c[0] > 0 && c[0] < 200).count() > 100, "a gradient, not three bands");
     // Without a stored palette the camera choice still renders.
     let plain = Thermogram::new(2, 1, vec![0.0, 1.0], SourceFormat::Tiff).unwrap();
     assert_eq!(Palette::Camera.lut_for(&plain), Palette::Camera.lut());
@@ -315,6 +321,15 @@ fn probe_tells_thermograms_from_ordinary_images() {
     let ck = temp_path("probe-ck.png");
     plain::write_png16(&Thermogram::new(2, 1, vec![1.0, 2.0], SourceFormat::Png16).unwrap(), &ck).unwrap();
     let irb = write("probe.irb", &Irb::ramp(4, 3).bytes());
+    let bmt_bytes = Bmt::ramp(4, 3, 8000, 9000).bytes();
+    let bmt = write("probe.bmt", &bmt_bytes);
+    assert!(planck_thermogram::probe(&bmt));
+    // A .bmt that only mentions the header, or whose sizes run past its end, is not offered for browsing.
+    assert!(!planck_thermogram::probe(&write("probe-marker.bmt", &jpeg_then(b"<ToFo"))));
+    assert!(!planck_thermogram::probe(&write("probe-cut.bmt", &bmt_bytes[..bmt_bytes.len() - 20])));
+    // Only files named .bmt are searched for the container behind their JPEG preview.
+    assert!(!planck_thermogram::probe(&write("probe-bmt.jpg", &bmt_bytes)));
+    assert!(Thermogram::open(&temp_path("probe-bmt.jpg")).is_ok());
     assert!(planck_thermogram::probe(&flir));
     assert!(planck_thermogram::probe(&ck));
     assert!(planck_thermogram::probe(&irb));
@@ -618,6 +633,120 @@ fn irb_files_with_unchecked_or_impossible_values_say_so() {
     assert_eq!(Thermogram::from_bytes(&bytes).unwrap().celsius(), Thermogram::from_bytes(&good).unwrap().celsius());
 }
 
+#[test]
+fn bmt_values_span_the_documented_range_linearly() {
+    let mut b = Bmt::ramp(5, 1, 0, 0);
+    b.raw = vec![0, 65535, 10000, 20000, 30000];
+    let t = Thermogram::from_bytes(&b.bytes()).unwrap();
+    assert_eq!(t.format, SourceFormat::Bmt);
+    assert!(!t.is_radiometric(), "the camera already applied its parameters");
+    assert!((t.at(0, 0).unwrap() + 101.0).abs() < 1e-3);
+    assert!((t.at(1, 0).unwrap() - 1001.0).abs() < 1e-3);
+    // Equal steps in value are equal steps in temperature.
+    let (a, m, c) = (t.at(2, 0).unwrap(), t.at(3, 0).unwrap(), t.at(4, 0).unwrap());
+    assert!(((m - a) - (c - m)).abs() < 1e-3 && m > a);
+    assert!(t.metadata.notes.iter().any(|n| n.contains("cannot recompute")));
+}
+
+#[test]
+fn bmt_reads_the_same_in_both_byte_orders_with_photo_palette_and_tools() {
+    let little = Bmt { photo: Some(image::RgbImage::from_pixel(32, 24, image::Rgb([200, 30, 30]))), ..Bmt::ramp(8, 6, 8000, 9000) };
+    let big = Bmt { big_endian: true, ..little.clone() };
+    let (l, b) = (Thermogram::from_bytes(&little.bytes()).unwrap(), Thermogram::from_bytes(&big.bytes()).unwrap());
+    assert_eq!(l.celsius(), b.celsius());
+    for t in [&l, &b] {
+        assert_eq!((t.width(), t.height()), (8, 6));
+        assert_eq!(t.metadata.camera_model.as_deref(), Some("Test camera"));
+        assert_eq!(t.metadata.camera_serial.as_deref(), Some("4242"));
+        let (lo, hi) = t.metadata.camera_range_celsius.unwrap();
+        assert!((lo + 30.0).abs() < 1e-3 && (hi - 100.0).abs() < 1e-3);
+        let p = t.metadata.camera_palette.as_ref().unwrap();
+        assert_eq!((p.name.as_deref(), p.colors.len()), (Some("Test colours"), 3));
+        assert_eq!(t.visible.as_ref().map(|p| p.dimensions()), Some((32, 24)));
+        // The shown hot spot and box are kept, the hidden laser spot is not; the hot spot reads the maximum.
+        let labels: Vec<&str> = t.measurements.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels, ["Hot spot", "Centre box"]);
+        assert_eq!(t.measurements[0].read(t).unwrap().max, t.stats().unwrap().max);
+    }
+}
+
+#[test]
+fn bmt_metadata_is_kept_to_a_displayable_size() {
+    let long = Bmt { device_name: "M".repeat(10_000), colors: 5_000, ..Bmt::ramp(4, 3, 8000, 9000) };
+    let t = Thermogram::from_bytes(&long.bytes()).unwrap();
+    assert!(t.metadata.camera_model.as_ref().is_some_and(|m| m.len() <= 64));
+    assert!(t.metadata.camera_palette.is_none());
+    assert!(t.metadata.notes.iter().any(|n| n.contains("palette")), "{:?}", t.metadata.notes);
+    // Real sizes are kept whole.
+    let real = Thermogram::from_bytes(&Bmt { colors: 120, ..Bmt::ramp(4, 3, 8000, 9000) }.bytes()).unwrap();
+    assert_eq!(real.metadata.camera_palette.map(|p| p.colors.len()), Some(120));
+    assert_eq!(real.metadata.camera_model.as_deref(), Some("Test camera"));
+}
+
+#[test]
+fn bmt_with_a_broken_photo_field_opens_and_says_the_photo_is_missing() {
+    let photo = Some(image::RgbImage::new(16, 12));
+    let good = Thermogram::from_bytes(&Bmt { photo: photo.clone(), ..Bmt::ramp(4, 3, 8000, 9000) }.bytes()).unwrap();
+    let bad = Thermogram::from_bytes(&Bmt { photo, broken_photo: true, ..Bmt::ramp(4, 3, 8000, 9000) }.bytes()).unwrap();
+    assert!(good.visible.is_some() && bad.visible.is_none());
+    assert_eq!(good.celsius(), bad.celsius());
+    assert!(bad.metadata.notes.iter().any(|n| n.starts_with("visible photo not shown")), "{:?}", bad.metadata.notes);
+    assert!(!good.metadata.notes.iter().any(|n| n.starts_with("visible photo")));
+}
+
+#[test]
+fn bmt_files_that_cannot_be_read_say_why() {
+    let full = Bmt::ramp(4, 3, 8000, 9000).bytes();
+    // Cut inside the data block.
+    assert!(matches!(Thermogram::from_bytes(&full[..full.len() - 40]), Err(planck_thermogram::Error::Malformed(_))));
+    let other_depth = Bmt { depth: 5, ..Bmt::ramp(4, 3, 8000, 9000) };
+    assert!(matches!(Thermogram::from_bytes(&other_depth.bytes()), Err(planck_thermogram::Error::Unsupported(_))));
+    // A thermal matrix larger than its field.
+    let mut short = Bmt::ramp(4, 3, 8000, 9000);
+    short.raw.truncate(5);
+    assert!(Thermogram::from_bytes(&short.bytes()).is_err());
+}
+
+/// A plain JPEG followed by `tail`.
+fn jpeg_then(tail: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    image::RgbImage::new(4, 3).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg).unwrap();
+    out.extend_from_slice(tail);
+    out
+}
+
+/// A BMT container around `schema` with an empty data block.
+fn bmt_with_schema(schema: &str) -> Vec<u8> {
+    let head = format!("<ToFo version=\"1.0.1\"><xml size=\"{}\"/><data size=\"0\" endianness=\"little\"/></ToFo>", schema.len());
+    jpeg_then(&[head.as_bytes(), schema.as_bytes(), b"\n"].concat())
+}
+
+#[test]
+fn bmt_schemas_built_to_exhaust_memory_are_refused_or_cheap() {
+    use planck_thermogram::Error;
+    // Names longer than any real one.
+    let long = format!("<group name=\"R\"><group name=\"{}\"><item name=\"a\" type=\"bool\" size=\"0\"/></group></group>", "A".repeat(300));
+    assert!(matches!(Thermogram::from_bytes(&bmt_with_schema(&long)), Err(Error::Unsupported(_))));
+    // More fields than any real schema.
+    let many = format!("<group name=\"R\">{}</group>", "<item name=\"a\" type=\"bool\" size=\"0\"/>".repeat(10_001));
+    assert!(matches!(Thermogram::from_bytes(&bmt_with_schema(&many)), Err(Error::Unsupported(_))));
+    // Just inside every limit: deep long names over thousands of fields read quickly and say what is missing.
+    let deep: String = (0..31).map(|_| format!("<group name=\"{}\">", "B".repeat(256))).collect();
+    let items = "<item name=\"a\" type=\"bool\" size=\"0\"/>".repeat(9_999);
+    let near = format!("<group name=\"R\">{deep}{items}{}</group>", "</group>".repeat(31));
+    let started = std::time::Instant::now();
+    assert!(matches!(Thermogram::from_bytes(&bmt_with_schema(&near)), Err(Error::NotThermal(_))));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+#[test]
+fn ordinary_jpegs_mentioning_the_bmt_header_are_not_thermal() {
+    use planck_thermogram::Error;
+    for tail in [&b"<ToFo"[..], b"<ToFo version=\"1\"></ToFo>", b"<ToFo><xml size=\"x\"/></ToFo>"] {
+        assert!(matches!(Thermogram::from_bytes(&jpeg_then(tail)), Err(Error::NotThermal(_))), "{}", String::from_utf8_lossy(tail));
+    }
+}
+
 /// Truncations and bit flips of a valid file must give errors or thermograms, never panics.
 #[test]
 fn hostile_input_sweep_never_panics() {
@@ -626,6 +755,7 @@ fn hostile_input_sweep_never_panics() {
         Builder { raw_as_png: true, ..Builder::gradient(12, 9, 0.0, 30.0) }.fff(),
         Builder::pattern_with_photo(32, 24, 2.0, (3.0, 1.0)).jpeg(),
         Irb::ramp(12, 9).bytes(),
+        Bmt { photo: Some(image::RgbImage::new(16, 12)), ..Bmt::ramp(12, 9, 8000, 9000) }.bytes(),
     ];
     let mut tiff = Vec::new();
     {

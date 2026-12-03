@@ -12,6 +12,9 @@ our own camera files. Each fact names its source:
   InfraTec's IRBIS 2.2 viewer as a reference: 8 measurement points and the viewer's colour-scale exports.
 - **[irb-samples]**: the 24 example `.irb` files installed with IRBIS 2.2 (InfraTec's, inspected locally, not
   committed), used to tell fixed fields from per-file ones.
+- **[testo-sample]**: Testo's own sample reader, <https://github.com/testo/read_bmt> (commit `268ef7e`,
+  2026-04-16; no licence, so read as documentation only and nothing copied).
+- **[bmt-own]**: the maintainer's own testo 883 files (not committed), normal and super-resolution.
 - **[irb-notes]**: the prose format notes in `docs/` of <https://github.com/jonathanschilling/irb> (Apache-2.0),
   read for the file header and block index only. Not its source code.
 
@@ -171,6 +174,59 @@ the point with ε = 1 alone fixes λ between 11.0 and 12.2 µm; with λ = 12 µm
 interpolation in temperature (errors up to 0.8 °C) and interpolation in T³ (three points off by 0.1 °C). **Not
 checked:** short-wave files, temperatures outside 0 to 21 °C, and whether IRBIS ever applies an atmospheric
 correction.
+
+## Testo BMT
+
+Files from testo 865/868/871/872/883 cameras [testo-sample]. In order [testo-sample, bmt-own]:
+
+1. A JPEG preview (320 × 240, coloured with the camera palette over its display range). Ordinary JPEG readers show
+   it; planck opens the file as BMT only when the JPEG carries no FLIR data.
+2. A header such as `<ToFo version="1.0.1"><xml size="8090"/><data size="1395977" endianness="little"/></ToFo>`.
+3. The schema: `xml size` bytes of XML, counted from the line break after the header. `<group name="…">` elements
+   nest; `<item name="…" type="…" size="…"/>` elements are the fields.
+4. One separator byte, then the data block: every field's bytes one after another, in schema order and the
+   header's byte order. Bytes after it are not used (13 in the testo 883 files [bmt-own], none in Testo's sample
+   file [testo-sample]).
+
+Field types [testo-sample, bmt-own]: `bool` (1 byte), `float` (f32), `uint8`…`uint64`, `vecuint8` (u32 length,
+then the bytes), `Temperature<MarkedFloat>` (f32 kelvin), `cvpoint` (two i32), `Version` (three u32), `vecfloat`,
+`cvmat` (six i32 — dimensions, rows, columns, depth, channels, bytes per element — then the values row by row).
+From [bmt-own] alone (the sample reads these differently or not at all): `string` is laid out like `vecuint8`
+(the sample keeps the text after the last NUL of the field); `cvrect` is x, y, width, height as i32 (the
+883's centre box is 80, 60, 160, 120 on a 320 × 240 image). The sample says the low three bits of a
+`MarkedFloat` can mark the value as under-/over-range or invalid, but calls the coding unclear; planck ignores
+these bits (they change a value near room temperature by less than 0.001 K).
+
+Fields used (paths below the root group). All names appear in the testo 883 files [bmt-own]; Testo's sample file
+(a testo 872) lacks `ActiveLens`, `MeasPoint1`–`5` and `ProtectiveGlass` [testo-sample]. Testo's sample code
+treats only `Ir`, `Vis` and `Colors` specially and decodes the other fields by type without saying what they mean;
+their meaning comes from their names and from checking their values in [bmt-own], as the last column says.
+
+| Field                                    | Use                                                  | Source |
+|------------------------------------------|------------------------------------------------------|--------|
+| `Images/Ir` (cvmat, depth 2 = 16-bit unsigned) | thermal image; super-resolution files hold 640 × 480 | [testo-sample]; size [bmt-own] |
+| `Images/Vis` (vecuint8)                  | the visible-light photo, a JPEG (2592 × 1944 on a testo 883) | [testo-sample]; size [bmt-own] |
+| `Palette/Colors` (vecuint8)              | colours as RGB bytes, cold to hot (9 for the 883's Hotcold, 120 for the sample's Ironbow) | [testo-sample]; order [bmt-own]: blue first, red last; the preview's cold areas are blue |
+| `Palette/ActivePalette`                  | palette name                                         | [bmt-own]: `Hotcold`, whose colours match the preview |
+| `DeviceInfo/DeviceName`, `Serial`, `DeviceInfo/FirmwareVersion` | camera model, serial number, firmware | [bmt-own]: `testo 883`, a serial number, `1.1.14`; not compared with the camera |
+| `ActiveLens/FovHorizontal` (uint16)      | horizontal field of view, degrees (30 in the files) | [bmt-own] |
+| `ActiveMeasRange/Bottom`, `…/Top`        | the camera's measuring range                         | [bmt-own]: −30 to 100 °C; not compared with the camera |
+| `MeasPoints/<name>/Position`, `…/Visible` | spots (centre, hot, cold, points 1–5), shown ones only | [bmt-own]: the hot and cold spots sit on the image's maximum and minimum |
+| `MeasAreas/CenterArea/Rect`, `…/Visible` | the centre box                                       | [bmt-own]: 80, 60, 160, 120 on a 320 × 240 image |
+| `Environment/EmissivityValue`, `Environment/ReflectedTemperature`, `ProtectiveGlass/*` | shown as information | [bmt-own]: 0.95, 20 °C and 95 % in the files; not compared with the camera |
+
+The camera's preview blends smoothly between the palette colours [bmt-own], so planck does too.
+
+**Temperatures** [testo-sample]: `T = −101 °C + value × 1102 / 65535`, i.e. 0 → −101 °C and 65535 → 1001 °C. The
+values are the temperatures the camera shows, with its emissivity and reflected temperature already applied
+[bmt-own, from the preview check below]; planck cannot recompute them with other parameters
+(`Recompute/RecomputeCoeffs` probably serves that, its meaning is not known). The sample reads the values as signed
+16-bit numbers although its comment says unsigned; planck reads them unsigned, which covers the stated range.
+Checked [bmt-own]: the camera's hot and cold spots sit on the image's maximum and minimum; and reading the colours
+of the camera's own preview back through its palette and display range (`Scaling/TempMin`, `…/TempMax`) gives the
+same temperatures to within 0.2 K (40–45 °C scene).
+
+Not used yet: `FileInfo/DateTime` (seconds since 1970 of the camera's local time, without a time zone).
 
 ## Plain thermal data
 
