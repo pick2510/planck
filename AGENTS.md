@@ -40,8 +40,7 @@ rules that fit a small, single-purpose viewer. planck is not a Craft app.
 
 ## Never commit
 
-Real thermograms (they can hold GPS positions, serial numbers and people), screenshots showing them, or
-`plan/`. Tests generate synthetic files; `.gitignore` enforces this.
+`plan/`. Sample thermograms published by the maintainer live in `testfiles/`; tests generate synthetic files.
 
 ## Checks before every commit
 

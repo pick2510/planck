@@ -10,4 +10,5 @@ Every asset in this repository, with its origin and licence.
 Palettes taken from dependencies (not stored in this repository): turbo, inferno, magma, plasma, viridis and
 cividis come from the [`colorous`](https://crates.io/crates/colorous) crate (MIT OR Apache-2.0).
 
-No real thermograms are in this repository; tests generate their own files.
+`testfiles/` holds sample thermograms published by the maintainer (Testo 883, InfraTec VarioScan HR, FLIR C2)
+for checks by hand; the automated tests generate their own files.

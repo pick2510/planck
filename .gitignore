@@ -11,11 +11,16 @@
 *.seq
 *.is2
 *.irg
+*.BMT
+*.bmt
+*.irb
+*.IRB
 *.tif
 *.tiff
 /corpus/
-/testfiles/
 /plan/
+# Sample files the maintainer chose to publish.
+!/testfiles/**
 
 # Agent tool files
 /.claude/
