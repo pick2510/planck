@@ -77,20 +77,28 @@ impl<'a> Reader<'a> {
         self.ascii(at, len, false)
     }
 
-    /// As [`Reader::text`], but control bytes (tabs, line breaks, …) are left out instead of shown as `?`: for
-    /// names, where they would only hide what the name is.
+    /// As [`Reader::text`], but control bytes (tabs, line breaks, DEL, …) read as spaces instead of `?`: for names,
+    /// where `?` would hide what the name is. Spaces keep the parts apart ("1\t2" is not the number 12) and are
+    /// trimmed at the ends.
     pub(crate) fn name(&self, at: usize, len: usize) -> Option<String> {
         self.ascii(at, len, true)
     }
 
-    fn ascii(&self, at: usize, len: usize, drop_controls: bool) -> Option<String> {
+    fn ascii(&self, at: usize, len: usize, controls_as_spaces: bool) -> Option<String> {
         let b = self.bytes(at, len).ok()?;
         let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
         let s: String = b
             .get(..end)?
             .iter()
-            .filter(|&&c| !(drop_controls && c.is_ascii_control()))
-            .map(|&c| if c.is_ascii_graphic() || c == b' ' { char::from(c) } else { '?' })
+            .map(|&c| {
+                if c.is_ascii_graphic() || c == b' ' {
+                    char::from(c)
+                } else if controls_as_spaces && c.is_ascii_control() {
+                    ' '
+                } else {
+                    '?'
+                }
+            })
             .collect();
         let s = s.trim().to_owned();
         (!s.is_empty()).then_some(s)

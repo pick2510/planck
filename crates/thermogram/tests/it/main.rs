@@ -114,12 +114,13 @@ fn measurements_keep_shown_tools_and_prefix_bare_numbers() {
             // Control bytes in a stored label don't hide a bare number; other bytes still show as "?".
             Tool { shown: true, kind: 1, params: vec![5, 5], label: "2\t\r\n".into() },
             Tool { shown: true, kind: 1, params: vec![6, 6], label: "B\u{7f}ox\u{e9}".into() },
+            Tool { shown: true, kind: 1, params: vec![7, 7], label: "1\t2".into() },
         ],
         ..Builder::gradient(8, 8, 0.0, 70.0)
     };
     let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
     let labels: Vec<String> = t.measurements.iter().map(Measurement::display_label).collect();
-    assert_eq!(labels, ["Sp1", "Box A", "Sp2", "Box??"]);
+    assert_eq!(labels, ["Sp1", "Box A", "Sp2", "B ox??", "1 2"]);
     let spot = t.measurements[0].read(&t).unwrap();
     assert_eq!(spot.mean, t.at(3, 4).unwrap());
     let area = t.measurements[1].read(&t).unwrap();
@@ -185,7 +186,8 @@ fn a_measurement_can_be_renamed_to_any_free_name() {
     assert_eq!(measure::find(&ms, " CENTRE "), Ok(2));
     assert!(measure::find(&ms, "Sp2").is_err());
     let twice = [spot("Sp1"), area("Bx1"), spot("sp1")];
-    assert!(measure::find(&twice, "Sp1").is_err());
+    let (shared, missing) = (measure::find(&twice, "Sp1").unwrap_err(), measure::find(&twice, "Sp2").unwrap_err());
+    assert_ne!(shared, missing, "a shared name says so, not that there is none");
     assert_eq!(measure::find(&twice, "Bx1"), Ok(1));
 }
 
@@ -899,6 +901,16 @@ fn ordinary_jpegs_mentioning_the_bmt_header_are_not_thermal() {
 fn hostile_input_sweep_never_panics() {
     let mut inputs = vec![
         Builder::gradient(12, 9, 0.0, 30.0).jpeg(),
+        // With measurement tools, so the sweep reaches their records and labels.
+        Builder {
+            tools: vec![
+                Tool { shown: true, kind: 1, params: vec![3, 4], label: "1\t".into() },
+                Tool { shown: true, kind: 2, params: vec![1, 1, 4, 3], label: "Box A".into() },
+                Tool { shown: true, kind: 4, params: vec![0, 0, 8, 6], label: String::new() },
+            ],
+            ..Builder::gradient(12, 9, 0.0, 30.0)
+        }
+        .jpeg(),
         Builder { raw_as_png: true, ..Builder::gradient(12, 9, 0.0, 30.0) }.fff(),
         Builder::pattern_with_photo(32, 24, 2.0, (3.0, 1.0)).jpeg(),
         Irb::ramp(12, 9).bytes(),
