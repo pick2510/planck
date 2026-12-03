@@ -41,6 +41,7 @@ const WANTED: &[&str] = &[
     "Environment/EmissivityValueOriginal",
     "Environment/ReflectedTemperature",
     "Environment/ReflectedTemperatureOriginal",
+    "WAS_SAVED_BY_IRSOFT",
     "ProtectiveGlass/Attached",
     "ProtectiveGlass/Transmission",
     "MeasAreas/CenterArea/Visible",
@@ -251,16 +252,19 @@ impl<'a> Fields<'a> {
                 m.camera_palette = Some(CameraPalette { name: self.text("Palette/ActivePalette"), colors });
             }
         }
-        // The image holds the camera's temperatures. Testo's PC software can change the settings afterwards; it
-        // then keeps the camera's in the `…Original` fields and recomputes only for display (docs/formats.md).
+        // The image holds the camera's temperatures. The camera writes its settings twice (plain and `…Original`);
+        // PC software that changes them later overwrites only the plain ones and recomputes for display
+        // (docs/formats.md).
         let emissivity = self.f32("Environment/EmissivityValueOriginal").or_else(|| self.f32("Environment/EmissivityValue"));
         let reflected = self.celsius("Environment/ReflectedTemperatureOriginal").or_else(|| self.celsius("Environment/ReflectedTemperature"));
+        #[allow(clippy::cast_possible_truncation)] // temperatures fit f32
+        let shown_c = |c: f64| crate::Unit::Celsius.format(Some(c as f32));
         let mut conditions = Vec::new();
         if let Some(e) = emissivity {
             conditions.push(format!("emissivity {e:.2}"));
         }
         if let Some(c) = reflected {
-            conditions.push(format!("reflected temperature {c:.1} °C"));
+            conditions.push(format!("reflected temperature {}", shown_c(c)));
         }
         if self.bool("ProtectiveGlass/Attached") == Some(true)
             && let Some(w) = self.f32("ProtectiveGlass/Transmission")
@@ -271,22 +275,24 @@ impl<'a> Fields<'a> {
             "temperatures as the camera computed them{}; planck cannot recompute them with other parameters",
             if conditions.is_empty() { String::new() } else { format!(" ({})", conditions.join(", ")) }
         ));
+        // Compared as shown, so a change too small to see is not reported as one.
         let mut changed = Vec::new();
         if let (Some(now), Some(cam)) = (self.f32("Environment/EmissivityValue"), emissivity)
-            && (now - cam).abs() > 1e-4
+            && format!("{now:.2}") != format!("{cam:.2}")
         {
             changed.push(format!("emissivity {now:.2}"));
         }
         if let (Some(now), Some(cam)) = (self.celsius("Environment/ReflectedTemperature"), reflected)
-            && (now - cam).abs() > 1e-3
+            && shown_c(now) != shown_c(cam)
         {
-            #[allow(clippy::cast_possible_truncation)] // temperatures fit f32
-            changed.push(format!("reflected temperature {}", crate::Unit::Celsius.format(Some(now as f32))));
+            changed.push(format!("reflected temperature {}", shown_c(now)));
         }
-        if !changed.is_empty() {
+        if self.values.contains_key("WAS_SAVED_BY_IRSOFT") || !changed.is_empty() {
+            // The PC software also rewrites settings it keeps no originals for (air temperature, humidity).
+            let what = if changed.is_empty() { String::new() } else { format!(" with {}", changed.join(", ")) };
             notes.push(format!(
-                "the file was later set to {}; Testo's software shows temperatures for those settings, planck still shows the camera's",
-                changed.join(", ")
+                "the file was saved again by the PC software{what}; other settings may differ from the camera's too. The \
+                 PC software shows temperatures for its settings, planck still shows the camera's"
             ));
         }
 

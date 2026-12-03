@@ -467,9 +467,11 @@ impl Bmt {
             ("Palette/ActivePalette", "string", text("Test colours")),
             ("Palette/Colors", "vecuint8", [u32b(colors.len() as u32), colors].concat()),
         ];
+        // Like the camera, write the settings twice; PC software overwrites the plain ones and marks the file.
+        v.push(("Environment/EmissivityValueOriginal", "float", f32b(0.9)));
+        v.push(("Environment/ReflectedTemperatureOriginal", "Temperature&lt;MarkedFloat&gt;", f32b(293.15)));
         if self.changed_later.is_some() {
-            v.push(("Environment/EmissivityValueOriginal", "float", f32b(0.9)));
-            v.push(("Environment/ReflectedTemperatureOriginal", "Temperature&lt;MarkedFloat&gt;", f32b(293.15)));
+            v.push(("WAS_SAVED_BY_IRSOFT", "vecuint8", [u32b(1), vec![1]].concat()));
         }
         if let Some(p) = &self.photo {
             let mut jpeg = Vec::new();
