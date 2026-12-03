@@ -395,8 +395,9 @@ pub fn fit(t: &Thermogram, start: Geometry, cancel: &AtomicBool) -> Result<Fit> 
     let cancelled = || cancel.load(Ordering::Relaxed);
     let stop = || Error::Unsupported("alignment cancelled".to_owned());
 
-    // Work in a reduced photo: `k` photo pixels per working pixel, keeping at least 4 working pixels per thermal
-    // pixel (cell edges fall on whole working pixels; coarser reduction measurably costs accuracy).
+    // Work in a reduced photo: `k` photo pixels per working pixel, normally keeping at least 4 working pixels per
+    // thermal pixel (cell edges fall on whole working pixels; coarser reduction measurably costs accuracy). Photos
+    // above MAX_WORKING_PIXELS are reduced further, trading a little accuracy for bounded memory.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // positive, small
     let mut k = ((start.scale / 4.0).floor() as usize).clamp(1, 256);
     // Bound the working plane (and its summed-area table, 12 bytes per pixel) for very large photos.

@@ -1234,10 +1234,10 @@ fn folder_of(path: &Path) -> Vec<PathBuf> {
         // Only files that look like thermograms (header check), plus the open file itself.
         .filter(|p| p == path || planck_thermogram::probe(p))
         .collect();
-    files.sort();
     if !files.iter().any(|p| p == path) {
         files.push(path.to_path_buf());
     }
+    files.sort();
     files
 }
 
