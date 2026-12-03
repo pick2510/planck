@@ -457,7 +457,6 @@ impl App {
 
     fn open_dialog(&mut self) {
         // File-chooser filters can be case-sensitive (the Linux portal is): offer `jpg` and `JPG` alike.
-        // (macOS merges all filters into one list, so no catch-all "*" filter is added.)
         let extensions: Vec<String> = EXTENSIONS
             .iter()
             .flat_map(|e| {
@@ -469,6 +468,10 @@ impl App {
             })
             .collect();
         let mut dialog = rfd::FileDialog::new().add_filter("Thermograms", &extensions);
+        // macOS merges all filters into one list, where a catch-all would disable the thermogram filter.
+        if !cfg!(target_os = "macos") {
+            dialog = dialog.add_filter("All files", &["*"]);
+        }
         if let Some(dir) = self.doc.as_ref().and_then(|d| d.path.parent()) {
             dialog = dialog.set_directory(dir);
         }

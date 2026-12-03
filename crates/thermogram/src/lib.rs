@@ -297,20 +297,23 @@ pub fn probe(path: &Path) -> bool {
     if !head.starts_with(&[0xFF, 0xD8]) {
         return false;
     }
+    // Walk the segments like the reader does: 0xFF fill bytes and stand-alone markers carry no length.
     let mut at = 2u64;
-    for _ in 0..64 {
+    for _ in 0..4096 {
         let mut hdr = [0u8; 9];
-        if f.seek(SeekFrom::Start(at)).is_err() || f.read_exact(&mut hdr).is_err() {
+        if f.seek(SeekFrom::Start(at)).is_err() {
             return false;
         }
-        let [0xFF, marker, hi, lo, rest @ ..] = hdr else { return false };
-        if marker == 0xDA || marker == 0xD9 {
-            return false;
+        let Ok(n) = f.read(&mut hdr) else { return false };
+        let hdr = hdr.get(..n).unwrap_or_default();
+        match hdr {
+            [0xFF, 0xFF, ..] => at = at.saturating_add(1),
+            [0xFF, 0x01 | 0xD0..=0xD7, ..] => at = at.saturating_add(2),
+            [0xFF, 0xDA | 0xD9, ..] => return false,
+            [0xFF, 0xE1, _, _, rest @ ..] if rest.starts_with(b"FLIR\0") => return true,
+            [0xFF, _, hi, lo, ..] => at = at.saturating_add(2).saturating_add(u64::from(u16::from_be_bytes([*hi, *lo]))),
+            _ => return false,
         }
-        if marker == 0xE1 && rest.starts_with(b"FLIR\0") {
-            return true;
-        }
-        at = at.saturating_add(2).saturating_add(u64::from(u16::from_be_bytes([hi, lo])));
     }
     false
 }
