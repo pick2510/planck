@@ -262,35 +262,46 @@ impl App {
         let Some(current) = self.doc.as_ref().map(|d| d.path.clone()) else { return };
         // List again first, so files added or removed since the last open are seen.
         self.folder = folder_of(&current);
-        let from = match self.resume.take() {
-            Some((path, dir)) if dir == delta && self.folder.contains(&path) => path,
-            _ => current,
+        // Continue after the last file checked by a search that hit its limit, if going the same way. The list is
+        // sorted, so this works even if that file has gone since.
+        let start = match self.resume.take() {
+            Some((last, dir)) if dir == delta => {
+                // Files before `at` sort before `last`; `last` itself is at `at` if it still exists.
+                let at = self.folder.partition_point(|p| p < &last);
+                if delta < 0 || self.folder.get(at) != Some(&last) { at } else { at.saturating_add(1) }
+            }
+            _ => match self.folder.iter().position(|p| p == &current) {
+                Some(i) if delta < 0 => i,
+                Some(i) => i.saturating_add(1),
+                None => return,
+            },
         };
-        let Some(start) = self.folder.iter().position(|p| p == &from) else { return };
         let candidates: Vec<PathBuf> = if delta < 0 {
             self.folder.get(..start).unwrap_or_default().iter().rev().cloned().collect()
         } else {
-            self.folder.get(start.saturating_add(1)..).unwrap_or_default().to_vec()
+            self.folder.get(start..).unwrap_or_default().to_vec()
         };
         let (mut skipped, mut checked) = (0usize, 0usize);
         for path in candidates {
+            // Ordinary images (and files gone since listing) are passed over quietly.
+            let thermal = planck_thermogram::probe(&path);
+            checked += 1;
+            if thermal {
+                if self.open(path.clone()) {
+                    if skipped > 0 {
+                        self.status = format!("{} (skipped {skipped} file{} planck cannot open)", self.status, if skipped == 1 { "" } else { "s" });
+                    }
+                    return;
+                }
+                skipped += 1;
+            }
             if checked == MAX_CHECKS {
-                self.status = format!("No thermogram among the next {MAX_CHECKS} files; press again to search further");
+                let way = if delta < 0 { "earlier" } else { "later" };
+                let failed = if skipped > 0 { format!(" ({skipped} could not be opened)") } else { String::new() };
+                self.status = format!("No {way} thermogram in the next {MAX_CHECKS} files{failed}; press again to search further");
                 self.resume = Some((path, delta));
                 return;
             }
-            checked += 1;
-            // Ordinary images (and files gone since listing) are passed over quietly.
-            if !planck_thermogram::probe(&path) {
-                continue;
-            }
-            if self.open(path) {
-                if skipped > 0 {
-                    self.status = format!("{} (skipped {skipped} file{} planck cannot open)", self.status, if skipped == 1 { "" } else { "s" });
-                }
-                return;
-            }
-            skipped += 1;
         }
         self.status = match (delta < 0, skipped) {
             (true, 0) => "First thermogram in the folder".to_owned(),
