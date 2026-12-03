@@ -124,11 +124,80 @@ fn measurements_keep_shown_tools_and_prefix_bare_numbers() {
 }
 
 #[test]
-fn new_spot_names_skip_the_ones_in_use() {
+fn new_measurement_names_skip_the_ones_in_use() {
     let spot = |label: &str| Measurement { label: label.into(), shape: Shape::Spot { x: 0.0, y: 0.0 } };
-    assert_eq!(measure::next_spot_label(&[]), "Sp1");
-    assert_eq!(measure::next_spot_label(&[spot("1"), spot("Sp3")]), "Sp2");
-    assert_eq!(measure::next_spot_label(&[spot("sp1"), spot("Sp2")]), "Sp3");
+    let area = |label: &str| Measurement { label: label.into(), shape: Shape::Area { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } };
+    assert_eq!(measure::next_label(&[], "Sp"), "Sp1");
+    assert_eq!(measure::next_label(&[spot("1"), spot("Sp3")], "Sp"), "Sp2");
+    assert_eq!(measure::next_label(&[spot("sp1"), spot("Sp2")], "Sp"), "Sp3");
+    // Boxes count separately from spots; a box stored as a bare number takes its name.
+    assert_eq!(measure::next_label(&[spot("Sp1"), area("1")], "Bx"), "Bx2");
+}
+
+#[test]
+fn a_drawn_box_covers_both_corner_pixels_and_reads_exactly_those_pixels() {
+    let t = Thermogram::from_bytes(&Builder::gradient(8, 6, 0.0, 10.0).jpeg()).unwrap();
+    // Dragged up and to the left from inside pixel (5, 4) to inside pixel (2, 1).
+    let shape = measure::box_between((5.7, 4.2), (2.1, 1.9), t.width(), t.height()).unwrap();
+    assert_eq!(shape, measure::box_between((2.0, 1.0), (5.0, 4.0), t.width(), t.height()).unwrap(), "direction does not matter");
+    let r = Measurement { label: "Bx1".into(), shape }.read(&t).unwrap();
+    let inside: Vec<f32> = (1..=4).flat_map(|y| (2..=5).map(move |x| (x, y))).filter_map(|(x, y)| t.at(x, y)).collect();
+    assert_eq!(inside.len(), 16);
+    assert_eq!(r.min, inside.iter().copied().fold(f32::INFINITY, f32::min));
+    assert_eq!(r.max, inside.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+    let mean = inside.iter().sum::<f32>() / inside.len() as f32;
+    assert!((r.mean - mean).abs() < 1e-4, "{} vs {mean}", r.mean);
+    // A click without movement is one pixel; points past the edges stop at the image.
+    let one = measure::box_between((3.5, 3.5), (3.5, 3.5), 8, 6).unwrap();
+    assert_eq!(Measurement { label: String::new(), shape: one }.read(&t).unwrap().mean, t.at(3, 3).unwrap());
+    assert_eq!(measure::box_between((-5.0, -5.0), (100.0, 100.0), 8, 6), Some(Shape::Area { x: 0.0, y: 0.0, w: 8.0, h: 6.0 }));
+    assert_eq!(measure::box_between((f32::NAN, 0.0), (1.0, 1.0), 8, 6), None);
+    assert_eq!(measure::box_between((0.0, 0.0), (1.0, 1.0), 0, 6), None);
+}
+
+#[test]
+fn a_moved_box_keeps_its_size_and_stays_on_the_image() {
+    const IMAGE: [f32; 4] = [0.0, 0.0, 8.0, 6.0];
+    let b = Shape::Area { x: 1.0, y: 1.0, w: 3.0, h: 2.0 };
+    assert_eq!(b.moved_to(2.4, 2.6, IMAGE), Shape::Area { x: 2.0, y: 3.0, w: 3.0, h: 2.0 }, "snaps to whole pixels");
+    assert_eq!(b.moved_to(50.0, -9.0, IMAGE), Shape::Area { x: 5.0, y: 0.0, w: 3.0, h: 2.0 }, "stops at the edges");
+    assert_eq!(b.moved_to(f32::NAN, 1.0, IMAGE), Shape::Area { x: 0.0, y: 1.0, w: 3.0, h: 2.0 });
+    // A box stored with a negative size (a file may) is the same box the right way round, and moves as one.
+    let flipped = Shape::Area { x: 4.0, y: 3.0, w: -3.0, h: -2.0 };
+    assert_eq!(flipped.normalized(), b);
+    assert_eq!(flipped.moved_to(2.0, 3.0, IMAGE), Shape::Area { x: 2.0, y: 3.0, w: 3.0, h: 2.0 });
+    // A box larger than the image (as a file may store) is kept whole at the top left.
+    let big = Shape::Area { x: 0.0, y: 0.0, w: 20.0, h: 2.0 };
+    assert_eq!(big.moved_to(3.0, 1.0, IMAGE), Shape::Area { x: 0.0, y: 1.0, w: 20.0, h: 2.0 });
+}
+
+#[test]
+fn a_moved_box_stays_on_the_shown_part_of_the_image() {
+    // Only part of the image is shown (e.g. the photo covers less): a move stops at the pixels touching it.
+    let shown = [2.5, 1.0, 6.5, 5.0];
+    let b = Shape::Area { x: 3.0, y: 2.0, w: 2.0, h: 2.0 };
+    let Shape::Area { x, y, w, h } = b.moved_to(-10.0, 50.0, shown) else { panic!("still a box") };
+    assert_eq!((w, h), (2.0, 2.0), "keeps its size");
+    assert!(x <= shown[0] && x + w > shown[0], "touches the shown area's left edge: {x}");
+    assert!(y < shown[3] && y + h >= shown[3], "touches the shown area's bottom edge: {y}");
+    let Shape::Area { x, .. } = b.moved_to(50.0, 2.0, shown) else { panic!("still a box") };
+    assert!(x < shown[2] && x + w >= shown[2], "touches the shown area's right edge: {x}");
+    // An area ending just past a pixel boundary doesn't open that pixel to moves (corners and spots can't reach it).
+    let Shape::Area { x, .. } = b.moved_to(50.0, 2.0, [2.5, 1.0, 6.004, 5.0]) else { panic!("still a box") };
+    assert!(x + w <= 6.0, "stops at pixel 5: {x}");
+    // Bounds a broken map could give never panic, and the box stays a box of the same size.
+    for within in [[f32::NAN; 4], [5.0, 5.0, 1.0, 1.0], [f32::NEG_INFINITY, 0.0, f32::INFINITY, 6.0]] {
+        assert!(matches!(b.moved_to(1.0, 1.0, within), Shape::Area { w: 2.0, h: 2.0, .. }), "{within:?}");
+    }
+}
+
+#[test]
+fn spots_and_boxes_parse_from_text() {
+    assert_eq!(measure::parse_shape("3,4"), Ok(Shape::Spot { x: 3.0, y: 4.0 }));
+    assert_eq!(measure::parse_shape(" 1, 2 ,5,6"), Ok(Shape::Area { x: 1.0, y: 2.0, w: 5.0, h: 6.0 }));
+    for bad in ["", "1", "1,2,3", "1,2,0,4", "1,2,3,-4", "a,b", "1,2,NaN,3", "1,2,3,4,5"] {
+        assert!(measure::parse_shape(bad).is_err(), "{bad:?}");
+    }
 }
 
 #[test]

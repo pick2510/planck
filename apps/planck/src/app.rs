@@ -25,7 +25,9 @@ const COLD: Color32 = Color32::from_rgb(0x4d, 0xa6, 0xff);
 /// Largest zoom (screen pixels per picture pixel), and smallest relative to fitting the window.
 const MAX_ZOOM: f32 = 64.0;
 const MIN_ZOOM_OF_FIT: f32 = 0.1;
-/// How close (screen pixels) the pointer must be to grab a spot.
+/// Width of the name column in the measurement list.
+const NAME_WIDTH: f32 = 76.0;
+/// How close (screen pixels) the pointer must be to grab a spot or a box's corner.
 const GRAB_RADIUS: f32 = 10.0;
 /// Spot labels sit this far from the crosshair, 22.5° below the horizontal.
 const LABEL_DISTANCE: f32 = 16.0;
@@ -88,14 +90,24 @@ impl Doc {
     }
 }
 
+/// What a drag does to a measurement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Handle {
+    /// Moves it; the offset from the pointer to its position (thermal pixels).
+    Move { dx: f32, dy: f32 },
+    /// Resizes a box: the pointer (plus the offset to the grabbed corner pixel's centre) drags one corner, the
+    /// anchor (the opposite corner pixel's centre, thermal coordinates) stays.
+    Corner { anchor: (f32, f32), dx: f32, dy: f32 },
+}
+
 /// A gesture on the canvas.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Gesture {
     None,
     Pan,
-    /// Moving the measurement with this index.
-    Spot(usize),
-    /// Began on a spot that has since gone (e.g. another file loaded): ignore the rest of the drag.
+    /// Editing the measurement with this index.
+    Edit(usize, Handle),
+    /// Began on a measurement that has since gone (e.g. another file loaded): ignore the rest of the drag.
     Stale,
 }
 
@@ -234,7 +246,7 @@ impl App {
         };
         self.doc = Some(doc);
         self.gesture = match self.gesture {
-            Gesture::Spot(_) => Gesture::Stale,
+            Gesture::Edit(..) => Gesture::Stale,
             g => g,
         };
         // Parallax differs from shot to shot: a manual shift belongs to one file.
@@ -708,9 +720,11 @@ impl App {
                 // Key hints first, from the right, so the status (cut off if long) never runs under them.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
-                        egui::RichText::new("Scroll: zoom · Drag: pan or move a spot · Double-click: add spot · F: fit · ←/→: files · I: smooth")
-                            .color(MUTED)
-                            .size(12.0),
+                        egui::RichText::new(
+                            "Scroll: zoom · Drag: pan or move · Shift+drag: draw a box · Double-click: add spot · F: fit · ←/→: files · I: smooth",
+                        )
+                        .color(MUTED)
+                        .size(12.0),
                     );
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -732,6 +746,10 @@ impl App {
         let response = ui.allocate_rect(area, Sense::click_and_drag());
         let painter = ui.painter_at(area);
         let unit = self.unit;
+        // Before any early return, so a drag that ends while no picture is shown does not stay active.
+        if response.drag_stopped() {
+            self.gesture = Gesture::None;
+        }
         let Some(doc) = self.doc.as_ref() else {
             painter.text(area.center(), Align2::CENTER_CENTER, "Open a thermogram (Ctrl+O) or drop one here", FontId::proportional(18.0), MUTED);
             return;
@@ -776,22 +794,76 @@ impl App {
         };
         let shown = move |x: f32, y: f32| map.is_some_and(|m| m.contains_thermal(x, y));
 
-        // Which spot the pointer is over.
+        // Thermal coordinates of any screen point, kept inside the shown thermal area (for dragging boxes).
+        let to_thermal_free = move |p: Pos2| -> Option<(f32, f32)> {
+            let m = map?;
+            let q = (p - rect.min) / zoom;
+            Some(((q.x - m.origin.0) / m.scale, (q.y - m.origin.1) / m.scale))
+        };
+        // A thermal point moved into the shown area (end excluded: just inside it, so the last pixel is the edge's).
+        let into_shown = move |(x, y): (f32, f32)| -> Option<(f32, f32)> {
+            let [x0, y0, x1, y1] = map?.area;
+            let inside = |v: f32, lo: f32, hi: f32| v.clamp(lo, (hi - 0.01).max(lo));
+            Some((inside(x, x0, x1), inside(y, y0, y1)))
+        };
+        let t_ref = &doc.t;
+        let (width, height) = (t_ref.width(), t_ref.height());
+        // The shown thermal area within the image: where a moved box may go.
+        let shown_area = map.map(|m| {
+            let [x0, y0, x1, y1] = m.area;
+            [x0.max(0.0), y0.max(0.0), x1.min(width as f32), y1.min(height as f32)]
+        });
+        // Each measurement read once per frame (a box walks its pixels), for the labels, hit-testing and drawing.
+        let readings: Vec<_> = doc.measurements.iter().map(|m| m.read(t_ref)).collect();
+
+        // Which measurement the pointer would grab, and how; the last drawn (on top) first.
         let hover = response.hover_pos();
-        let spot_at = |p: Pos2| -> Option<usize> {
-            doc.measurements.iter().enumerate().find_map(|(i, m)| match m.shape {
-                Shape::Spot { x, y } if shown(x, y) => to_screen(x, y).filter(|s| s.distance(p) <= GRAB_RADIUS).map(|_| i),
+        let grab_at = |p: Pos2| -> Option<(usize, Handle)> {
+            // Offsets from the unclamped point, as dragging uses it: a label above the image doesn't jump.
+            let (tx, ty) = to_thermal_free(p)?;
+            doc.measurements.iter().enumerate().rev().find_map(|(i, m)| match m.shape.normalized() {
+                Shape::Spot { x, y } if shown(x, y) => {
+                    to_screen(x, y).filter(|s| s.distance(p) <= GRAB_RADIUS).map(|_| (i, Handle::Move { dx: x - tx, dy: y - ty }))
+                }
+                Shape::Area { x, y, w, h } => {
+                    let r = Rect::from_two_pos(to_screen(x, y)?, to_screen(x + w, y + h)?);
+                    if !r.intersects(area) {
+                        return None;
+                    }
+                    // Corners resize (the opposite corner's pixel stays), the border and the label move. Each
+                    // corner with the centres of its own pixel and of the opposite one.
+                    let (left, top, right, bottom) = (x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5);
+                    let corners = [
+                        (r.left_top(), (left, top), (right, bottom)),
+                        (r.right_top(), (right, top), (left, bottom)),
+                        (r.left_bottom(), (left, bottom), (right, top)),
+                        (r.right_bottom(), (right, bottom), (left, top)),
+                    ];
+                    if let Some((_, own, anchor)) = corners.iter().find(|(c, ..)| c.distance(p) <= GRAB_RADIUS) {
+                        return Some((i, Handle::Corner { anchor: *anchor, dx: own.0 - tx, dy: own.1 - ty }));
+                    }
+                    let on_border = r.expand(GRAB_RADIUS / 2.0).contains(p) && !r.shrink(GRAB_RADIUS / 2.0).contains(p);
+                    let on_label =
+                        box_label_rect(&painter, r, &m.display_label(), &box_value(readings.get(i).copied().flatten(), unit), area).contains(p);
+                    (on_border || on_label).then_some((i, Handle::Move { dx: x - tx, dy: y - ty }))
+                }
                 _ => None,
             })
         };
 
-        // Gestures: a drag that starts on a spot moves it, any other drag pans.
-        let mut moved_spot: Option<(usize, f32, f32)> = None;
+        // Gestures: Shift+drag draws a box, a drag that starts on a measurement edits it, any other drag pans.
+        let mut edited: Option<(usize, Shape)> = None;
+        let mut new_box: Option<(f32, f32)> = None;
         if response.drag_started() {
             let origin = ui.input(|i| i.pointer.press_origin()).or(hover);
-            self.gesture = match origin.and_then(spot_at) {
-                Some(i) => Gesture::Spot(i),
-                None => Gesture::Pan,
+            let shift = ui.input(|i| i.modifiers.shift);
+            self.gesture = match (origin.and_then(grab_at), origin.filter(|_| shift).and_then(to_thermal)) {
+                (_, Some(p)) => {
+                    new_box = Some(p);
+                    Gesture::None
+                }
+                (Some((i, handle)), None) => Gesture::Edit(i, handle),
+                (None, None) => Gesture::Pan,
             };
         }
         if response.dragged() {
@@ -800,16 +872,28 @@ impl App {
                     self.pan += response.drag_delta();
                     self.fit_view = false;
                 }
-                Gesture::Spot(i) => {
-                    if let Some((x, y)) = response.interact_pointer_pos().and_then(to_thermal) {
-                        moved_spot = Some((i, x, y));
-                    }
+                Gesture::Edit(i, handle) => {
+                    let pointer = response.interact_pointer_pos();
+                    edited = doc.measurements.get(i).and_then(|m| match (m.shape, handle) {
+                        // A spot stays on the shown thermal image.
+                        // The grab offset is added before clamping, so every edge pixel can be reached.
+                        (Shape::Spot { .. }, Handle::Move { dx, dy }) => {
+                            pointer.and_then(to_thermal_free).and_then(|(x, y)| into_shown((x + dx, y + dy))).map(|(x, y)| (i, Shape::Spot { x, y }))
+                        }
+                        (shape @ Shape::Area { .. }, Handle::Move { dx, dy }) => {
+                            // Kept on the shown area, as spots and corners are.
+                            pointer.and_then(to_thermal_free).zip(shown_area).map(|((x, y), within)| (i, shape.moved_to(x + dx, y + dy, within)))
+                        }
+                        (Shape::Area { .. }, Handle::Corner { anchor, dx, dy }) => pointer
+                            .and_then(to_thermal_free)
+                            .and_then(|(x, y)| into_shown((x + dx, y + dy)))
+                            .and_then(|p| measure::box_between(anchor, p, width, height))
+                            .map(|b| (i, b)),
+                        _ => None,
+                    });
                 }
                 Gesture::None | Gesture::Stale => {}
             }
-        }
-        if response.drag_stopped() {
-            self.gesture = Gesture::None;
         }
         let mut added: Option<(f32, f32)> = None;
         if response.double_clicked()
@@ -817,13 +901,19 @@ impl App {
         {
             added = Some(p);
         }
+        // What the pointer is on: highlighted, with a matching cursor.
+        let active = match self.gesture {
+            Gesture::Edit(i, handle) => Some((i, handle)),
+            _ => hover.filter(|_| self.gesture == Gesture::None).and_then(grab_at),
+        };
 
         painter.image(tex_id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 
         // Measurements.
         let t = &doc.t;
-        for m in &doc.measurements {
-            draw_measurement(&painter, m, t, unit, &to_screen, &shown, area);
+        for (i, m) in doc.measurements.iter().enumerate() {
+            let reading = readings.get(i).copied().flatten();
+            draw_measurement(&painter, m, reading, unit, &to_screen, &shown, area, active.is_some_and(|(a, _)| a == i));
         }
         if self.mark_extremes
             && let Some((cold, hot)) = doc.extremes
@@ -841,8 +931,17 @@ impl App {
 
         // Cursor readout.
         if let Some(pos) = hover {
-            if matches!(self.gesture, Gesture::Spot(_)) || spot_at(pos).is_some() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+            if let Some((i, handle)) = active {
+                let icon = match (handle, doc.measurements.get(i).map(|m| m.shape.normalized())) {
+                    // The pointer is at the corner opposite the anchor: its direction picks the diagonal.
+                    (Handle::Corner { anchor, .. }, Some(Shape::Area { x, y, .. })) => {
+                        let left = anchor.0 > x + 0.5;
+                        let top = anchor.1 > y + 0.5;
+                        if left == top { egui::CursorIcon::ResizeNwSe } else { egui::CursorIcon::ResizeNeSw }
+                    }
+                    _ => egui::CursorIcon::Move,
+                };
+                ui.ctx().set_cursor_icon(icon);
             } else if let Some((x, y)) = to_thermal(pos) {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // inside the thermal area
                 let label = unit.format(t.at(x as usize, y as usize));
@@ -853,16 +952,25 @@ impl App {
 
         // Apply edits after drawing (the document was borrowed).
         if let Some(doc) = self.doc.as_mut() {
-            if let Some((i, x, y)) = moved_spot
-                && let Some(Measurement { shape: Shape::Spot { x: sx, y: sy }, .. }) = doc.measurements.get_mut(i)
+            if let Some((i, shape)) = edited
+                && let Some(m) = doc.measurements.get_mut(i)
             {
-                *sx = x;
-                *sy = y;
+                m.shape = shape;
             }
             if let Some((x, y)) = added {
-                let label = measure::next_spot_label(&doc.measurements);
+                let label = measure::next_label(&doc.measurements, "Sp");
                 self.status = format!("Added {label}");
                 doc.measurements.push(Measurement { label, shape: Shape::Spot { x, y } });
+            }
+            if let Some(p) = new_box
+                && let Some(shape) = measure::box_between(p, p, doc.t.width(), doc.t.height())
+            {
+                let label = measure::next_label(&doc.measurements, "Bx");
+                self.status = format!("Added {label}");
+                // The pointer drags the far corner; the pixel where the drag began stays.
+                let anchor = (p.0.floor() + 0.5, p.1.floor() + 0.5);
+                self.gesture = Gesture::Edit(doc.measurements.len(), Handle::Corner { anchor, dx: 0.0, dy: 0.0 });
+                doc.measurements.push(Measurement { label, shape });
             }
         }
     }
@@ -909,33 +1017,73 @@ impl App {
         section(ui, "Measurements");
         let mut remove: Option<usize> = None;
         let mut add_spot = false;
-        egui::Grid::new("measurements").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
-            for (i, m) in doc.measurements.iter().enumerate() {
-                ui.label(egui::RichText::new(m.display_label()).strong());
-                let value = match (m.shape, m.read(t)) {
-                    (_, None) => "–".to_owned(),
-                    (Shape::Spot { .. }, Some(r)) => unit.format(Some(r.mean)),
-                    (_, Some(r)) => format!("max {}  min {}  mean {}", unit.format(Some(r.max)), unit.format(Some(r.min)), unit.format(Some(r.mean))),
-                };
-                ui.label(value);
-                if ui.small_button("✕").on_hover_text("Remove").clicked() {
-                    remove = Some(i);
+        let mut add_box = false;
+        // One row per measurement at the panel's width: long values are cut (whole on hover) rather than
+        // widening the panel, which would re-fit the picture under the pointer while a box is dragged.
+        for (i, m) in doc.measurements.iter().enumerate() {
+            let reading = m.read(t);
+            let (short, full) = match (m.shape, reading) {
+                (_, None) => ("–".to_owned(), "no temperature".to_owned()),
+                (Shape::Spot { .. }, Some(r)) => (unit.format(Some(r.mean)), unit.format(Some(r.mean))),
+                (shape, Some(r)) => {
+                    let bare = |c: f32| unit.format(Some(c)).trim_end_matches(unit.symbol()).trim_end().to_owned();
+                    let short = format!("max {}  min {}  mean {} {}", bare(r.max), bare(r.min), bare(r.mean), unit.symbol());
+                    let full = format!("max {}  min {}  mean {}", unit.format(Some(r.max)), unit.format(Some(r.min)), unit.format(Some(r.mean)));
+                    let full = match shape {
+                        Shape::Area { w, h, .. } => format!("{full}\n{w} × {h} px"),
+                        _ => full,
+                    };
+                    (short, full)
                 }
-                ui.end_row();
+            };
+            let one_value = matches!(m.shape, Shape::Spot { .. }) || reading.is_none();
+            ui.horizontal(|ui| {
+                let name = m.display_label();
+                let used = ui
+                    .allocate_ui_with_layout(vec2(NAME_WIDTH, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(&name).strong()).truncate()).on_hover_text(&name);
+                    })
+                    .response
+                    .rect
+                    .width();
+                ui.add_space((NAME_WIDTH - used).max(0.0));
+                // ✕ at the right edge, a spot's value in what is left.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("✕").on_hover_text("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                    if one_value {
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(&short).truncate()).on_hover_text(&full);
+                        });
+                    }
+                });
+            });
+            // Statistics get the panel's whole width on a line of their own.
+            if !one_value {
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.add(egui::Label::new(egui::RichText::new(&short).size(13.0)).truncate()).on_hover_text(&full);
+                });
             }
-        });
+        }
         if doc.measurements.is_empty() {
             ui.label(egui::RichText::new("No measurements").color(MUTED));
         }
         let can_add = doc.composite.as_ref().is_some_and(|c| c.thermal.is_some());
-        if ui
-            .add_enabled(can_add, egui::Button::new("+ Spot"))
-            .on_hover_text("Add a spot in the middle (or double-click the image)")
-            .on_disabled_hover_text("Spots are placed on the thermal image: switch to Thermal or Overlay")
-            .clicked()
-        {
-            add_spot = true;
-        }
+        ui.horizontal(|ui| {
+            let off = "Measurements are placed on the thermal image: switch to Thermal or Overlay";
+            add_spot = ui
+                .add_enabled(can_add, egui::Button::new("+ Spot"))
+                .on_hover_text("Add a spot in the middle (or double-click the image)")
+                .on_disabled_hover_text(off)
+                .clicked();
+            add_box = ui
+                .add_enabled(can_add, egui::Button::new("+ Box"))
+                .on_hover_text("Add a box in the middle (or Shift+drag on the image); drag its border to move it, a corner to resize it")
+                .on_disabled_hover_text(off)
+                .clicked();
+        });
 
         // Photo: edges and alignment.
         let mut edges = self.edges;
@@ -1086,7 +1234,8 @@ impl App {
         ui.label(egui::RichText::new(doc.path.display().to_string()).color(MUTED).size(11.0));
 
         // Apply changes after drawing (the panel borrowed the document).
-        let centre = doc.composite.as_ref().and_then(|c| c.thermal).map(|m| ((m.area[0] + m.area[2]) / 2.0, (m.area[1] + m.area[3]) / 2.0));
+        let shown_area = doc.composite.as_ref().and_then(|c| c.thermal).map(|m| m.area);
+        let centre = shown_area.map(|[x0, y0, x1, y1]| ((x0 + x1) / 2.0, (y0 + y1) / 2.0));
         let new_radiometry = if reset { doc.file_radiometry } else { edited };
         let mut dirty = false;
         if let Some(doc) = self.doc.as_mut() {
@@ -1095,14 +1244,28 @@ impl App {
             {
                 let m = doc.measurements.remove(i);
                 self.status = format!("Removed {}", m.display_label());
-                if matches!(self.gesture, Gesture::Spot(_)) {
+                if matches!(self.gesture, Gesture::Edit(..)) {
                     self.gesture = Gesture::Stale;
                 }
             }
             if add_spot && let Some((x, y)) = centre {
-                let label = measure::next_spot_label(&doc.measurements);
+                let label = measure::next_label(&doc.measurements, "Sp");
                 self.status = format!("Added {label}");
                 doc.measurements.push(Measurement { label, shape: Shape::Spot { x, y } });
+            }
+            // A box half the shown thermal area's width and height, in its middle.
+            if add_box
+                && let Some([x0, y0, x1, y1]) = shown_area
+                && let Some(shape) = measure::box_between(
+                    ((3.0 * x0 + x1) / 4.0, (3.0 * y0 + y1) / 4.0),
+                    ((x0 + 3.0 * x1) / 4.0 - 1.0, (y0 + 3.0 * y1) / 4.0 - 1.0),
+                    doc.t.width(),
+                    doc.t.height(),
+                )
+            {
+                let label = measure::next_label(&doc.measurements, "Bx");
+                self.status = format!("Added {label}");
+                doc.measurements.push(Measurement { label, shape });
             }
             if let Some(r) = new_radiometry {
                 doc.t.set_radiometry(r);
@@ -1177,18 +1340,19 @@ impl eframe::App for App {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the view's mapping and clip, passed through from the canvas
 fn draw_measurement(
     painter: &egui::Painter,
     m: &Measurement,
-    t: &Thermogram,
+    reading: Option<measure::Reading>,
     unit: Unit,
     to_screen: &impl Fn(f32, f32) -> Option<Pos2>,
     shown: &impl Fn(f32, f32) -> bool,
     clip: Rect,
+    highlight: bool,
 ) {
-    let white = Stroke::new(1.5, Color32::WHITE);
+    let white = Stroke::new(1.5, if highlight { ACCENT } else { Color32::WHITE });
     let shadow = Stroke::new(3.5, Color32::from_black_alpha(140));
-    let reading = m.read(t);
     let name = m.display_label();
     match m.shape {
         Shape::Spot { x, y } => {
@@ -1212,9 +1376,19 @@ fn draw_measurement(
         Shape::Area { x, y, w, h } => {
             let (Some(a), Some(b)) = (to_screen(x, y), to_screen(x + w, y + h)) else { return };
             let r = Rect::from_two_pos(a, b);
+            if !r.intersects(clip) {
+                return;
+            }
             painter.rect_stroke(r, 0.0, shadow, egui::StrokeKind::Middle);
             painter.rect_stroke(r, 0.0, white, egui::StrokeKind::Middle);
-            tag(painter, r.left_top() + vec2(2.0, 0.0), &format!("{name}  max {}", unit.format(reading.map(|r| r.max))), TEXT, clip);
+            if highlight {
+                for c in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] {
+                    painter.rect_filled(Rect::from_center_size(c, vec2(6.0, 6.0)), 1.0, ACCENT);
+                }
+            }
+            let value = box_value(reading, unit);
+            let bg = box_label_rect(painter, r, &name, &value, clip);
+            two_line_label(painter, bg.min, &name, &value);
         }
         Shape::Ellipse { x1, y1, x2, y2 } => {
             let (Some(a), Some(b)) = (to_screen(x1, y1), to_screen(x2, y2)) else { return };
@@ -1241,10 +1415,7 @@ fn draw_measurement(
 /// Two-line spot label (name, then temperature) 22.5° below the right of the crosshair, mirrored at the
 /// view's right and bottom edges so it stays visible.
 fn spot_label(painter: &egui::Painter, at: Pos2, name: &str, value: &str, clip: Rect) {
-    let font = FontId::proportional(13.0);
-    let g1 = painter.layout_no_wrap(name.to_owned(), FontId::proportional(12.0), MUTED);
-    let g2 = painter.layout_no_wrap(value.to_owned(), font, TEXT);
-    let size = vec2(g1.size().x.max(g2.size().x), g1.size().y + g2.size().y) + vec2(10.0, 6.0);
+    let size = two_line_size(painter, name, value);
     let d = vec2(LABEL_ANGLE.cos(), LABEL_ANGLE.sin()) * LABEL_DISTANCE;
     let mut min = at + d;
     if min.x + size.x > clip.right() {
@@ -1253,8 +1424,41 @@ fn spot_label(painter: &egui::Painter, at: Pos2, name: &str, value: &str, clip: 
     if min.y + size.y > clip.bottom() {
         min.y = at.y - d.y - size.y;
     }
-    let bg = Rect::from_min_size(min, size);
-    painter.rect_filled(bg, 4.0, Color32::from_black_alpha(190));
+    two_line_label(painter, min, name, value);
+}
+
+/// A box's statistics as shown in its label.
+fn box_value(reading: Option<measure::Reading>, unit: Unit) -> String {
+    match reading {
+        Some(r) => format!("max {}  min {}  mean {}", unit.format(Some(r.max)), unit.format(Some(r.min)), unit.format(Some(r.mean))),
+        None => unit.format(None),
+    }
+}
+
+/// Where a box's label goes: above its top-left corner, inside the box where there is no room above, and
+/// kept within the view horizontally.
+fn box_label_rect(painter: &egui::Painter, r: Rect, name: &str, value: &str, clip: Rect) -> Rect {
+    let size = two_line_size(painter, name, value);
+    let mut min = r.left_top() - vec2(0.0, size.y + 3.0);
+    if min.y < clip.top() {
+        min.y = r.top() + 3.0;
+    }
+    min.x = min.x.min(clip.right() - size.x).max(clip.left());
+    Rect::from_min_size(min, size)
+}
+
+fn two_line_size(painter: &egui::Painter, name: &str, value: &str) -> Vec2 {
+    let g1 = painter.layout_no_wrap(name.to_owned(), FontId::proportional(12.0), MUTED);
+    let g2 = painter.layout_no_wrap(value.to_owned(), FontId::proportional(13.0), TEXT);
+    vec2(g1.size().x.max(g2.size().x), g1.size().y + g2.size().y) + vec2(10.0, 6.0)
+}
+
+/// Name (small, muted) above a value, on a dark background, with its top-left corner at `min`.
+fn two_line_label(painter: &egui::Painter, min: Pos2, name: &str, value: &str) {
+    let g1 = painter.layout_no_wrap(name.to_owned(), FontId::proportional(12.0), MUTED);
+    let g2 = painter.layout_no_wrap(value.to_owned(), FontId::proportional(13.0), TEXT);
+    let size = vec2(g1.size().x.max(g2.size().x), g1.size().y + g2.size().y) + vec2(10.0, 6.0);
+    painter.rect_filled(Rect::from_min_size(min, size), 4.0, Color32::from_black_alpha(190));
     let h1 = g1.size().y;
     painter.galley(min + vec2(5.0, 3.0), g1, MUTED);
     painter.galley(min + vec2(5.0, 3.0 + h1), g2, TEXT);

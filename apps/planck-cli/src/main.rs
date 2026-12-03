@@ -13,7 +13,8 @@ use std::sync::atomic::AtomicBool;
 
 use planck_thermogram::align::{self, Geometry};
 use planck_thermogram::compose::{self, Mode};
-use planck_thermogram::{Palette, Thermogram, Unit, palette, plain};
+use planck_thermogram::measure::{self, Measurement};
+use planck_thermogram::{Palette, Shape, Thermogram, Unit, palette, plain};
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -30,6 +31,12 @@ enum Command {
         file: PathBuf,
         #[command(flatten)]
         params: Params,
+        /// Also measure a spot at X,Y (thermal pixels from the top left; repeatable).
+        #[arg(long = "spot", value_name = "X,Y", value_parser = parse_spot, allow_hyphen_values = true)]
+        spots: Vec<Shape>,
+        /// Also measure the box X,Y,W,H: top-left corner, width and height in thermal pixels (repeatable).
+        #[arg(long = "box", value_name = "X,Y,W,H", value_parser = parse_box, allow_hyphen_values = true)]
+        boxes: Vec<Shape>,
         #[arg(long)]
         json: bool,
     },
@@ -108,6 +115,20 @@ fn parse_shift(s: &str) -> Result<(f32, f32), String> {
     let (x, y) = s.split_once(',').ok_or("use X,Y")?;
     let n = |v: &str| v.trim().parse::<f32>().ok().filter(|v| v.is_finite()).ok_or(format!("{v:?} is not a number"));
     Ok((n(x)?, n(y)?))
+}
+
+fn parse_spot(s: &str) -> Result<Shape, String> {
+    match measure::parse_shape(s)? {
+        spot @ Shape::Spot { .. } => Ok(spot),
+        _ => Err("use X,Y".to_owned()),
+    }
+}
+
+fn parse_box(s: &str) -> Result<Shape, String> {
+    match measure::parse_shape(s)? {
+        area @ Shape::Area { .. } => Ok(area),
+        _ => Err("use X,Y,W,H".to_owned()),
+    }
 }
 
 fn parse_mode(s: &str) -> Result<Mode, String> {
@@ -300,8 +321,34 @@ struct MeasurementReport {
 
 fn run(command: Command) -> Result<String, String> {
     match command {
-        Command::Inspect { file, params, json: as_json } => {
-            let t = load(&file, &params)?;
+        Command::Inspect { file, params, spots, boxes, json: as_json } => {
+            let mut t = load(&file, &params)?;
+            // Added after the file's own, named like the viewer names them.
+            for shape in spots.into_iter().chain(boxes) {
+                let (w, h) = (t.width() as f32, t.height() as f32);
+                let inside = match shape {
+                    Shape::Spot { x, y } => (0.0..w).contains(&x) && (0.0..h).contains(&y),
+                    // The origin on a pixel too: a tiny width can round `x + bw` back to `w`.
+                    Shape::Area { x, y, w: bw, h: bh } => (0.0..w).contains(&x) && (0.0..h).contains(&y) && x + bw <= w && y + bh <= h,
+                    _ => true,
+                };
+                if !inside {
+                    let what = match shape {
+                        Shape::Spot { x, y } => format!("spot {x},{y}"),
+                        Shape::Area { x, y, w, h } => format!("box {x},{y},{w},{h}"),
+                        _ => "measurement".to_owned(),
+                    };
+                    return Err(format!("{what} is not inside the {}×{} image", t.width(), t.height()));
+                }
+                // A box reads the pixels from floor(x) to floor(x + w): one inside a single pixel reads none.
+                if let Shape::Area { x, y, w: bw, h: bh } = shape
+                    && ((x + bw).floor() <= x.floor() || (y + bh).floor() <= y.floor())
+                {
+                    return Err(format!("box {x},{y},{bw},{bh} covers no whole pixel"));
+                }
+                let label = measure::next_label(&t.measurements, shape.prefix());
+                t.measurements.push(Measurement { label, shape });
+            }
             let report = Inspect {
                 format: t.format,
                 width: t.width(),
