@@ -369,8 +369,10 @@ impl App {
                     zoom_factor = old as f32 / c.width as f32;
                 }
                 doc.previous_width = Some(c.width);
-                let pixels = c.rgba.as_chunks::<4>().0.iter().map(|&[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a)).collect();
-                let image = egui::ColorImage::new([c.width, c.height], pixels);
+                // The GPU limits texture sides (often 8192): show larger pictures reduced. The picture itself,
+                // its thermal map and "Save render" keep full resolution.
+                let max_side = ctx.input(|i| i.max_texture_side).max(1);
+                let image = texture_image(&c, max_side);
                 let filter =
                     if mode == Mode::Thermal && c.width == doc.t.width() { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
                 doc.texture = Some(ctx.load_texture("picture", image, filter));
@@ -455,8 +457,18 @@ impl App {
 
     fn open_dialog(&mut self) {
         // File-chooser filters can be case-sensitive (the Linux portal is): offer `jpg` and `JPG` alike.
-        let extensions: Vec<String> = EXTENSIONS.iter().flat_map(|e| [e.to_string(), e.to_ascii_uppercase()]).collect();
-        let mut dialog = rfd::FileDialog::new().add_filter("Thermograms", &extensions).add_filter("All files", &["*"]);
+        // (macOS merges all filters into one list, so no catch-all "*" filter is added.)
+        let extensions: Vec<String> = EXTENSIONS
+            .iter()
+            .flat_map(|e| {
+                let mut cap = e.to_string();
+                if let Some(first) = cap.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                [e.to_string(), e.to_ascii_uppercase(), cap]
+            })
+            .collect();
+        let mut dialog = rfd::FileDialog::new().add_filter("Thermograms", &extensions);
         if let Some(dir) = self.doc.as_ref().and_then(|d| d.path.parent()) {
             dialog = dialog.set_directory(dir);
         }
@@ -549,7 +561,7 @@ impl App {
             }
             // Never write over the thermogram being viewed.
             let p = d.save_file()?;
-            if same_file(&p, &doc.path) {
+            if planck_thermogram::same_file(&p, &doc.path) {
                 refused.set(true);
                 return None;
             }
@@ -1182,16 +1194,11 @@ fn tag(painter: &egui::Painter, at: Pos2, text: &str, color: Color32, clip: Rect
     painter.galley(min + vec2(5.0, 3.0), galley, color);
 }
 
-/// Whether two paths name the same existing file.
-fn same_file(a: &Path, b: &Path) -> bool {
-    matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
-}
-
 fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }
 
-/// Files next to `path` with an extension planck opens, sorted by name.
+/// Thermograms next to `path` (by extension and a header check), sorted by name.
 fn folder_of(path: &Path) -> Vec<PathBuf> {
     let Some(dir) = path.parent() else { return vec![path.to_path_buf()] };
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
@@ -1201,12 +1208,45 @@ fn folder_of(path: &Path) -> Vec<PathBuf> {
         .filter(|p| p.is_file())
         .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())))
         .map(|p| if p.file_name() == path.file_name() { path.to_path_buf() } else { p })
+        // Only files that look like thermograms (header check), plus the open file itself.
+        .filter(|p| p == path || planck_thermogram::probe(p))
         .collect();
     files.sort();
     if !files.iter().any(|p| p == path) {
         files.push(path.to_path_buf());
     }
     files
+}
+
+/// The picture as a texture image, box-reduced by a whole factor if a side exceeds `max_side`.
+fn texture_image(c: &Composite, max_side: usize) -> egui::ColorImage {
+    let k = c.width.max(c.height).div_ceil(max_side).max(1);
+    if k == 1 {
+        let pixels = c.rgba.as_chunks::<4>().0.iter().map(|&[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a)).collect();
+        return egui::ColorImage::new([c.width, c.height], pixels);
+    }
+    let (w, h) = ((c.width / k).max(1), (c.height / k).max(1));
+    let mut pixels = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0u32; 4];
+            for yy in y * k..(y * k + k).min(c.height) {
+                for xx in x * k..(x * k + k).min(c.width) {
+                    let i = (yy * c.width + xx) * 4;
+                    if let Some(&[r, g, b, a]) = c.rgba.get(i..i + 4).and_then(|p| <&[u8; 4]>::try_from(p).ok()) {
+                        for (s, v) in sum.iter_mut().zip([r, g, b, a]) {
+                            *s += u32::from(v);
+                        }
+                    }
+                }
+            }
+            let n = (k * k) as u32;
+            #[allow(clippy::cast_possible_truncation)] // averages of u8
+            let [r, g, b, a] = sum.map(|s| (s / n) as u8);
+            pixels.push(Color32::from_rgba_unmultiplied(r, g, b, a));
+        }
+    }
+    egui::ColorImage::new([w, h], pixels)
 }
 
 fn write_screenshot(path: &Path, image: &egui::ColorImage) -> Result<(), String> {

@@ -80,6 +80,9 @@ fn invalid_values_are_usage_errors_checked_before_reading() {
         vec!["inspect", "/nonexistent.jpg", "--emissivity", "2"],
         vec!["inspect", "/nonexistent.jpg", "--humidity", "-5"],
         vec!["inspect", "/nonexistent.jpg", "--distance", "NaN"],
+        vec!["inspect", "/nonexistent.jpg", "--emissivity", "1e-300"],
+        vec!["render", "/nonexistent.jpg", "-o", "x.png", "--min", "NaN"],
+        vec!["render", "/nonexistent.jpg", "-o", "x.png", "--max", "inf"],
     ] {
         assert_eq!(cli(&args).status.code(), Some(2), "{args:?}");
     }

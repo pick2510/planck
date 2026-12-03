@@ -52,6 +52,12 @@ fn icon() -> eframe::egui::IconData {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let (Some(file), Some(shot)) = (&cli.file, &cli.screenshot)
+        && planck_thermogram::same_file(file, shot)
+    {
+        eprintln!("error: refusing to write the screenshot over the thermogram");
+        return ExitCode::from(1);
+    }
     let state = app::App::new(app::Start {
         file: cli.file,
         screenshot: cli.screenshot,

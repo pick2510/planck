@@ -214,40 +214,73 @@ fn field(p: &Plane) -> Field {
     Field { width: w, height: h, re, im }
 }
 
-/// Averages `src` over cells of `cell` pixels (non-integer allowed) starting at the origin.
-fn resample(src: &Plane, cell: f32, width: usize, height: usize) -> Plane {
-    // Integral image for O(1) box sums.
-    let (sw, sh) = (src.width, src.height);
-    let mut integral = vec![0.0f64; (sw + 1) * (sh + 1)];
-    for y in 0..sh {
-        let mut row = 0.0f64;
-        for x in 0..sw {
-            row += f64::from(src.get(x, y));
-            let above = integral.get(y * (sw + 1) + x + 1).copied().unwrap_or(0.0);
-            if let Some(v) = integral.get_mut((y + 1) * (sw + 1) + x + 1) {
-                *v = above + row;
+/// Summed-area table of a plane, for O(1) box averages at any cell size.
+struct Integral {
+    width: usize,
+    height: usize,
+    data: Vec<f64>,
+}
+
+impl Integral {
+    fn new(src: &Plane) -> Integral {
+        let (sw, sh) = (src.width, src.height);
+        let mut data = vec![0.0f64; (sw + 1) * (sh + 1)];
+        for y in 0..sh {
+            let mut row = 0.0f64;
+            for x in 0..sw {
+                row += f64::from(src.get(x, y));
+                let above = data.get(y * (sw + 1) + x + 1).copied().unwrap_or(0.0);
+                if let Some(v) = data.get_mut((y + 1) * (sw + 1) + x + 1) {
+                    *v = above + row;
+                }
             }
         }
+        Integral { width: sw, height: sh, data }
     }
-    let at = |x: usize, y: usize| integral.get(y.min(sh) * (sw + 1) + x.min(sw)).copied().unwrap_or(0.0);
-    let mut data = Vec::with_capacity(width * height);
-    for j in 0..height {
-        for i in 0..width {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // non-negative, clamped by `at`
-            let (x0, x1, y0, y1) = (
-                (i as f32 * cell) as usize,
-                (((i + 1) as f32 * cell) as usize).max((i as f32 * cell) as usize + 1),
-                (j as f32 * cell) as usize,
-                (((j + 1) as f32 * cell) as usize).max((j as f32 * cell) as usize + 1),
-            );
-            let (x1, y1) = (x1.min(sw), y1.min(sh));
-            let area = (x1.saturating_sub(x0) * y1.saturating_sub(y0)) as f64;
-            let sum = at(x1, y1) - at(x0, y1) - at(x1, y0) + at(x0, y0);
-            #[allow(clippy::cast_possible_truncation)]
-            data.push(if area > 0.0 { (sum / area) as f32 } else { 0.0 });
+
+    fn at(&self, x: usize, y: usize) -> f64 {
+        self.data.get(y.min(self.height) * (self.width + 1) + x.min(self.width)).copied().unwrap_or(0.0)
+    }
+
+    /// Averages over cells of `cell` pixels (non-integer allowed) starting at the origin.
+    fn resample(&self, cell: f32, width: usize, height: usize) -> Plane {
+        let mut data = Vec::with_capacity(width * height);
+        for j in 0..height {
+            for i in 0..width {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // non-negative, clamped by `at`
+                let (x0, x1, y0, y1) = (
+                    (i as f32 * cell) as usize,
+                    (((i + 1) as f32 * cell) as usize).max((i as f32 * cell) as usize + 1),
+                    (j as f32 * cell) as usize,
+                    (((j + 1) as f32 * cell) as usize).max((j as f32 * cell) as usize + 1),
+                );
+                let (x1, y1) = (x1.min(self.width), y1.min(self.height));
+                let area = (x1.saturating_sub(x0) * y1.saturating_sub(y0)) as f64;
+                let sum = self.at(x1, y1) - self.at(x0, y1) - self.at(x1, y0) + self.at(x0, y0);
+                #[allow(clippy::cast_possible_truncation)]
+                data.push(if area > 0.0 { (sum / area) as f32 } else { 0.0 });
+            }
+        }
+        Plane { width, height, data }
+    }
+}
+
+/// Photo luminance averaged over `k`×`k` blocks, computed without a full-resolution plane.
+fn reduced_luminance(photo: &image::RgbImage, k: usize) -> Plane {
+    let k = k.max(1);
+    let (w, h) = (photo.width() as usize / k, photo.height() as usize / k);
+    let mut sums = vec![0.0f32; w * h];
+    for (x, y, p) in photo.enumerate_pixels() {
+        let (i, j) = (x as usize / k, y as usize / k);
+        if i < w
+            && j < h
+            && let Some(s) = sums.get_mut(j * w + i)
+        {
+            *s += (0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])) / 255.0;
         }
     }
-    Plane { width, height, data }
+    let n = (k * k) as f32;
+    Plane { width: w, height: h, data: sums.into_iter().map(|s| s / n).collect() }
 }
 
 /// Thermal temperatures averaged over `f`×`f` blocks; missing temperatures take the image mean.
@@ -323,37 +356,54 @@ fn level(t: &Thermogram, f: usize, crop: [f32; 4]) -> Option<Level> {
     Some(Level { f, thermal: field(&plane), area })
 }
 
-/// Photo edge field in cells of `cell` photo pixels.
-fn photo_field(lum: &Plane, cell: f32) -> Result<Field> {
+/// Photo edge field in cells of `cell` (working-resolution) photo pixels.
+fn photo_field(lum: &Integral, cell: f32) -> Result<Field> {
+    if cell.is_nan() || cell <= 0.0 {
+        return Err(Error::Unsupported("invalid alignment scale".to_owned()));
+    }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // positive
     let (w, h) = ((lum.width as f32 / cell).floor() as usize, (lum.height as f32 / cell).floor() as usize);
-    if w < 4 || h < 4 || cell.is_nan() || cell <= 0.0 {
+    if w < 4 || h < 4 {
         return Err(Error::Unsupported("photo too small for alignment".to_owned()));
     }
     if w.saturating_mul(h) > MAX_GRID {
         return Err(Error::Unsupported("alignment grid too large (unusual geometry)".to_owned()));
     }
-    Ok(field(&resample(lum, cell, w, h)))
+    Ok(field(&lum.resample(cell, w, h)))
 }
 
 /// Searches for the geometry where thermal and photo edges agree best, starting from `start` (scale ±10 %,
 /// shift ±12 % of the image). Returns `Err` if cancelled or impossible.
+///
+/// Coarse to fine: the first level averages the thermal image in blocks sized so the search window stays about
+/// 15 cells whatever the camera's resolution; each further level halves the block and refines around the best
+/// result. The photo is first reduced so one working pixel is about one thermal pixel or smaller.
 pub fn fit(t: &Thermogram, start: Geometry, cancel: &AtomicBool) -> Result<Fit> {
     let photo = t.visible.as_ref().ok_or_else(|| Error::Unsupported("no visible photo".to_owned()))?;
     if !(start.scale.is_finite() && start.scale > 0.0) {
         return Err(Error::Unsupported("invalid alignment scale".to_owned()));
     }
-    // The reference grid at full thermal resolution must also stay bounded.
+    // The reference grid at full thermal resolution must stay bounded.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let ref_cells = ((photo.width() as f32 / start.scale) * (photo.height() as f32 / start.scale)) as usize;
     if ref_cells > MAX_GRID || t.width().saturating_mul(t.height()) > MAX_GRID {
         return Err(Error::Unsupported("alignment grid too large (unusual geometry)".to_owned()));
     }
-    let lum = luminance(photo);
     let cancelled = || cancel.load(Ordering::Relaxed);
     let stop = || Error::Unsupported("alignment cancelled".to_owned());
 
-    // Score of a geometry at one level.
+    // Work in a reduced photo: `k` photo pixels per working pixel (scale ≥ 1.1 working pixel per thermal pixel).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // positive, small
+    let k = ((start.scale / 1.1).floor() as usize).clamp(1, 256);
+    let kf = k as f32;
+    let lum = Integral::new(&reduced_luminance(photo, k));
+    if cancelled() {
+        return Err(stop());
+    }
+    let to_work = |g: &Geometry| Geometry { scale: g.scale / kf, offset_x: g.offset_x / kf, offset_y: g.offset_y / kf, crop: g.crop };
+    let from_work = |g: &Geometry| Geometry { scale: g.scale * kf, offset_x: g.offset_x * kf, offset_y: g.offset_y * kf, crop: g.crop };
+    let start_w = to_work(&start);
+
     let eval = |lv: &Level, g: &Geometry, pf: &Field| -> f32 {
         let cell = g.scale * lv.f as f32;
         #[allow(clippy::cast_possible_truncation)]
@@ -361,25 +411,35 @@ pub fn fit(t: &Thermogram, start: Geometry, cancel: &AtomicBool) -> Result<Fit> 
         score(&lv.thermal, pf, dx, dy, lv.area)
     };
 
-    let mut best = start;
-    let mut best_score = f32::MIN;
-    // Coarse to fine: (block size, scale steps, scale step, shift radius in cells).
+    // Levels: (block size, scale steps each side, scale step, shift radius in cells).
     let width = t.width() as f32;
-    let plan: [(usize, i32, f32, isize); 3] = [(4, 5, 0.02, 0), (2, 1, 0.01, 3), (1, 1, 0.005, 2)];
-    for (k, &(f, steps, step, radius)) in plan.iter().enumerate() {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let coarse = ((width / 120.0).round() as usize).max(4);
+    #[allow(clippy::cast_possible_truncation)]
+    let coarse_radius = ((width * 0.12) / coarse as f32).ceil() as isize;
+    let mut plan: Vec<(usize, i32, f32, isize)> = vec![(coarse, 5, 0.02, coarse_radius)];
+    let mut f = coarse;
+    let mut step = 0.02f32;
+    while f > 1 {
+        f = (f / 2).max(1);
+        step /= 2.0;
+        plan.push((f, 1, step, if f == 1 { 2 } else { 3 }));
+    }
+
+    let mut best = start_w;
+    for &(f, steps, step, radius) in &plan {
         if cancelled() {
             return Err(stop());
         }
         let Some(lv) = level(t, f, start.crop) else { continue };
-        #[allow(clippy::cast_possible_truncation)]
-        let radius = if k == 0 { ((width * 0.12) / f as f32).ceil() as isize } else { radius };
-        let centre = best;
         let side = u64::try_from(radius.saturating_mul(2).saturating_add(1)).unwrap_or(u64::MAX);
         let cells = u64::try_from((lv.area[2] - lv.area[0]).saturating_mul(lv.area[3] - lv.area[1])).unwrap_or(u64::MAX);
         let work = side.saturating_mul(side).saturating_mul(cells).saturating_mul(u64::try_from(2 * steps + 1).unwrap_or(1));
         if work > MAX_WORK {
             return Err(Error::Unsupported("alignment search too large for this image".to_owned()));
         }
+        let centre = best;
+        let mut level_best = f32::MIN;
         for s in -steps..=steps {
             if cancelled() {
                 return Err(stop());
@@ -395,20 +455,16 @@ pub fn fit(t: &Thermogram, start: Geometry, cancel: &AtomicBool) -> Result<Fit> 
                 }
                 for dx in -radius..=radius {
                     let sc = score(&lv.thermal, &pf, cx + dx, cy + dy, lv.area);
-                    if sc > best_score {
-                        best_score = sc;
+                    if sc > level_best {
+                        level_best = sc;
                         best = Geometry { scale, offset_x: (cx + dx) as f32 * cell, offset_y: (cy + dy) as f32 * cell, crop: start.crop };
                     }
                 }
             }
         }
-        if k == 0 {
-            // Finer levels compare against each other, not against the coarse score.
-            best_score = f32::MIN;
-        }
     }
     let lv = level(t, 1, start.crop).ok_or_else(|| Error::Unsupported("thermal image too small for alignment".to_owned()))?;
-    let stored_score = eval(&lv, &start, &photo_field(&lum, start.scale)?);
+    let stored_score = eval(&lv, &start_w, &photo_field(&lum, start_w.scale)?);
     let score = eval(&lv, &best, &photo_field(&lum, best.scale)?);
-    Ok(Fit { geometry: best, score, stored_score })
+    Ok(Fit { geometry: from_work(&best), score, stored_score })
 }

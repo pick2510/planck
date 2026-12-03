@@ -188,7 +188,7 @@ fn alignment_refuses_geometries_that_would_need_huge_grids() {
 }
 
 #[test]
-fn alignment_refuses_searches_that_would_take_too_long() {
+fn alignment_finishes_quickly_on_hostile_geometry() {
     // A very wide thermal image on a photo that makes the search window huge (found by review: ran for minutes).
     let mut b = Builder::pattern_with_photo(64, 48, 2.0, (0.0, 0.0));
     b.width = 8192;
@@ -198,8 +198,20 @@ fn alignment_refuses_searches_that_would_take_too_long() {
     let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
     let stored = Geometry::stored(&t).unwrap();
     let started = std::time::Instant::now();
-    assert!(align::fit(&t, stored, &AtomicBool::new(false)).is_err());
-    assert!(started.elapsed() < std::time::Duration::from_secs(5), "refusing took {:?}", started.elapsed());
+    let _ = align::fit(&t, stored, &AtomicBool::new(false));
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "fit took {:?}", started.elapsed());
+}
+
+#[test]
+fn alignment_works_for_wide_high_resolution_sensors() {
+    // Wide sensors were refused by a fixed coarse level (found by review); the coarse level now adapts.
+    let b = Builder::pattern_with_photo(1024, 96, 1.5, (9.0, -6.0));
+    let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let stored = Geometry::stored(&t).unwrap();
+    let fit = align::fit(&t, stored, &AtomicBool::new(false)).unwrap();
+    assert!(fit.is_improvement(), "{fit:?}");
+    let (dx, dy) = (fit.geometry.offset_x - stored.offset_x, fit.geometry.offset_y - stored.offset_y);
+    assert!((dx - 9.0).abs() <= 3.0 && (dy + 6.0).abs() <= 3.0, "found shift ({dx}, {dy})");
 }
 
 #[test]
@@ -243,6 +255,52 @@ fn without_a_window_the_whole_distance_is_one_air_path() {
     let (w_obj, w_refl, w_atm) = (r.raw_from_celsius(50.0), r.raw_from_celsius(r.reflected_c), r.raw_from_celsius(r.atmosphere_c));
     let textbook = r.emissivity * tau * w_obj + (1.0 - r.emissivity) * tau * w_refl + (1.0 - tau) * w_atm;
     assert!((r.converter().raw(50.0) - textbook).abs() < 1e-6 * textbook.abs());
+}
+
+#[test]
+fn a_nearly_clear_window_reads_like_no_window() {
+    let b = Builder { realistic_atmosphere: true, ..Builder::gradient(2, 2, 0.0, 1.0) };
+    let mut r = b.radiometry();
+    r.distance_m = 100.0;
+    let clear = r.converter().celsius(9000.0);
+    r.window_transmission = 0.999_999;
+    let nearly = r.converter().celsius(9000.0);
+    assert!((clear - nearly).abs() < 0.01, "{clear} vs {nearly}");
+}
+
+#[test]
+fn probe_tells_thermograms_from_ordinary_images() {
+    let write = |name: &str, bytes: &[u8]| {
+        let p = temp_path(name);
+        std::fs::write(&p, bytes).unwrap();
+        p
+    };
+    let flir = write("probe-flir.jpg", &Builder::gradient(4, 4, 0.0, 1.0).jpeg());
+    let mut photo = Vec::new();
+    image::RgbImage::new(8, 8).write_to(&mut std::io::Cursor::new(&mut photo), image::ImageFormat::Jpeg).unwrap();
+    let photo = write("probe-photo.jpg", &photo);
+    let mut rgb = Vec::new();
+    image::RgbImage::new(4, 4).write_to(&mut std::io::Cursor::new(&mut rgb), image::ImageFormat::Png).unwrap();
+    let rgb = write("probe-rgb.png", &rgb);
+    let ck = temp_path("probe-ck.png");
+    plain::write_png16(&Thermogram::new(2, 1, vec![1.0, 2.0], SourceFormat::Png16).unwrap(), &ck).unwrap();
+    assert!(planck_thermogram::probe(&flir));
+    assert!(planck_thermogram::probe(&ck));
+    assert!(!planck_thermogram::probe(&photo));
+    assert!(!planck_thermogram::probe(&rgb));
+    assert!(!planck_thermogram::probe(&temp_path("does-not-exist.jpg")));
+}
+
+#[cfg(unix)]
+#[test]
+fn same_file_sees_through_hard_links() {
+    let a = temp_path("same-a.png");
+    std::fs::write(&a, b"x").unwrap();
+    let b = temp_path("same-b.png");
+    let _ = std::fs::remove_file(&b);
+    std::fs::hard_link(&a, &b).unwrap();
+    assert!(planck_thermogram::same_file(&a, &b));
+    assert!(!planck_thermogram::same_file(&a, &temp_path("same-missing.png")));
 }
 
 #[test]

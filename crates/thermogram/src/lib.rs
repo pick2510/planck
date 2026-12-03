@@ -264,5 +264,56 @@ pub(crate) fn checked_pixels(width: usize, height: usize) -> Result<usize> {
     Ok(n)
 }
 
+/// Whether two paths name the same existing file, also through symbolic and (on Unix) hard links.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ma.dev() == mb.dev() && ma.ino() == mb.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (ma, mb);
+        matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+    }
+}
+
+/// Cheap check, from a few header bytes, whether a file is likely a thermogram planck can open (for folder
+/// browsing: ordinary photos are skipped without reading them). JPEG segment bodies are skipped by seeking.
+pub fn probe(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut head = [0u8; 26];
+    let Ok(n) = f.read(&mut head) else { return false };
+    let head = head.get(..n).unwrap_or_default();
+    if head.starts_with(b"FFF\0") || head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
+        return true;
+    }
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        // IHDR: bit depth 16, colour type 0 (grayscale).
+        return head.get(24) == Some(&16) && head.get(25) == Some(&0);
+    }
+    if !head.starts_with(&[0xFF, 0xD8]) {
+        return false;
+    }
+    let mut at = 2u64;
+    for _ in 0..64 {
+        let mut hdr = [0u8; 9];
+        if f.seek(SeekFrom::Start(at)).is_err() || f.read_exact(&mut hdr).is_err() {
+            return false;
+        }
+        let [0xFF, marker, hi, lo, rest @ ..] = hdr else { return false };
+        if marker == 0xDA || marker == 0xD9 {
+            return false;
+        }
+        if marker == 0xE1 && rest.starts_with(b"FLIR\0") {
+            return true;
+        }
+        at = at.saturating_add(2).saturating_add(u64::from(u16::from_be_bytes([hi, lo])));
+    }
+    false
+}
+
 /// File extensions planck opens (for folder browsing and file dialogs).
 pub const EXTENSIONS: &[&str] = &["jpg", "jpeg", "fff", "tif", "tiff", "png"];

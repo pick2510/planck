@@ -108,8 +108,9 @@ fitted calibration (Planck R1, R2, B, F, O) that maps black-body temperature T (
 
 The measured signal combines the object, the reflected surroundings and the air:
 `S = ε·τ·W_obj + (1−ε)·τ·W_refl + (1−τ)·W_atm`, the standard measurement equation of infrared thermography.
-planck extends it with an external IR window (transmission w, temperature T_win) between two air paths of half
-the distance each, solves for W_obj and inverts W(T). See `radiometry.rs`.
+planck extends it with an external IR window (transmission w, temperature T_win) between two air paths, each with
+transmission √τ(d) so that without a window (w = 1) the equation above is unchanged. It solves for W_obj and
+inverts W(T). See `radiometry.rs`.
 
 Atmospheric transmission uses the two-band model whose coefficients (X, α1, α2, β1, β2) the camera stores [tags]:
 `τ(d) = X·exp(−√d·(α1 + β1·√h)) + (1−X)·exp(−√d·(α2 + β2·√h))`, with `h` the water-vapour content from humidity

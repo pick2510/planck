@@ -64,10 +64,10 @@ enum Command {
         #[command(flatten)]
         alignment: Alignment,
         /// Coldest temperature of the palette in °C (default: image minimum).
-        #[arg(long, allow_negative_numbers = true)]
+        #[arg(long, allow_negative_numbers = true, value_parser = parse_finite_f32)]
         min: Option<f32>,
         /// Hottest temperature of the palette in °C (default: image maximum).
-        #[arg(long, allow_negative_numbers = true)]
+        #[arg(long, allow_negative_numbers = true, value_parser = parse_finite_f32)]
         max: Option<f32>,
         #[command(flatten)]
         params: Params,
@@ -127,7 +127,7 @@ fn geometry(t: &Thermogram, a: &Alignment) -> Option<Geometry> {
 /// Measurement parameters that replace the file's values (radiometric files only).
 #[derive(Args, Default)]
 struct Params {
-    /// Object emissivity, above 0 up to 1.
+    /// Object emissivity, 0.01 to 1.
     #[arg(long, value_parser = parse_emissivity)]
     emissivity: Option<f64>,
     /// Object distance in metres.
@@ -181,8 +181,13 @@ fn parse_finite(s: &str) -> Result<f64, String> {
     s.trim().parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("{s:?} is not a number"))
 }
 
+#[allow(clippy::cast_possible_truncation)] // temperatures fit f32
+fn parse_finite_f32(s: &str) -> Result<f32, String> {
+    parse_finite(s).map(|v| v as f32).and_then(|v| if v.is_finite() { Ok(v) } else { Err(format!("{s:?} is out of range")) })
+}
+
 fn parse_emissivity(s: &str) -> Result<f64, String> {
-    parse_finite(s).and_then(|e| if e > 0.0 && e <= 1.0 { Ok(e) } else { Err(format!("emissivity {e} is outside 0..1")) })
+    parse_finite(s).and_then(|e| if (0.01..=1.0).contains(&e) { Ok(e) } else { Err(format!("emissivity {e} is outside 0.01..1")) })
 }
 
 fn parse_distance(s: &str) -> Result<f64, String> {
@@ -211,11 +216,6 @@ fn parse_export_output(s: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// Whether two paths name the same existing file.
-fn same_file(a: &Path, b: &Path) -> bool {
-    matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
-}
-
 fn parse_unit(s: &str) -> Result<Unit, String> {
     Unit::parse(s).ok_or_else(|| format!("unknown unit {s:?} (use c, f or k)"))
 }
@@ -236,7 +236,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if let Command::Render { file, output, .. } | Command::Export { file, output, .. } = &cli.command
-        && same_file(file, output)
+        && planck_thermogram::same_file(file, output)
     {
         eprintln!("error: refusing to overwrite the input file");
         return ExitCode::from(1);

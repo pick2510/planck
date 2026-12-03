@@ -244,8 +244,8 @@ fn read_embedded_image(record: &[u8]) -> Result<image::RgbImage> {
     Ok(decode_image_max(body, MAX_PHOTO_PIXELS)?.to_rgb8())
 }
 
-/// Largest embedded photo, in pixels (a 64-megapixel photo; the planes derived from it stay bounded).
-pub const MAX_PHOTO_PIXELS: u64 = 64 * 1024 * 1024;
+/// Largest embedded photo, in pixels (32 megapixels, far above camera photos; bounds the planes derived from it).
+pub const MAX_PHOTO_PIXELS: u64 = 32 * 1024 * 1024;
 
 /// Decodes an embedded JPEG/PNG, refusing images over `max_pixels` before any pixel is decoded.
 pub(crate) fn decode_image_max(bytes: &[u8], max_pixels: u64) -> Result<image::DynamicImage> {

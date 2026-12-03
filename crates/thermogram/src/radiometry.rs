@@ -16,10 +16,9 @@
 //! S = τ₂ · ( w · ( τ₁ · (ε·W_obj + (1−ε)·W_refl) + (1−τ₁)·W_atm ) + (1−w)·W_win ) + (1−τ₂)·W_atm
 //! ```
 //!
-//! where `τ₁` is the path object→window and `τ₂` window→camera, each taken as half the object distance.
-//! Without a window (`w = 1`) planck uses the textbook equation with one path over the whole distance,
-//! `S = ε·τ·W_obj + (1−ε)·τ·W_refl + (1−τ)·W_atm` (the two-band model is not multiplicative, so
-//! `τ(d/2)² ≠ τ(d)`).
+//! where `τ₁` is the path object→window and `τ₂` window→camera. Each is taken as `√τ(d)`, so `τ₁·τ₂ = τ(d)` and
+//! with `w = 1` the equation is exactly the textbook one, `S = ε·τ·W_obj + (1−ε)·τ·W_refl + (1−τ)·W_atm`.
+//! (Evaluating the model at `d/2` for each half would not do that: `τ(d/2)² ≠ τ(d)`.)
 //! We solve it for `W_obj` and invert the calibration.
 //!
 //! Atmospheric transmission uses the two-band model whose coefficients (`X, α1, α2, β1, β2`) are stored in
@@ -102,8 +101,9 @@ impl Radiometry {
             let tau = self.transmission(self.distance_m);
             (tau * e, tau * (1.0 - e) * w_refl + (1.0 - tau) * w_atm)
         } else {
-            // Window halfway: object→window and window→camera, half the distance each.
-            let tau = self.transmission(self.distance_m / 2.0);
+            // Window halfway: object→window and window→camera share the air path's transmission equally
+            // (√τ each), so the result approaches the no-window case smoothly as w → 1.
+            let tau = self.transmission(self.distance_m).sqrt();
             let w_win = self.raw_from_celsius(self.window_c);
             let offset = tau * (w * (tau * (1.0 - e) * w_refl + (1.0 - tau) * w_atm) + (1.0 - w) * w_win) + (1.0 - tau) * w_atm;
             (tau * w * tau * e, offset)
