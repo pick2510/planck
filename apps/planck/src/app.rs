@@ -1285,12 +1285,11 @@ impl App {
                 // file's names needn't pass the checks).
                 if let Some(text) = text.filter(|t| !t.trim().is_empty() && t.trim() != old) {
                     match (measure::rename(&doc.measurements, i, &text), doc.measurements.get_mut(i)) {
-                        // "1" typed for Sp1 shows the same: not a rename either.
-                        (Ok(label), Some(m)) if (Measurement { label: label.clone(), shape: m.shape }).display_label() != old => {
+                        (Ok(label), Some(m)) => {
                             m.label = label;
                             self.status = format!("Renamed {old} to {}", m.display_label());
                         }
-                        (Ok(_), _) => {}
+                        (Ok(_), None) => {}
                         (Err(e), _) => self.status = format!("Not renamed: {e}"),
                     }
                 }

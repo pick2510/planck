@@ -113,16 +113,11 @@ impl Measurement {
         acc.finish()
     }
 
-    /// The label to show: bare numbers get the tool's prefix ("1" → "Sp1").
+    /// The label to show: as stored, or the tool's prefix if there is none. (A file's bare numbers get the prefix
+    /// when the file is read, see [`file_label`]; a name typed by the user shows exactly as typed.)
     pub fn display_label(&self) -> String {
         let l = self.label.trim();
-        if l.is_empty() {
-            self.shape.prefix().to_owned()
-        } else if l.chars().all(|c| c.is_ascii_digit()) {
-            format!("{}{l}", self.shape.prefix())
-        } else {
-            l.to_owned()
-        }
+        if l.is_empty() { self.shape.prefix().to_owned() } else { l.to_owned() }
     }
 }
 
@@ -151,6 +146,13 @@ impl Acc {
         #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
         (self.n > 0).then(|| Reading { min: self.min, max: self.max, mean: (self.sum / self.n as f64) as f32 })
     }
+}
+
+/// A label as a file stores it, as planck shows it: bare numbers get the tool's prefix ("1" → "Sp1"), an empty one
+/// is the prefix alone.
+pub fn file_label(label: &str, shape: Shape) -> String {
+    let l = label.trim();
+    if l.chars().all(|c| c.is_ascii_digit()) { format!("{}{l}", shape.prefix()) } else { l.to_owned() }
 }
 
 /// Longest name a measurement can be given, in characters.
@@ -183,8 +185,7 @@ pub fn check_name(name: &str) -> std::result::Result<String, String> {
 }
 
 /// Checks `name` as the new name of measurement `index` and returns the label to store: [`check_name`], and it
-/// must not show like another measurement's name (ignoring case). A bare number shows with the kind's prefix, as
-/// file labels do ("2" → "Sp2").
+/// must not be another measurement's shown name (ignoring case). It shows exactly as given, a bare number too.
 pub fn rename(existing: &[Measurement], index: usize, name: &str) -> std::result::Result<String, String> {
     let shape = existing.get(index).ok_or("no such measurement")?.shape;
     let label = check_name(name)?;
@@ -311,7 +312,7 @@ pub(crate) fn read_record(record: &[u8]) -> Result<Vec<Measurement>> {
             _ => None,
         };
         if shown && let Some(shape) = shape {
-            out.push(Measurement { label, shape });
+            out.push(Measurement { label: file_label(&label, shape), shape });
         }
         at = at.saturating_add(len);
     }

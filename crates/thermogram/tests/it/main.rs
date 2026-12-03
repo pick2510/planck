@@ -128,10 +128,19 @@ fn new_measurement_names_skip_the_ones_in_use() {
     let spot = |label: &str| Measurement { label: label.into(), shape: Shape::Spot { x: 0.0, y: 0.0 } };
     let area = |label: &str| Measurement { label: label.into(), shape: Shape::Area { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } };
     assert_eq!(measure::next_label(&[], "Sp"), "Sp1");
-    assert_eq!(measure::next_label(&[spot("1"), spot("Sp3")], "Sp"), "Sp2");
+    assert_eq!(measure::next_label(&[spot("Sp1"), spot("Sp3")], "Sp"), "Sp2");
     assert_eq!(measure::next_label(&[spot("sp1"), spot("Sp2")], "Sp"), "Sp3");
-    // Boxes count separately from spots; a box stored as a bare number takes its name.
-    assert_eq!(measure::next_label(&[spot("Sp1"), area("1")], "Bx"), "Bx2");
+    // Boxes count separately from spots.
+    assert_eq!(measure::next_label(&[spot("Sp1"), area("Bx1")], "Bx"), "Bx2");
+    // A name typed as a bare number is just that name: it doesn't take Sp1.
+    assert_eq!(measure::next_label(&[spot("1")], "Sp"), "Sp1");
+    // A file's bare number shows with the prefix, so it does.
+    let from_file =
+        |label: &str| Measurement { label: measure::file_label(label, Shape::Spot { x: 0.0, y: 0.0 }), shape: Shape::Spot { x: 0.0, y: 0.0 } };
+    assert_eq!(measure::next_label(&[from_file("1")], "Sp"), "Sp2");
+    assert_eq!(from_file(" 7 ").display_label(), "Sp7");
+    assert_eq!(from_file("").display_label(), "Sp");
+    assert_eq!(from_file("Pipe").display_label(), "Pipe");
 }
 
 #[test]
@@ -142,12 +151,13 @@ fn a_measurement_can_be_renamed_to_any_free_name() {
     assert_eq!(measure::rename(&ms, 0, "  Pipe outlet "), Ok("Pipe outlet".to_owned()), "trimmed");
     assert_eq!(measure::rename(&ms, 0, "Wärme 1 °C"), Ok("Wärme 1 °C".to_owned()), "any letters");
     assert!(measure::rename(&ms, 2, "centre").is_ok(), "its own name, in other case");
-    // Shown like another one's name, ignoring case: "1" on a spot shows as Sp1.
-    for (i, taken) in [(0, "centre"), (0, "BX1"), (2, "1")] {
+    // Another one's shown name, ignoring case.
+    for (i, taken) in [(0, "centre"), (0, "BX1"), (2, "sp1")] {
         assert!(measure::rename(&ms, i, taken).is_err(), "{taken:?}");
     }
-    // A bare number on a spot shows as Sp1, which is free once the spot itself is the one renamed.
-    assert_eq!(measure::rename(&ms, 0, "1"), Ok("1".to_owned()));
+    // A bare number is a name like any other, shown as typed.
+    let renamed = measure::rename(&ms, 2, "1").unwrap();
+    assert_eq!(Measurement { label: renamed, shape: Shape::Spot { x: 0.0, y: 0.0 } }.display_label(), "1");
     let longest = "x".repeat(measure::MAX_LABEL);
     assert!(measure::rename(&ms, 0, &longest).is_ok());
     for bad in [

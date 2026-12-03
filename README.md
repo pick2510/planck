@@ -16,8 +16,8 @@ Linux, Windows and macOS.
   which shows its maximum, minimum and mean. Drag a spot, or a box's border or label, to move it; drag a box's corner
   to resize it. This works for the camera's boxes too, in the Thermal and Overlay views, for every file planck
   opens. Click any measurement's name in the side panel to rename it (Enter or clicking elsewhere applies the
-  new name, Esc cancels). Bare numbers stored by some cameras get their type prefix (`1` → `Sp1`). Changes stay on
-  screen; the file is never modified.
+  new name, Esc cancels); a name shows exactly as typed. Bare numbers stored by some cameras get their type prefix
+  (`1` → `Sp1`). Changes stay on screen; the file is never modified.
 - **Three views:** *Thermal*, *Overlay* (the visible-light photo with the thermal image inset where the camera
   places it) and *Visible photo*. Measurements and the cursor readout work on the thermal part of the overlay too.
 - **Edges:** fine detail from the visible-light photo blended onto the thermal image (Thermal and Overlay view),

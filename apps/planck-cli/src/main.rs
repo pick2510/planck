@@ -406,11 +406,7 @@ fn run(command: Command) -> Result<String, String> {
                 let i = t
                     .measurements
                     .iter()
-                    // As shown, so a bare number finds it too ("1" → Sp1), as NEW is read.
-                    .position(|m| {
-                        let as_shown = Measurement { label: old.clone(), shape: m.shape }.display_label();
-                        m.display_label().to_lowercase() == as_shown.to_lowercase()
-                    })
+                    .position(|m| m.display_label().to_lowercase() == old.to_lowercase())
                     .ok_or_else(|| format!("no measurement {old:?}"))?;
                 let label = measure::rename(&t.measurements, i, &new).map_err(|e| format!("can't rename {old:?}: {e}"))?;
                 if let Some(m) = t.measurements.get_mut(i) {

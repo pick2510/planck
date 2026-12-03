@@ -158,8 +158,8 @@ fn inspect_names_and_renames_measurements() {
     assert_eq!(labels(&["--box", "Sp1=1,1,2,2", "--spot", "3,3"]), ["Sp2", "Sp1"]);
     // Names may start with a hyphen.
     assert_eq!(labels(&["--spot", "-hot=1,1", "--rename", "-HOT=cold"]), ["cold"]);
-    // OLD is read like a name: a bare number finds the spot shown as Sp1.
-    assert_eq!(labels(&["--spot", "1,1", "--rename", "1=Pipe"]), ["Pipe"]);
+    // Names show exactly as given, a bare number too; OLD is the shown name.
+    assert_eq!(labels(&["--spot", "2=1,1", "--spot", "3,3", "--rename", "Sp1=1"]), ["2", "1"]);
     // A name in use (by the file's or another given one) or an unknown one fails after reading, like other
     // measurements that can't be made.
     for bad in [&["--spot", "A=1,1", "--spot", "a=2,2"][..], &["--spot", "1,1", "--spot", "2,2", "--rename", "Sp2=sp1"], &["--rename", "Sp9=New"]] {
