@@ -297,6 +297,8 @@ fn probe_tells_thermograms_from_ordinary_images() {
     assert!(!planck_thermogram::probe(&photo));
     assert!(!planck_thermogram::probe(&rgb));
     assert!(!planck_thermogram::probe(&temp_path("does-not-exist.jpg")));
+    assert!(!planck_thermogram::probe(&std::env::temp_dir()), "a directory");
+    assert!(Thermogram::open(&std::env::temp_dir()).is_err());
 }
 
 #[cfg(unix)]

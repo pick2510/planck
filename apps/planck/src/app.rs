@@ -1,12 +1,10 @@
 //! The viewer window.
 
-use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::SystemTime;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use planck_thermogram::align::{self, Fit, Geometry, Plane};
@@ -102,8 +100,9 @@ pub struct App {
     doc: Option<Doc>,
     /// Siblings of the open file that planck can open, sorted by name.
     folder: Vec<PathBuf>,
-    /// Header checks of files seen while listing folders.
-    probes: ProbeCache,
+    /// Where an arrow-key search that hit its limit stops, and its direction; the next press in that direction
+    /// continues from there.
+    resume: Option<(PathBuf, isize)>,
     palette: Palette,
     unit: Unit,
     auto_range: bool,
@@ -140,7 +139,7 @@ impl App {
         let mut app = Self {
             doc: None,
             folder: Vec::new(),
-            probes: ProbeCache::default(),
+            resume: None,
             palette: start.palette,
             unit: Unit::default(),
             auto_range: true,
@@ -196,7 +195,8 @@ impl App {
                     texture: None,
                 };
                 doc.refresh_stats();
-                self.folder = self.probes.folder_of(&doc.path);
+                self.folder = folder_of(&doc.path);
+                self.resume = None;
                 self.status = match &doc.stats {
                     Some(_) => format!("Opened {}", file_name(&doc.path)),
                     None => format!("Opened {}: no temperatures in this file", file_name(&doc.path)),
@@ -257,19 +257,31 @@ impl App {
 
     /// Opens the next (`delta` = 1) or previous (-1) file in the folder that planck can open, skipping others.
     fn step(&mut self, delta: isize) {
+        /// Files checked at most per key press, so a folder full of other images cannot freeze the window.
+        const MAX_CHECKS: usize = 1000;
         let Some(current) = self.doc.as_ref().map(|d| d.path.clone()) else { return };
         // List again first, so files added or removed since the last open are seen.
-        self.folder = self.probes.folder_of(&current);
-        let Some(start) = self.folder.iter().position(|p| p == &current) else { return };
+        self.folder = folder_of(&current);
+        let from = match self.resume.take() {
+            Some((path, dir)) if dir == delta && self.folder.contains(&path) => path,
+            _ => current,
+        };
+        let Some(start) = self.folder.iter().position(|p| p == &from) else { return };
         let candidates: Vec<PathBuf> = if delta < 0 {
             self.folder.get(..start).unwrap_or_default().iter().rev().cloned().collect()
         } else {
             self.folder.get(start.saturating_add(1)..).unwrap_or_default().to_vec()
         };
-        let mut skipped = 0usize;
+        let (mut skipped, mut checked) = (0usize, 0usize);
         for path in candidates {
-            // Files not checked yet are checked now; ordinary images and vanished files are passed over quietly.
-            if !self.probes.is_thermogram(&path) {
+            if checked == MAX_CHECKS {
+                self.status = format!("No thermogram among the next {MAX_CHECKS} files; press again to search further");
+                self.resume = Some((path, delta));
+                return;
+            }
+            checked += 1;
+            // Ordinary images (and files gone since listing) are passed over quietly.
+            if !planck_thermogram::probe(&path) {
                 continue;
             }
             if self.open(path) {
@@ -280,7 +292,6 @@ impl App {
             }
             skipped += 1;
         }
-        self.folder = self.probes.folder_of(&current);
         self.status = match (delta < 0, skipped) {
             (true, 0) => "First thermogram in the folder".to_owned(),
             (false, 0) => "Last thermogram in the folder".to_owned(),
@@ -512,7 +523,8 @@ impl App {
                 }
                 if let (Some(doc), Some(i)) = (self.doc.as_ref(), position) {
                     ui.label(egui::RichText::new(file_name(&doc.path)).strong());
-                    ui.label(egui::RichText::new(format!("{} / {count}", i.saturating_add(1))).color(MUTED));
+                    ui.label(egui::RichText::new(format!("{} / {count}", i.saturating_add(1))).color(MUTED))
+                        .on_hover_text("Position among the folder's files with thermogram extensions; ←/→ skip ordinary images");
                 }
                 ui.separator();
 
@@ -1211,108 +1223,24 @@ fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }
 
-/// What identifies a file's content well enough to reuse a header check.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct FileKey {
-    len: u64,
-    modified: Option<SystemTime>,
-    /// Inode and status-change time on Unix (catch replacements that keep size and modification time).
-    #[cfg(unix)]
-    node: (u64, i64, i64),
-}
-
-impl FileKey {
-    fn of(meta: &std::fs::Metadata) -> FileKey {
-        #[cfg(unix)]
-        let node = {
-            use std::os::unix::fs::MetadataExt;
-            (meta.ino(), meta.ctime(), meta.ctime_nsec())
-        };
-        FileKey {
-            len: meta.len(),
-            modified: meta.modified().ok(),
-            #[cfg(unix)]
-            node,
-        }
+/// Files next to `path` with an extension planck opens, sorted by name, always including `path`. Reads only the
+/// directory; whether a file is a thermogram is checked when the arrow keys reach it.
+fn folder_of(path: &Path) -> Vec<PathBuf> {
+    let Some(dir) = path.parent() else { return vec![path.to_path_buf()] };
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    let Ok(entries) = std::fs::read_dir(dir) else { return vec![path.to_path_buf()] };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())))
+        .map(|p| if p.file_name() == path.file_name() { path.to_path_buf() } else { p })
+        .collect();
+    if !files.iter().any(|p| p == path) {
+        files.push(path.to_path_buf());
     }
-}
-
-/// Folder listing for browsing, with header checks remembered per file.
-///
-/// Listing reads only the directory (names and entry types). Files are checked with [`planck_thermogram::probe`]
-/// lazily: those nearest the open file when listing (a bounded number), the rest when arrow keys reach them.
-/// Files known not to be thermograms are left out of the list; unchecked ones stay in it.
-#[derive(Default)]
-struct ProbeCache {
-    known: HashMap<PathBuf, (FileKey, bool)>,
-}
-
-impl ProbeCache {
-    /// Files checked at most per listing, nearest to the open file first.
-    const MAX_CHECKS_PER_LISTING: usize = 500;
-    /// Remembered files at most; beyond this, entries outside the listed folder are dropped.
-    const MAX_ENTRIES: usize = 100_000;
-
-    /// Whether `path` looks like a thermogram, checking its header unless a check of the same content is known.
-    fn is_thermogram(&mut self, path: &Path) -> bool {
-        let Ok(meta) = std::fs::metadata(path) else {
-            self.known.remove(path);
-            return false;
-        };
-        if !meta.is_file() {
-            return false;
-        }
-        let key = FileKey::of(&meta);
-        if let Some(&(k, thermal)) = self.known.get(path)
-            && k == key
-        {
-            return thermal;
-        }
-        let thermal = planck_thermogram::probe(path);
-        self.known.insert(path.to_path_buf(), (key, thermal));
-        thermal
-    }
-
-    /// Files next to `path` with an extension planck opens, sorted by name, without those known not to be
-    /// thermograms; always includes `path`.
-    fn folder_of(&mut self, path: &Path) -> Vec<PathBuf> {
-        let Some(dir) = path.parent() else { return vec![path.to_path_buf()] };
-        let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-        let Ok(entries) = std::fs::read_dir(dir) else { return vec![path.to_path_buf()] };
-        let mut files: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            // Entry types come with the listing on most systems; symbolic links are resolved later by `metadata`.
-            .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())))
-            .map(|p| if p.file_name() == path.file_name() { path.to_path_buf() } else { p })
-            .collect();
-        if !files.iter().any(|p| p == path) {
-            files.push(path.to_path_buf());
-        }
-        files.sort();
-        if self.known.len() > Self::MAX_ENTRIES {
-            self.known.retain(|p, _| p.parent() == Some(dir));
-        }
-        // Check the unchecked files nearest the open file, alternating after and before it.
-        let at = files.iter().position(|p| p == path).unwrap_or(0);
-        let mut checks = 0usize;
-        for d in 1..files.len() {
-            if checks >= Self::MAX_CHECKS_PER_LISTING {
-                break;
-            }
-            for i in [at.checked_add(d), at.checked_sub(d)].into_iter().flatten() {
-                if let Some(p) = files.get(i)
-                    && !self.known.contains_key(p)
-                {
-                    self.is_thermogram(p);
-                    checks += 1;
-                }
-            }
-        }
-        files.retain(|p| p == path || self.known.get(p).is_none_or(|&(_, thermal)| thermal));
-        files
-    }
+    files.sort();
+    files
 }
 
 /// The picture as a texture image, box-reduced by a whole factor if a side exceeds `max_side`.

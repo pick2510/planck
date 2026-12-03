@@ -228,7 +228,12 @@ impl Thermogram {
     /// Opens a file, choosing the reader from its contents (not its extension).
     pub fn open(path: &Path) -> Result<Self> {
         let io = |source| Error::Io { path: path.display().to_string(), source };
-        let len = std::fs::metadata(path).map_err(io)?.len();
+        let meta = std::fs::metadata(path).map_err(io)?;
+        // Reading a FIFO or device would block or never end.
+        if !meta.is_file() {
+            return Err(Error::Unsupported(format!("{} is not a regular file", path.display())));
+        }
+        let len = meta.len();
         if len > MAX_FILE_LEN {
             return Err(Error::TooLarge);
         }
@@ -283,6 +288,10 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 /// browsing: ordinary photos are skipped without reading them). JPEG segment bodies are skipped by seeking.
 pub fn probe(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
+    // Regular files only: opening a FIFO would block.
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
     let Ok(mut f) = std::fs::File::open(path) else { return false };
     let mut head = [0u8; 26];
     let Ok(n) = f.read(&mut head) else { return false };
