@@ -228,7 +228,12 @@ impl Thermogram {
     /// Opens a file, choosing the reader from its contents (not its extension).
     pub fn open(path: &Path) -> Result<Self> {
         let io = |source| Error::Io { path: path.display().to_string(), source };
-        let len = std::fs::metadata(path).map_err(io)?.len();
+        let meta = std::fs::metadata(path).map_err(io)?;
+        // Reading a FIFO or device would block or never end.
+        if !meta.is_file() {
+            return Err(Error::Unsupported(format!("{} is not a regular file", path.display())));
+        }
+        let len = meta.len();
         if len > MAX_FILE_LEN {
             return Err(Error::TooLarge);
         }
@@ -283,6 +288,10 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 /// browsing: ordinary photos are skipped without reading them). JPEG segment bodies are skipped by seeking.
 pub fn probe(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
+    // Regular files only: opening a FIFO would block.
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
     let Ok(mut f) = std::fs::File::open(path) else { return false };
     let mut head = [0u8; 26];
     let Ok(n) = f.read(&mut head) else { return false };
@@ -297,20 +306,23 @@ pub fn probe(path: &Path) -> bool {
     if !head.starts_with(&[0xFF, 0xD8]) {
         return false;
     }
+    // Walk the segments like the reader does: 0xFF fill bytes and stand-alone markers carry no length.
     let mut at = 2u64;
-    for _ in 0..64 {
+    for _ in 0..256 {
         let mut hdr = [0u8; 9];
-        if f.seek(SeekFrom::Start(at)).is_err() || f.read_exact(&mut hdr).is_err() {
+        if f.seek(SeekFrom::Start(at)).is_err() {
             return false;
         }
-        let [0xFF, marker, hi, lo, rest @ ..] = hdr else { return false };
-        if marker == 0xDA || marker == 0xD9 {
-            return false;
+        let Ok(n) = f.read(&mut hdr) else { return false };
+        let hdr = hdr.get(..n).unwrap_or_default();
+        match hdr {
+            [0xFF, 0xFF, ..] => at = at.saturating_add(1),
+            [0xFF, 0x01 | 0xD0..=0xD7, ..] => at = at.saturating_add(2),
+            [0xFF, 0xDA | 0xD9, ..] => return false,
+            [0xFF, 0xE1, _, _, rest @ ..] if rest.starts_with(b"FLIR\0") => return true,
+            [0xFF, _, hi, lo, ..] => at = at.saturating_add(2).saturating_add(u64::from(u16::from_be_bytes([*hi, *lo]))),
+            _ => return false,
         }
-        if marker == 0xE1 && rest.starts_with(b"FLIR\0") {
-            return true;
-        }
-        at = at.saturating_add(2).saturating_add(u64::from(u16::from_be_bytes([hi, lo])));
     }
     false
 }

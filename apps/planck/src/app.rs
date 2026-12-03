@@ -100,6 +100,9 @@ pub struct App {
     doc: Option<Doc>,
     /// Siblings of the open file that planck can open, sorted by name.
     folder: Vec<PathBuf>,
+    /// Where an arrow-key search that hit its limit stops, and its direction; the next press in that direction
+    /// continues from there.
+    resume: Option<(PathBuf, isize)>,
     palette: Palette,
     unit: Unit,
     auto_range: bool,
@@ -136,6 +139,7 @@ impl App {
         let mut app = Self {
             doc: None,
             folder: Vec::new(),
+            resume: None,
             palette: start.palette,
             unit: Unit::default(),
             auto_range: true,
@@ -192,6 +196,7 @@ impl App {
                 };
                 doc.refresh_stats();
                 self.folder = folder_of(&doc.path);
+                self.resume = None;
                 self.status = match &doc.stats {
                     Some(_) => format!("Opened {}", file_name(&doc.path)),
                     None => format!("Opened {}: no temperatures in this file", file_name(&doc.path)),
@@ -252,28 +257,58 @@ impl App {
 
     /// Opens the next (`delta` = 1) or previous (-1) file in the folder that planck can open, skipping others.
     fn step(&mut self, delta: isize) {
-        let Some(doc) = self.doc.as_ref() else { return };
-        let Some(start) = self.folder.iter().position(|p| p == &doc.path) else { return };
+        /// Files checked at most per key press, so a folder full of other images cannot freeze the window.
+        const MAX_CHECKS: usize = 1000;
+        let Some(current) = self.doc.as_ref().map(|d| d.path.clone()) else { return };
+        // List again first, so files added or removed since the last open are seen.
+        self.folder = folder_of(&current);
+        // Continue after the last file checked by a search that hit its limit, if going the same way. The list is
+        // sorted, so this works even if that file has gone since.
+        let start = match self.resume.take() {
+            Some((last, dir)) if dir == delta => {
+                // Files before `at` sort before `last`; `last` itself is at `at` if it still exists.
+                let at = self.folder.partition_point(|p| p < &last);
+                if delta < 0 || self.folder.get(at) != Some(&last) { at } else { at.saturating_add(1) }
+            }
+            _ => match self.folder.iter().position(|p| p == &current) {
+                Some(i) if delta < 0 => i,
+                Some(i) => i.saturating_add(1),
+                None => return,
+            },
+        };
         let candidates: Vec<PathBuf> = if delta < 0 {
             self.folder.get(..start).unwrap_or_default().iter().rev().cloned().collect()
         } else {
-            self.folder.get(start.saturating_add(1)..).unwrap_or_default().to_vec()
+            self.folder.get(start..).unwrap_or_default().to_vec()
         };
-        let mut skipped = 0usize;
+        let (mut skipped, mut checked) = (0usize, 0usize);
+        let total = candidates.len();
         for path in candidates {
-            if self.open(path) {
-                if skipped > 0 {
-                    self.status = format!("{} (skipped {skipped} file{} planck cannot open)", self.status, if skipped == 1 { "" } else { "s" });
+            // Ordinary images (and files gone since listing) are passed over quietly.
+            let thermal = planck_thermogram::probe(&path);
+            checked += 1;
+            if thermal {
+                if self.open(path.clone()) {
+                    if skipped > 0 {
+                        self.status = format!("{} (skipped {skipped} file{} planck cannot open)", self.status, if skipped == 1 { "" } else { "s" });
+                    }
+                    return;
                 }
+                skipped += 1;
+            }
+            if checked == MAX_CHECKS && checked < total {
+                let way = if delta < 0 { "earlier" } else { "later" };
+                let failed = if skipped > 0 { format!(" ({skipped} could not be opened)") } else { String::new() };
+                self.status = format!("No {way} thermogram in the next {MAX_CHECKS} files{failed}; press again to search further");
+                self.resume = Some((path, delta));
                 return;
             }
-            skipped += 1;
         }
         self.status = match (delta < 0, skipped) {
-            (true, 0) => "First file in the folder".to_owned(),
-            (false, 0) => "Last file in the folder".to_owned(),
-            (true, n) => format!("No earlier thermogram in the folder ({n} other file{} skipped)", if n == 1 { "" } else { "s" }),
-            (false, n) => format!("No later thermogram in the folder ({n} other file{} skipped)", if n == 1 { "" } else { "s" }),
+            (true, 0) => "First thermogram in the folder".to_owned(),
+            (false, 0) => "Last thermogram in the folder".to_owned(),
+            (true, n) => format!("No earlier thermogram in the folder ({n} file{} planck cannot open)", if n == 1 { "" } else { "s" }),
+            (false, n) => format!("No later thermogram in the folder ({n} file{} planck cannot open)", if n == 1 { "" } else { "s" }),
         };
     }
 
@@ -457,7 +492,6 @@ impl App {
 
     fn open_dialog(&mut self) {
         // File-chooser filters can be case-sensitive (the Linux portal is): offer `jpg` and `JPG` alike.
-        // (macOS merges all filters into one list, so no catch-all "*" filter is added.)
         let extensions: Vec<String> = EXTENSIONS
             .iter()
             .flat_map(|e| {
@@ -469,6 +503,10 @@ impl App {
             })
             .collect();
         let mut dialog = rfd::FileDialog::new().add_filter("Thermograms", &extensions);
+        // macOS merges all filters into one list, where a catch-all would disable the thermogram filter.
+        if !cfg!(target_os = "macos") {
+            dialog = dialog.add_filter("All files", &["*"]);
+        }
         if let Some(dir) = self.doc.as_ref().and_then(|d| d.path.parent()) {
             dialog = dialog.set_directory(dir);
         }
@@ -487,19 +525,18 @@ impl App {
                 }
                 let position = self.doc.as_ref().and_then(|d| self.folder.iter().position(|p| p == &d.path));
                 let count = self.folder.len();
-                if ui.add_enabled(position.is_some_and(|i| i > 0), egui::Button::new("◀")).on_hover_text("Previous file (←)").clicked() {
+                // Always enabled with a file open: the press lists the folder again, so new files are found.
+                let has_doc = self.doc.is_some();
+                if ui.add_enabled(has_doc, egui::Button::new("◀")).on_hover_text("Previous file (←)").clicked() {
                     self.step(-1);
                 }
-                if ui
-                    .add_enabled(position.is_some_and(|i| i.saturating_add(1) < count), egui::Button::new("▶"))
-                    .on_hover_text("Next file (→)")
-                    .clicked()
-                {
+                if ui.add_enabled(has_doc, egui::Button::new("▶")).on_hover_text("Next file (→)").clicked() {
                     self.step(1);
                 }
                 if let (Some(doc), Some(i)) = (self.doc.as_ref(), position) {
                     ui.label(egui::RichText::new(file_name(&doc.path)).strong());
-                    ui.label(egui::RichText::new(format!("{} / {count}", i.saturating_add(1))).color(MUTED));
+                    ui.label(egui::RichText::new(format!("{} / {count}", i.saturating_add(1))).color(MUTED))
+                        .on_hover_text("Position among the folder's files with thermogram extensions; ←/→ skip ordinary images");
                 }
                 ui.separator();
 
@@ -1198,23 +1235,23 @@ fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }
 
-/// Thermograms next to `path` (by extension and a header check), sorted by name.
+/// Files next to `path` with an extension planck opens, sorted by name, always including `path`. Reads only the
+/// directory; whether a file is a thermogram is checked when the arrow keys reach it.
 fn folder_of(path: &Path) -> Vec<PathBuf> {
     let Some(dir) = path.parent() else { return vec![path.to_path_buf()] };
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
     let Ok(entries) = std::fs::read_dir(dir) else { return vec![path.to_path_buf()] };
     let mut files: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file())
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
+        .map(|e| e.path())
         .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())))
         .map(|p| if p.file_name() == path.file_name() { path.to_path_buf() } else { p })
-        // Only files that look like thermograms (header check), plus the open file itself.
-        .filter(|p| p == path || planck_thermogram::probe(p))
         .collect();
-    files.sort();
     if !files.iter().any(|p| p == path) {
         files.push(path.to_path_buf());
     }
+    files.sort();
     files
 }
 
@@ -1225,11 +1262,14 @@ fn texture_image(c: &Composite, max_side: usize) -> egui::ColorImage {
         let pixels = c.rgba.as_chunks::<4>().0.iter().map(|&[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a)).collect();
         return egui::ColorImage::new([c.width, c.height], pixels);
     }
-    let (w, h) = ((c.width / k).max(1), (c.height / k).max(1));
+    // Ceiling division keeps the right and bottom edges (their blocks are partial), so the texture covers
+    // exactly the picture's rectangle.
+    let (w, h) = (c.width.div_ceil(k).max(1), c.height.div_ceil(k).max(1));
     let mut pixels = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {
             let mut sum = [0u32; 4];
+            let mut n = 0u32;
             for yy in y * k..(y * k + k).min(c.height) {
                 for xx in x * k..(x * k + k).min(c.width) {
                     let i = (yy * c.width + xx) * 4;
@@ -1237,12 +1277,12 @@ fn texture_image(c: &Composite, max_side: usize) -> egui::ColorImage {
                         for (s, v) in sum.iter_mut().zip([r, g, b, a]) {
                             *s += u32::from(v);
                         }
+                        n += 1;
                     }
                 }
             }
-            let n = (k * k) as u32;
             #[allow(clippy::cast_possible_truncation)] // averages of u8
-            let [r, g, b, a] = sum.map(|s| (s / n) as u8);
+            let [r, g, b, a] = sum.map(|s| (s / n.max(1)) as u8);
             pixels.push(Color32::from_rgba_unmultiplied(r, g, b, a));
         }
     }

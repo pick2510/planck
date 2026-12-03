@@ -275,7 +275,15 @@ fn probe_tells_thermograms_from_ordinary_images() {
         std::fs::write(&p, bytes).unwrap();
         p
     };
-    let flir = write("probe-flir.jpg", &Builder::gradient(4, 4, 0.0, 1.0).jpeg());
+    let jpeg = Builder::gradient(4, 4, 0.0, 1.0).jpeg();
+    let flir = write("probe-flir.jpg", &jpeg);
+    // Fill bytes before a marker are legal and the reader accepts them.
+    let mut padded = jpeg[..2].to_vec();
+    padded.extend_from_slice(&[0xFF, 0xFF]);
+    padded.extend_from_slice(&jpeg[2..]);
+    let padded_path = write("probe-padded.jpg", &padded);
+    assert!(Thermogram::open(&padded_path).is_ok());
+    assert!(planck_thermogram::probe(&padded_path));
     let mut photo = Vec::new();
     image::RgbImage::new(8, 8).write_to(&mut std::io::Cursor::new(&mut photo), image::ImageFormat::Jpeg).unwrap();
     let photo = write("probe-photo.jpg", &photo);
@@ -289,6 +297,8 @@ fn probe_tells_thermograms_from_ordinary_images() {
     assert!(!planck_thermogram::probe(&photo));
     assert!(!planck_thermogram::probe(&rgb));
     assert!(!planck_thermogram::probe(&temp_path("does-not-exist.jpg")));
+    assert!(!planck_thermogram::probe(&std::env::temp_dir()), "a directory");
+    assert!(Thermogram::open(&std::env::temp_dir()).is_err());
 }
 
 #[cfg(unix)]
