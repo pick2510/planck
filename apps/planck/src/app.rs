@@ -1049,14 +1049,18 @@ impl App {
                 let name = m.display_label();
                 if let Some((_, text)) = editing {
                     // The name field takes the row; the value waits until it is done.
-                    let field = ui.add(
-                        egui::TextEdit::singleline(text)
-                            .char_limit(measure::MAX_LABEL)
-                            .desired_width((ui.available_width() - 8.0).max(NAME_WIDTH))
-                            .hint_text(name.as_str()),
-                    );
+                    let mut out = egui::TextEdit::singleline(text)
+                        .char_limit(measure::MAX_LABEL)
+                        .desired_width((ui.available_width() - 8.0).max(NAME_WIDTH))
+                        .hint_text(name.as_str())
+                        .show(ui);
+                    let field = out.response;
+                    // Just opened: take the keyboard with the whole name selected, so typing replaces it.
                     if !field.has_focus() && !field.lost_focus() {
                         field.request_focus();
+                        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+                        out.state.cursor.set_char_range(Some(all));
+                        out.state.store(ui.ctx(), field.id);
                     }
                     if field.lost_focus() {
                         let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
