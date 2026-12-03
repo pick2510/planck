@@ -101,7 +101,14 @@ fn inspect_measures_added_spots_and_boxes() {
     let text = String::from_utf8(cli(&["inspect", &thermal_png(), "--box", "2,0,4,2"]).stdout).unwrap();
     assert!(text.lines().any(|l| l.starts_with("measurement Bx1: min ")), "{text}");
     // Shapes not on the image fail instead of reporting nothing (the image is 8×4).
-    for bad in [["--spot", "8,1"], ["--spot", "-1,0"], ["--box", "6,0,3,2"], ["--box", "0,3,1,2"]] {
+    for bad in [
+        ["--spot", "8,1"],
+        ["--spot", "-1,0"],
+        ["--box", "6,0,3,2"],
+        ["--box", "0,3,1,2"],
+        ["--box", "8,0,0.0000001,1"],
+        ["--box", "0,4,1,0.0000001"],
+    ] {
         let o = cli(&["inspect", &thermal_png(), bad[0], bad[1]]);
         assert_eq!(o.status.code(), Some(1), "{bad:?}");
         assert!(String::from_utf8_lossy(&o.stderr).starts_with("error: "), "{bad:?}");

@@ -185,15 +185,20 @@ impl Shape {
     }
 
     /// The same shape with its top-left corner (a spot: its centre) at `x, y`. A box snaps to whole pixels and
-    /// stays inside a `width × height` image where it fits; other shapes move freely.
-    pub fn moved_to(self, x: f32, y: f32, width: usize, height: usize) -> Shape {
-        let place = |v: f32, size: f32, len: usize| {
-            let room = (len as f32 - size).max(0.0);
-            if v.is_finite() { v.round().clamp(0.0, room) } else { 0.0 }
+    /// stays on the pixels touching `within` (`x0, y0, x1, y1`, end excluded; e.g. `[0, 0, width, height]` for
+    /// the whole image) where it fits; other shapes move freely.
+    pub fn moved_to(self, x: f32, y: f32, within: [f32; 4]) -> Shape {
+        let [x0, y0, x1, y1] = within;
+        let place = |v: f32, size: f32, lo: f32, hi: f32| {
+            let lo = if lo.is_finite() { lo.floor() } else { 0.0 };
+            let hi = if hi.is_finite() { hi.ceil() } else { lo };
+            // Never below `lo`, and never NaN (a NaN size leaves no room), so the clamp's bounds are ordered.
+            let room = (hi - size).max(lo);
+            if v.is_finite() { v.round().clamp(lo, room) } else { lo }
         };
         match self.normalized() {
             Shape::Spot { .. } => Shape::Spot { x, y },
-            Shape::Area { w, h, .. } => Shape::Area { x: place(x, w, width), y: place(y, h, height), w, h },
+            Shape::Area { w, h, .. } => Shape::Area { x: place(x, w, x0, x1), y: place(y, h, y0, y1), w, h },
             Shape::Ellipse { x1, y1, x2, y2 } => Shape::Ellipse { x1: x, y1: y, x2: x + (x2 - x1), y2: y + (y2 - y1) },
             Shape::Line { x1, y1, x2, y2 } => Shape::Line { x1: x, y1: y, x2: x + (x2 - x1), y2: y + (y2 - y1) },
         }

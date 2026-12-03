@@ -157,17 +157,35 @@ fn a_drawn_box_covers_both_corner_pixels_and_reads_exactly_those_pixels() {
 
 #[test]
 fn a_moved_box_keeps_its_size_and_stays_on_the_image() {
+    const IMAGE: [f32; 4] = [0.0, 0.0, 8.0, 6.0];
     let b = Shape::Area { x: 1.0, y: 1.0, w: 3.0, h: 2.0 };
-    assert_eq!(b.moved_to(2.4, 2.6, 8, 6), Shape::Area { x: 2.0, y: 3.0, w: 3.0, h: 2.0 }, "snaps to whole pixels");
-    assert_eq!(b.moved_to(50.0, -9.0, 8, 6), Shape::Area { x: 5.0, y: 0.0, w: 3.0, h: 2.0 }, "stops at the edges");
-    assert_eq!(b.moved_to(f32::NAN, 1.0, 8, 6), Shape::Area { x: 0.0, y: 1.0, w: 3.0, h: 2.0 });
+    assert_eq!(b.moved_to(2.4, 2.6, IMAGE), Shape::Area { x: 2.0, y: 3.0, w: 3.0, h: 2.0 }, "snaps to whole pixels");
+    assert_eq!(b.moved_to(50.0, -9.0, IMAGE), Shape::Area { x: 5.0, y: 0.0, w: 3.0, h: 2.0 }, "stops at the edges");
+    assert_eq!(b.moved_to(f32::NAN, 1.0, IMAGE), Shape::Area { x: 0.0, y: 1.0, w: 3.0, h: 2.0 });
     // A box stored with a negative size (a file may) is the same box the right way round, and moves as one.
     let flipped = Shape::Area { x: 4.0, y: 3.0, w: -3.0, h: -2.0 };
     assert_eq!(flipped.normalized(), b);
-    assert_eq!(flipped.moved_to(2.0, 3.0, 8, 6), Shape::Area { x: 2.0, y: 3.0, w: 3.0, h: 2.0 });
+    assert_eq!(flipped.moved_to(2.0, 3.0, IMAGE), Shape::Area { x: 2.0, y: 3.0, w: 3.0, h: 2.0 });
     // A box larger than the image (as a file may store) is kept whole at the top left.
     let big = Shape::Area { x: 0.0, y: 0.0, w: 20.0, h: 2.0 };
-    assert_eq!(big.moved_to(3.0, 1.0, 8, 6), Shape::Area { x: 0.0, y: 1.0, w: 20.0, h: 2.0 });
+    assert_eq!(big.moved_to(3.0, 1.0, IMAGE), Shape::Area { x: 0.0, y: 1.0, w: 20.0, h: 2.0 });
+}
+
+#[test]
+fn a_moved_box_stays_on_the_shown_part_of_the_image() {
+    // Only part of the image is shown (e.g. the photo covers less): a move stops at the pixels touching it.
+    let shown = [2.5, 1.0, 6.5, 5.0];
+    let b = Shape::Area { x: 3.0, y: 2.0, w: 2.0, h: 2.0 };
+    let Shape::Area { x, y, w, h } = b.moved_to(-10.0, 50.0, shown) else { panic!("still a box") };
+    assert_eq!((w, h), (2.0, 2.0), "keeps its size");
+    assert!(x <= shown[0] && x + w > shown[0], "touches the shown area's left edge: {x}");
+    assert!(y < shown[3] && y + h >= shown[3], "touches the shown area's bottom edge: {y}");
+    let Shape::Area { x, .. } = b.moved_to(50.0, 2.0, shown) else { panic!("still a box") };
+    assert!(x < shown[2] && x + w >= shown[2], "touches the shown area's right edge: {x}");
+    // Bounds a broken map could give never panic, and the box stays a box of the same size.
+    for within in [[f32::NAN; 4], [5.0, 5.0, 1.0, 1.0], [f32::NEG_INFINITY, 0.0, f32::INFINITY, 6.0]] {
+        assert!(matches!(b.moved_to(1.0, 1.0, within), Shape::Area { w: 2.0, h: 2.0, .. }), "{within:?}");
+    }
 }
 
 #[test]

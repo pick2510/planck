@@ -806,14 +806,21 @@ impl App {
             let inside = |v: f32, lo: f32, hi: f32| v.clamp(lo, (hi - 0.01).max(lo));
             Some((inside(x, x0, x1), inside(y, y0, y1)))
         };
-        let to_thermal_clamped = move |p: Pos2| to_thermal_free(p).and_then(into_shown);
         let t_ref = &doc.t;
         let (width, height) = (t_ref.width(), t_ref.height());
+        // The shown thermal area within the image: where a moved box may go.
+        let shown_area = map.map(|m| {
+            let [x0, y0, x1, y1] = m.area;
+            [x0.max(0.0), y0.max(0.0), x1.min(width as f32), y1.min(height as f32)]
+        });
+        // Each measurement read once per frame (a box walks its pixels), for the labels, hit-testing and drawing.
+        let readings: Vec<_> = doc.measurements.iter().map(|m| m.read(t_ref)).collect();
 
         // Which measurement the pointer would grab, and how; the last drawn (on top) first.
         let hover = response.hover_pos();
         let grab_at = |p: Pos2| -> Option<(usize, Handle)> {
-            let (tx, ty) = to_thermal_clamped(p)?;
+            // Offsets from the unclamped point, as dragging uses it: a label above the image doesn't jump.
+            let (tx, ty) = to_thermal_free(p)?;
             doc.measurements.iter().enumerate().rev().find_map(|(i, m)| match m.shape.normalized() {
                 Shape::Spot { x, y } if shown(x, y) => {
                     to_screen(x, y).filter(|s| s.distance(p) <= GRAB_RADIUS).map(|_| (i, Handle::Move { dx: x - tx, dy: y - ty }))
@@ -836,7 +843,8 @@ impl App {
                         return Some((i, Handle::Corner { anchor: *anchor, dx: own.0 - tx, dy: own.1 - ty }));
                     }
                     let on_border = r.expand(GRAB_RADIUS / 2.0).contains(p) && !r.shrink(GRAB_RADIUS / 2.0).contains(p);
-                    let on_label = box_label_rect(&painter, r, &m.display_label(), &box_value(m, t_ref, unit), area).contains(p);
+                    let on_label =
+                        box_label_rect(&painter, r, &m.display_label(), &box_value(readings.get(i).copied().flatten(), unit), area).contains(p);
                     (on_border || on_label).then_some((i, Handle::Move { dx: x - tx, dy: y - ty }))
                 }
                 _ => None,
@@ -873,7 +881,8 @@ impl App {
                             pointer.and_then(to_thermal_free).and_then(|(x, y)| into_shown((x + dx, y + dy))).map(|(x, y)| (i, Shape::Spot { x, y }))
                         }
                         (shape @ Shape::Area { .. }, Handle::Move { dx, dy }) => {
-                            pointer.and_then(to_thermal_free).map(|(x, y)| (i, shape.moved_to(x + dx, y + dy, width, height)))
+                            // Kept on the shown area, as spots and corners are.
+                            pointer.and_then(to_thermal_free).zip(shown_area).map(|((x, y), within)| (i, shape.moved_to(x + dx, y + dy, within)))
                         }
                         (Shape::Area { .. }, Handle::Corner { anchor, dx, dy }) => pointer
                             .and_then(to_thermal_free)
@@ -903,7 +912,8 @@ impl App {
         // Measurements.
         let t = &doc.t;
         for (i, m) in doc.measurements.iter().enumerate() {
-            draw_measurement(&painter, m, t, unit, &to_screen, &shown, area, active.is_some_and(|(a, _)| a == i));
+            let reading = readings.get(i).copied().flatten();
+            draw_measurement(&painter, m, reading, unit, &to_screen, &shown, area, active.is_some_and(|(a, _)| a == i));
         }
         if self.mark_extremes
             && let Some((cold, hot)) = doc.extremes
@@ -1334,7 +1344,7 @@ impl eframe::App for App {
 fn draw_measurement(
     painter: &egui::Painter,
     m: &Measurement,
-    t: &Thermogram,
+    reading: Option<measure::Reading>,
     unit: Unit,
     to_screen: &impl Fn(f32, f32) -> Option<Pos2>,
     shown: &impl Fn(f32, f32) -> bool,
@@ -1343,7 +1353,6 @@ fn draw_measurement(
 ) {
     let white = Stroke::new(1.5, if highlight { ACCENT } else { Color32::WHITE });
     let shadow = Stroke::new(3.5, Color32::from_black_alpha(140));
-    let reading = m.read(t);
     let name = m.display_label();
     match m.shape {
         Shape::Spot { x, y } => {
@@ -1377,7 +1386,7 @@ fn draw_measurement(
                     painter.rect_filled(Rect::from_center_size(c, vec2(6.0, 6.0)), 1.0, ACCENT);
                 }
             }
-            let value = box_value(m, t, unit);
+            let value = box_value(reading, unit);
             let bg = box_label_rect(painter, r, &name, &value, clip);
             two_line_label(painter, bg.min, &name, &value);
         }
@@ -1419,8 +1428,8 @@ fn spot_label(painter: &egui::Painter, at: Pos2, name: &str, value: &str, clip: 
 }
 
 /// A box's statistics as shown in its label.
-fn box_value(m: &Measurement, t: &Thermogram, unit: Unit) -> String {
-    match m.read(t) {
+fn box_value(reading: Option<measure::Reading>, unit: Unit) -> String {
+    match reading {
         Some(r) => format!("max {}  min {}  mean {}", unit.format(Some(r.max)), unit.format(Some(r.min)), unit.format(Some(r.mean))),
         None => unit.format(None),
     }

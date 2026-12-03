@@ -328,7 +328,8 @@ fn run(command: Command) -> Result<String, String> {
                 let (w, h) = (t.width() as f32, t.height() as f32);
                 let inside = match shape {
                     Shape::Spot { x, y } => (0.0..w).contains(&x) && (0.0..h).contains(&y),
-                    Shape::Area { x, y, w: bw, h: bh } => x >= 0.0 && y >= 0.0 && x + bw <= w && y + bh <= h,
+                    // The origin on a pixel too: a tiny width can round `x + bw` back to `w`.
+                    Shape::Area { x, y, w: bw, h: bh } => (0.0..w).contains(&x) && (0.0..h).contains(&y) && x + bw <= w && y + bh <= h,
                     _ => true,
                 };
                 if !inside {

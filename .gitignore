@@ -19,8 +19,20 @@
 *.tiff
 /corpus/
 /plan/
-# Sample files the maintainer chose to publish.
-!/testfiles/**
+# Sample files the maintainer chose to publish, by name: anything else put in testfiles/ stays ignored.
+/testfiles/*
+!/testfiles/flir_c2.jpg
+!/testfiles/infratec_varioscan-hr_camera-raw.bmp
+!/testfiles/infratec_varioscan-hr_camera-raw.irb
+!/testfiles/infratec_varioscan-hr_irbis-control.bmp
+!/testfiles/infratec_varioscan-hr_irbis-control.irb
+!/testfiles/IR000574.BMT
+!/testfiles/IR000574_epsilon_0.3.BMT
+!/testfiles/IR000574_epsilon_0.6.BMT
+!/testfiles/IR000574_epsilon_0.6_ambchanged.BMT
+!/testfiles/IR000574_epsilon_0.6_refl0.BMT
+!/testfiles/IR000574_epsilon_0.6_refl40.BMT
+!/testfiles/SR000574.BMT
 
 # Agent tool files
 /.claude/
