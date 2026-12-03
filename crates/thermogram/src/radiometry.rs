@@ -242,17 +242,20 @@ impl Radiometry {
         let w = |c: f64| self.calibration.signal_of_kelvin(c + KELVIN);
         let w_refl = w(self.reflected_c);
         let w_atm = w(self.atmosphere_c);
+        // The air's own radiation over a path of transmission `tau`; nothing (not even a NaN air temperature)
+        // where the air lets everything through.
+        let air = |tau: f64| if tau >= 1.0 { 0.0 } else { (1.0 - tau) * w_atm };
         // S = gain·W_obj + offset.
         let (gain, offset) = if (window - 1.0).abs() < 1e-9 {
             // No window: one air path over the whole distance.
             let tau = self.transmission(self.distance_m);
-            (tau * e, tau * (1.0 - e) * w_refl + (1.0 - tau) * w_atm)
+            (tau * e, tau * (1.0 - e) * w_refl + air(tau))
         } else {
             // Window halfway: object→window and window→camera share the air path's transmission equally
             // (√τ each), so the result approaches the no-window case smoothly as w → 1.
             let tau = self.transmission(self.distance_m).sqrt();
             let w_win = w(self.window_c);
-            let offset = tau * (window * (tau * (1.0 - e) * w_refl + (1.0 - tau) * w_atm) + (1.0 - window) * w_win) + (1.0 - tau) * w_atm;
+            let offset = tau * (window * (tau * (1.0 - e) * w_refl + air(tau)) + (1.0 - window) * w_win) + air(tau);
             (tau * window * tau * e, offset)
         };
         Converter { radiometry: *self, gain, offset }
@@ -260,7 +263,12 @@ impl Radiometry {
 
     /// Whether the constants can produce temperatures at all.
     pub fn is_usable(&self) -> bool {
-        self.calibration.is_usable() && self.emissivity.is_finite() && self.emissivity > 0.0
+        self.calibration.is_usable() && self.conditions_usable()
+    }
+
+    /// Whether emissivity (0 < ε ≤ 1) and reflected temperature (above absolute zero) are physically possible.
+    pub fn conditions_usable(&self) -> bool {
+        self.emissivity > 0.0 && self.emissivity <= 1.0 && self.reflected_c.is_finite() && self.reflected_c > -KELVIN
     }
 }
 

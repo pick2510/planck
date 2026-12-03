@@ -175,7 +175,9 @@ pub fn read_fff(data: &[u8], format: SourceFormat) -> Result<Thermogram> {
     }
     match thermogram.metadata.radiometry {
         Some(r) if r.is_usable() => thermogram.set_radiometry(r),
-        Some(_) => notes.push("calibration constants are unusable: no temperatures".to_owned()),
+        Some(r) if !r.calibration.is_usable() => notes.push("calibration constants are unusable: no temperatures".to_owned()),
+        Some(r) => notes
+            .push(format!("stored emissivity ({}) or reflected temperature ({} °C) is out of range: no temperatures", r.emissivity, r.reflected_c)),
         None => {}
     }
     thermogram.metadata.notes.extend(notes);

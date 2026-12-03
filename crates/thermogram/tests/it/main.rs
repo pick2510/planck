@@ -566,11 +566,23 @@ fn irb_files_with_unchecked_or_impossible_values_say_so() {
     let t = Thermogram::from_bytes(&short_wave.bytes()).unwrap();
     assert!(t.stats().is_some());
     assert!(t.metadata.notes.iter().any(|n| n.contains("4.5 µm")));
-    for emissivity in [0.0, -1.0, 1.5, f32::NAN] {
-        let t = Thermogram::from_bytes(&Irb { emissivity, ..Irb::ramp(4, 1) }.bytes()).unwrap();
-        assert!(t.stats().is_none(), "{emissivity}");
-        assert!(t.metadata.notes.iter().any(|n| n.contains("emissivity")), "{emissivity}");
+    for (emissivity, reflected_k) in [(0.0, 293.15), (-1.0, 293.15), (1.5, 293.15), (f32::NAN, 293.15), (0.9, -1.0), (0.9, f32::NAN)] {
+        let mut t = Thermogram::from_bytes(&Irb { emissivity, reflected_k, ..Irb::ramp(4, 1) }.bytes()).unwrap();
+        assert!(t.stats().is_none(), "{emissivity} {reflected_k}");
+        assert!(t.metadata.notes.iter().any(|n| n.contains("emissivity")), "{emissivity} {reflected_k}");
+        // Applying the same values again does not bring temperatures back; correcting them does.
+        let mut r = t.metadata.radiometry.unwrap();
+        t.set_radiometry(r);
+        assert!(t.stats().is_none(), "{emissivity} {reflected_k}");
+        (r.emissivity, r.reflected_c) = (0.9, 20.0);
+        t.set_radiometry(r);
+        assert!(t.stats().is_some(), "{emissivity} {reflected_k}");
     }
+    // The air temperature does not matter without an atmosphere model, even when it is not a number.
+    let mut bytes = Irb::ramp(4, 1).bytes();
+    let air = 64 + 2 * 32 + 40;
+    bytes[air..air + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+    assert!(Thermogram::from_bytes(&bytes).unwrap().stats().is_some());
 }
 
 /// Truncations and bit flips of a valid file must give errors or thermograms, never panics.

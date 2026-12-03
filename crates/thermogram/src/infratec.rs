@@ -90,7 +90,7 @@ pub fn read(data: &[u8]) -> Result<Thermogram> {
     m.camera_range_celsius = h.text(image::RANGE.0, image::RANGE.1).as_deref().and_then(parse_range);
     let radiometry = read_radiometry(&h)?;
     m.radiometry = Some(radiometry);
-    let conditions_ok = radiometry.emissivity > 0.0 && radiometry.emissivity <= 1.0 && radiometry.reflected_c.is_finite();
+    let conditions_ok = radiometry.conditions_usable();
     if !radiometry.calibration.is_usable() {
         notes.push("calibration table is unusable: no temperatures".to_owned());
     } else if !conditions_ok {
