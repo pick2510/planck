@@ -257,19 +257,19 @@ impl App {
 
     /// Opens the next (`delta` = 1) or previous (-1) file in the folder that planck can open, skipping others.
     fn step(&mut self, delta: isize) {
-        let Some(doc) = self.doc.as_ref() else { return };
-        let Some(start) = self.folder.iter().position(|p| p == &doc.path) else { return };
+        let Some(current) = self.doc.as_ref().map(|d| d.path.clone()) else { return };
+        // List again first, so files added or removed since the last open are seen.
+        self.folder = self.probes.folder_of(&current);
+        let Some(start) = self.folder.iter().position(|p| p == &current) else { return };
         let candidates: Vec<PathBuf> = if delta < 0 {
             self.folder.get(..start).unwrap_or_default().iter().rev().cloned().collect()
         } else {
             self.folder.get(start.saturating_add(1)..).unwrap_or_default().to_vec()
         };
         let mut skipped = 0usize;
-        let mut vanished = false;
         for path in candidates {
-            if !path.exists() {
-                // Deleted or renamed since the folder was listed: not a file planck cannot open.
-                vanished = true;
+            // Files not checked yet are checked now; ordinary images and vanished files are passed over quietly.
+            if !self.probes.is_thermogram(&path) {
                 continue;
             }
             if self.open(path) {
@@ -280,14 +280,12 @@ impl App {
             }
             skipped += 1;
         }
-        if vanished && let Some(doc) = self.doc.as_ref() {
-            self.folder = self.probes.folder_of(&doc.path);
-        }
+        self.folder = self.probes.folder_of(&current);
         self.status = match (delta < 0, skipped) {
-            (true, 0) => "First file in the folder".to_owned(),
-            (false, 0) => "Last file in the folder".to_owned(),
-            (true, n) => format!("No earlier thermogram in the folder ({n} other file{} skipped)", if n == 1 { "" } else { "s" }),
-            (false, n) => format!("No later thermogram in the folder ({n} other file{} skipped)", if n == 1 { "" } else { "s" }),
+            (true, 0) => "First thermogram in the folder".to_owned(),
+            (false, 0) => "Last thermogram in the folder".to_owned(),
+            (true, n) => format!("No earlier thermogram in the folder ({n} file{} planck cannot open)", if n == 1 { "" } else { "s" }),
+            (false, n) => format!("No later thermogram in the folder ({n} file{} planck cannot open)", if n == 1 { "" } else { "s" }),
         };
     }
 
@@ -504,14 +502,12 @@ impl App {
                 }
                 let position = self.doc.as_ref().and_then(|d| self.folder.iter().position(|p| p == &d.path));
                 let count = self.folder.len();
-                if ui.add_enabled(position.is_some_and(|i| i > 0), egui::Button::new("◀")).on_hover_text("Previous file (←)").clicked() {
+                // Always enabled with a file open: the press lists the folder again, so new files are found.
+                let has_doc = self.doc.is_some();
+                if ui.add_enabled(has_doc, egui::Button::new("◀")).on_hover_text("Previous file (←)").clicked() {
                     self.step(-1);
                 }
-                if ui
-                    .add_enabled(position.is_some_and(|i| i.saturating_add(1) < count), egui::Button::new("▶"))
-                    .on_hover_text("Next file (→)")
-                    .clicked()
-                {
+                if ui.add_enabled(has_doc, egui::Button::new("▶")).on_hover_text("Next file (→)").clicked() {
                     self.step(1);
                 }
                 if let (Some(doc), Some(i)) = (self.doc.as_ref(), position) {
@@ -1215,63 +1211,106 @@ fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }
 
-/// Remembers which files look like thermograms, keyed by path, size and modification time, so listing a folder
-/// again (on every open, including arrow-key steps) only checks new or changed files.
+/// What identifies a file's content well enough to reuse a header check.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileKey {
+    len: u64,
+    modified: Option<SystemTime>,
+    /// Inode and status-change time on Unix (catch replacements that keep size and modification time).
+    #[cfg(unix)]
+    node: (u64, i64, i64),
+}
+
+impl FileKey {
+    fn of(meta: &std::fs::Metadata) -> FileKey {
+        #[cfg(unix)]
+        let node = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.ino(), meta.ctime(), meta.ctime_nsec())
+        };
+        FileKey {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            node,
+        }
+    }
+}
+
+/// Folder listing for browsing, with header checks remembered per file.
+///
+/// Listing reads only the directory (names and entry types). Files are checked with [`planck_thermogram::probe`]
+/// lazily: those nearest the open file when listing (a bounded number), the rest when arrow keys reach them.
+/// Files known not to be thermograms are left out of the list; unchecked ones stay in it.
 #[derive(Default)]
 struct ProbeCache {
-    seen: HashMap<PathBuf, (u64, Option<SystemTime>, bool)>,
+    known: HashMap<PathBuf, (FileKey, bool)>,
 }
 
 impl ProbeCache {
-    /// Files checked per listing at most; the rest of a huge folder is checked on later listings.
-    const MAX_NEW_PROBES: usize = 2000;
-    /// Entries kept at most (the cache is cleared beyond this).
+    /// Files checked at most per listing, nearest to the open file first.
+    const MAX_CHECKS_PER_LISTING: usize = 500;
+    /// Remembered files at most; beyond this, entries outside the listed folder are dropped.
     const MAX_ENTRIES: usize = 100_000;
 
-    /// Thermograms next to `path` (by extension and a header check), sorted by name, always including `path`.
+    /// Whether `path` looks like a thermogram, checking its header unless a check of the same content is known.
+    fn is_thermogram(&mut self, path: &Path) -> bool {
+        let Ok(meta) = std::fs::metadata(path) else {
+            self.known.remove(path);
+            return false;
+        };
+        if !meta.is_file() {
+            return false;
+        }
+        let key = FileKey::of(&meta);
+        if let Some(&(k, thermal)) = self.known.get(path)
+            && k == key
+        {
+            return thermal;
+        }
+        let thermal = planck_thermogram::probe(path);
+        self.known.insert(path.to_path_buf(), (key, thermal));
+        thermal
+    }
+
+    /// Files next to `path` with an extension planck opens, sorted by name, without those known not to be
+    /// thermograms; always includes `path`.
     fn folder_of(&mut self, path: &Path) -> Vec<PathBuf> {
         let Some(dir) = path.parent() else { return vec![path.to_path_buf()] };
         let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
         let Ok(entries) = std::fs::read_dir(dir) else { return vec![path.to_path_buf()] };
-        if self.seen.len() > Self::MAX_ENTRIES {
-            self.seen.clear();
-        }
-        let mut budget = Self::MAX_NEW_PROBES;
-        let mut files = Vec::new();
-        for entry in entries.filter_map(Result::ok) {
-            let p = entry.path();
-            let wanted = p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
-            if !wanted {
-                continue;
-            }
-            let p = if p.file_name() == path.file_name() { path.to_path_buf() } else { p };
-            if p == path {
-                files.push(p);
-                continue;
-            }
-            let Ok(meta) = std::fs::metadata(&p) else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            let key = (meta.len(), meta.modified().ok());
-            let thermal = match self.seen.get(&p) {
-                Some(&(len, modified, thermal)) if (len, modified) == key => thermal,
-                _ if budget == 0 => continue,
-                _ => {
-                    budget -= 1;
-                    let thermal = planck_thermogram::probe(&p);
-                    self.seen.insert(p.clone(), (key.0, key.1, thermal));
-                    thermal
-                }
-            };
-            if thermal {
-                files.push(p);
-            }
-        }
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            // Entry types come with the listing on most systems; symbolic links are resolved later by `metadata`.
+            .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())))
+            .map(|p| if p.file_name() == path.file_name() { path.to_path_buf() } else { p })
+            .collect();
         if !files.iter().any(|p| p == path) {
             files.push(path.to_path_buf());
         }
         files.sort();
+        if self.known.len() > Self::MAX_ENTRIES {
+            self.known.retain(|p, _| p.parent() == Some(dir));
+        }
+        // Check the unchecked files nearest the open file, alternating after and before it.
+        let at = files.iter().position(|p| p == path).unwrap_or(0);
+        let mut checks = 0usize;
+        for d in 1..files.len() {
+            if checks >= Self::MAX_CHECKS_PER_LISTING {
+                break;
+            }
+            for i in [at.checked_add(d), at.checked_sub(d)].into_iter().flatten() {
+                if let Some(p) = files.get(i)
+                    && !self.known.contains_key(p)
+                {
+                    self.is_thermogram(p);
+                    checks += 1;
+                }
+            }
+        }
+        files.retain(|p| p == path || self.known.get(p).is_none_or(|&(_, thermal)| thermal));
         files
     }
 }

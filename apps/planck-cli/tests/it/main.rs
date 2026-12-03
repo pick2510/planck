@@ -13,9 +13,12 @@ fn dir() -> PathBuf {
     d
 }
 
-/// A 16-bit centikelvin PNG: 20 °C on the left half, 30 °C on the right.
+/// A 16-bit centikelvin PNG: 20 °C on the left half, 30 °C on the right. Each call writes its own file, as
+/// tests run in parallel.
 fn thermal_png() -> String {
-    let path = dir().join("input.png");
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = dir().join(format!("input-{n}.png"));
     let ck = |c: f32| ((c + 273.15) * 100.0).round() as u16;
     let img = image::ImageBuffer::<image::Luma<u16>, _>::from_fn(8, 4, |x, _| image::Luma([if x < 4 { ck(20.0) } else { ck(30.0) }]));
     img.save(&path).unwrap();
