@@ -141,6 +141,9 @@ fn new_measurement_names_skip_the_ones_in_use() {
     assert_eq!(from_file(" 7 ").display_label(), "Sp7");
     assert_eq!(from_file("").display_label(), "Sp");
     assert_eq!(from_file("Pipe").display_label(), "Pipe");
+    // Hidden characters from a file don't make a number look like a name.
+    assert_eq!(from_file("1\u{200B}").display_label(), "Sp1");
+    assert_eq!(from_file("Pi\u{202E}pe\n").display_label(), "Pipe");
 }
 
 #[test]
