@@ -111,12 +111,15 @@ fn measurements_keep_shown_tools_and_prefix_bare_numbers() {
             Tool { shown: true, kind: 1, params: vec![3, 4], label: "1".into() },
             Tool { shown: false, kind: 2, params: vec![0, 0, 8, 8], label: "1".into() },
             Tool { shown: true, kind: 2, params: vec![1, 1, 4, 3], label: "Box A".into() },
+            // Control bytes in a stored label don't hide a bare number; other bytes still show as "?".
+            Tool { shown: true, kind: 1, params: vec![5, 5], label: "2\t\r\n".into() },
+            Tool { shown: true, kind: 1, params: vec![6, 6], label: "B\u{7f}ox\u{e9}".into() },
         ],
         ..Builder::gradient(8, 8, 0.0, 70.0)
     };
     let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
     let labels: Vec<String> = t.measurements.iter().map(Measurement::display_label).collect();
-    assert_eq!(labels, ["Sp1", "Box A"]);
+    assert_eq!(labels, ["Sp1", "Box A", "Sp2", "Box??"]);
     let spot = t.measurements[0].read(&t).unwrap();
     assert_eq!(spot.mean, t.at(3, 4).unwrap());
     let area = t.measurements[1].read(&t).unwrap();
@@ -178,6 +181,12 @@ fn a_measurement_can_be_renamed_to_any_free_name() {
         assert!(measure::rename(&ms, 0, bad).is_err(), "{bad:?}");
     }
     assert!(measure::rename(&ms, ms.len(), "New").is_err(), "no such measurement");
+    // Found by shown name, ignoring case; a name two measurements show (as a file may store) finds neither.
+    assert_eq!(measure::find(&ms, " CENTRE "), Ok(2));
+    assert!(measure::find(&ms, "Sp2").is_err());
+    let twice = [spot("Sp1"), area("Bx1"), spot("sp1")];
+    assert!(measure::find(&twice, "Sp1").is_err());
+    assert_eq!(measure::find(&twice, "Bx1"), Ok(1));
 }
 
 #[test]

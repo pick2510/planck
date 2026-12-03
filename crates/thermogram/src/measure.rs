@@ -198,6 +198,19 @@ pub fn rename(existing: &[Measurement], index: usize, name: &str) -> std::result
     Ok(label)
 }
 
+/// The one measurement shown as `name` (ignoring case). A file may show two alike; picking one of them would be a
+/// guess, so that is an error too.
+pub fn find(existing: &[Measurement], name: &str) -> std::result::Result<usize, String> {
+    let name = name.trim();
+    let key = name.to_lowercase();
+    let mut alike = existing.iter().enumerate().filter(|(_, m)| m.display_label().to_lowercase() == key).map(|(i, _)| i);
+    match (alike.next(), alike.count()) {
+        (Some(i), 0) => Ok(i),
+        (Some(_), more) => Err(format!("{} measurements are named {name:?}; can't tell which one is meant", more.saturating_add(1))),
+        (None, _) => Err(format!("no measurement {name:?}")),
+    }
+}
+
 /// Name for a new measurement: the first of `{prefix}1`, `{prefix}2`, … not used by any measurement (as
 /// displayed, ignoring case). Use [`Shape::prefix`] for the kind's usual prefix.
 pub fn next_label(existing: &[Measurement], prefix: &str) -> String {
@@ -304,7 +317,7 @@ pub(crate) fn read_record(record: &[u8]) -> Result<Vec<Measurement>> {
         for i in 0..n {
             p.push(f32::from(r.i16(params_at + 2 * i)?));
         }
-        let label = r.text(params_at + params_len, label_len).unwrap_or_default();
+        let label = r.name(params_at + params_len, label_len).unwrap_or_default();
         let shape = match (kind, p.as_slice()) {
             (1, [x, y, ..]) => Some(Shape::Spot { x: x + 0.5, y: y + 0.5 }),
             (2, [x, y, w, h, ..]) => Some(Shape::Area { x: *x, y: *y, w: *w, h: *h }),

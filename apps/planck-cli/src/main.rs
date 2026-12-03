@@ -403,11 +403,7 @@ fn run(command: Command) -> Result<String, String> {
             }
             // Then renames, of the file's measurements or added ones, in the order given.
             for (old, new) in renames {
-                let i = t
-                    .measurements
-                    .iter()
-                    .position(|m| m.display_label().to_lowercase() == old.to_lowercase())
-                    .ok_or_else(|| format!("no measurement {old:?}"))?;
+                let i = measure::find(&t.measurements, &old)?;
                 let label = measure::rename(&t.measurements, i, &new).map_err(|e| format!("can't rename {old:?}: {e}"))?;
                 if let Some(m) = t.measurements.get_mut(i) {
                     m.label = label;
