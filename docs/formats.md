@@ -8,6 +8,12 @@ our own camera files. Each fact names its source:
 - **[corpus]**: inspection of the maintainer's own FLIR Edge Pro files (not committed; they hold GPS positions).
   Where noted, results were checked against `exiftool` run as a separate program on the same files.
 - **[physics]**: published radiometry, see below.
+- **[irb-own]**: the maintainer's own InfraTec VarioSCAN hr files (not committed), with temperatures read in
+  InfraTec's IRBIS 2.2 viewer as a reference: 8 measurement points and the viewer's colour-scale exports.
+- **[irb-samples]**: the 24 example `.irb` files installed with IRBIS 2.2 (InfraTec's, inspected locally, not
+  committed), used to tell fixed fields from per-file ones.
+- **[irb-notes]**: the prose format notes in `docs/` of <https://github.com/jonathanschilling/irb> (Apache-2.0),
+  read for the file header and block index only. Not its source code.
 
 Anything only partly confirmed says so.
 
@@ -116,6 +122,55 @@ Atmospheric transmission uses the two-band model whose coefficients (X, α1, α2
 `τ(d) = X·exp(−√d·(α1 + β1·√h)) + (1−X)·exp(−√d·(α2 + β2·√h))`, with `h` the water-vapour content from humidity
 and air temperature. **Not checked against a primary camera-maker document.** Size of the effect in our files
 (object about 5 °C, air set to 20 °C): 5.1 °C at 0 m, 4.9 °C at 1 m, 4.6 °C at 10 m.
+
+## InfraTec IRB
+
+Files written by VarioSCAN cameras and by IRBIS of that generation. All numbers little-endian.
+
+| Bytes        | Contents                                                                        |
+|--------------|---------------------------------------------------------------------------------|
+| 0–4          | `FF 'I' 'R' 'B' 00` [irb-notes, irb-own]                                         |
+| 5–20         | text: the program or camera that wrote the file [irb-notes, irb-own]             |
+| 0x19         | u32: offset of the block index (64 in every file) [irb-notes, irb-own]           |
+| 0x1d         | u32: number of index entries [irb-notes, irb-own]                                |
+
+Index entries are 32 bytes: kind (i32), two small numbers, offset (u32 at 12), size (u32 at 16) [irb-notes,
+irb-own]. Kind 1 is the thermal image, kind 2 a preview. Some files list stale entries after the real ones
+[irb-samples]; planck uses the first kind-1 entry. In camera files the entry's size covers header and pixels; in
+the samples it covers only the header, the pixels follow it anyway [irb-samples].
+
+The image block is a 744-byte header, then one 16-bit raw value per pixel, row by row from the top left [irb-own;
+the pixels form the recognisable scene, and IRBIS's point coordinates count from 0 at the top left]. Header fields
+used [irb-own, irb-samples]:
+
+| Offset | Type    | Contents                                                                         |
+|--------|---------|----------------------------------------------------------------------------------|
+| 0      | u16     | bytes per pixel (2; 1 in the preview)                                            |
+| 2      | u16     | compressed flag. IRBIS saves compressed images; the scheme is not known, planck refuses them |
+| 4, 6   | u16     | width, height                                                                    |
+| 24     | f32     | emissivity                                                                       |
+| 28     | f32     | object distance, m (0.2 to 100 in the files seen)                                |
+| 32     | f32     | reflected temperature, K (confirmed by the fit below)                            |
+| 40     | f32     | a second temperature, K; probably the air. Not used                              |
+| 48, 52 | f32     | 12 and 4 (long-wave), 4.5 and 3 (short-wave); 48 is the calibration wavelength |
+| 68     | 5 × 2 f32 | calibration table: raw value and black-body temperature (K); unused points are 0 |
+| 252    | text    | camera model                                                                     |
+| 500    | text    | measuring range, e.g. `B1:-40..100` (°C)                                         |
+
+Not used yet: an OLE date at 640 (the capture time, without a time zone; IRBIS shows the same), a calibration file
+name at 580 and owner text at 654.
+
+**Temperatures** [irb-own]. Raw values are linear in single-wavelength spectral radiance at λ = the value at offset
+48 (12 µm) between neighbouring table points, i.e. `W(T) = 1 / (exp(c₂ / (λ·T)) − 1)` with `c₂ = 14 387.77 µm·K`
+[physics]. Emissivity and the reflected temperature enter through the measurement equation in those radiance units,
+without atmospheric correction. Raw values outside the table's first and last points get no temperature (the table
+says nothing there; how IRBIS treats them is not known). Checked against 8 IRBIS measurement points on one file (ε
+0.9 and 1.0, 0.0 to 20.5 °C, distance 100 m): all 8 agree after rounding to IRBIS's 0.1 °C. What the data pins down:
+the point with ε = 1 alone fixes λ between 11.0 and 12.2 µm; with λ = 12 µm only reflected temperatures between
+293.65 and 293.80 K reproduce all 8 values (the header holds 293.65 K). Rejected for the same points: linear
+interpolation in temperature (errors up to 0.8 °C) and interpolation in T³ (three points off by 0.1 °C). **Not
+checked:** short-wave files, temperatures outside 0 to 21 °C, and whether IRBIS ever applies an atmospheric
+correction.
 
 ## Plain thermal data
 

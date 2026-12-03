@@ -5,7 +5,8 @@ mod fixture;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
 
-use fixture::{Builder, Tool};
+use fixture::{Builder, Irb, Tool};
+use planck_thermogram::Radiometry;
 use planck_thermogram::align::{self, Geometry};
 use planck_thermogram::compose::{self, Mode};
 use planck_thermogram::measure::{self, Measurement, Shape};
@@ -68,6 +69,27 @@ fn lower_emissivity_reads_warm_objects_warmer() {
     // Objects warmer than the reflected surroundings emit more than they reflect: a lower emissivity means
     // the same signal came from a hotter object.
     assert!(after > before, "{after} should exceed {before}");
+}
+
+#[test]
+fn impossible_stored_emissivity_gives_no_temperatures_and_says_so() {
+    let b = Builder { stored_emissivity: Some(1.5), ..Builder::gradient(8, 6, 0.0, 30.0) };
+    let mut t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    assert!(t.stats().is_none());
+    assert!(t.metadata.notes.iter().any(|n| n.starts_with("stored emissivity 1.5 ")), "{:?}", t.metadata.notes);
+    let mut r = t.metadata.radiometry.unwrap();
+    assert!(r.problem().is_some());
+    t.set_radiometry(r);
+    assert!(t.stats().is_none(), "reapplying the file's values does not bring temperatures back");
+    // A window that lets nothing (or not a number) through is named too.
+    for w in [0.0, -0.5, f64::NAN] {
+        let bad = Radiometry { emissivity: 0.95, window_transmission: w, ..r };
+        assert!(bad.problem().is_some_and(|p| p.starts_with("window transmission")), "{w}");
+    }
+    r.emissivity = 0.95;
+    t.set_radiometry(r);
+    let want = Thermogram::from_bytes(&Builder::gradient(8, 6, 0.0, 30.0).jpeg()).unwrap();
+    assert!(t.celsius().iter().zip(want.celsius()).all(|(a, b)| (a - b).abs() < 1e-4));
 }
 
 #[test]
@@ -292,8 +314,10 @@ fn probe_tells_thermograms_from_ordinary_images() {
     let rgb = write("probe-rgb.png", &rgb);
     let ck = temp_path("probe-ck.png");
     plain::write_png16(&Thermogram::new(2, 1, vec![1.0, 2.0], SourceFormat::Png16).unwrap(), &ck).unwrap();
+    let irb = write("probe.irb", &Irb::ramp(4, 3).bytes());
     assert!(planck_thermogram::probe(&flir));
     assert!(planck_thermogram::probe(&ck));
+    assert!(planck_thermogram::probe(&irb));
     assert!(!planck_thermogram::probe(&photo));
     assert!(!planck_thermogram::probe(&rgb));
     assert!(!planck_thermogram::probe(&temp_path("does-not-exist.jpg")));
@@ -430,6 +454,9 @@ fn units_convert_back_and_forth() {
         }
     }
     assert_eq!(Unit::Fahrenheit.from_celsius(-40.0), -40.0);
+    // Readings that round to zero carry no sign.
+    assert_eq!(Unit::Celsius.format(Some(-0.01)), Unit::Celsius.format(Some(0.01)));
+    assert_eq!(Unit::Celsius.format(Some(-0.06)), "-0.1 °C");
 }
 
 #[test]
@@ -444,6 +471,153 @@ fn non_thermal_files_are_refused_with_an_error() {
     assert!(Thermogram::from_bytes(&[]).is_err());
 }
 
+#[test]
+fn irb_temperatures_follow_the_calibration_table() {
+    let irb = Irb::ramp(40, 3);
+    let t = Thermogram::from_bytes(&irb.bytes()).unwrap();
+    assert_eq!(t.format, SourceFormat::Irb);
+    assert!(t.is_radiometric());
+    assert_eq!((t.width(), t.height()), (40, 3));
+    for x in 0..40 {
+        let raw = t.raw_at(x, 1).unwrap();
+        let want = irb.black_body_celsius(f64::from(raw));
+        let got = f64::from(t.at(x, 1).unwrap());
+        assert!((got - want).abs() < 1e-3, "x {x}: {got} vs {want}");
+    }
+    // At a table point the temperature is the table's.
+    let mut at_points = irb.clone();
+    at_points.raw = irb.table.iter().map(|&(r, _)| r as u16).collect();
+    (at_points.width, at_points.height) = (5, 1);
+    let t = Thermogram::from_bytes(&at_points.bytes()).unwrap();
+    for (x, &(_, k)) in irb.table.iter().enumerate() {
+        assert!((t.at(x, 0).unwrap() - (k - 273.15)).abs() < 1e-3);
+    }
+    assert_eq!(t.metadata.camera_model.as_deref(), Some("TEST CAMERA"));
+    assert_eq!(t.metadata.camera_range_celsius, Some((-40.0, 100.0)));
+}
+
+#[test]
+fn irb_interpolates_in_radiance_so_midpoints_lie_above_the_temperature_midpoint() {
+    let mut irb = Irb::ramp(1, 1);
+    let ((r0, k0), (r1, k1)) = (irb.table[2], irb.table[3]);
+    irb.raw = vec![((r0 + r1) / 2.0) as u16];
+    let t = Thermogram::from_bytes(&irb.bytes()).unwrap().at(0, 0).unwrap() + 273.15;
+    // Radiance grows faster than temperature, so half the radiance step is reached above half the
+    // temperature step; the bound below that comes from where the radiance is convex.
+    assert!(t > (k0 + k1) / 2.0 && t < k1, "{t} between {k0} and {k1}");
+    // A longer wavelength bends the radiance curve less, so its midpoint is closer to the linear one.
+    let mut long = irb.clone();
+    long.wavelength_um = 30.0;
+    let t_long = Thermogram::from_bytes(&long.bytes()).unwrap().at(0, 0).unwrap() + 273.15;
+    assert!(t_long < t && t_long > (k0 + k1) / 2.0);
+}
+
+#[test]
+fn irb_emissivity_and_reflection_act_like_in_other_files() {
+    let warm = Irb { emissivity: 1.0, ..Irb::ramp(40, 1) };
+    let t1 = Thermogram::from_bytes(&warm.bytes()).unwrap();
+    let t09 = Thermogram::from_bytes(&Irb { emissivity: 0.9, ..warm.clone() }.bytes()).unwrap();
+    let refl = warm.reflected_k - 273.15;
+    for x in 0..40 {
+        let (a, b) = (t1.at(x, 0).unwrap(), t09.at(x, 0).unwrap());
+        // Lower emissivity pushes readings away from the reflected temperature.
+        if a > refl + 0.5 {
+            assert!(b > a, "x {x}: {b} vs {a}");
+        } else if a < refl - 0.5 {
+            assert!(b < a, "x {x}: {b} vs {a}");
+        }
+    }
+    // Emissivity edited later matches the file's own value.
+    let mut edited = t1.clone();
+    let mut r = edited.metadata.radiometry.unwrap();
+    r.emissivity = 0.9;
+    edited.set_radiometry(r);
+    assert!(edited.celsius().iter().zip(t09.celsius()).all(|(a, b)| (a - b).abs() < 1e-4));
+    // Without an atmosphere model the distance changes nothing.
+    assert!(!r.models_atmosphere());
+    let mut far = t1.clone();
+    let mut r = far.metadata.radiometry.unwrap();
+    r.distance_m = 1000.0;
+    far.set_radiometry(r);
+    assert_eq!(far.celsius(), t1.celsius());
+    // Converting back gives the raw value.
+    let conv = t09.metadata.radiometry.unwrap().converter();
+    for x in [0, 13, 39] {
+        let raw = f64::from(t09.raw_at(x, 0).unwrap());
+        assert!((conv.raw(conv.celsius(raw)) - raw).abs() < 1e-6 * raw);
+    }
+}
+
+#[test]
+fn irb_files_that_cannot_be_read_say_why() {
+    let compressed = Irb { compressed: true, ..Irb::ramp(4, 3) };
+    assert!(matches!(Thermogram::from_bytes(&compressed.bytes()), Err(planck_thermogram::Error::Unsupported(_))));
+    let full = Irb::ramp(4, 3).bytes();
+    assert!(matches!(Thermogram::from_bytes(&full[..full.len() - 1]), Err(planck_thermogram::Error::Malformed(_))));
+    // A table that does not rise gives no temperatures and a note, not wrong numbers.
+    let mut flat = Irb::ramp(4, 3);
+    flat.table[1].0 = flat.table[0].0;
+    let t = Thermogram::from_bytes(&flat.bytes()).unwrap();
+    assert!(t.stats().is_none());
+    assert!(t.metadata.notes.iter().any(|n| n.contains("calibration")));
+    // Fewer table points are fine.
+    let mut short = Irb::ramp(4, 3);
+    short.table.truncate(2);
+    short.raw = vec![17000; 12];
+    assert!(Thermogram::from_bytes(&short.bytes()).unwrap().stats().is_some());
+}
+
+#[test]
+fn irb_pixels_outside_the_calibration_table_have_no_temperature() {
+    let mut irb = Irb::ramp(4, 1);
+    let (lo, hi) = (irb.table[0].0 as u16, irb.table[4].0 as u16);
+    irb.raw = vec![lo - 1, lo, hi, hi + 1];
+    let t = Thermogram::from_bytes(&irb.bytes()).unwrap();
+    assert_eq!(t.at(0, 0), None);
+    assert!(t.at(1, 0).is_some() && t.at(2, 0).is_some());
+    assert_eq!(t.at(3, 0), None);
+    assert!(t.metadata.notes.iter().any(|n| n.starts_with("2 pixels")), "{:?}", t.metadata.notes);
+    // Inside the table, no such note.
+    let inside = Thermogram::from_bytes(&Irb::ramp(4, 1).bytes()).unwrap();
+    assert!(!inside.metadata.notes.iter().any(|n| n.contains("outside")));
+}
+
+#[test]
+fn irb_files_with_unchecked_or_impossible_values_say_so() {
+    let short_wave = Irb { wavelength_um: 4.5, ..Irb::ramp(4, 1) };
+    let t = Thermogram::from_bytes(&short_wave.bytes()).unwrap();
+    assert!(t.stats().is_some());
+    assert!(t.metadata.notes.iter().any(|n| n.contains("4.5 µm")));
+    for (emissivity, reflected_k, named) in [
+        (0.0, 293.15, "emissivity"),
+        (-1.0, 293.15, "emissivity"),
+        (1.5, 293.15, "emissivity"),
+        (f32::NAN, 293.15, "emissivity"),
+        (0.9, -1.0, "reflected"),
+        (0.9, 0.0, "reflected"),
+        (0.9, f32::NAN, "reflected"),
+    ] {
+        let mut t = Thermogram::from_bytes(&Irb { emissivity, reflected_k, ..Irb::ramp(4, 1) }.bytes()).unwrap();
+        assert!(t.stats().is_none(), "{emissivity} {reflected_k}");
+        assert!(t.metadata.notes.iter().any(|n| n.starts_with(&format!("stored {named}"))), "{:?}", t.metadata.notes);
+        // Applying the same values again does not bring temperatures back; correcting them does.
+        let mut r = t.metadata.radiometry.unwrap();
+        t.set_radiometry(r);
+        assert!(t.stats().is_none(), "{emissivity} {reflected_k}");
+        (r.emissivity, r.reflected_c) = (0.9, 20.0);
+        t.set_radiometry(r);
+        assert!(t.stats().is_some(), "{emissivity} {reflected_k}");
+    }
+    // At the limits: emissivity 1 and a reflected temperature just above absolute zero are possible.
+    assert!(Thermogram::from_bytes(&Irb { emissivity: 1.0, reflected_k: 0.01, ..Irb::ramp(4, 1) }.bytes()).unwrap().stats().is_some());
+    // The air temperature does not matter without an atmosphere model, even when it is not a number.
+    let good = Irb::ramp(4, 1).bytes();
+    let mut bytes = good.clone();
+    let air = 64 + 2 * 32 + 40;
+    bytes[air..air + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+    assert_eq!(Thermogram::from_bytes(&bytes).unwrap().celsius(), Thermogram::from_bytes(&good).unwrap().celsius());
+}
+
 /// Truncations and bit flips of a valid file must give errors or thermograms, never panics.
 #[test]
 fn hostile_input_sweep_never_panics() {
@@ -451,6 +625,7 @@ fn hostile_input_sweep_never_panics() {
         Builder::gradient(12, 9, 0.0, 30.0).jpeg(),
         Builder { raw_as_png: true, ..Builder::gradient(12, 9, 0.0, 30.0) }.fff(),
         Builder::pattern_with_photo(32, 24, 2.0, (3.0, 1.0)).jpeg(),
+        Irb::ramp(12, 9).bytes(),
     ];
     let mut tiff = Vec::new();
     {

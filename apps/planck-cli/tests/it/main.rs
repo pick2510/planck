@@ -25,6 +25,53 @@ fn thermal_png() -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// A 4×1 InfraTec IRB file: a calibration table and raw values at its first and last points.
+fn thermal_irb() -> String {
+    let path = dir().join("input.irb");
+    let mut v = vec![0u8; 96];
+    v[..5].copy_from_slice(b"\xffIRB\0");
+    v[0x19..0x1d].copy_from_slice(&64u32.to_le_bytes());
+    v[0x1d..0x21].copy_from_slice(&1u32.to_le_bytes());
+    v[64..68].copy_from_slice(&1i32.to_le_bytes());
+    v[76..80].copy_from_slice(&96u32.to_le_bytes());
+    let mut h = vec![0u8; 744];
+    for (at, x) in [(0, 2u16), (4, 4), (6, 1)] {
+        h[at..at + 2].copy_from_slice(&x.to_le_bytes());
+    }
+    for (at, x) in [(24, 1.0f32), (28, 5.0), (32, 293.15), (48, 12.0), (68, 20000.0), (72, 260.0), (76, 30000.0), (80, 310.0)] {
+        h[at..at + 4].copy_from_slice(&x.to_le_bytes());
+    }
+    v.extend_from_slice(&h);
+    for r in [20000u16, 30000, 30000, 30000] {
+        v.extend_from_slice(&r.to_le_bytes());
+    }
+    std::fs::write(&path, v).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+#[test]
+fn irb_files_take_emissivity_but_refuse_atmosphere_parameters() {
+    let input = thermal_irb();
+    let o = cli(&["at", input.as_str(), "0", "0", "--unit", "k"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "260.0 K");
+    assert_eq!(cli(&["at", input.as_str(), "1", "0", "--emissivity", "0.9"]).status.code(), Some(0));
+    // JSON names the calibration and lists the table's points.
+    let o = cli(&["inspect", input.as_str(), "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let cal = &v["metadata"]["radiometry"]["calibration"];
+    assert_eq!(cal["kind"], "table", "{v}");
+    assert_eq!(cal["points"].as_array().map(Vec::len), Some(2));
+    // Temperatures at or below absolute zero are usage errors.
+    assert_eq!(cli(&["at", input.as_str(), "1", "0", "--reflected", "-300"]).status.code(), Some(2));
+    assert_eq!(cli(&["at", input.as_str(), "1", "0", "--reflected", "-273.15"]).status.code(), Some(2));
+    for flag in ["--distance", "--air", "--humidity"] {
+        let o = cli(&["at", input.as_str(), "1", "0", flag, "10"]);
+        assert_eq!(o.status.code(), Some(1), "{flag}");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("atmosphere"), "{flag}");
+    }
+}
+
 #[test]
 fn at_reads_the_temperature_of_a_pixel_in_any_unit() {
     let input = thermal_png();

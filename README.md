@@ -38,9 +38,12 @@ Linux, Windows and macOS.
 | Radiometric JPEG from FLIR cameras, FFF  | ✓            | ✓             | ✓            | ✓       | ✓   |       |
 | Single-band TIFF (°C as float, or cK)    | ✓            |               |              |         |     | ✓     |
 | 16-bit grayscale PNG (centikelvin)       | ✓            |               |              |         |     | ✓     |
+| InfraTec IRB from VarioSCAN cameras      | ✓            |               |              |         |     |       |
 
-Tested with files from a FLIR Edge Pro. Other cameras that write the same container should work; please report
-files that don't. Fluke, HTI and InfiRay files are planned ([ROADMAP.md](ROADMAP.md)).
+Tested with files from a FLIR Edge Pro and an InfraTec VarioSCAN hr (temperatures spot-checked against InfraTec's
+IRBIS: 8 points on one long-wave file). IRB files saved by IRBIS are compressed in a way planck cannot read yet.
+Other cameras that write the same formats should work; please report files that don't. Fluke, HTI and InfiRay files
+are planned ([ROADMAP.md](ROADMAP.md)).
 
 ## Install
 

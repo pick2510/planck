@@ -138,10 +138,10 @@ struct Params {
     #[arg(long, value_parser = parse_distance)]
     distance: Option<f64>,
     /// Reflected apparent temperature in °C.
-    #[arg(long, allow_negative_numbers = true, value_parser = parse_finite)]
+    #[arg(long, allow_negative_numbers = true, value_parser = parse_temperature)]
     reflected: Option<f64>,
     /// Air temperature in °C.
-    #[arg(long, allow_negative_numbers = true, value_parser = parse_finite)]
+    #[arg(long, allow_negative_numbers = true, value_parser = parse_temperature)]
     air: Option<f64>,
     /// Relative humidity in percent.
     #[arg(long, value_parser = parse_percent)]
@@ -160,6 +160,9 @@ impl Params {
         let Some(mut r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) else {
             return Err("measurement parameters need a radiometric file (this one holds temperatures already)".to_owned());
         };
+        if !r.models_atmosphere() && (self.distance.is_some() || self.air.is_some() || self.humidity.is_some()) {
+            return Err("this file has no atmosphere model: --distance, --air and --humidity would change nothing".to_owned());
+        }
         // Values were range-checked when the arguments were parsed.
         if let Some(e) = self.emissivity {
             r.emissivity = e;
@@ -175,6 +178,9 @@ impl Params {
         }
         if let Some(h) = self.humidity {
             r.humidity = h / 100.0;
+        }
+        if let Some(p) = r.problem() {
+            return Err(format!("no temperatures: {p}"));
         }
         t.set_radiometry(r);
         Ok(())
@@ -192,6 +198,10 @@ fn parse_finite_f32(s: &str) -> Result<f32, String> {
 
 fn parse_emissivity(s: &str) -> Result<f64, String> {
     parse_finite(s).and_then(|e| if (0.01..=1.0).contains(&e) { Ok(e) } else { Err(format!("emissivity {e} is outside 0.01..1")) })
+}
+
+fn parse_temperature(s: &str) -> Result<f64, String> {
+    parse_finite(s).and_then(|c| if c > -273.15 { Ok(c) } else { Err(format!("{c} °C is not above absolute zero")) })
 }
 
 fn parse_distance(s: &str) -> Result<f64, String> {
@@ -409,10 +419,16 @@ fn inspect_text(t: &Thermogram) -> String {
     field("captured", m.captured.map(|d| d.to_rfc3339()));
     if let Some(r) = m.radiometry {
         field("emissivity", Some(format!("{:.3}", r.emissivity)));
-        field("distance", Some(format!("{:.2} m", r.distance_m)));
-        field("reflected temperature", Some(format!("{:.1} °C", r.reflected_c)));
-        field("air temperature", Some(format!("{:.1} °C", r.atmosphere_c)));
-        field("relative humidity", Some(format!("{:.0} %", r.humidity * 100.0)));
+        #[allow(clippy::cast_possible_truncation)] // temperatures fit f32
+        let deg = |v: f64| Unit::Celsius.format(Some(v as f32));
+        if r.models_atmosphere() {
+            field("distance", Some(format!("{:.2} m", r.distance_m)));
+        }
+        field("reflected temperature", Some(deg(r.reflected_c)));
+        if r.models_atmosphere() {
+            field("air temperature", Some(deg(r.atmosphere_c)));
+            field("relative humidity", Some(format!("{:.0} %", r.humidity * 100.0)));
+        }
     }
     if let Some(g) = m.gps {
         lines.push(format!("location: {:.6}, {:.6} ({})", g.latitude, g.longitude, g.map_url()));

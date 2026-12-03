@@ -50,7 +50,12 @@ impl Unit {
     /// `"21.4 °C"`, or `"–"` for a missing value.
     pub fn format(self, c: Option<f32>) -> String {
         match c {
-            Some(c) if c.is_finite() => format!("{:.1} {}", self.from_celsius(c), self.symbol()),
+            Some(c) if c.is_finite() => {
+                let v = self.from_celsius(c);
+                // Values that round to zero print as "0.0", not "-0.0".
+                let v = if (v * 10.0).round() == 0.0 { 0.0 } else { v };
+                format!("{v:.1} {}", self.symbol())
+            }
             _ => "–".to_owned(),
         }
     }

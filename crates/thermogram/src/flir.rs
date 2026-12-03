@@ -6,7 +6,7 @@
 //! Layout and provenance: `docs/formats.md`.
 
 use crate::bytes::{Order, Reader, us};
-use crate::radiometry::Radiometry;
+use crate::radiometry::{Calibration, Radiometry};
 use crate::{Error, MAX_FILE_LEN, Metadata, Result, SourceFormat, Thermogram, checked_pixels};
 
 /// Record types in the FFF index.
@@ -175,7 +175,7 @@ pub fn read_fff(data: &[u8], format: SourceFormat) -> Result<Thermogram> {
     }
     match thermogram.metadata.radiometry {
         Some(r) if r.is_usable() => thermogram.set_radiometry(r),
-        Some(_) => notes.push("calibration constants are unusable: no temperatures".to_owned()),
+        Some(r) => notes.push(format!("stored {}: no temperatures", r.problem().unwrap_or_default())),
         None => {}
     }
     thermogram.metadata.notes.extend(notes);
@@ -307,11 +307,13 @@ fn read_camera_info(record: &[u8], m: &mut Metadata) -> Result<()> {
 
     let humidity = f(ci::RELATIVE_HUMIDITY)?;
     m.radiometry = Some(Radiometry {
-        planck_r1: f(ci::PLANCK_R1)?,
-        planck_r2: f(ci::PLANCK_R2)?,
-        planck_b: f(ci::PLANCK_B)?,
-        planck_f: f(ci::PLANCK_F)?,
-        planck_o: f64::from(r.i32(ci::PLANCK_O)?),
+        calibration: Calibration::Planck {
+            r1: f(ci::PLANCK_R1)?,
+            r2: f(ci::PLANCK_R2)?,
+            b: f(ci::PLANCK_B)?,
+            f: f(ci::PLANCK_F)?,
+            o: f64::from(r.i32(ci::PLANCK_O)?),
+        },
         emissivity: f(ci::EMISSIVITY)?,
         distance_m: f(ci::OBJECT_DISTANCE)?,
         reflected_c: kelvin(ci::REFLECTED_TEMP)?,

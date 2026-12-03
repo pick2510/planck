@@ -1,6 +1,10 @@
 //! Builds synthetic radiometric files (FFF containers and JPEGs carrying them) with the layout planck reads.
 
 use planck_thermogram::Radiometry;
+use planck_thermogram::radiometry::Calibration;
+
+/// Planck constants `R1, R2, B, F, O` of the synthetic FLIR camera.
+const PLANCK: (f64, f64, f64, f64, f64) = (16716.381, 0.018422224, 1430.9, 1.0, -1351.0);
 
 /// A measurement tool to store.
 #[derive(Clone)]
@@ -28,6 +32,8 @@ pub struct Builder {
     pub photo_bytes: Option<Vec<u8>>,
     /// Photo-to-thermal field-of-view ratio for the PiP record.
     pub real_to_ir: f32,
+    /// Emissivity written to the file instead of the one the raw values were made with.
+    pub stored_emissivity: Option<f64>,
 }
 
 impl Builder {
@@ -48,6 +54,7 @@ impl Builder {
             photo: None,
             photo_bytes: None,
             real_to_ir: 1.25,
+            stored_emissivity: None,
         }
     }
 
@@ -82,11 +89,7 @@ impl Builder {
     pub fn radiometry(&self) -> Radiometry {
         let (a1, a2, b1, b2, x) = if self.realistic_atmosphere { (0.006569, 0.01262, -0.002276, -0.00667, 1.9) } else { (0.0, 0.0, 0.0, 0.0, 1.0) };
         Radiometry {
-            planck_r1: 16716.381,
-            planck_r2: 0.018422224,
-            planck_b: 1430.9,
-            planck_f: 1.0,
-            planck_o: -1351.0,
+            calibration: Calibration::Planck { r1: PLANCK.0, r2: PLANCK.1, b: PLANCK.2, f: PLANCK.3, o: PLANCK.4 },
             emissivity: 0.95,
             distance_m: 1.0,
             reflected_c: 20.0,
@@ -112,16 +115,17 @@ impl Builder {
         let mut v = vec![0u8; 0x400];
         put_u16(&mut v, 0, 2);
         let f = |v: &mut Vec<u8>, at: usize, x: f64| v[at..at + 4].copy_from_slice(&(x as f32).to_le_bytes());
-        f(&mut v, 0x20, r.emissivity);
+        f(&mut v, 0x20, self.stored_emissivity.unwrap_or(r.emissivity));
         f(&mut v, 0x24, r.distance_m);
         f(&mut v, 0x28, r.reflected_c + 273.15);
         f(&mut v, 0x2c, r.atmosphere_c + 273.15);
         f(&mut v, 0x30, r.window_c + 273.15);
         f(&mut v, 0x34, r.window_transmission);
         f(&mut v, 0x3c, r.humidity);
-        f(&mut v, 0x58, r.planck_r1);
-        f(&mut v, 0x5c, r.planck_b);
-        f(&mut v, 0x60, r.planck_f);
+        let (r1, r2, b, pf, o) = PLANCK;
+        f(&mut v, 0x58, r1);
+        f(&mut v, 0x5c, b);
+        f(&mut v, 0x60, pf);
         f(&mut v, 0x70, r.atm_alpha1);
         f(&mut v, 0x74, r.atm_alpha2);
         f(&mut v, 0x78, r.atm_beta1);
@@ -130,8 +134,8 @@ impl Builder {
         f(&mut v, 0x90, 120.0 + 273.15);
         f(&mut v, 0x94, -20.0 + 273.15);
         v[0xd4..0xd4 + 10].copy_from_slice(b"Test Cam 1");
-        v[0x308..0x30c].copy_from_slice(&(r.planck_o as i32).to_le_bytes());
-        f(&mut v, 0x30c, r.planck_r2);
+        v[0x308..0x30c].copy_from_slice(&(o as i32).to_le_bytes());
+        f(&mut v, 0x30c, r2);
         v[0x384..0x388].copy_from_slice(&1_700_000_000u32.to_le_bytes());
         v[0x38c..0x38e].copy_from_slice(&(-60i16).to_le_bytes());
         v
@@ -302,4 +306,86 @@ impl Builder {
 
 fn put_u16(v: &mut [u8], at: usize, x: u16) {
     v[at..at + 2].copy_from_slice(&x.to_le_bytes());
+}
+
+/// A synthetic InfraTec IRB file with the layout planck reads.
+#[derive(Clone)]
+pub struct Irb {
+    pub width: u16,
+    pub height: u16,
+    pub raw: Vec<u16>,
+    /// Calibration points (raw value, kelvin); at most five.
+    pub table: Vec<(f32, f32)>,
+    pub wavelength_um: f32,
+    pub emissivity: f32,
+    pub distance_m: f32,
+    pub reflected_k: f32,
+    pub compressed: bool,
+}
+
+impl Irb {
+    /// A `width × height` image whose raw values rise left to right across the table's range.
+    pub fn ramp(width: u16, height: u16) -> Irb {
+        let table = vec![(16000.0, 232.0), (21000.0, 262.0), (25000.0, 282.0), (32000.0, 313.0), (47000.0, 373.0)];
+        let raw = (0..height).flat_map(|_| (0..width).map(move |x| 16000 + (31000 * u32::from(x) / u32::from(width.max(2) - 1)) as u16)).collect();
+        Irb { width, height, raw, table, wavelength_um: 12.0, emissivity: 1.0, distance_m: 2.0, reflected_k: 293.15, compressed: false }
+    }
+
+    /// Black-body temperature, °C, the camera's table gives a raw value (interpolated in radiance at the
+    /// table's wavelength): a second implementation of the calibration to check the library against.
+    pub fn black_body_celsius(&self, raw: f64) -> f64 {
+        let l = |k: f64| 1.0 / ((14_387.77 / (f64::from(self.wavelength_um) * k)).exp() - 1.0);
+        let pts: Vec<(f64, f64)> = self.table.iter().map(|&(r, k)| (f64::from(r), l(f64::from(k)))).collect();
+        let i = pts.windows(2).position(|w| raw <= w[1].0).unwrap_or(pts.len() - 2);
+        let ((r0, l0), (r1, l1)) = (pts[i], pts[i + 1]);
+        let lv = l0 + (l1 - l0) * (raw - r0) / (r1 - r0);
+        14_387.77 / (f64::from(self.wavelength_um) * (1.0 / lv + 1.0).ln()) - 273.15
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        const INDEX: usize = 64;
+        let image_at = INDEX + 2 * 32;
+        let mut v = vec![0u8; image_at];
+        v[..5].copy_from_slice(b"\xffIRB\0");
+        v[5..17].copy_from_slice(b"TEST CAMERA\0");
+        v[0x15..0x19].copy_from_slice(&100u32.to_le_bytes());
+        v[0x19..0x1d].copy_from_slice(&(INDEX as u32).to_le_bytes());
+        v[0x1d..0x21].copy_from_slice(&2u32.to_le_bytes());
+        // Entry 0: the image; entry 1: a stale entry like real files carry.
+        let pixels = usize::from(self.width) * usize::from(self.height) * 2;
+        let entry = |v: &mut Vec<u8>, at: usize, kind: i32, offset: usize, size: usize| {
+            v[at..at + 4].copy_from_slice(&kind.to_le_bytes());
+            v[at + 4..at + 8].copy_from_slice(&100i32.to_le_bytes());
+            v[at + 8..at + 12].copy_from_slice(&1i32.to_le_bytes());
+            v[at + 12..at + 16].copy_from_slice(&(offset as u32).to_le_bytes());
+            v[at + 16..at + 20].copy_from_slice(&(size as u32).to_le_bytes());
+        };
+        entry(&mut v, INDEX, 1, image_at, 744 + pixels);
+        entry(&mut v, INDEX + 32, 61_472_768, 0, 0);
+        let mut h = vec![0u8; 744];
+        let u = |h: &mut Vec<u8>, at: usize, x: u16| h[at..at + 2].copy_from_slice(&x.to_le_bytes());
+        let f = |h: &mut Vec<u8>, at: usize, x: f32| h[at..at + 4].copy_from_slice(&x.to_le_bytes());
+        u(&mut h, 0, 2);
+        u(&mut h, 2, u16::from(self.compressed));
+        u(&mut h, 4, self.width);
+        u(&mut h, 6, self.height);
+        f(&mut h, 24, self.emissivity);
+        f(&mut h, 28, self.distance_m);
+        f(&mut h, 32, self.reflected_k);
+        f(&mut h, 40, 293.15);
+        f(&mut h, 48, self.wavelength_um);
+        f(&mut h, 52, 4.0);
+        f(&mut h, 64, 0.15);
+        for (i, &(raw, k)) in self.table.iter().enumerate() {
+            f(&mut h, 68 + 8 * i, raw);
+            f(&mut h, 72 + 8 * i, k);
+        }
+        h[252..263].copy_from_slice(b"TEST CAMERA");
+        h[500..511].copy_from_slice(b"B1:-40..100");
+        v.extend_from_slice(&h);
+        for r in &self.raw {
+            v.extend_from_slice(&r.to_le_bytes());
+        }
+        v
+    }
 }
