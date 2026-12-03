@@ -57,6 +57,9 @@ pub struct Options<'a> {
     pub geometry: Option<Geometry>,
     /// The photo's edges ([`crate::align::edges`]); computed by the caller once per file.
     pub edge_plane: Option<&'a Plane>,
+    /// Interpolate temperatures between pixel centres where the thermal image is shown larger than its pixels
+    /// (Thermal mode with edges, Overlay); otherwise each thermal pixel shows as a block.
+    pub interpolate: bool,
 }
 
 /// A composed picture and where the thermal pixels are in it.
@@ -94,8 +97,21 @@ impl ThermalMap {
     }
 }
 
-/// Temperature at thermal coordinates, interpolated between pixel centres (nearest where a neighbour is missing).
-fn temperature(t: &Thermogram, x: f32, y: f32) -> Option<f32> {
+/// Temperature of the thermal pixel containing the point.
+fn nearest(t: &Thermogram, x: f32, y: f32) -> Option<f32> {
+    if !(x >= 0.0 && y >= 0.0) {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // non-negative
+    t.at(x as usize, y as usize)
+}
+
+/// Temperature at thermal coordinates: interpolated between pixel centres (nearest where a neighbour is missing),
+/// or the containing pixel's.
+fn temperature(t: &Thermogram, x: f32, y: f32, interpolate: bool) -> Option<f32> {
+    if !interpolate || !(x >= 0.0 && y >= 0.0) {
+        return nearest(t, x, y);
+    }
     let (fx, fy) = ((x - 0.5).max(0.0), (y - 0.5).max(0.0));
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // non-negative
     let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
@@ -104,11 +120,7 @@ fn temperature(t: &Thermogram, x: f32, y: f32) -> Option<f32> {
     let (ax, ay) = ((fx - x0 as f32).clamp(0.0, 1.0), (fy - y0 as f32).clamp(0.0, 1.0));
     match (t.at(x0, y0), t.at(x1, y0), t.at(x0, y1), t.at(x1, y1)) {
         (Some(a), Some(b), Some(c), Some(d)) => Some((a * (1.0 - ax) + b * ax) * (1.0 - ay) + (c * (1.0 - ax) + d * ax) * ay),
-        _ =>
-        {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            t.at(x.max(0.0) as usize, y.max(0.0) as usize)
-        }
+        _ => nearest(t, x.max(0.0), y.max(0.0)),
     }
 }
 
@@ -140,7 +152,7 @@ pub fn compose(t: &Thermogram, opts: &Options<'_>) -> Result<Composite> {
             for y in 0..h {
                 for x in 0..w {
                     let (tx, ty) = ((x as f32 + 0.5) / ff, (y as f32 + 0.5) / ff);
-                    let Some(c) = temperature(t, tx, ty).and_then(|c| color_of(opts.lut, c, opts.lo, opts.hi)) else {
+                    let Some(c) = temperature(t, tx, ty, opts.interpolate).and_then(|c| color_of(opts.lut, c, opts.lo, opts.hi)) else {
                         rgba.extend_from_slice(&crate::palette::NO_DATA);
                         continue;
                     };
@@ -181,7 +193,7 @@ pub fn compose(t: &Thermogram, opts: &Options<'_>) -> Result<Composite> {
             for y in y0..y1 {
                 for x in x0..x1 {
                     let (tx, ty) = g.to_thermal(x as f32 + 0.5, y as f32 + 0.5);
-                    let Some(c) = temperature(t, tx, ty).and_then(|c| color_of(opts.lut, c, opts.lo, opts.hi)) else { continue };
+                    let Some(c) = temperature(t, tx, ty, opts.interpolate).and_then(|c| color_of(opts.lut, c, opts.lo, opts.hi)) else { continue };
                     let c = match edges {
                         Some((_, plane)) => plane.sample(x as f32 + 0.5, y as f32 + 0.5).map_or(c, |e| add_edge(c, e * strength)),
                         None => c,

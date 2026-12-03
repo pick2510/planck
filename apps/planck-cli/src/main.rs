@@ -61,6 +61,10 @@ enum Command {
         /// Strength of the photo's edges blended onto the thermal image, 0–100 %.
         #[arg(long, default_value_t = 0.0, value_parser = parse_percent_f32)]
         edges: f32,
+        /// Interpolate temperatures between thermal pixels where they are shown enlarged (overlay, edges);
+        /// default: each thermal pixel is a block.
+        #[arg(long)]
+        smooth: bool,
         #[command(flatten)]
         alignment: Alignment,
         /// Coldest temperature of the palette in °C (default: image minimum).
@@ -325,7 +329,7 @@ fn run(command: Command) -> Result<String, String> {
                 Ok(unit.format(Some(c)))
             }
         }
-        Command::Render { file, output, palette: pal, mode, edges, alignment, min, max, params } => {
+        Command::Render { file, output, palette: pal, mode, edges, smooth, alignment, min, max, params } => {
             let t = load(&file, &params)?;
             let (lo, hi) = match (mode, t.stats()) {
                 (Mode::Visible, _) => (0.0, 1.0),
@@ -342,7 +346,7 @@ fn run(command: Command) -> Result<String, String> {
             }
             let plane = if edges > 0.0 { t.visible.as_deref().map(align::edges) } else { None };
             let lut = pal.lut_for(&t);
-            let opts = compose::Options { mode, lut: &lut, lo, hi, edges: edges / 100.0, geometry, edge_plane: plane.as_ref() };
+            let opts = compose::Options { mode, lut: &lut, lo, hi, edges: edges / 100.0, geometry, edge_plane: plane.as_ref(), interpolate: smooth };
             let c = compose::compose(&t, &opts).map_err(|e| e.to_string())?;
             palette::save_rgba(c.width, c.height, c.rgba, &output).map_err(|e| e.to_string())?;
             Ok(String::new())

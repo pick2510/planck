@@ -14,6 +14,7 @@
 *.tif
 *.tiff
 /corpus/
+/testfiles/
 /plan/
 
 # Agent tool files

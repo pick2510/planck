@@ -30,6 +30,9 @@ struct Cli {
     /// Palette at start: camera (the file's own), hot-metal, turbo, inferno, …
     #[arg(long, default_value = "camera", value_parser = parse_palette)]
     palette: Palette,
+    /// Smooth the picture between pixels (default: show the pixels).
+    #[arg(long)]
+    smooth: bool,
 }
 
 fn parse_mode(s: &str) -> Result<Mode, String> {
@@ -64,6 +67,7 @@ fn main() -> ExitCode {
         mode: cli.mode,
         edges: (cli.edges / 100.0).clamp(0.0, 1.0),
         palette: cli.palette,
+        interpolate: cli.smooth,
     });
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
