@@ -9,6 +9,7 @@
 //! | Single-band TIFF (°C)          | yes          |               |          |
 //! | 16-bit grayscale PNG (cK)      | yes          |               |          |
 //! | InfraTec IRB (uncompressed)    | yes          |               | yes      |
+//! | Testo BMT                      | yes          | yes           | yes      |
 //!
 //! Every input is treated as hostile: malformed files return an [`Error`], never a panic.
 
@@ -24,6 +25,7 @@ pub mod measure;
 pub mod palette;
 pub mod plain;
 pub mod radiometry;
+pub mod testo;
 pub mod units;
 
 use std::path::Path;
@@ -73,6 +75,8 @@ pub enum SourceFormat {
     Png16,
     /// InfraTec IRB file.
     Irb,
+    /// Testo BMT file.
+    Bmt,
 }
 
 impl SourceFormat {
@@ -83,6 +87,7 @@ impl SourceFormat {
             Self::Tiff => "Single-band TIFF",
             Self::Png16 => "16-bit PNG",
             Self::Irb => "InfraTec IRB",
+            Self::Bmt => "Testo BMT",
         }
     }
 }
@@ -251,7 +256,15 @@ impl Thermogram {
         if data.starts_with(b"FFF\0") {
             flir::read_fff(data, SourceFormat::Fff)
         } else if data.starts_with(&[0xFF, 0xD8]) {
-            flir::read_jpeg(data)
+            // A Testo BMT starts with an ordinary JPEG preview; look for its container only when the JPEG has
+            // no FLIR data.
+            match flir::read_jpeg(data) {
+                Err(Error::NotThermal(e)) => match testo::find_container(data) {
+                    Some(at) => testo::read(data, at),
+                    None => Err(Error::NotThermal(e)),
+                },
+                other => other,
+            }
         } else if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") {
             plain::read_tiff(data)
         } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -313,6 +326,15 @@ pub fn probe(path: &Path) -> bool {
     if !head.starts_with(&[0xFF, 0xD8]) {
         return false;
     }
+    // A Testo BMT is an ordinary JPEG preview followed by its container; the preview is small, so the
+    // container header lies within the first megabyte. Only files named .bmt are searched.
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmt")) {
+        let mut start = Vec::new();
+        if f.seek(SeekFrom::Start(0)).and_then(|_| f.take(1024 * 1024).read_to_end(&mut start)).is_err() {
+            return false;
+        }
+        return testo::find_container(&start).is_some();
+    }
     // Walk the segments like the reader does: 0xFF fill bytes and stand-alone markers carry no length.
     let mut at = 2u64;
     for _ in 0..256 {
@@ -335,4 +357,4 @@ pub fn probe(path: &Path) -> bool {
 }
 
 /// File extensions planck opens (for folder browsing and file dialogs).
-pub const EXTENSIONS: &[&str] = &["jpg", "jpeg", "fff", "tif", "tiff", "png", "irb"];
+pub const EXTENSIONS: &[&str] = &["jpg", "jpeg", "fff", "tif", "tiff", "png", "irb", "bmt"];

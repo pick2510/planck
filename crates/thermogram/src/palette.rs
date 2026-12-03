@@ -112,14 +112,24 @@ pub struct CameraPalette {
 }
 
 impl CameraPalette {
-    /// Resamples the camera's colours to 256 entries.
+    /// Resamples the camera's colours to 256 entries, blending linearly between neighbours: cameras that store
+    /// only a few colours draw smooth gradients between them (docs/formats.md, Testo BMT).
     pub fn lut(&self) -> Lut {
         let mut lut = [[0u8; 3]; 256];
         let last = self.colors.len().saturating_sub(1);
         for (i, c) in lut.iter_mut().enumerate() {
-            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let j = ((i as f32 / 255.0) * last as f32).round() as usize;
-            *c = self.colors.get(j.min(last)).copied().unwrap_or([0, 0, 0]);
+            #[allow(clippy::cast_precision_loss)] // small counts
+            let pos = (i as f32 / 255.0) * last as f32;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0..=last
+            let j = (pos.floor() as usize).min(last);
+            #[allow(clippy::cast_precision_loss)] // small counts
+            let f = pos - j as f32;
+            let a = self.colors.get(j).copied().unwrap_or([0, 0, 0]);
+            let b = self.colors.get((j + 1).min(last)).copied().unwrap_or(a);
+            *c = [0, 1, 2].map(|k| {
+                let (x, y) = (f32::from(a.get(k).copied().unwrap_or(0)), f32::from(b.get(k).copied().unwrap_or(0)));
+                to_u8((x + (y - x) * f) / 255.0)
+            });
         }
         lut
     }

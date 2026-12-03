@@ -13,8 +13,8 @@
 ## Next
 
 - More camera formats: Fluke `.is2`, HTI / ToolTop, InfiRay IRG (reading, and writing where the format allows)
-- InfraTec IRB as saved by IRBIS (compressed images); Testo `.bmt` (the layout is understood; the conversion to
-  temperatures still needs reference values)
+- InfraTec IRB as saved by IRBIS (compressed images); recomputing Testo temperatures with other parameters;
+  aligning the Testo photo with the thermal image
 - Confirm areas, ellipses and lines, and cropped picture-in-picture insets, with real files (only spots and
   full-frame insets are confirmed; see `docs/formats.md`)
 - Move, resize and add boxes and lines, not only spots

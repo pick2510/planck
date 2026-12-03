@@ -389,3 +389,93 @@ impl Irb {
         v
     }
 }
+
+/// A synthetic Testo BMT file with the layout planck reads.
+#[derive(Clone)]
+pub struct Bmt {
+    pub width: i32,
+    pub height: i32,
+    pub raw: Vec<u16>,
+    pub big_endian: bool,
+    pub photo: Option<image::RgbImage>,
+    /// Matrix depth code (2 = 16-bit unsigned).
+    pub depth: i32,
+    pub hot_spot: (i32, i32),
+}
+
+impl Bmt {
+    /// Values rising left to right over `lo..hi`.
+    pub fn ramp(width: i32, height: i32, lo: u16, hi: u16) -> Bmt {
+        let raw =
+            (0..height).flat_map(|_| (0..width).map(move |x| lo + ((u32::from(hi - lo) * x as u32) / (width.max(2) - 1) as u32) as u16)).collect();
+        Bmt { width, height, raw, big_endian: false, photo: None, depth: 2, hot_spot: (width - 1, 0) }
+    }
+
+    /// The fields in schema order: path, type, bytes.
+    fn fields(&self) -> Vec<(&'static str, &'static str, Vec<u8>)> {
+        let be = self.big_endian;
+        let u32b = |v: u32| if be { v.to_be_bytes().to_vec() } else { v.to_le_bytes().to_vec() };
+        let i32b = |v: i32| if be { v.to_be_bytes().to_vec() } else { v.to_le_bytes().to_vec() };
+        let f32b = |v: f32| if be { v.to_be_bytes().to_vec() } else { v.to_le_bytes().to_vec() };
+        let text = |s: &str| [u32b(s.len() as u32), s.as_bytes().to_vec()].concat();
+        let mut ir: Vec<u8> = [2, self.height, self.width, self.depth, 1, 2].iter().flat_map(|&v| i32b(v)).collect();
+        for &r in &self.raw {
+            ir.extend(if be { r.to_be_bytes() } else { r.to_le_bytes() });
+        }
+        let serial: Vec<u8> = if be { 4242u64.to_be_bytes().to_vec() } else { 4242u64.to_le_bytes().to_vec() };
+        let colors: Vec<u8> = [0u8, 0, 255, 0, 255, 0, 255, 0, 0].to_vec();
+        let mut v = vec![
+            ("Unknown/Thing", "SomethingNew", vec![7u8; 5]),
+            ("DeviceInfo/DeviceName", "string", text("Test camera")),
+            ("Serial", "uint64", serial),
+            ("ActiveMeasRange/Bottom", "Temperature&lt;MarkedFloat&gt;", f32b(243.15)),
+            ("ActiveMeasRange/Top", "Temperature&lt;MarkedFloat&gt;", f32b(373.15)),
+            ("Environment/EmissivityValue", "float", f32b(0.9)),
+            ("Images/Ir", "cvmat", ir),
+            ("MeasAreas/CenterArea/Rect", "cvrect", [i32b(1), i32b(1), i32b(2), i32b(2)].concat()),
+            ("MeasAreas/CenterArea/Visible", "bool", vec![1]),
+            ("MeasPoints/HotSpot/Position", "cvpoint", [i32b(self.hot_spot.0), i32b(self.hot_spot.1)].concat()),
+            ("MeasPoints/HotSpot/Visible", "bool", vec![1]),
+            ("MeasPoints/LaserSpot/Position", "cvpoint", [i32b(0), i32b(0)].concat()),
+            ("MeasPoints/LaserSpot/Visible", "bool", vec![0]),
+            ("Palette/ActivePalette", "string", text("Test colours")),
+            ("Palette/Colors", "vecuint8", [u32b(colors.len() as u32), colors].concat()),
+        ];
+        if let Some(p) = &self.photo {
+            let mut jpeg = Vec::new();
+            p.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+            v.push(("Images/Vis", "vecuint8", [u32b(jpeg.len() as u32), jpeg].concat()));
+        }
+        v
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::RgbImage::from_pixel(8, 6, image::Rgb([40, 90, 200])).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg).unwrap();
+        let fields = self.fields();
+        let mut schema = String::from("\n<group name=\"BmtMetaData\">\n");
+        let mut data = Vec::new();
+        for (path, kind, bytes) in &fields {
+            let parts: Vec<&str> = path.split('/').collect();
+            let (groups, name) = parts.split_at(parts.len() - 1);
+            for g in groups {
+                schema += &format!("<group name=\"{g}\">");
+            }
+            schema += &format!("<item name=\"{}\" type=\"{kind}\" size=\"{}\"/>", name[0], bytes.len());
+            schema += &"</group>".repeat(groups.len());
+            schema += "\n";
+            data.extend_from_slice(bytes);
+        }
+        schema += "</group>\n";
+        let order = if self.big_endian { "big" } else { "little" };
+        out.extend_from_slice(
+            format!("<ToFo version=\"1.0.1\"><xml size=\"{}\"/><data size=\"{}\" endianness=\"{order}\"/></ToFo>", schema.len(), data.len())
+                .as_bytes(),
+        );
+        out.extend_from_slice(schema.as_bytes());
+        out.push(b'\n');
+        out.extend_from_slice(&data);
+        out.extend_from_slice(&[0u8; 13]);
+        out
+    }
+}
