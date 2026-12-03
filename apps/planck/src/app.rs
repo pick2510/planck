@@ -1281,8 +1281,9 @@ impl App {
             if let Some((i, text)) = renamed {
                 self.renaming = None;
                 let old = doc.measurements.get(i).map(Measurement::display_label).unwrap_or_default();
-                // Esc, or the name as it was, changes nothing (a file's names needn't pass the checks).
-                if let Some(text) = text.filter(|t| t.trim() != old) {
+                // Esc, an emptied field (its hint shows the old name) or the name as it was changes nothing (a
+                // file's names needn't pass the checks).
+                if let Some(text) = text.filter(|t| !t.trim().is_empty() && t.trim() != old) {
                     match (measure::rename(&doc.measurements, i, &text), doc.measurements.get_mut(i)) {
                         // "1" typed for Sp1 shows the same: not a rename either.
                         (Ok(label), Some(m)) if (Measurement { label: label.clone(), shape: m.shape }).display_label() != old => {

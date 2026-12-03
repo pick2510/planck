@@ -156,14 +156,18 @@ impl Acc {
 /// Longest name a measurement can be given, in characters.
 pub const MAX_LABEL: usize = 64;
 
-/// Characters that don't show but change how text around them shows (direction overrides, zero-width marks).
-fn is_format(c: char) -> bool {
-    matches!(c, '\u{AD}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+/// Characters that don't show but change how text around them shows (direction overrides, zero-width marks,
+/// tags: Unicode's format characters), and line breaks and spacing other than the plain space.
+fn is_hidden(c: char) -> bool {
+    (c.is_whitespace() && c != ' ')
+        || matches!(c, '\u{AD}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}' | '\u{890}'..='\u{891}'
+            | '\u{8E2}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }
 
 /// Checks a name on its own and returns it trimmed: not empty, at most [`MAX_LABEL`] characters, and without
-/// control or invisible formatting characters.
+/// control characters, invisible formatting characters or line breaks.
 pub fn check_name(name: &str) -> std::result::Result<String, String> {
     let label = name.trim();
     if label.is_empty() {
@@ -172,8 +176,8 @@ pub fn check_name(name: &str) -> std::result::Result<String, String> {
     if label.chars().count() > MAX_LABEL {
         return Err(format!("a name can have at most {MAX_LABEL} characters"));
     }
-    if label.chars().any(|c| c.is_control() || is_format(c)) {
-        return Err("a name can't hold control or invisible formatting characters".to_owned());
+    if label.chars().any(|c| c.is_control() || is_hidden(c)) {
+        return Err("a name can't hold control characters, invisible formatting characters or line breaks".to_owned());
     }
     Ok(label.to_owned())
 }

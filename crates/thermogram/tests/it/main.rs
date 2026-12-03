@@ -150,7 +150,18 @@ fn a_measurement_can_be_renamed_to_any_free_name() {
     assert_eq!(measure::rename(&ms, 0, "1"), Ok("1".to_owned()));
     let longest = "x".repeat(measure::MAX_LABEL);
     assert!(measure::rename(&ms, 0, &longest).is_ok());
-    for bad in ["", "   ", "a\nb", "tab\there", "x\u{202E}y", "zero\u{200B}width", &format!("{longest}x")] {
+    for bad in [
+        "",
+        "   ",
+        "a\nb",
+        "tab\there",
+        "x\u{202E}y",
+        "zero\u{200B}width",
+        "line\u{2028}break",
+        "no\u{A0}break",
+        "tag\u{E0041}",
+        &format!("{longest}x"),
+    ] {
         assert!(measure::rename(&ms, 0, bad).is_err(), "{bad:?}");
     }
     assert!(measure::rename(&ms, ms.len(), "New").is_err(), "no such measurement");
