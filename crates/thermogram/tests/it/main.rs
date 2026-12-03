@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
 
 use fixture::{Builder, Irb, Tool};
+use planck_thermogram::Radiometry;
 use planck_thermogram::align::{self, Geometry};
 use planck_thermogram::compose::{self, Mode};
 use planck_thermogram::measure::{self, Measurement, Shape};
@@ -75,11 +76,16 @@ fn impossible_stored_emissivity_gives_no_temperatures_and_says_so() {
     let b = Builder { stored_emissivity: Some(1.5), ..Builder::gradient(8, 6, 0.0, 30.0) };
     let mut t = Thermogram::from_bytes(&b.jpeg()).unwrap();
     assert!(t.stats().is_none());
-    assert!(t.metadata.notes.iter().any(|n| n.starts_with("stored emissivity 1.500")), "{:?}", t.metadata.notes);
+    assert!(t.metadata.notes.iter().any(|n| n.starts_with("stored emissivity 1.5 ")), "{:?}", t.metadata.notes);
     let mut r = t.metadata.radiometry.unwrap();
     assert!(r.problem().is_some());
     t.set_radiometry(r);
     assert!(t.stats().is_none(), "reapplying the file's values does not bring temperatures back");
+    // A window that lets nothing (or not a number) through is named too.
+    for w in [0.0, -0.5, f64::NAN] {
+        let bad = Radiometry { emissivity: 0.95, window_transmission: w, ..r };
+        assert!(bad.problem().is_some_and(|p| p.starts_with("window transmission")), "{w}");
+    }
     r.emissivity = 0.95;
     t.set_radiometry(r);
     let want = Thermogram::from_bytes(&Builder::gradient(8, 6, 0.0, 30.0).jpeg()).unwrap();

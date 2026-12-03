@@ -273,11 +273,13 @@ impl Radiometry {
         if !self.calibration.is_usable() {
             Some("calibration is unusable".to_owned())
         } else if !(self.emissivity > 0.0 && self.emissivity <= 1.0) {
-            Some(format!("emissivity {:.3} is outside 0..1", self.emissivity))
+            Some(format!("emissivity {} is not above 0 and at most 1", self.emissivity))
         } else if !possible(self.reflected_c) {
             Some(format!("reflected temperature {:.1} °C is not above absolute zero", self.reflected_c))
         } else if self.models_atmosphere() && !possible(self.atmosphere_c) {
             Some(format!("air temperature {:.1} °C is not above absolute zero", self.atmosphere_c))
+        } else if !(self.window_transmission > 0.0 && self.window_transmission <= 1.0) {
+            Some(format!("window transmission {} is not above 0 and at most 1", self.window_transmission))
         } else if (self.window_transmission - 1.0).abs() >= 1e-9 && !possible(self.window_c) {
             Some(format!("window temperature {:.1} °C is not above absolute zero", self.window_c))
         } else {
