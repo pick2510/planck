@@ -318,7 +318,16 @@ fn overlay_maps_thermal_points_onto_the_photo_and_back() {
     let b = Builder::pattern_with_photo(64, 48, 2.0, (0.0, 0.0));
     let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
     let lut = Palette::Turbo.lut();
-    let opts = compose::Options { mode: Mode::Overlay, lut: &lut, lo: 0.0, hi: 50.0, edges: 0.0, geometry: Geometry::stored(&t), edge_plane: None };
+    let opts = compose::Options {
+        mode: Mode::Overlay,
+        lut: &lut,
+        lo: 0.0,
+        hi: 50.0,
+        edges: 0.0,
+        geometry: Geometry::stored(&t),
+        edge_plane: None,
+        interpolate: true,
+    };
     let c = compose::compose(&t, &opts).unwrap();
     let photo = t.visible.as_ref().unwrap();
     assert_eq!((c.width, c.height), (photo.width() as usize, photo.height() as usize));
@@ -343,12 +352,45 @@ fn edges_in_thermal_mode_upscale_and_change_the_picture() {
         edges,
         geometry: Geometry::stored(&t),
         edge_plane: Some(&plane),
+        interpolate: false,
     };
     let off = compose::compose(&t, &base(0.0)).unwrap();
     let on = compose::compose(&t, &base(1.0)).unwrap();
     assert_eq!((off.width, off.height), (64, 48));
     assert!(on.width > off.width && on.width <= off.width * compose::MAX_EDGE_UPSCALE);
     assert_eq!(on.thermal.unwrap().scale, (on.width / off.width) as f32);
+}
+
+#[test]
+fn without_smoothing_each_thermal_pixel_is_a_block() {
+    // A horizontal ramp, enlarged by edges in Thermal mode (edge strength 0 inside: no photo edges added).
+    let b = Builder::pattern_with_photo(64, 48, 3.0, (0.0, 0.0));
+    let camera = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let mut t = Thermogram::new(64, 48, (0..64 * 48).map(|i| (i % 64) as f32).collect(), SourceFormat::Tiff).unwrap();
+    t.visible = camera.visible.clone();
+    t.metadata = camera.metadata.clone();
+    let lut = Palette::WhiteHot.lut();
+    let flat = align::Plane { width: 1, height: 1, data: vec![0.0] };
+    let opts = |interpolate| compose::Options {
+        mode: Mode::Thermal,
+        lut: &lut,
+        lo: 0.0,
+        hi: 63.0,
+        edges: 1.0,
+        geometry: Geometry::stored(&t),
+        edge_plane: Some(&flat),
+        interpolate,
+    };
+    let row = |c: &compose::Composite| -> Vec<u8> { c.rgba.chunks(4).take(c.width).map(|p| p[0]).collect() };
+    let blocks = compose::compose(&t, &opts(false)).unwrap();
+    let smooth = compose::compose(&t, &opts(true)).unwrap();
+    let f = blocks.width / 64;
+    assert!(f > 1);
+    let r = row(&blocks);
+    // Within a block all output pixels are equal; smoothing makes them differ.
+    assert!(r.chunks(f).skip(1).take(60).all(|b| b.iter().all(|&v| v == b[0])));
+    let s = row(&smooth);
+    assert!(s.chunks(f).skip(1).take(60).any(|b| b.iter().any(|&v| v != b[0])));
 }
 
 #[test]
@@ -442,8 +484,16 @@ fn hostile_input_sweep_never_panics() {
                     }
                     if let Some(g) = Geometry::stored(&t) {
                         let lut = Palette::Camera.lut_for(&t);
-                        let opts =
-                            compose::Options { mode: Mode::Overlay, lut: &lut, lo: 0.0, hi: 1.0, edges: 0.5, geometry: Some(g), edge_plane: None };
+                        let opts = compose::Options {
+                            mode: Mode::Overlay,
+                            lut: &lut,
+                            lo: 0.0,
+                            hi: 1.0,
+                            edges: 0.5,
+                            geometry: Some(g),
+                            edge_plane: None,
+                            interpolate: true,
+                        };
                         let _ = compose::compose(&t, &opts);
                     }
                 }

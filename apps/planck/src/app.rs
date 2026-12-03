@@ -56,6 +56,9 @@ struct Doc {
     fit: FitState,
     edge_plane: Option<Plane>,
     composite: Option<Composite>,
+    /// The picture no longer matches the settings; it stays on screen until the new one replaces it (clearing
+    /// it would show an empty frame, which flickered while dragging the edges slider).
+    stale: bool,
     /// Width of the last composed picture, to keep the zoom when the resolution changes.
     previous_width: Option<usize>,
     texture: Option<TextureHandle>,
@@ -103,6 +106,8 @@ pub struct App {
     /// Where an arrow-key search that hit its limit stops, and its direction; the next press in that direction
     /// continues from there.
     resume: Option<(PathBuf, isize)>,
+    /// A running arrow-key search.
+    search: Option<Search>,
     palette: Palette,
     unit: Unit,
     auto_range: bool,
@@ -116,6 +121,8 @@ pub struct App {
     /// Manual alignment shift, photo pixels.
     shift: (f32, f32),
     mark_extremes: bool,
+    /// Smooth the picture between pixels (off: show the pixels).
+    interpolate: bool,
     fit_view: bool,
     zoom: f32,
     pan: Vec2,
@@ -132,6 +139,7 @@ pub struct Start {
     pub mode: Mode,
     pub edges: f32,
     pub palette: Palette,
+    pub interpolate: bool,
 }
 
 impl App {
@@ -140,6 +148,7 @@ impl App {
             doc: None,
             folder: Vec::new(),
             resume: None,
+            search: None,
             palette: start.palette,
             unit: Unit::default(),
             auto_range: true,
@@ -149,6 +158,7 @@ impl App {
             auto_align: true,
             shift: (0.0, 0.0),
             mark_extremes: false,
+            interpolate: start.interpolate,
             fit_view: true,
             zoom: 1.0,
             pan: Vec2::ZERO,
@@ -174,47 +184,8 @@ impl App {
         let path = std::path::absolute(&path).unwrap_or(path);
         match Thermogram::open(&path) {
             Ok(t) => {
-                if let Some(old) = self.doc.as_mut() {
-                    old.cancel_fit();
-                }
-                let file_radiometry = t.metadata.radiometry;
-                let stored_geometry = Geometry::stored(&t);
-                let measurements = t.measurements.clone();
-                let mut doc = Doc {
-                    path,
-                    t,
-                    file_radiometry,
-                    stats: None,
-                    extremes: None,
-                    measurements,
-                    stored_geometry,
-                    fit: FitState::NotNeeded,
-                    edge_plane: None,
-                    composite: None,
-                    previous_width: None,
-                    texture: None,
-                };
-                doc.refresh_stats();
-                self.folder = folder_of(&doc.path);
-                self.resume = None;
-                self.status = match &doc.stats {
-                    Some(_) => format!("Opened {}", file_name(&doc.path)),
-                    None => format!("Opened {}: no temperatures in this file", file_name(&doc.path)),
-                };
-                self.doc = Some(doc);
-                self.gesture = match self.gesture {
-                    Gesture::Spot(_) => Gesture::Stale,
-                    g => g,
-                };
-                // Parallax differs from shot to shot: a manual shift belongs to one file.
-                self.shift = (0.0, 0.0);
-                if !self.mode_available(self.mode) {
-                    self.mode = Mode::Thermal;
-                }
-                if self.auto_range {
-                    self.auto_fit_range();
-                }
-                self.fit_view = true;
+                let folder = folder_of(&path);
+                self.install(path, t, folder);
                 true
             }
             Err(e) => {
@@ -222,6 +193,56 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Shows a loaded thermogram; `folder` is its folder's listing for the arrow keys.
+    fn install(&mut self, path: PathBuf, t: Thermogram, folder: Vec<PathBuf>) {
+        if let Some(old) = self.doc.as_mut() {
+            old.cancel_fit();
+        }
+        // A file opened another way ends an arrow-key search.
+        if let Some(search) = self.search.take() {
+            search.cancel.store(true, Ordering::Relaxed);
+        }
+        let file_radiometry = t.metadata.radiometry;
+        let stored_geometry = Geometry::stored(&t);
+        let measurements = t.measurements.clone();
+        let mut doc = Doc {
+            path,
+            t,
+            file_radiometry,
+            stats: None,
+            extremes: None,
+            measurements,
+            stored_geometry,
+            fit: FitState::NotNeeded,
+            edge_plane: None,
+            composite: None,
+            stale: true,
+            previous_width: None,
+            texture: None,
+        };
+        doc.refresh_stats();
+        self.folder = folder;
+        self.resume = None;
+        self.status = match &doc.stats {
+            Some(_) => format!("Opened {}", file_name(&doc.path)),
+            None => format!("Opened {}: no temperatures in this file", file_name(&doc.path)),
+        };
+        self.doc = Some(doc);
+        self.gesture = match self.gesture {
+            Gesture::Spot(_) => Gesture::Stale,
+            g => g,
+        };
+        // Parallax differs from shot to shot: a manual shift belongs to one file.
+        self.shift = (0.0, 0.0);
+        if !self.mode_available(self.mode) {
+            self.mode = Mode::Thermal;
+        }
+        if self.auto_range {
+            self.auto_fit_range();
+        }
+        self.fit_view = true;
     }
 
     fn mode_available(&self, mode: Mode) -> bool {
@@ -250,66 +271,74 @@ impl App {
 
     fn invalidate(&mut self) {
         if let Some(d) = self.doc.as_mut() {
-            d.composite = None;
-            d.texture = None;
+            d.stale = true;
         }
     }
 
-    /// Opens the next (`delta` = 1) or previous (-1) file in the folder that planck can open, skipping others.
+    /// Starts a background search for the next (`delta` = 1) or previous (-1) thermogram in the folder; the result
+    /// is picked up by [`App::drive_search`]. The window stays responsive however large the folder or its files.
     fn step(&mut self, delta: isize) {
-        /// Files checked at most per key press, so a folder full of other images cannot freeze the window.
-        const MAX_CHECKS: usize = 1000;
         let Some(current) = self.doc.as_ref().map(|d| d.path.clone()) else { return };
-        // List again first, so files added or removed since the last open are seen.
-        self.folder = folder_of(&current);
-        // Continue after the last file checked by a search that hit its limit, if going the same way. The list is
-        // sorted, so this works even if that file has gone since.
-        let start = match self.resume.take() {
-            Some((last, dir)) if dir == delta => {
-                // Files before `at` sort before `last`; `last` itself is at `at` if it still exists.
-                let at = self.folder.partition_point(|p| p < &last);
-                if delta < 0 || self.folder.get(at) != Some(&last) { at } else { at.saturating_add(1) }
+        if let Some(search) = self.search.as_ref() {
+            if search.delta == delta {
+                return; // Already searching this way.
             }
-            _ => match self.folder.iter().position(|p| p == &current) {
-                Some(i) if delta < 0 => i,
-                Some(i) => i.saturating_add(1),
-                None => return,
-            },
-        };
-        let candidates: Vec<PathBuf> = if delta < 0 {
-            self.folder.get(..start).unwrap_or_default().iter().rev().cloned().collect()
-        } else {
-            self.folder.get(start..).unwrap_or_default().to_vec()
-        };
-        let (mut skipped, mut checked) = (0usize, 0usize);
-        let total = candidates.len();
-        for path in candidates {
-            // Ordinary images (and files gone since listing) are passed over quietly.
-            let thermal = planck_thermogram::probe(&path);
-            checked += 1;
-            if thermal {
-                if self.open(path.clone()) {
-                    if skipped > 0 {
-                        self.status = format!("{} (skipped {skipped} file{} planck cannot open)", self.status, if skipped == 1 { "" } else { "s" });
-                    }
-                    return;
-                }
-                skipped += 1;
+            search.cancel.store(true, Ordering::Relaxed);
+        }
+        let resume = self.resume.clone().filter(|(_, d)| *d == delta).map(|(p, _)| p);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("browse".to_owned()).spawn(move || {
+            let found = catch_unwind(AssertUnwindSafe(|| search_folder(&current, resume.as_deref(), delta, &flag)))
+                .unwrap_or_else(|_| Found::Failed("the folder search stopped unexpectedly".to_owned()));
+            let _ = tx.send(found);
+        });
+        match spawned {
+            Ok(_) => {
+                self.search = Some(Search { delta, cancel, rx });
+                self.status = "Searching the folder…".to_owned();
             }
-            if checked == MAX_CHECKS && checked < total {
-                let way = if delta < 0 { "earlier" } else { "later" };
-                let failed = if skipped > 0 { format!(" ({skipped} could not be opened)") } else { String::new() };
-                self.status = format!("No {way} thermogram in the next {MAX_CHECKS} files{failed}; press again to search further");
-                self.resume = Some((path, delta));
+            Err(e) => self.status = format!("error: cannot start the folder search: {e}"),
+        }
+    }
+
+    /// Picks up the result of a running folder search.
+    fn drive_search(&mut self, ctx: &egui::Context) {
+        let Some(search) = self.search.as_ref() else { return };
+        let found = match search.rx.try_recv() {
+            Ok(found) => found,
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 return;
             }
-        }
-        self.status = match (delta < 0, skipped) {
-            (true, 0) => "First thermogram in the folder".to_owned(),
-            (false, 0) => "Last thermogram in the folder".to_owned(),
-            (true, n) => format!("No earlier thermogram in the folder ({n} file{} planck cannot open)", if n == 1 { "" } else { "s" }),
-            (false, n) => format!("No later thermogram in the folder ({n} file{} planck cannot open)", if n == 1 { "" } else { "s" }),
+            Err(mpsc::TryRecvError::Disconnected) => Found::Failed("the folder search stopped unexpectedly".to_owned()),
         };
+        let delta = search.delta;
+        self.search = None;
+        let note = |skipped: usize| {
+            if skipped > 0 { format!(" (skipped {skipped} file{} planck cannot open)", if skipped == 1 { "" } else { "s" }) } else { String::new() }
+        };
+        match found {
+            Found::Opened { path, t, folder, skipped } => {
+                self.install(path, *t, folder);
+                self.status.push_str(&note(skipped));
+            }
+            Found::Limit { last, folder, skipped } => {
+                self.folder = folder;
+                self.resume = Some((last, delta));
+                let way = if delta < 0 { "earlier" } else { "later" };
+                self.status = format!("No {way} thermogram in the next {MAX_CHECKS} files{}; press again to search further", note(skipped));
+            }
+            Found::End { folder, skipped } => {
+                self.folder = folder;
+                self.resume = None;
+                let first = delta < 0;
+                self.status = format!("{} thermogram in the folder{}", if first { "First" } else { "Last" }, note(skipped));
+            }
+            // The previous list and any search position stay, so another press can retry.
+            Found::Failed(e) => self.status = format!("error: {e}"),
+        }
     }
 
     /// Whether the photo alignment matters for what is shown.
@@ -340,8 +369,7 @@ impl App {
                     let improved = fit.is_improvement();
                     doc.fit = FitState::Done(fit);
                     if improved {
-                        doc.composite = None;
-                        doc.texture = None;
+                        doc.stale = true;
                     }
                 }
                 Ok(Err(e)) => doc.fit = FitState::Failed(e),
@@ -375,12 +403,13 @@ impl App {
     fn ensure_picture(&mut self, ctx: &egui::Context) {
         let geometry = self.geometry();
         let mode = self.mode;
-        let (edges, palette, range, fit_view) = (self.edges, self.palette, self.range, self.fit_view);
+        let (edges, palette, range, fit_view, interpolate) = (self.edges, self.palette, self.range, self.fit_view, self.interpolate);
         let mut zoom_factor = 1.0f32;
         let Some(doc) = self.doc.as_mut() else { return };
-        if doc.texture.is_some() {
+        if !doc.stale && doc.texture.is_some() {
             return;
         }
+        doc.stale = false;
         if edges > 0.0 && doc.edge_plane.is_none() {
             doc.edge_plane = doc.t.visible.as_deref().map(align::edges);
         }
@@ -393,6 +422,7 @@ impl App {
             edges: if mode == Mode::Visible { 0.0 } else { edges },
             geometry,
             edge_plane: doc.edge_plane.as_ref(),
+            interpolate,
         };
         match compose::compose(&doc.t, &opts) {
             Ok(c) => {
@@ -408,9 +438,13 @@ impl App {
                 // its thermal map and "Save render" keep full resolution.
                 let max_side = ctx.input(|i| i.max_texture_side).max(1);
                 let image = texture_image(&c, max_side);
-                let filter =
-                    if mode == Mode::Thermal && c.width == doc.t.width() { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
-                doc.texture = Some(ctx.load_texture("picture", image, filter));
+                // Magnified on screen: blocks of pixels unless smoothing is chosen.
+                let filter = if interpolate { egui::TextureOptions::LINEAR } else { egui::TextureOptions::NEAREST };
+                match doc.texture.as_mut() {
+                    // Replacing the image in place keeps the old one on screen until the new one is uploaded.
+                    Some(tex) => tex.set(image, filter),
+                    None => doc.texture = Some(ctx.load_texture("picture", image, filter)),
+                }
                 doc.composite = Some(c);
             }
             Err(e) => {
@@ -426,6 +460,7 @@ impl App {
         let ctx = root.ctx().clone();
         self.handle_input(&ctx);
         self.drive_fit(&ctx);
+        self.drive_search(&ctx);
         self.ensure_picture(&ctx);
         self.top_bar(root);
         self.status_bar(root);
@@ -464,9 +499,14 @@ impl App {
                 k(egui::Key::T),
                 k(egui::Key::O) && !i.modifiers.command,
                 k(egui::Key::V),
+                k(egui::Key::I),
             ]
         });
-        let [open, prev, next, fit, thermal, overlay, visible] = keys;
+        let [open, prev, next, fit, thermal, overlay, visible, smooth] = keys;
+        if smooth {
+            self.interpolate = !self.interpolate;
+            self.invalidate();
+        }
         if open {
             self.open_dialog();
         }
@@ -814,6 +854,8 @@ impl App {
         });
         let mut mark = self.mark_extremes;
         ui.checkbox(&mut mark, "Mark hottest and coldest pixel");
+        let mut smooth = self.interpolate;
+        ui.checkbox(&mut smooth, "Smooth between pixels").on_hover_text("Off: every thermal pixel shows as a block (I)");
 
         section(ui, "Temperature range");
         let mut auto = self.auto_range;
@@ -1036,6 +1078,10 @@ impl App {
             self.auto_fit_range();
         }
         self.mark_extremes = mark;
+        if smooth != self.interpolate {
+            self.interpolate = smooth;
+            self.invalidate();
+        }
         if auto != self.auto_range || range != self.range {
             self.auto_range = auto;
             self.range = range;
@@ -1235,13 +1281,83 @@ fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }
 
+/// Files checked at most per arrow-key search, so a folder full of other images ends a search in bounded time.
+const MAX_CHECKS: usize = 1000;
+/// Files that look like thermograms but fail to open, at most per search (each costs a full read).
+const MAX_FAILED_OPENS: usize = 20;
+
+/// A running arrow-key search (see [`search_folder`]).
+struct Search {
+    delta: isize,
+    cancel: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Found>,
+}
+
+/// Outcome of a folder search.
+enum Found {
+    /// A thermogram, already loaded.
+    Opened { path: PathBuf, t: Box<Thermogram>, folder: Vec<PathBuf>, skipped: usize },
+    /// The search stopped at its limit after `last`; the next press continues there.
+    Limit { last: PathBuf, folder: Vec<PathBuf>, skipped: usize },
+    /// No further thermogram in that direction.
+    End { folder: Vec<PathBuf>, skipped: usize },
+    /// The folder could not be listed, or the search was cancelled or stopped.
+    Failed(String),
+}
+
+/// Lists the folder of `current` and looks for the next thermogram in direction `delta`, continuing after `resume`
+/// (the last file a limited search checked) if given. Runs off the UI thread.
+fn search_folder(current: &Path, resume: Option<&Path>, delta: isize, cancel: &AtomicBool) -> Found {
+    let folder = match list_folder(current) {
+        Ok(f) => f,
+        Err(e) => return Found::Failed(format!("cannot read the folder: {e}")),
+    };
+    let start = match resume {
+        // Files before `at` sort before `last`; `last` itself is at `at` if it still exists.
+        Some(last) => {
+            let at = folder.partition_point(|p| p.as_path() < last);
+            if delta < 0 || folder.get(at).map(PathBuf::as_path) != Some(last) { at } else { at.saturating_add(1) }
+        }
+        None => match folder.iter().position(|p| p == current) {
+            Some(i) if delta < 0 => i,
+            Some(i) => i.saturating_add(1),
+            None => return Found::End { folder, skipped: 0 },
+        },
+    };
+    let candidates: Vec<PathBuf> = if delta < 0 {
+        folder.get(..start).unwrap_or_default().iter().rev().cloned().collect()
+    } else {
+        folder.get(start..).unwrap_or_default().to_vec()
+    };
+    let total = candidates.len();
+    let mut skipped = 0usize;
+    for (i, path) in candidates.into_iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Found::Failed("folder search cancelled".to_owned());
+        }
+        // Ordinary images (and files gone since listing) are passed over quietly.
+        if planck_thermogram::probe(&path) {
+            match Thermogram::open(&path) {
+                Ok(t) => return Found::Opened { path, t: Box::new(t), folder, skipped },
+                Err(_) => skipped += 1,
+            }
+        }
+        let checked = i + 1;
+        if (checked == MAX_CHECKS || skipped == MAX_FAILED_OPENS) && checked < total {
+            return Found::Limit { last: path, folder, skipped };
+        }
+    }
+    Found::End { folder, skipped }
+}
+
 /// Files next to `path` with an extension planck opens, sorted by name, always including `path`. Reads only the
 /// directory; whether a file is a thermogram is checked when the arrow keys reach it.
-fn folder_of(path: &Path) -> Vec<PathBuf> {
-    let Some(dir) = path.parent() else { return vec![path.to_path_buf()] };
-    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-    let Ok(entries) = std::fs::read_dir(dir) else { return vec![path.to_path_buf()] };
-    let mut files: Vec<PathBuf> = entries
+fn list_folder(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
         .map(|e| e.path())
@@ -1252,7 +1368,12 @@ fn folder_of(path: &Path) -> Vec<PathBuf> {
         files.push(path.to_path_buf());
     }
     files.sort();
-    files
+    Ok(files)
+}
+
+/// [`list_folder`], or just `path` if the folder cannot be read.
+fn folder_of(path: &Path) -> Vec<PathBuf> {
+    list_folder(path).unwrap_or_else(|_| vec![path.to_path_buf()])
 }
 
 /// The picture as a texture image, box-reduced by a whole factor if a side exceeds `max_side`.
