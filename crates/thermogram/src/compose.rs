@@ -99,7 +99,7 @@ impl ThermalMap {
 
 /// Temperature of the thermal pixel containing the point.
 fn nearest(t: &Thermogram, x: f32, y: f32) -> Option<f32> {
-    if x < 0.0 || y < 0.0 {
+    if !(x >= 0.0 && y >= 0.0) {
         return None;
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // non-negative

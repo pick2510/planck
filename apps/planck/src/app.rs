@@ -297,7 +297,6 @@ impl App {
         match spawned {
             Ok(_) => {
                 self.search = Some(Search { delta, cancel, rx });
-                self.status = "Searching the folder…".to_owned();
             }
             Err(e) => self.status = format!("error: cannot start the folder search: {e}"),
         }
@@ -324,11 +323,11 @@ impl App {
                 self.install(path, *t, folder);
                 self.status.push_str(&note(skipped));
             }
-            Found::Limit { last, folder, skipped } => {
+            Found::Limit { last, folder, checked, skipped } => {
                 self.folder = folder;
                 self.resume = Some((last, delta));
                 let way = if delta < 0 { "earlier" } else { "later" };
-                self.status = format!("No {way} thermogram in the next {MAX_CHECKS} files{}; press again to search further", note(skipped));
+                self.status = format!("No {way} thermogram in the next {checked} files{}; press again to search further", note(skipped));
             }
             Found::End { folder, skipped } => {
                 self.folder = folder;
@@ -449,7 +448,15 @@ impl App {
             }
             Err(e) => {
                 self.status = format!("error: {e}");
+                // Fall back to the plain thermal picture, rebuilt next frame (once: Thermal without edges cannot
+                // fail the same way).
+                if mode != Mode::Thermal || edges > 0.0 {
+                    doc.stale = true;
+                }
                 self.mode = Mode::Thermal;
+                if edges > 0.0 && mode == Mode::Thermal {
+                    self.edges = 0.0;
+                }
                 self.fit_view = true;
             }
         }
@@ -500,9 +507,14 @@ impl App {
                 k(egui::Key::O) && !i.modifiers.command,
                 k(egui::Key::V),
                 k(egui::Key::I),
+                k(egui::Key::Escape),
             ]
         });
-        let [open, prev, next, fit, thermal, overlay, visible, smooth] = keys;
+        let [open, prev, next, fit, thermal, overlay, visible, smooth, escape] = keys;
+        if escape && let Some(search) = self.search.take() {
+            search.cancel.store(true, Ordering::Relaxed);
+            self.status = "Folder search stopped".to_owned();
+        }
         if smooth {
             self.interpolate = !self.interpolate;
             self.invalidate();
@@ -684,6 +696,11 @@ impl App {
     fn status_bar(&mut self, root: &mut egui::Ui) {
         egui::Panel::bottom("status").frame(egui::Frame::new().fill(BAR).inner_margin(egui::Margin::symmetric(12, 4))).show(root, |ui| {
             ui.horizontal(|ui| {
+                if self.search.is_some() {
+                    ui.spinner();
+                    ui.label(egui::RichText::new("Searching the folder… (Esc: stop)").color(MUTED));
+                    ui.separator();
+                }
                 let color = if self.status.starts_with("error") { HOT } else { MUTED };
                 ui.label(egui::RichText::new(&self.status).color(color));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1298,7 +1315,7 @@ enum Found {
     /// A thermogram, already loaded.
     Opened { path: PathBuf, t: Box<Thermogram>, folder: Vec<PathBuf>, skipped: usize },
     /// The search stopped at its limit after `last`; the next press continues there.
-    Limit { last: PathBuf, folder: Vec<PathBuf>, skipped: usize },
+    Limit { last: PathBuf, folder: Vec<PathBuf>, checked: usize, skipped: usize },
     /// No further thermogram in that direction.
     End { folder: Vec<PathBuf>, skipped: usize },
     /// The folder could not be listed, or the search was cancelled or stopped.
@@ -1344,7 +1361,7 @@ fn search_folder(current: &Path, resume: Option<&Path>, delta: isize, cancel: &A
         }
         let checked = i + 1;
         if (checked == MAX_CHECKS || skipped == MAX_FAILED_OPENS) && checked < total {
-            return Found::Limit { last: path, folder, skipped };
+            return Found::Limit { last: path, folder, checked, skipped };
         }
     }
     Found::End { folder, skipped }
