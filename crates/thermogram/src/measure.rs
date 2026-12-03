@@ -156,11 +156,15 @@ impl Acc {
 /// Longest name a measurement can be given, in characters.
 pub const MAX_LABEL: usize = 64;
 
-/// Checks `name` as the new name of measurement `index` and returns the label to store (trimmed). It must not be
-/// empty, longer than [`MAX_LABEL`] characters or hold control characters, and must not show like another
-/// measurement's name (ignoring case). A bare number shows with the kind's prefix, as file labels do ("2" → "Sp2").
-pub fn rename(existing: &[Measurement], index: usize, name: &str) -> std::result::Result<String, String> {
-    let shape = existing.get(index).ok_or("no such measurement")?.shape;
+/// Characters that don't show but change how text around them shows (direction overrides, zero-width marks).
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{AD}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+}
+
+/// Checks a name on its own and returns it trimmed: not empty, at most [`MAX_LABEL`] characters, and without
+/// control or invisible formatting characters.
+pub fn check_name(name: &str) -> std::result::Result<String, String> {
     let label = name.trim();
     if label.is_empty() {
         return Err("a name can't be empty".to_owned());
@@ -168,15 +172,24 @@ pub fn rename(existing: &[Measurement], index: usize, name: &str) -> std::result
     if label.chars().count() > MAX_LABEL {
         return Err(format!("a name can have at most {MAX_LABEL} characters"));
     }
-    if label.chars().any(char::is_control) {
-        return Err("a name can't hold control characters".to_owned());
+    if label.chars().any(|c| c.is_control() || is_format(c)) {
+        return Err("a name can't hold control or invisible formatting characters".to_owned());
     }
-    let shown = Measurement { label: label.to_owned(), shape }.display_label();
+    Ok(label.to_owned())
+}
+
+/// Checks `name` as the new name of measurement `index` and returns the label to store: [`check_name`], and it
+/// must not show like another measurement's name (ignoring case). A bare number shows with the kind's prefix, as
+/// file labels do ("2" → "Sp2").
+pub fn rename(existing: &[Measurement], index: usize, name: &str) -> std::result::Result<String, String> {
+    let shape = existing.get(index).ok_or("no such measurement")?.shape;
+    let label = check_name(name)?;
+    let shown = Measurement { label: label.clone(), shape }.display_label();
     let taken = existing.iter().enumerate().any(|(i, m)| i != index && m.display_label().to_lowercase() == shown.to_lowercase());
     if taken {
         return Err(format!("{shown} is already in use"));
     }
-    Ok(label.to_owned())
+    Ok(label)
 }
 
 /// Name for a new measurement: the first of `{prefix}1`, `{prefix}2`, … not used by any measurement (as

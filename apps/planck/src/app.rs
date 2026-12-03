@@ -1020,8 +1020,8 @@ impl App {
         // Measurements (working copy).
         section(ui, "Measurements");
         let mut remove: Option<usize> = None;
-        // A name typed and confirmed (Enter or clicking elsewhere); Esc drops it.
-        let mut renamed: Option<(usize, String)> = None;
+        // A name typed and confirmed (Enter or clicking elsewhere), or `None` text for Esc (keep the name).
+        let mut renamed: Option<(usize, Option<String>)> = None;
         let mut start_rename: Option<(usize, String)> = None;
         let mut add_spot = false;
         let mut add_box = false;
@@ -1053,6 +1053,7 @@ impl App {
                         .char_limit(measure::MAX_LABEL)
                         .desired_width((ui.available_width() - 8.0).max(NAME_WIDTH))
                         .hint_text(name.as_str())
+                        .id_salt(("rename", i))
                         .show(ui);
                     let field = out.response;
                     // Just opened: take the keyboard with the whole name selected, so typing replaces it.
@@ -1064,7 +1065,7 @@ impl App {
                     }
                     if field.lost_focus() {
                         let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                        renamed = Some((i, if escaped { name.clone() } else { text.clone() }));
+                        renamed = Some((i, (!escaped).then(|| text.clone())));
                     }
                     return;
                 }
@@ -1280,18 +1281,17 @@ impl App {
             if let Some((i, text)) = renamed {
                 self.renaming = None;
                 let old = doc.measurements.get(i).map(Measurement::display_label).unwrap_or_default();
-                // Compared as shown: a file's "1" left as "Sp1" is not a rename.
-                match (measure::rename(&doc.measurements, i, &text), doc.measurements.get_mut(i)) {
-                    (Ok(label), Some(m)) => {
-                        let was = std::mem::replace(&mut m.label, label);
-                        if m.display_label() == old {
-                            m.label = was;
-                        } else {
+                // Esc, or the name as it was, changes nothing (a file's names needn't pass the checks).
+                if let Some(text) = text.filter(|t| t.trim() != old) {
+                    match (measure::rename(&doc.measurements, i, &text), doc.measurements.get_mut(i)) {
+                        // "1" typed for Sp1 shows the same: not a rename either.
+                        (Ok(label), Some(m)) if (Measurement { label: label.clone(), shape: m.shape }).display_label() != old => {
+                            m.label = label;
                             self.status = format!("Renamed {old} to {}", m.display_label());
                         }
+                        (Ok(_), _) => {}
+                        (Err(e), _) => self.status = format!("Not renamed: {e}"),
                     }
-                    (Ok(_), None) => {}
-                    (Err(e), _) => self.status = format!("Not renamed: {e}"),
                 }
             }
             if let Some(start) = start_rename {

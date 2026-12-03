@@ -120,7 +120,21 @@ fn inspect_measures_added_spots_and_boxes() {
     }
     assert!(cli(&["inspect", &thermal_png(), "--box", "0,0,8,4", "--spot", "7.9,3.9"]).status.success(), "the whole image is fine");
     // Malformed shapes are usage errors.
-    for bad in [["--box", "1,2"], ["--spot", "1,2,3,4"], ["--box", "1,2,0,3"], ["--box", "Hot=1,2"], ["--rename", "Sp1"]] {
+    let long = format!("{}=1,1", "x".repeat(65));
+    for bad in [
+        ["--box", "1,2"],
+        ["--spot", "1,2,3,4"],
+        ["--box", "1,2,0,3"],
+        ["--box", "Hot=1,2"],
+        ["--rename", "Sp1"],
+        // Names wrong on their own: no file needed to tell.
+        ["--spot", "=1,1"],
+        ["--spot", " =1,1"],
+        ["--spot", &long],
+        ["--spot", "x\u{202E}y=1,1"],
+        ["--rename", "Sp1="],
+        ["--rename", "=New"],
+    ] {
         assert_eq!(cli(&["inspect", "/nonexistent.jpg", bad[0], bad[1]]).status.code(), Some(2), "{bad:?}");
     }
 }
@@ -140,13 +154,12 @@ fn inspect_names_and_renames_measurements() {
     );
     // Renames see the names before them, ignoring case.
     assert_eq!(labels(&["--spot", "1,1", "--spot", "2,2", "--rename", "sp1=Pipe", "--rename", "SP2=Sp1"]), ["Pipe", "Sp1"]);
-    // A name in use, an empty or unknown one fails like other measurements that can't be made.
-    for bad in [
-        &["--spot", "A=1,1", "--spot", "a=2,2"][..],
-        &["--spot", "=1,1"],
-        &["--spot", "1,1", "--spot", "2,2", "--rename", "Sp2=sp1"],
-        &["--rename", "Sp9=New"],
-    ] {
+    // Names given get theirs before unnamed ones are numbered, whatever the order on the line.
+    assert_eq!(labels(&["--box", "Sp1=1,1,2,2", "--spot", "3,3"]), ["Sp2", "Sp1"]);
+    // Names may start with a hyphen.
+    assert_eq!(labels(&["--spot", "-hot=1,1", "--rename", "-HOT=cold"]), ["cold"]);
+    // A name in use or an unknown one depends on the file: a failure like other measurements that can't be made.
+    for bad in [&["--spot", "A=1,1", "--spot", "a=2,2"][..], &["--spot", "1,1", "--spot", "2,2", "--rename", "Sp2=sp1"], &["--rename", "Sp9=New"]] {
         let o = cli(&[&["inspect", &thermal_png()], bad].concat());
         assert_eq!(o.status.code(), Some(1), "{bad:?}");
         assert!(String::from_utf8_lossy(&o.stderr).starts_with("error: "), "{bad:?}");

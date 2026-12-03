@@ -31,15 +31,17 @@ enum Command {
         file: PathBuf,
         #[command(flatten)]
         params: Params,
-        /// Also measure a spot at X,Y (thermal pixels from the top left; repeatable), named NAME if given.
+        /// Also measure a spot at X,Y (thermal pixels from the top left; repeatable), named NAME if given. Named
+        /// measurements get their names before unnamed ones are numbered.
         #[arg(long = "spot", value_name = "[NAME=]X,Y", value_parser = parse_spot, allow_hyphen_values = true)]
         spots: Vec<(Option<String>, Shape)>,
         /// Also measure the box X,Y,W,H: top-left corner, width and height in thermal pixels (repeatable), named
         /// NAME if given.
         #[arg(long = "box", value_name = "[NAME=]X,Y,W,H", value_parser = parse_box, allow_hyphen_values = true)]
         boxes: Vec<(Option<String>, Shape)>,
-        /// Rename the measurement shown as OLD (ignoring case; the file's or one added) to NEW (repeatable).
-        #[arg(long = "rename", value_name = "OLD=NEW", value_parser = parse_rename)]
+        /// Rename the measurement shown as OLD (ignoring case; OLD can't hold "=") to NEW. Applies after --spot and
+        /// --box, so it can rename the file's measurements or added ones; repeatable, in the order given.
+        #[arg(long = "rename", value_name = "OLD=NEW", value_parser = parse_rename, allow_hyphen_values = true)]
         renames: Vec<(String, String)>,
         #[arg(long)]
         json: bool,
@@ -121,16 +123,16 @@ fn parse_shift(s: &str) -> Result<(f32, f32), String> {
     Ok((n(x)?, n(y)?))
 }
 
-/// `NAME=` in front of a shape's numbers, if there (numbers never hold `=`, so a name may).
-fn named(s: &str) -> (Option<String>, &str) {
+/// `NAME=` in front of a shape's numbers, if there (numbers never hold `=`, so a name may), checked on its own.
+fn named(s: &str) -> Result<(Option<String>, &str), String> {
     match s.rsplit_once('=') {
-        Some((name, numbers)) => (Some(name.to_owned()), numbers),
-        None => (None, s),
+        Some((name, numbers)) => Ok((Some(measure::check_name(name)?), numbers)),
+        None => Ok((None, s)),
     }
 }
 
 fn parse_spot(s: &str) -> Result<(Option<String>, Shape), String> {
-    let (name, numbers) = named(s);
+    let (name, numbers) = named(s)?;
     match measure::parse_shape(numbers)? {
         spot @ Shape::Spot { .. } => Ok((name, spot)),
         _ => Err("use [NAME=]X,Y".to_owned()),
@@ -138,15 +140,21 @@ fn parse_spot(s: &str) -> Result<(Option<String>, Shape), String> {
 }
 
 fn parse_box(s: &str) -> Result<(Option<String>, Shape), String> {
-    let (name, numbers) = named(s);
+    let (name, numbers) = named(s)?;
     match measure::parse_shape(numbers)? {
         area @ Shape::Area { .. } => Ok((name, area)),
         _ => Err("use [NAME=]X,Y,W,H".to_owned()),
     }
 }
 
+/// `OLD=NEW`, split at the first `=`: OLD can't hold one, NEW can.
 fn parse_rename(s: &str) -> Result<(String, String), String> {
-    s.split_once('=').map(|(old, new)| (old.trim().to_owned(), new.to_owned())).ok_or_else(|| "use OLD=NEW".to_owned())
+    let (old, new) = s.split_once('=').ok_or("use OLD=NEW")?;
+    let old = old.trim();
+    if old.is_empty() {
+        return Err("use OLD=NEW, with the name to change before the =".to_owned());
+    }
+    Ok((old.to_owned(), measure::check_name(new)?))
 }
 
 fn parse_mode(s: &str) -> Result<Mode, String> {
@@ -342,7 +350,8 @@ fn run(command: Command) -> Result<String, String> {
         Command::Inspect { file, params, spots, boxes, renames, json: as_json } => {
             let mut t = load(&file, &params)?;
             // Added after the file's own, named as given or like the viewer names them.
-            for (name, shape) in spots.into_iter().chain(boxes) {
+            let added: Vec<(Option<String>, Shape)> = spots.into_iter().chain(boxes).collect();
+            for &(_, shape) in &added {
                 let (w, h) = (t.width() as f32, t.height() as f32);
                 let inside = match shape {
                     Shape::Spot { x, y } => (0.0..w).contains(&x) && (0.0..h).contains(&y),
@@ -364,15 +373,33 @@ fn run(command: Command) -> Result<String, String> {
                 {
                     return Err(format!("box {x},{y},{bw},{bh} covers no whole pixel"));
                 }
-                let label = measure::next_label(&t.measurements, shape.prefix());
-                t.measurements.push(Measurement { label, shape });
+            }
+            // Given names first, checked against the file's and each other; then numbers for the rest (so an
+            // unnamed spot can't take the "Sp1" a later --box Sp1=… asks for).
+            let mut named: Vec<Measurement> = t.measurements.clone();
+            for (name, shape) in &added {
                 if let Some(name) = name {
-                    let i = t.measurements.len().saturating_sub(1);
-                    let label = measure::rename(&t.measurements, i, &name).map_err(|e| format!("can't name a measurement {name:?}: {e}"))?;
-                    if let Some(m) = t.measurements.get_mut(i) {
+                    named.push(Measurement { label: String::new(), shape: *shape });
+                    let i = named.len().saturating_sub(1);
+                    let label = measure::rename(&named, i, name).map_err(|e| format!("can't name a measurement {name:?}: {e}"))?;
+                    if let Some(m) = named.last_mut() {
                         m.label = label;
                     }
                 }
+            }
+            let mut given = named.split_off(t.measurements.len()).into_iter();
+            let mut all = named;
+            all.extend(given.clone());
+            for (name, shape) in added {
+                let m = match name {
+                    Some(_) => given.next(),
+                    None => {
+                        let m = Measurement { label: measure::next_label(&all, shape.prefix()), shape };
+                        all.push(m.clone());
+                        Some(m)
+                    }
+                };
+                t.measurements.extend(m);
             }
             // Then renames, of the file's measurements or added ones, in the order given.
             for (old, new) in renames {
@@ -381,7 +408,7 @@ fn run(command: Command) -> Result<String, String> {
                     .iter()
                     .position(|m| m.display_label().to_lowercase() == old.to_lowercase())
                     .ok_or_else(|| format!("no measurement {old:?}"))?;
-                let label = measure::rename(&t.measurements, i, &new).map_err(|e| format!("can't rename {old}: {e}"))?;
+                let label = measure::rename(&t.measurements, i, &new).map_err(|e| format!("can't rename {old:?}: {e}"))?;
                 if let Some(m) = t.measurements.get_mut(i) {
                     m.label = label;
                 }
