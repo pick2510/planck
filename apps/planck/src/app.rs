@@ -282,6 +282,7 @@ impl App {
             self.folder.get(start..).unwrap_or_default().to_vec()
         };
         let (mut skipped, mut checked) = (0usize, 0usize);
+        let total = candidates.len();
         for path in candidates {
             // Ordinary images (and files gone since listing) are passed over quietly.
             let thermal = planck_thermogram::probe(&path);
@@ -295,7 +296,7 @@ impl App {
                 }
                 skipped += 1;
             }
-            if checked == MAX_CHECKS {
+            if checked == MAX_CHECKS && checked < total {
                 let way = if delta < 0 { "earlier" } else { "later" };
                 let failed = if skipped > 0 { format!(" ({skipped} could not be opened)") } else { String::new() };
                 self.status = format!("No {way} thermogram in the next {MAX_CHECKS} files{failed}; press again to search further");
