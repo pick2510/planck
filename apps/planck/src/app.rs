@@ -100,6 +100,8 @@ pub struct App {
     doc: Option<Doc>,
     /// Siblings of the open file that planck can open, sorted by name.
     folder: Vec<PathBuf>,
+    /// Set while `step` opens a file from `folder`, so the folder is not listed and probed again.
+    stepping: bool,
     palette: Palette,
     unit: Unit,
     auto_range: bool,
@@ -136,6 +138,7 @@ impl App {
         let mut app = Self {
             doc: None,
             folder: Vec::new(),
+            stepping: false,
             palette: start.palette,
             unit: Unit::default(),
             auto_range: true,
@@ -191,7 +194,10 @@ impl App {
                     texture: None,
                 };
                 doc.refresh_stats();
-                self.folder = folder_of(&doc.path);
+                // Arrow keys move within the listed folder; any other open lists the folder again.
+                if !(self.stepping && self.folder.contains(&doc.path)) {
+                    self.folder = folder_of(&doc.path);
+                }
                 self.status = match &doc.stats {
                     Some(_) => format!("Opened {}", file_name(&doc.path)),
                     None => format!("Opened {}: no temperatures in this file", file_name(&doc.path)),
@@ -261,7 +267,10 @@ impl App {
         };
         let mut skipped = 0usize;
         for path in candidates {
-            if self.open(path) {
+            self.stepping = true;
+            let opened = self.open(path);
+            self.stepping = false;
+            if opened {
                 if skipped > 0 {
                     self.status = format!("{} (skipped {skipped} file{} planck cannot open)", self.status, if skipped == 1 { "" } else { "s" });
                 }
@@ -1228,11 +1237,14 @@ fn texture_image(c: &Composite, max_side: usize) -> egui::ColorImage {
         let pixels = c.rgba.as_chunks::<4>().0.iter().map(|&[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a)).collect();
         return egui::ColorImage::new([c.width, c.height], pixels);
     }
-    let (w, h) = ((c.width / k).max(1), (c.height / k).max(1));
+    // Ceiling division keeps the right and bottom edges (their blocks are partial), so the texture covers
+    // exactly the picture's rectangle.
+    let (w, h) = (c.width.div_ceil(k), c.height.div_ceil(k));
     let mut pixels = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {
             let mut sum = [0u32; 4];
+            let mut n = 0u32;
             for yy in y * k..(y * k + k).min(c.height) {
                 for xx in x * k..(x * k + k).min(c.width) {
                     let i = (yy * c.width + xx) * 4;
@@ -1240,12 +1252,12 @@ fn texture_image(c: &Composite, max_side: usize) -> egui::ColorImage {
                         for (s, v) in sum.iter_mut().zip([r, g, b, a]) {
                             *s += u32::from(v);
                         }
+                        n += 1;
                     }
                 }
             }
-            let n = (k * k) as u32;
             #[allow(clippy::cast_possible_truncation)] // averages of u8
-            let [r, g, b, a] = sum.map(|s| (s / n) as u8);
+            let [r, g, b, a] = sum.map(|s| (s / n.max(1)) as u8);
             pixels.push(Color32::from_rgba_unmultiplied(r, g, b, a));
         }
     }

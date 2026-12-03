@@ -377,7 +377,7 @@ fn photo_field(lum: &Integral, cell: f32) -> Result<Field> {
 ///
 /// Coarse to fine: the first level averages the thermal image in blocks sized so the search window stays about
 /// 15 cells whatever the camera's resolution; each further level halves the block and refines around the best
-/// result. The photo is first reduced so one working pixel is about one thermal pixel or smaller.
+/// result. Very detailed photos are first reduced to at least four working pixels per thermal pixel.
 pub fn fit(t: &Thermogram, start: Geometry, cancel: &AtomicBool) -> Result<Fit> {
     let photo = t.visible.as_ref().ok_or_else(|| Error::Unsupported("no visible photo".to_owned()))?;
     if !(start.scale.is_finite() && start.scale > 0.0) {
@@ -392,9 +392,10 @@ pub fn fit(t: &Thermogram, start: Geometry, cancel: &AtomicBool) -> Result<Fit> 
     let cancelled = || cancel.load(Ordering::Relaxed);
     let stop = || Error::Unsupported("alignment cancelled".to_owned());
 
-    // Work in a reduced photo: `k` photo pixels per working pixel (scale ≥ 1.1 working pixel per thermal pixel).
+    // Work in a reduced photo: `k` photo pixels per working pixel, keeping at least 4 working pixels per thermal
+    // pixel (cell edges fall on whole working pixels; coarser reduction measurably costs accuracy).
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // positive, small
-    let k = ((start.scale / 1.1).floor() as usize).clamp(1, 256);
+    let k = ((start.scale / 4.0).floor() as usize).clamp(1, 256);
     let kf = k as f32;
     let lum = Integral::new(&reduced_luminance(photo, k));
     if cancelled() {
