@@ -148,7 +148,7 @@ pub fn read_fff(data: &[u8], format: SourceFormat) -> Result<Thermogram> {
 
     if let Some(image) = record(record::EMBEDDED_IMAGE) {
         match read_embedded_image(image) {
-            Ok(photo) => thermogram.visible = Some(photo),
+            Ok(photo) => thermogram.visible = Some(std::sync::Arc::new(photo)),
             Err(e) => notes.push(format!("visible photo not shown: {e}")),
         }
     }
@@ -241,16 +241,29 @@ fn read_embedded_image(record: &[u8]) -> Result<image::RgbImage> {
     if !(body.starts_with(&[0xFF, 0xD8]) || body.starts_with(b"\x89PNG")) {
         return Err(Error::Unsupported("embedded photo is not a JPEG or PNG".to_owned()));
     }
-    Ok(decode_image(body)?.to_rgb8())
+    Ok(decode_image_max(body, MAX_PHOTO_PIXELS)?.to_rgb8())
 }
 
-/// Decodes an embedded JPEG/PNG with allocation limits.
-pub(crate) fn decode_image(bytes: &[u8]) -> Result<image::DynamicImage> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| Error::Image(e.to_string()))?;
+/// Largest embedded photo, in pixels (a 64-megapixel photo; the planes derived from it stay bounded).
+pub const MAX_PHOTO_PIXELS: u64 = 64 * 1024 * 1024;
+
+/// Decodes an embedded JPEG/PNG, refusing images over `max_pixels` before any pixel is decoded.
+pub(crate) fn decode_image_max(bytes: &[u8], max_pixels: u64) -> Result<image::DynamicImage> {
+    let reader = || image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| Error::Image(e.to_string()));
+    let (w, h) = reader()?.into_dimensions().map_err(|e| Error::Image(e.to_string()))?;
+    if u64::from(w).saturating_mul(u64::from(h)) > max_pixels {
+        return Err(Error::Unsupported(format!("image of {w}×{h} pixels is too large")));
+    }
+    let mut reader = reader()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_FILE_LEN);
     reader.limits(limits);
     reader.decode().map_err(|e| Error::Image(e.to_string()))
+}
+
+/// Decodes a thermal image (raw PNG, 16-bit PNG) with the thermal size cap.
+pub(crate) fn decode_image(bytes: &[u8]) -> Result<image::DynamicImage> {
+    decode_image_max(bytes, u64::try_from(crate::MAX_PIXELS).unwrap_or(u64::MAX))
 }
 
 /// Offsets in the camera-information record.

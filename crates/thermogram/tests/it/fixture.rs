@@ -24,6 +24,8 @@ pub struct Builder {
     pub tools: Vec<Tool>,
     pub gps: Option<(f64, f64, char, char)>,
     pub photo: Option<image::RgbImage>,
+    /// Raw bytes for the embedded photo, instead of encoding `photo`.
+    pub photo_bytes: Option<Vec<u8>>,
     /// Photo-to-thermal field-of-view ratio for the PiP record.
     pub real_to_ir: f32,
 }
@@ -44,6 +46,7 @@ impl Builder {
             tools: Vec::new(),
             gps: Some((47.5, 8.7, 'N', 'E')),
             photo: None,
+            photo_bytes: None,
             real_to_ir: 1.25,
         }
     }
@@ -156,6 +159,12 @@ impl Builder {
     }
 
     fn photo_record(&self) -> Option<Vec<u8>> {
+        if let Some(bytes) = &self.photo_bytes {
+            let mut v = vec![0u8; 32];
+            put_u16(&mut v, 0, 3);
+            v.extend_from_slice(bytes);
+            return Some(v);
+        }
         let photo = self.photo.as_ref()?;
         let mut v = vec![0u8; 32];
         put_u16(&mut v, 0, 3);

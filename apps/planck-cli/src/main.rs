@@ -49,7 +49,8 @@ enum Command {
     /// Render what the viewer shows to PNG or JPEG (chosen by the output extension).
     Render {
         file: PathBuf,
-        #[arg(short, long)]
+        /// Output image: .png, .jpg or .jpeg.
+        #[arg(short, long, value_parser = parse_render_output)]
         output: PathBuf,
         /// Palette name: camera (the file's own, default), hot-metal, turbo, inferno, white-hot, …
         #[arg(long, default_value = "camera", value_parser = parse_palette)]
@@ -58,7 +59,7 @@ enum Command {
         #[arg(long, default_value = "thermal", value_parser = parse_mode)]
         mode: Mode,
         /// Strength of the photo's edges blended onto the thermal image, 0–100 %.
-        #[arg(long, default_value_t = 0.0)]
+        #[arg(long, default_value_t = 0.0, value_parser = parse_percent_f32)]
         edges: f32,
         #[command(flatten)]
         alignment: Alignment,
@@ -80,7 +81,8 @@ enum Command {
     /// Write the temperatures: .tif/.tiff as 32-bit float °C, .png as 16-bit centikelvin.
     Export {
         file: PathBuf,
-        #[arg(short, long)]
+        /// Output file: .tif, .tiff or .png.
+        #[arg(short, long, value_parser = parse_export_output)]
         output: PathBuf,
         #[command(flatten)]
         params: Params,
@@ -125,20 +127,20 @@ fn geometry(t: &Thermogram, a: &Alignment) -> Option<Geometry> {
 /// Measurement parameters that replace the file's values (radiometric files only).
 #[derive(Args, Default)]
 struct Params {
-    /// Object emissivity, 0..1.
-    #[arg(long)]
+    /// Object emissivity, above 0 up to 1.
+    #[arg(long, value_parser = parse_emissivity)]
     emissivity: Option<f64>,
     /// Object distance in metres.
-    #[arg(long)]
+    #[arg(long, value_parser = parse_distance)]
     distance: Option<f64>,
     /// Reflected apparent temperature in °C.
-    #[arg(long, allow_negative_numbers = true)]
+    #[arg(long, allow_negative_numbers = true, value_parser = parse_finite)]
     reflected: Option<f64>,
     /// Air temperature in °C.
-    #[arg(long, allow_negative_numbers = true)]
+    #[arg(long, allow_negative_numbers = true, value_parser = parse_finite)]
     air: Option<f64>,
     /// Relative humidity in percent.
-    #[arg(long)]
+    #[arg(long, value_parser = parse_percent)]
     humidity: Option<f64>,
 }
 
@@ -154,28 +156,20 @@ impl Params {
         let Some(mut r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) else {
             return Err("measurement parameters need a radiometric file (this one holds temperatures already)".to_owned());
         };
+        // Values were range-checked when the arguments were parsed.
         if let Some(e) = self.emissivity {
-            if !(e > 0.0 && e <= 1.0) {
-                return Err(format!("emissivity {e} is outside 0..1"));
-            }
             r.emissivity = e;
         }
         if let Some(d) = self.distance {
-            if !(d >= 0.0 && d.is_finite()) {
-                return Err(format!("distance {d} must be a non-negative number of metres"));
-            }
             r.distance_m = d;
         }
         if let Some(v) = self.reflected {
-            r.reflected_c = finite(v, "reflected temperature")?;
+            r.reflected_c = v;
         }
         if let Some(v) = self.air {
-            r.atmosphere_c = finite(v, "air temperature")?;
+            r.atmosphere_c = v;
         }
         if let Some(h) = self.humidity {
-            if !(0.0..=100.0).contains(&h) {
-                return Err(format!("humidity {h} is outside 0..100 %"));
-            }
             r.humidity = h / 100.0;
         }
         t.set_radiometry(r);
@@ -183,8 +177,43 @@ impl Params {
     }
 }
 
-fn finite(v: f64, what: &str) -> Result<f64, String> {
-    if v.is_finite() { Ok(v) } else { Err(format!("{what} must be a number")) }
+fn parse_finite(s: &str) -> Result<f64, String> {
+    s.trim().parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("{s:?} is not a number"))
+}
+
+fn parse_emissivity(s: &str) -> Result<f64, String> {
+    parse_finite(s).and_then(|e| if e > 0.0 && e <= 1.0 { Ok(e) } else { Err(format!("emissivity {e} is outside 0..1")) })
+}
+
+fn parse_distance(s: &str) -> Result<f64, String> {
+    parse_finite(s).and_then(|d| if d >= 0.0 { Ok(d) } else { Err(format!("distance {d} is negative")) })
+}
+
+fn parse_percent(s: &str) -> Result<f64, String> {
+    parse_finite(s).and_then(|p| if (0.0..=100.0).contains(&p) { Ok(p) } else { Err(format!("{p} is outside 0..100 %")) })
+}
+
+#[allow(clippy::cast_possible_truncation)] // 0..=100
+fn parse_percent_f32(s: &str) -> Result<f32, String> {
+    parse_percent(s).map(|p| p as f32)
+}
+
+fn parse_render_output(s: &str) -> Result<PathBuf, String> {
+    let p = PathBuf::from(s);
+    palette::RenderFormat::from_path(&p).map(|_| p).map_err(|e| e.to_string())
+}
+
+fn parse_export_output(s: &str) -> Result<PathBuf, String> {
+    let p = PathBuf::from(s);
+    match p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("tif" | "tiff" | "png") => Ok(p),
+        _ => Err("temperatures are exported as .tif, .tiff or .png".to_owned()),
+    }
+}
+
+/// Whether two paths name the same existing file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 fn parse_unit(s: &str) -> Result<Unit, String> {
@@ -200,6 +229,18 @@ fn parse_palette(s: &str) -> Result<Palette, String> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Command::Render { min: Some(lo), max: Some(hi), .. } = &cli.command
+        && lo.partial_cmp(hi) != Some(std::cmp::Ordering::Less)
+    {
+        eprintln!("error: --min {lo} must be below --max {hi}");
+        return ExitCode::from(2);
+    }
+    if let Command::Render { file, output, .. } | Command::Export { file, output, .. } = &cli.command
+        && same_file(file, output)
+    {
+        eprintln!("error: refusing to overwrite the input file");
+        return ExitCode::from(1);
+    }
     match run(cli.command) {
         Ok(out) => {
             if !out.is_empty() {
@@ -268,27 +309,24 @@ fn run(command: Command) -> Result<String, String> {
             if x >= t.width() || y >= t.height() {
                 return Err(format!("pixel ({x}, {y}) is outside the {}×{} image", t.width(), t.height()));
             }
-            let c = t.at(x, y);
+            let c = t.at(x, y).ok_or_else(|| format!("no temperature at ({x}, {y})"))?;
             if as_json {
                 #[derive(Serialize)]
                 struct At {
                     x: usize,
                     y: usize,
-                    celsius: Option<f32>,
-                    value: Option<f32>,
+                    celsius: f32,
+                    value: f32,
                     unit: Unit,
                     raw: Option<u16>,
                 }
-                json(&At { x, y, celsius: c, value: c.map(|c| unit.from_celsius(c)), unit, raw: t.raw_at(x, y) })
+                json(&At { x, y, celsius: c, value: unit.from_celsius(c), unit, raw: t.raw_at(x, y) })
             } else {
-                c.map(|c| unit.format(Some(c))).ok_or_else(|| format!("no temperature at ({x}, {y})"))
+                Ok(unit.format(Some(c)))
             }
         }
         Command::Render { file, output, palette: pal, mode, edges, alignment, min, max, params } => {
             let t = load(&file, &params)?;
-            if !(0.0..=100.0).contains(&edges) {
-                return Err(format!("edges {edges} is outside 0..100 %"));
-            }
             let (lo, hi) = match (mode, t.stats()) {
                 (Mode::Visible, _) => (0.0, 1.0),
                 (_, Some(stats)) => (min.unwrap_or(stats.min), max.unwrap_or(stats.max)),
@@ -302,7 +340,7 @@ fn run(command: Command) -> Result<String, String> {
             if needs_photo && geometry.is_none() {
                 return Err("overlay and edges need a visible photo with alignment data".to_owned());
             }
-            let plane = if edges > 0.0 { t.visible.as_ref().map(align::edges) } else { None };
+            let plane = if edges > 0.0 { t.visible.as_deref().map(align::edges) } else { None };
             let lut = pal.lut_for(&t);
             let opts = compose::Options { mode, lut: &lut, lo, hi, edges: edges / 100.0, geometry, edge_plane: plane.as_ref() };
             let c = compose::compose(&t, &opts).map_err(|e| e.to_string())?;
@@ -339,12 +377,7 @@ fn run(command: Command) -> Result<String, String> {
         Command::Export { file, output, params } => {
             let t = load(&file, &params)?;
             let ext = output.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            match ext.as_str() {
-                "tif" | "tiff" => plain::write_tiff(&t, &output),
-                "png" => plain::write_png16(&t, &output),
-                _ => return Err(format!("cannot export temperatures as \".{ext}\" (use .tif, .tiff or .png)")),
-            }
-            .map_err(|e| e.to_string())?;
+            if ext == "png" { plain::write_png16(&t, &output) } else { plain::write_tiff(&t, &output) }.map_err(|e| e.to_string())?;
             Ok(String::new())
         }
     }

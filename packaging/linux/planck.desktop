@@ -6,6 +6,6 @@ Comment=View thermal images: temperatures, palettes, measurements, photo overlay
 Exec=planck %f
 Icon=planck
 Terminal=false
-Categories=Graphics;Viewer;Science;
+Categories=Graphics;Viewer;
 MimeType=image/jpeg;image/tiff;image/png;
 Keywords=thermal;infrared;thermography;thermogram;

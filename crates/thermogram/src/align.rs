@@ -97,6 +97,9 @@ impl Plane {
     /// Bilinear sample with pixel centres at `i + 0.5`; `None` outside.
     pub fn sample(&self, x: f32, y: f32) -> Option<f32> {
         let (fx, fy) = (x - 0.5, y - 0.5);
+        if self.width == 0 || self.height == 0 {
+            return None;
+        }
         if !(fx >= 0.0 && fy >= 0.0 && fx <= (self.width - 1) as f32 && fy <= (self.height - 1) as f32) {
             return None;
         }
@@ -127,6 +130,9 @@ pub fn edges(photo: &image::RgbImage) -> Plane {
 
 /// Box blur of radius `r` (separable, edges clamped).
 fn box_blur(p: &Plane, r: usize) -> Plane {
+    if p.width == 0 || p.height == 0 {
+        return p.clone();
+    }
     let pass = |src: &[f32], w: usize, h: usize, horizontal: bool| -> Vec<f32> {
         let mut out = vec![0.0; src.len()];
         let (lines, len) = if horizontal { (h, w) } else { (w, h) };
@@ -157,6 +163,8 @@ fn box_blur(p: &Plane, r: usize) -> Plane {
 
 /// Largest working grid of the alignment search, in cells (bounds time and memory for odd geometries).
 pub const MAX_GRID: usize = 4 * 1024 * 1024;
+/// Most cell comparisons one search level may make (a 480×640 camera needs about 2·10⁸ on the coarse level).
+pub const MAX_WORK: u64 = 600_000_000;
 
 /// Result of an alignment fit.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -366,6 +374,12 @@ pub fn fit(t: &Thermogram, start: Geometry, cancel: &AtomicBool) -> Result<Fit> 
         #[allow(clippy::cast_possible_truncation)]
         let radius = if k == 0 { ((width * 0.12) / f as f32).ceil() as isize } else { radius };
         let centre = best;
+        let side = u64::try_from(radius.saturating_mul(2).saturating_add(1)).unwrap_or(u64::MAX);
+        let cells = u64::try_from((lv.area[2] - lv.area[0]).saturating_mul(lv.area[3] - lv.area[1])).unwrap_or(u64::MAX);
+        let work = side.saturating_mul(side).saturating_mul(cells).saturating_mul(u64::try_from(2 * steps + 1).unwrap_or(1));
+        if work > MAX_WORK {
+            return Err(Error::Unsupported("alignment search too large for this image".to_owned()));
+        }
         for s in -steps..=steps {
             if cancelled() {
                 return Err(stop());
@@ -376,6 +390,9 @@ pub fn fit(t: &Thermogram, start: Geometry, cancel: &AtomicBool) -> Result<Fit> 
             #[allow(clippy::cast_possible_truncation)]
             let (cx, cy) = ((centre.offset_x / cell).round() as isize, (centre.offset_y / cell).round() as isize);
             for dy in -radius..=radius {
+                if cancelled() {
+                    return Err(stop());
+                }
                 for dx in -radius..=radius {
                     let sc = score(&lv.thermal, &pf, cx + dx, cy + dy, lv.area);
                     if sc > best_score {

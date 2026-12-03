@@ -129,8 +129,8 @@ pub struct Thermogram {
     celsius: Vec<f32>,
     /// Raw sensor values (radiometric files only), kept so temperatures can be recomputed.
     raw: Option<Vec<u16>>,
-    /// The visible-light photo, if the file has one.
-    pub visible: Option<image::RgbImage>,
+    /// The visible-light photo, if the file has one (shared: cloning a thermogram does not copy it).
+    pub visible: Option<std::sync::Arc<image::RgbImage>>,
     pub metadata: Metadata,
     /// Measurement tools stored by the camera.
     pub measurements: Vec<Measurement>,

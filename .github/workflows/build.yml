@@ -54,6 +54,8 @@ jobs:
           export LDAI_OUTPUT="planck-${version}-x86_64.AppImage"
           ./linuxdeploy --appdir AppDir -d packaging/linux/planck.desktop -i planck.png --output appimage
           ls -la planck-*.AppImage*
+          # The self-update data must be there, or AppImageUpdate cannot find new releases.
+          test -s "planck-${version}-x86_64.AppImage.zsync"
       - uses: actions/upload-artifact@v4
         with:
           name: linux

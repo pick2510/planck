@@ -56,6 +56,8 @@ struct Doc {
     fit: FitState,
     edge_plane: Option<Plane>,
     composite: Option<Composite>,
+    /// Width of the last composed picture, to keep the zoom when the resolution changes.
+    previous_width: Option<usize>,
     texture: Option<TextureHandle>,
 }
 
@@ -152,7 +154,7 @@ impl App {
             shot_done: Arc::new(AtomicBool::new(false)),
         };
         if let Some(file) = start.file {
-            app.open(file);
+            let _ = app.open(file);
         }
         app
     }
@@ -162,7 +164,10 @@ impl App {
         self
     }
 
-    fn open(&mut self, path: PathBuf) {
+    /// Opens a file; on failure the current document stays and the status says why.
+    fn open(&mut self, path: PathBuf) -> bool {
+        // Absolute, so the folder listing and the open file compare equal.
+        let path = std::path::absolute(&path).unwrap_or(path);
         match Thermogram::open(&path) {
             Ok(t) => {
                 if let Some(old) = self.doc.as_mut() {
@@ -182,6 +187,7 @@ impl App {
                     fit: FitState::NotNeeded,
                     edge_plane: None,
                     composite: None,
+                    previous_width: None,
                     texture: None,
                 };
                 doc.refresh_stats();
@@ -195,6 +201,8 @@ impl App {
                     Gesture::Spot(_) => Gesture::Stale,
                     g => g,
                 };
+                // Parallax differs from shot to shot: a manual shift belongs to one file.
+                self.shift = (0.0, 0.0);
                 if !self.mode_available(self.mode) {
                     self.mode = Mode::Thermal;
                 }
@@ -202,9 +210,11 @@ impl App {
                     self.auto_fit_range();
                 }
                 self.fit_view = true;
+                true
             }
             Err(e) => {
                 self.status = format!("error: {}: {e}", file_name(&path));
+                false
             }
         }
     }
@@ -240,15 +250,31 @@ impl App {
         }
     }
 
-    /// Opens the file `delta` places away in the folder.
+    /// Opens the next (`delta` = 1) or previous (-1) file in the folder that planck can open, skipping others.
     fn step(&mut self, delta: isize) {
         let Some(doc) = self.doc.as_ref() else { return };
-        let Some(i) = self.folder.iter().position(|p| p == &doc.path) else { return };
-        let Some(next) = i.checked_add_signed(delta).and_then(|j| self.folder.get(j)).cloned() else {
-            self.status = if delta < 0 { "First file in the folder".to_owned() } else { "Last file in the folder".to_owned() };
-            return;
+        let Some(start) = self.folder.iter().position(|p| p == &doc.path) else { return };
+        let candidates: Vec<PathBuf> = if delta < 0 {
+            self.folder.get(..start).unwrap_or_default().iter().rev().cloned().collect()
+        } else {
+            self.folder.get(start.saturating_add(1)..).unwrap_or_default().to_vec()
         };
-        self.open(next);
+        let mut skipped = 0usize;
+        for path in candidates {
+            if self.open(path) {
+                if skipped > 0 {
+                    self.status = format!("{} (skipped {skipped} file{} planck cannot open)", self.status, if skipped == 1 { "" } else { "s" });
+                }
+                return;
+            }
+            skipped += 1;
+        }
+        self.status = match (delta < 0, skipped) {
+            (true, 0) => "First file in the folder".to_owned(),
+            (false, 0) => "Last file in the folder".to_owned(),
+            (true, n) => format!("No earlier thermogram in the folder ({n} other file{} skipped)", if n == 1 { "" } else { "s" }),
+            (false, n) => format!("No later thermogram in the folder ({n} other file{} skipped)", if n == 1 { "" } else { "s" }),
+        };
     }
 
     /// Whether the photo alignment matters for what is shown.
@@ -314,13 +340,14 @@ impl App {
     fn ensure_picture(&mut self, ctx: &egui::Context) {
         let geometry = self.geometry();
         let mode = self.mode;
-        let (edges, palette, range) = (self.edges, self.palette, self.range);
+        let (edges, palette, range, fit_view) = (self.edges, self.palette, self.range, self.fit_view);
+        let mut zoom_factor = 1.0f32;
         let Some(doc) = self.doc.as_mut() else { return };
         if doc.texture.is_some() {
             return;
         }
         if edges > 0.0 && doc.edge_plane.is_none() {
-            doc.edge_plane = doc.t.visible.as_ref().map(align::edges);
+            doc.edge_plane = doc.t.visible.as_deref().map(align::edges);
         }
         let lut = palette.lut_for(&doc.t);
         let opts = compose::Options {
@@ -334,6 +361,14 @@ impl App {
         };
         match compose::compose(&doc.t, &opts) {
             Ok(c) => {
+                // Keep the on-screen size when the picture's resolution changes (edges upscale it).
+                if let Some(old) = doc.previous_width.filter(|&w| w > 0 && w != c.width)
+                    && c.width > 0
+                    && !fit_view
+                {
+                    zoom_factor = old as f32 / c.width as f32;
+                }
+                doc.previous_width = Some(c.width);
                 let pixels = c.rgba.as_chunks::<4>().0.iter().map(|&[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a)).collect();
                 let image = egui::ColorImage::new([c.width, c.height], pixels);
                 let filter =
@@ -344,8 +379,10 @@ impl App {
             Err(e) => {
                 self.status = format!("error: {e}");
                 self.mode = Mode::Thermal;
+                self.fit_view = true;
             }
         }
+        self.zoom *= zoom_factor;
     }
 
     fn frame(&mut self, root: &mut egui::Ui) {
@@ -375,7 +412,7 @@ impl App {
             })
         });
         if let Some(path) = dropped {
-            self.open(path);
+            let _ = self.open(path);
         }
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -417,12 +454,14 @@ impl App {
     }
 
     fn open_dialog(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter("Thermograms", EXTENSIONS);
+        // File-chooser filters can be case-sensitive (the Linux portal is): offer `jpg` and `JPG` alike.
+        let extensions: Vec<String> = EXTENSIONS.iter().flat_map(|e| [e.to_string(), e.to_ascii_uppercase()]).collect();
+        let mut dialog = rfd::FileDialog::new().add_filter("Thermograms", &extensions).add_filter("All files", &["*"]);
         if let Some(dir) = self.doc.as_ref().and_then(|d| d.path.parent()) {
             dialog = dialog.set_directory(dir);
         }
         if let Some(path) = dialog.pick_file() {
-            self.open(path);
+            let _ = self.open(path);
         }
     }
 
@@ -502,12 +541,19 @@ impl App {
         let Some(doc) = self.doc.as_ref() else { return };
         let stem = doc.path.file_stem().and_then(|s| s.to_str()).unwrap_or("thermogram").to_owned();
         let dir = doc.path.parent().map(Path::to_path_buf);
+        let refused = std::cell::Cell::new(false);
         let ask = |name: String, label: &str, ext: &[&str]| {
             let mut d = rfd::FileDialog::new().set_file_name(name).add_filter(label, ext);
             if let Some(dir) = &dir {
                 d = d.set_directory(dir);
             }
-            d.save_file()
+            // Never write over the thermogram being viewed.
+            let p = d.save_file()?;
+            if same_file(&p, &doc.path) {
+                refused.set(true);
+                return None;
+            }
+            Some(p)
         };
         let mut result: Option<(PathBuf, planck_thermogram::Result<()>)> = None;
         let shown = doc.composite.as_ref().map(|c| (c.width, c.height, c.rgba.clone()));
@@ -534,6 +580,9 @@ impl App {
                 let r = plain::write_png16(&doc.t, &p);
                 result = Some((p, r));
             }
+        }
+        if refused.get() {
+            self.status = "error: refusing to overwrite the open thermogram; choose another name".to_owned();
         }
         if let Some((p, r)) = result {
             self.status = match r {
@@ -757,7 +806,13 @@ impl App {
         if doc.measurements.is_empty() {
             ui.label(egui::RichText::new("No measurements").color(MUTED));
         }
-        if ui.button("+ Spot").on_hover_text("Add a spot in the middle (or double-click the image)").clicked() {
+        let can_add = doc.composite.as_ref().is_some_and(|c| c.thermal.is_some());
+        if ui
+            .add_enabled(can_add, egui::Button::new("+ Spot"))
+            .on_hover_text("Add a spot in the middle (or double-click the image)")
+            .on_disabled_hover_text("Spots are placed on the thermal image: switch to Thermal or Overlay")
+            .clicked()
+        {
             add_spot = true;
         }
 
@@ -789,8 +844,22 @@ impl App {
             ui.label(egui::RichText::new(status).color(MUTED).size(12.0));
             ui.horizontal(|ui| {
                 ui.label("Shift");
-                ui.add(egui::DragValue::new(&mut shift.0).speed(0.5).range(-MAX_SHIFT..=MAX_SHIFT).prefix("X ").suffix(" px"));
-                ui.add(egui::DragValue::new(&mut shift.1).speed(0.5).range(-MAX_SHIFT..=MAX_SHIFT).prefix("Y ").suffix(" px"));
+                ui.add(
+                    egui::DragValue::new(&mut shift.0)
+                        .speed(0.5)
+                        .range(-MAX_SHIFT..=MAX_SHIFT)
+                        .clamp_existing_to_range(false)
+                        .prefix("X ")
+                        .suffix(" px"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut shift.1)
+                        .speed(0.5)
+                        .range(-MAX_SHIFT..=MAX_SHIFT)
+                        .clamp_existing_to_range(false)
+                        .prefix("Y ")
+                        .suffix(" px"),
+                );
                 if ui.add_enabled(shift != (0.0, 0.0), egui::Button::new("Reset")).clicked() {
                     shift = (0.0, 0.0);
                 }
@@ -805,21 +874,33 @@ impl App {
             let mut e = r;
             egui::Grid::new("params").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                 ui.label("Emissivity");
-                ui.add(egui::DragValue::new(&mut e.emissivity).speed(0.005).range(0.01..=1.0).fixed_decimals(3));
+                ui.add(egui::DragValue::new(&mut e.emissivity).speed(0.005).range(0.01..=1.0).clamp_existing_to_range(false).fixed_decimals(3));
                 ui.end_row();
                 ui.label("Distance");
-                ui.add(egui::DragValue::new(&mut e.distance_m).speed(0.05).range(0.0..=10_000.0).fixed_decimals(2).suffix(" m"));
+                ui.add(
+                    egui::DragValue::new(&mut e.distance_m)
+                        .speed(0.05)
+                        .range(0.0..=10_000.0)
+                        .clamp_existing_to_range(false)
+                        .fixed_decimals(2)
+                        .suffix(" m"),
+                );
                 ui.end_row();
                 temperature_field(ui, "Reflected temperature", &mut e.reflected_c, unit);
                 temperature_field(ui, "Air temperature", &mut e.atmosphere_c, unit);
                 ui.label("Relative humidity");
                 let mut rh = e.humidity * 100.0;
-                if ui.add(egui::DragValue::new(&mut rh).speed(0.5).range(0.0..=100.0).fixed_decimals(0).suffix(" %")).changed() {
+                if ui
+                    .add(egui::DragValue::new(&mut rh).speed(0.5).range(0.0..=100.0).clamp_existing_to_range(false).fixed_decimals(0).suffix(" %"))
+                    .changed()
+                {
                     e.humidity = rh / 100.0;
                 }
                 ui.end_row();
                 ui.label("Window transmission");
-                ui.add(egui::DragValue::new(&mut e.window_transmission).speed(0.005).range(0.01..=1.0).fixed_decimals(3));
+                ui.add(
+                    egui::DragValue::new(&mut e.window_transmission).speed(0.005).range(0.01..=1.0).clamp_existing_to_range(false).fixed_decimals(3),
+                );
                 ui.end_row();
             });
             if e != r {
@@ -1099,6 +1180,11 @@ fn tag(painter: &egui::Painter, at: Pos2, text: &str, color: Color32, clip: Rect
     let bg = Rect::from_min_size(min, size);
     painter.rect_filled(bg, 4.0, Color32::from_black_alpha(190));
     painter.galley(min + vec2(5.0, 3.0), galley, color);
+}
+
+/// Whether two paths name the same existing file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 fn file_name(path: &Path) -> String {

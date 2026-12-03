@@ -60,7 +60,6 @@ fn failures_exit_1_with_an_error_line() {
     for args in [
         vec!["inspect", "/nonexistent/file.jpg"],
         vec!["at", input.as_str(), "100", "0"],
-        vec!["export", input.as_str(), "-o", "/tmp/x.bmp"],
         vec!["render", input.as_str(), "-o", "/tmp/x.png", "--mode", "overlay"],
         vec!["inspect", input.as_str(), "--emissivity", "0.5"],
     ] {
@@ -68,6 +67,31 @@ fn failures_exit_1_with_an_error_line() {
         assert_eq!(o.status.code(), Some(1), "{args:?}");
         assert!(String::from_utf8_lossy(&o.stderr).starts_with("error: "), "{args:?}");
     }
+}
+
+#[test]
+fn invalid_values_are_usage_errors_checked_before_reading() {
+    // The file does not exist: a usage error must be reported before it is opened.
+    for args in [
+        vec!["export", "/nonexistent.jpg", "-o", "x.bmp"],
+        vec!["render", "/nonexistent.jpg", "-o", "x.gif"],
+        vec!["render", "/nonexistent.jpg", "-o", "x.png", "--edges", "150"],
+        vec!["render", "/nonexistent.jpg", "-o", "x.png", "--min", "30", "--max", "20"],
+        vec!["inspect", "/nonexistent.jpg", "--emissivity", "2"],
+        vec!["inspect", "/nonexistent.jpg", "--humidity", "-5"],
+        vec!["inspect", "/nonexistent.jpg", "--distance", "NaN"],
+    ] {
+        assert_eq!(cli(&args).status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn never_writes_over_the_input() {
+    let input = thermal_png();
+    let before = std::fs::read(&input).unwrap();
+    let o = cli(&["export", &input, "-o", &input]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(std::fs::read(&input).unwrap(), before);
 }
 
 #[test]

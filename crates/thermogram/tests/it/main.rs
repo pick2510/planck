@@ -188,6 +188,64 @@ fn alignment_refuses_geometries_that_would_need_huge_grids() {
 }
 
 #[test]
+fn alignment_refuses_searches_that_would_take_too_long() {
+    // A very wide thermal image on a photo that makes the search window huge (found by review: ran for minutes).
+    let mut b = Builder::pattern_with_photo(64, 48, 2.0, (0.0, 0.0));
+    b.width = 8192;
+    b.height = 64;
+    b.celsius = vec![20.0; 8192 * 64];
+    b.real_to_ir = 0.06;
+    let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let stored = Geometry::stored(&t).unwrap();
+    let started = std::time::Instant::now();
+    assert!(align::fit(&t, stored, &AtomicBool::new(false)).is_err());
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "refusing took {:?}", started.elapsed());
+}
+
+#[test]
+fn oversized_embedded_photos_are_refused_before_decoding() {
+    // A PNG header claiming 20000×20000 pixels, without the pixels.
+    let chunk = |kind: &[u8], data: &[u8]| {
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        let crc = !body.iter().fold(!0u32, |mut c, &b| {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+            c
+        });
+        let mut out = (data.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc.to_be_bytes());
+        out
+    };
+    let mut ihdr = 20000u32.to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&20000u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(&chunk(b"IHDR", &ihdr));
+    png.extend_from_slice(&chunk(b"IDAT", &[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]));
+    png.extend_from_slice(&chunk(b"IEND", &[]));
+    let mut b = Builder::gradient(8, 8, 0.0, 1.0);
+    b.photo_bytes = Some(png);
+    let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    assert!(t.visible.is_none());
+    assert!(t.metadata.notes.iter().any(|n| n.contains("too large")), "{:?}", t.metadata.notes);
+}
+
+#[test]
+fn without_a_window_the_whole_distance_is_one_air_path() {
+    let b = Builder { realistic_atmosphere: true, ..Builder::gradient(2, 2, 0.0, 1.0) };
+    let mut r = b.radiometry();
+    r.distance_m = 100.0;
+    let tau = r.transmission(100.0);
+    let (w_obj, w_refl, w_atm) = (r.raw_from_celsius(50.0), r.raw_from_celsius(r.reflected_c), r.raw_from_celsius(r.atmosphere_c));
+    let textbook = r.emissivity * tau * w_obj + (1.0 - r.emissivity) * tau * w_refl + (1.0 - tau) * w_atm;
+    assert!((r.converter().raw(50.0) - textbook).abs() < 1e-6 * textbook.abs());
+}
+
+#[test]
 fn overlay_maps_thermal_points_onto_the_photo_and_back() {
     let b = Builder::pattern_with_photo(64, 48, 2.0, (0.0, 0.0));
     let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
