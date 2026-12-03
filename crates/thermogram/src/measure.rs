@@ -1,0 +1,215 @@
+//! Measurements: spots, boxes, ellipses and lines on the thermal image, from the file or added by the user.
+//!
+//! The camera stores its measurement tools in the measurement record. Each tool has a type (spot, area,
+//! ellipse, line), coordinates in thermal pixels and a label. Record layout and evidence: `docs/formats.md`.
+
+use serde::Serialize;
+
+use crate::bytes::{Order, Reader};
+use crate::{Error, Result, Thermogram};
+
+/// Where a measurement is, in thermal pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub enum Shape {
+    Spot {
+        x: f32,
+        y: f32,
+    },
+    /// Box with its top-left corner and size.
+    Area {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    /// Ellipse inside the box `x1..x2 × y1..y2`.
+    Ellipse {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+    },
+    Line {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+    },
+}
+
+impl Shape {
+    /// Label prefix for tools named only by number (as some cameras store them).
+    pub fn prefix(&self) -> &'static str {
+        match self {
+            Shape::Spot { .. } => "Sp",
+            Shape::Area { .. } => "Bx",
+            Shape::Ellipse { .. } => "El",
+            Shape::Line { .. } => "Li",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Measurement {
+    pub label: String,
+    pub shape: Shape,
+}
+
+/// Temperatures inside a measurement, °C.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Reading {
+    pub min: f32,
+    pub max: f32,
+    pub mean: f32,
+}
+
+impl Measurement {
+    /// Temperatures this measurement covers; `None` if it covers no pixel with a temperature.
+    pub fn read(&self, t: &Thermogram) -> Option<Reading> {
+        let mut acc = Acc::default();
+        let px = |v: f32| -> Option<usize> {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked non-negative and finite
+            (v.is_finite() && v >= 0.0).then(|| v.floor() as usize)
+        };
+        match self.shape {
+            Shape::Spot { x, y } => acc.add(t.at(px(x)?, px(y)?)),
+            Shape::Area { x, y, w, h } => {
+                let (x0, y0) = (px(x.max(0.0))?, px(y.max(0.0))?);
+                let (x1, y1) = (px((x + w).min(t.width() as f32))?, px((y + h).min(t.height() as f32))?);
+                for yy in y0..y1 {
+                    for xx in x0..x1 {
+                        acc.add(t.at(xx, yy));
+                    }
+                }
+            }
+            Shape::Ellipse { x1, y1, x2, y2 } => {
+                let (cx, cy) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0);
+                let (rx, ry) = (((x2 - x1) / 2.0).abs().max(0.5), ((y2 - y1) / 2.0).abs().max(0.5));
+                let (ya, yb) = (px((cy - ry).max(0.0))?, px((cy + ry).min(t.height() as f32))?);
+                let (xa, xb) = (px((cx - rx).max(0.0))?, px((cx + rx).min(t.width() as f32))?);
+                for yy in ya..yb {
+                    for xx in xa..xb {
+                        let dx = (xx as f32 + 0.5 - cx) / rx;
+                        let dy = (yy as f32 + 0.5 - cy) / ry;
+                        if dx * dx + dy * dy <= 1.0 {
+                            acc.add(t.at(xx, yy));
+                        }
+                    }
+                }
+            }
+            Shape::Line { x1, y1, x2, y2 } => {
+                let steps = (x2 - x1).abs().max((y2 - y1).abs()).ceil().clamp(1.0, 100_000.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped above
+                let n = steps as usize;
+                for i in 0..=n {
+                    let f = i as f32 / steps;
+                    let (x, y) = (x1 + (x2 - x1) * f, y1 + (y2 - y1) * f);
+                    if let (Some(x), Some(y)) = (px(x), px(y)) {
+                        acc.add(t.at(x, y));
+                    }
+                }
+            }
+        }
+        acc.finish()
+    }
+
+    /// The label to show: bare numbers get the tool's prefix ("1" → "Sp1").
+    pub fn display_label(&self) -> String {
+        let l = self.label.trim();
+        if l.is_empty() {
+            self.shape.prefix().to_owned()
+        } else if l.chars().all(|c| c.is_ascii_digit()) {
+            format!("{}{l}", self.shape.prefix())
+        } else {
+            l.to_owned()
+        }
+    }
+}
+
+#[derive(Default)]
+struct Acc {
+    min: f32,
+    max: f32,
+    sum: f64,
+    n: usize,
+}
+
+impl Acc {
+    fn add(&mut self, t: Option<f32>) {
+        let Some(t) = t else { return };
+        if self.n == 0 {
+            self.min = t;
+            self.max = t;
+        }
+        self.min = self.min.min(t);
+        self.max = self.max.max(t);
+        self.sum += f64::from(t);
+        self.n += 1;
+    }
+
+    fn finish(self) -> Option<Reading> {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        (self.n > 0).then(|| Reading { min: self.min, max: self.max, mean: (self.sum / self.n as f64) as f32 })
+    }
+}
+
+/// Name for a new spot: the first of `Sp1`, `Sp2`, … not used by any measurement (as displayed).
+pub fn next_spot_label(existing: &[Measurement]) -> String {
+    let used: Vec<String> = existing.iter().map(|m| m.display_label().to_ascii_lowercase()).collect();
+    (1..).map(|n: u32| format!("Sp{n}")).find(|l| !used.contains(&l.to_ascii_lowercase())).unwrap_or_else(|| "Sp".to_owned())
+}
+
+/// Most tools read from one record.
+const MAX_TOOLS: usize = 256;
+/// Bytes from the start of a tool to its coordinates.
+const TOOL_HEADER_LEN: usize = 36;
+
+/// Offsets inside one tool entry.
+mod tool {
+    /// Non-zero when the tool is shown.
+    pub const SHOWN: usize = 0;
+    pub const PARAMS_LEN: usize = 4;
+    pub const LABEL_LEN: usize = 6;
+    pub const KIND: usize = 12;
+}
+
+/// Reads the measurement record.
+pub(crate) fn read_record(record: &[u8]) -> Result<Vec<Measurement>> {
+    let order = {
+        let le = Reader::new(record, Order::Little, "measurement record").u16(0)?;
+        if (1..=0xff).contains(&le) { Order::Little } else { Order::Big }
+    };
+    let r = Reader::new(record, order, "measurement record");
+    let header_len = usize::from(r.u16(2)?);
+    let mut at = header_len;
+    let mut out = Vec::new();
+    while at.saturating_add(TOOL_HEADER_LEN) <= r.len() && out.len() < MAX_TOOLS {
+        let params_len = usize::from(r.u16(at + tool::PARAMS_LEN)?);
+        let label_len = usize::from(r.u16(at + tool::LABEL_LEN)?);
+        let len = TOOL_HEADER_LEN.saturating_add(params_len).saturating_add(label_len);
+        if at.saturating_add(len) > r.len() {
+            return Err(Error::Malformed("measurement tool is truncated".to_owned()));
+        }
+        let shown = r.u16(at + tool::SHOWN)? != 0;
+        let kind = r.u16(at + tool::KIND)?;
+        let params_at = at + TOOL_HEADER_LEN;
+        let n = params_len / 2;
+        let mut p = Vec::with_capacity(n);
+        for i in 0..n {
+            p.push(f32::from(r.i16(params_at + 2 * i)?));
+        }
+        let label = r.text(params_at + params_len, label_len).unwrap_or_default();
+        let shape = match (kind, p.as_slice()) {
+            (1, [x, y, ..]) => Some(Shape::Spot { x: x + 0.5, y: y + 0.5 }),
+            (2, [x, y, w, h, ..]) => Some(Shape::Area { x: *x, y: *y, w: *w, h: *h }),
+            (3, [_, _, x1, y1, x2, y2, ..]) => Some(Shape::Ellipse { x1: *x1, y1: *y1, x2: *x2, y2: *y2 }),
+            (4, [x1, y1, x2, y2, ..]) => Some(Shape::Line { x1: x1 + 0.5, y1: y1 + 0.5, x2: x2 + 0.5, y2: y2 + 0.5 }),
+            _ => None,
+        };
+        if shown && let Some(shape) = shape {
+            out.push(Measurement { label, shape });
+        }
+        at = at.saturating_add(len);
+    }
+    Ok(out)
+}

@@ -1,0 +1,20 @@
+# Build output
+/target
+
+# Real thermograms (they can hold personal data: GPS, serial numbers, people). Tests generate their own.
+*.jpg
+*.JPG
+*.jpeg
+*.JPEG
+*.fff
+*.FFF
+*.seq
+*.is2
+*.irg
+*.tif
+*.tiff
+/corpus/
+/plan/
+
+# Agent tool files
+/.claude/

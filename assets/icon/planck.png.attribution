@@ -1,0 +1,7 @@
+asset:        planck.png, planck-256.png
+title:        planck app icon
+author:       planck contributors
+source:       original work
+license:      MIT OR Apache-2.0
+added:        2026-12-03 by planck contributors
+notes:        drawn in code by crates/thermogram/examples/icon.rs (a warm spot through the hot-metal palette with a crosshair)

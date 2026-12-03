@@ -1,0 +1,1153 @@
+//! The viewer window.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
+use planck_thermogram::align::{self, Fit, Geometry, Plane};
+use planck_thermogram::compose::{self, Composite, Mode};
+use planck_thermogram::measure::{self, Measurement, Shape};
+use planck_thermogram::{EXTENSIONS, Palette, Radiometry, Stats, Thermogram, Unit, palette, plain};
+
+const BG: Color32 = Color32::from_rgb(0x16, 0x18, 0x1c);
+const BAR: Color32 = Color32::from_rgb(0x1f, 0x22, 0x28);
+const CARD: Color32 = Color32::from_rgb(0x24, 0x28, 0x2f);
+const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xeb);
+const MUTED: Color32 = Color32::from_rgb(0x9a, 0xa2, 0xad);
+const ACCENT: Color32 = Color32::from_rgb(0xff, 0x9a, 0x3c);
+const WARN: Color32 = Color32::from_rgb(0xff, 0xc8, 0x57);
+const HOT: Color32 = Color32::from_rgb(0xff, 0x4d, 0x4d);
+const COLD: Color32 = Color32::from_rgb(0x4d, 0xa6, 0xff);
+
+/// Largest zoom (screen pixels per picture pixel), and smallest relative to fitting the window.
+const MAX_ZOOM: f32 = 64.0;
+const MIN_ZOOM_OF_FIT: f32 = 0.1;
+/// How close (screen pixels) the pointer must be to grab a spot.
+const GRAB_RADIUS: f32 = 10.0;
+/// Spot labels sit this far from the crosshair, 22.5° below the horizontal.
+const LABEL_DISTANCE: f32 = 16.0;
+const LABEL_ANGLE: f32 = std::f32::consts::PI / 8.0;
+/// Largest manual alignment shift, photo pixels.
+const MAX_SHIFT: f32 = 400.0;
+
+/// State of the automatic parallax correction for the open file.
+enum FitState {
+    NotNeeded,
+    Running { cancel: Arc<AtomicBool>, rx: mpsc::Receiver<Result<Fit, String>> },
+    Done(Fit),
+    Failed(String),
+}
+
+/// An open thermogram and what is derived from it.
+struct Doc {
+    path: PathBuf,
+    t: Thermogram,
+    /// Parameters as read from the file, for "Reset".
+    file_radiometry: Option<Radiometry>,
+    stats: Option<Stats>,
+    /// Pixels of the coldest and hottest temperature.
+    extremes: Option<((usize, usize), (usize, usize))>,
+    /// Working copy of the measurements (starts as the file's; never written back).
+    measurements: Vec<Measurement>,
+    stored_geometry: Option<Geometry>,
+    fit: FitState,
+    edge_plane: Option<Plane>,
+    composite: Option<Composite>,
+    texture: Option<TextureHandle>,
+}
+
+impl Doc {
+    fn refresh_stats(&mut self) {
+        self.stats = self.t.stats();
+        let w = self.t.width().max(1);
+        let mut cold: Option<(usize, f32)> = None;
+        let mut hot: Option<(usize, f32)> = None;
+        for (i, &c) in self.t.celsius().iter().enumerate().filter(|(_, c)| c.is_finite()) {
+            if cold.is_none_or(|(_, v)| c < v) {
+                cold = Some((i, c));
+            }
+            if hot.is_none_or(|(_, v)| c > v) {
+                hot = Some((i, c));
+            }
+        }
+        self.extremes = cold.zip(hot).map(|((ci, _), (hi, _))| ((ci % w, ci / w), (hi % w, hi / w)));
+    }
+
+    fn cancel_fit(&mut self) {
+        if let FitState::Running { cancel, .. } = &self.fit {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A gesture on the canvas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Gesture {
+    None,
+    Pan,
+    /// Moving the measurement with this index.
+    Spot(usize),
+    /// Began on a spot that has since gone (e.g. another file loaded): ignore the rest of the drag.
+    Stale,
+}
+
+pub struct App {
+    doc: Option<Doc>,
+    /// Siblings of the open file that planck can open, sorted by name.
+    folder: Vec<PathBuf>,
+    palette: Palette,
+    unit: Unit,
+    auto_range: bool,
+    /// Displayed temperature span, °C.
+    range: (f32, f32),
+    mode: Mode,
+    /// Edge strength 0..1.
+    edges: f32,
+    /// Use the automatic parallax correction when it is clearly better.
+    auto_align: bool,
+    /// Manual alignment shift, photo pixels.
+    shift: (f32, f32),
+    mark_extremes: bool,
+    fit_view: bool,
+    zoom: f32,
+    pan: Vec2,
+    gesture: Gesture,
+    status: String,
+    screenshot: Option<(PathBuf, u32)>,
+    shot_done: Arc<AtomicBool>,
+}
+
+/// Options for the window from the command line.
+pub struct Start {
+    pub file: Option<PathBuf>,
+    pub screenshot: Option<PathBuf>,
+    pub mode: Mode,
+    pub edges: f32,
+    pub palette: Palette,
+}
+
+impl App {
+    pub fn new(start: Start) -> Self {
+        let mut app = Self {
+            doc: None,
+            folder: Vec::new(),
+            palette: start.palette,
+            unit: Unit::default(),
+            auto_range: true,
+            range: (0.0, 40.0),
+            mode: start.mode,
+            edges: start.edges.clamp(0.0, 1.0),
+            auto_align: true,
+            shift: (0.0, 0.0),
+            mark_extremes: false,
+            fit_view: true,
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+            gesture: Gesture::None,
+            status: "Open a thermogram (Ctrl+O) or drop one on the window".to_owned(),
+            screenshot: start.screenshot.map(|p| (p, 0)),
+            shot_done: Arc::new(AtomicBool::new(false)),
+        };
+        if let Some(file) = start.file {
+            app.open(file);
+        }
+        app
+    }
+
+    pub fn with_context(self, ctx: &egui::Context) -> Self {
+        apply_theme(ctx);
+        self
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        match Thermogram::open(&path) {
+            Ok(t) => {
+                if let Some(old) = self.doc.as_mut() {
+                    old.cancel_fit();
+                }
+                let file_radiometry = t.metadata.radiometry;
+                let stored_geometry = Geometry::stored(&t);
+                let measurements = t.measurements.clone();
+                let mut doc = Doc {
+                    path,
+                    t,
+                    file_radiometry,
+                    stats: None,
+                    extremes: None,
+                    measurements,
+                    stored_geometry,
+                    fit: FitState::NotNeeded,
+                    edge_plane: None,
+                    composite: None,
+                    texture: None,
+                };
+                doc.refresh_stats();
+                self.folder = folder_of(&doc.path);
+                self.status = match &doc.stats {
+                    Some(_) => format!("Opened {}", file_name(&doc.path)),
+                    None => format!("Opened {}: no temperatures in this file", file_name(&doc.path)),
+                };
+                self.doc = Some(doc);
+                self.gesture = match self.gesture {
+                    Gesture::Spot(_) => Gesture::Stale,
+                    g => g,
+                };
+                if !self.mode_available(self.mode) {
+                    self.mode = Mode::Thermal;
+                }
+                if self.auto_range {
+                    self.auto_fit_range();
+                }
+                self.fit_view = true;
+            }
+            Err(e) => {
+                self.status = format!("error: {}: {e}", file_name(&path));
+            }
+        }
+    }
+
+    fn mode_available(&self, mode: Mode) -> bool {
+        let Some(doc) = self.doc.as_ref() else { return mode == Mode::Thermal };
+        match mode {
+            Mode::Thermal => true,
+            Mode::Visible => doc.t.visible.is_some(),
+            Mode::Overlay => doc.stored_geometry.is_some(),
+        }
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        if self.mode_available(mode) && mode != self.mode {
+            self.mode = mode;
+            self.fit_view = true;
+            self.invalidate();
+        }
+    }
+
+    fn auto_fit_range(&mut self) {
+        if let Some(s) = self.doc.as_ref().and_then(|d| d.stats) {
+            self.range = if s.max > s.min { (s.min, s.max) } else { (s.min - 0.5, s.max + 0.5) };
+        }
+        self.invalidate();
+    }
+
+    fn invalidate(&mut self) {
+        if let Some(d) = self.doc.as_mut() {
+            d.composite = None;
+            d.texture = None;
+        }
+    }
+
+    /// Opens the file `delta` places away in the folder.
+    fn step(&mut self, delta: isize) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        let Some(i) = self.folder.iter().position(|p| p == &doc.path) else { return };
+        let Some(next) = i.checked_add_signed(delta).and_then(|j| self.folder.get(j)).cloned() else {
+            self.status = if delta < 0 { "First file in the folder".to_owned() } else { "Last file in the folder".to_owned() };
+            return;
+        };
+        self.open(next);
+    }
+
+    /// Whether the photo alignment matters for what is shown.
+    fn alignment_used(&self) -> bool {
+        self.mode == Mode::Overlay || (self.edges > 0.0 && self.mode == Mode::Thermal)
+    }
+
+    /// The alignment in use: stored, replaced by the fit when clearly better, plus the manual shift.
+    fn geometry(&self) -> Option<Geometry> {
+        let doc = self.doc.as_ref()?;
+        let mut g = doc.stored_geometry?;
+        if self.auto_align
+            && let FitState::Done(fit) = &doc.fit
+            && fit.is_improvement()
+        {
+            g = fit.geometry;
+        }
+        Some(g.shifted(self.shift.0, self.shift.1))
+    }
+
+    /// Starts the automatic fit when its result is needed, and collects a finished one.
+    fn drive_fit(&mut self, ctx: &egui::Context) {
+        let wanted = self.auto_align && self.alignment_used();
+        let Some(doc) = self.doc.as_mut() else { return };
+        if let FitState::Running { rx, .. } = &doc.fit {
+            match rx.try_recv() {
+                Ok(Ok(fit)) => {
+                    let improved = fit.is_improvement();
+                    doc.fit = FitState::Done(fit);
+                    if improved {
+                        doc.composite = None;
+                        doc.texture = None;
+                    }
+                }
+                Ok(Err(e)) => doc.fit = FitState::Failed(e),
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+                Err(mpsc::TryRecvError::Disconnected) => doc.fit = FitState::Failed("alignment stopped unexpectedly".to_owned()),
+            }
+            return;
+        }
+        if !wanted || !matches!(doc.fit, FitState::NotNeeded) {
+            return;
+        }
+        let Some(start) = doc.stored_geometry else { return };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let t = doc.t.clone();
+        let flag = Arc::clone(&cancel);
+        let repaint = ctx.clone();
+        let spawned = std::thread::Builder::new().name("align".to_owned()).spawn(move || {
+            let result = catch_unwind(AssertUnwindSafe(|| align::fit(&t, start, &flag)))
+                .map_err(|_| "internal error during alignment".to_owned())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = tx.send(result);
+            repaint.request_repaint();
+        });
+        doc.fit = match spawned {
+            Ok(_) => FitState::Running { cancel, rx },
+            Err(e) => FitState::Failed(format!("cannot start alignment: {e}")),
+        };
+    }
+
+    fn ensure_picture(&mut self, ctx: &egui::Context) {
+        let geometry = self.geometry();
+        let mode = self.mode;
+        let (edges, palette, range) = (self.edges, self.palette, self.range);
+        let Some(doc) = self.doc.as_mut() else { return };
+        if doc.texture.is_some() {
+            return;
+        }
+        if edges > 0.0 && doc.edge_plane.is_none() {
+            doc.edge_plane = doc.t.visible.as_ref().map(align::edges);
+        }
+        let lut = palette.lut_for(&doc.t);
+        let opts = compose::Options {
+            mode,
+            lut: &lut,
+            lo: range.0,
+            hi: range.1,
+            edges: if mode == Mode::Visible { 0.0 } else { edges },
+            geometry,
+            edge_plane: doc.edge_plane.as_ref(),
+        };
+        match compose::compose(&doc.t, &opts) {
+            Ok(c) => {
+                let pixels = c.rgba.as_chunks::<4>().0.iter().map(|&[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a)).collect();
+                let image = egui::ColorImage::new([c.width, c.height], pixels);
+                let filter =
+                    if mode == Mode::Thermal && c.width == doc.t.width() { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
+                doc.texture = Some(ctx.load_texture("picture", image, filter));
+                doc.composite = Some(c);
+            }
+            Err(e) => {
+                self.status = format!("error: {e}");
+                self.mode = Mode::Thermal;
+            }
+        }
+    }
+
+    fn frame(&mut self, root: &mut egui::Ui) {
+        let ctx = root.ctx().clone();
+        self.handle_input(&ctx);
+        self.drive_fit(&ctx);
+        self.ensure_picture(&ctx);
+        self.top_bar(root);
+        self.status_bar(root);
+        if self.doc.is_some() {
+            egui::Panel::right("side")
+                .resizable(true)
+                .default_size(320.0)
+                .frame(egui::Frame::new().fill(BAR).inner_margin(egui::Margin::symmetric(12, 10)))
+                .show(root, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
+                });
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(root, |ui| self.canvas(ui));
+    }
+
+    fn handle_input(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| {
+            i.raw.dropped_files.iter().find_map(|f| {
+                let p = f.path();
+                (!p.as_os_str().is_empty()).then(|| p.to_path_buf())
+            })
+        });
+        if let Some(path) = dropped {
+            self.open(path);
+        }
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let keys = ctx.input(|i| {
+            let k = |key| i.key_pressed(key);
+            [
+                i.modifiers.command && k(egui::Key::O),
+                k(egui::Key::ArrowLeft) || k(egui::Key::PageUp),
+                k(egui::Key::ArrowRight) || k(egui::Key::PageDown),
+                k(egui::Key::F),
+                k(egui::Key::T),
+                k(egui::Key::O) && !i.modifiers.command,
+                k(egui::Key::V),
+            ]
+        });
+        let [open, prev, next, fit, thermal, overlay, visible] = keys;
+        if open {
+            self.open_dialog();
+        }
+        if prev {
+            self.step(-1);
+        }
+        if next {
+            self.step(1);
+        }
+        if fit {
+            self.fit_view = true;
+        }
+        if thermal {
+            self.set_mode(Mode::Thermal);
+        }
+        if overlay {
+            self.set_mode(Mode::Overlay);
+        }
+        if visible {
+            self.set_mode(Mode::Visible);
+        }
+    }
+
+    fn open_dialog(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter("Thermograms", EXTENSIONS);
+        if let Some(dir) = self.doc.as_ref().and_then(|d| d.path.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.open(path);
+        }
+    }
+
+    fn top_bar(&mut self, root: &mut egui::Ui) {
+        egui::Panel::top("top").frame(egui::Frame::new().fill(BAR).inner_margin(egui::Margin::symmetric(12, 8))).show(root, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("planck").strong().size(16.0).color(ACCENT));
+                ui.add_space(10.0);
+                if ui.button("Open…").on_hover_text("Ctrl+O").clicked() {
+                    self.open_dialog();
+                }
+                let position = self.doc.as_ref().and_then(|d| self.folder.iter().position(|p| p == &d.path));
+                let count = self.folder.len();
+                if ui.add_enabled(position.is_some_and(|i| i > 0), egui::Button::new("◀")).on_hover_text("Previous file (←)").clicked() {
+                    self.step(-1);
+                }
+                if ui
+                    .add_enabled(position.is_some_and(|i| i.saturating_add(1) < count), egui::Button::new("▶"))
+                    .on_hover_text("Next file (→)")
+                    .clicked()
+                {
+                    self.step(1);
+                }
+                if let (Some(doc), Some(i)) = (self.doc.as_ref(), position) {
+                    ui.label(egui::RichText::new(file_name(&doc.path)).strong());
+                    ui.label(egui::RichText::new(format!("{} / {count}", i.saturating_add(1))).color(MUTED));
+                }
+                ui.separator();
+
+                for (mode, key, missing) in [
+                    (Mode::Thermal, "T", ""),
+                    (Mode::Overlay, "O", "This file has no photo alignment"),
+                    (Mode::Visible, "V", "This file has no visible-light photo"),
+                ] {
+                    let enabled = self.mode_available(mode);
+                    let r = ui
+                        .add_enabled(enabled, egui::Button::selectable(self.mode == mode, mode.label()))
+                        .on_hover_text(key)
+                        .on_disabled_hover_text(missing);
+                    if r.clicked() {
+                        self.set_mode(mode);
+                    }
+                }
+                ui.separator();
+
+                let before = self.palette;
+                let camera_name = self.doc.as_ref().and_then(|d| d.t.metadata.camera_palette.as_ref().and_then(|p| p.name.clone()));
+                let label = |p: Palette| match (p, &camera_name) {
+                    (Palette::Camera, Some(n)) => format!("Camera ({n})"),
+                    _ => p.label().to_owned(),
+                };
+                egui::ComboBox::from_id_salt("palette").selected_text(label(self.palette)).width(130.0).show_ui(ui, |ui| {
+                    for p in Palette::ALL {
+                        ui.selectable_value(&mut self.palette, p, label(p));
+                    }
+                });
+                if self.palette != before {
+                    self.invalidate();
+                }
+                egui::ComboBox::from_id_salt("unit").selected_text(self.unit.symbol()).width(52.0).show_ui(ui, |ui| {
+                    for u in Unit::ALL {
+                        ui.selectable_value(&mut self.unit, u, u.symbol());
+                    }
+                });
+                ui.separator();
+                if ui.button("Fit").on_hover_text("Fit the image to the window (F)").clicked() {
+                    self.fit_view = true;
+                }
+                ui.add_enabled_ui(self.doc.is_some(), |ui| {
+                    ui.menu_button("Export", |ui| self.export_menu(ui));
+                });
+            });
+        });
+    }
+
+    fn export_menu(&mut self, ui: &mut egui::Ui) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        let stem = doc.path.file_stem().and_then(|s| s.to_str()).unwrap_or("thermogram").to_owned();
+        let dir = doc.path.parent().map(Path::to_path_buf);
+        let ask = |name: String, label: &str, ext: &[&str]| {
+            let mut d = rfd::FileDialog::new().set_file_name(name).add_filter(label, ext);
+            if let Some(dir) = &dir {
+                d = d.set_directory(dir);
+            }
+            d.save_file()
+        };
+        let mut result: Option<(PathBuf, planck_thermogram::Result<()>)> = None;
+        let shown = doc.composite.as_ref().map(|c| (c.width, c.height, c.rgba.clone()));
+        for (label, ext, kind) in [("Save render as PNG…", "png", "PNG image"), ("Save render as JPEG…", "jpg", "JPEG image")] {
+            if ui.add_enabled(shown.is_some(), egui::Button::new(label)).on_hover_text("Saves what the view shows").clicked() {
+                ui.close();
+                if let (Some(p), Some((w, h, rgba))) = (ask(format!("{stem}-render.{ext}"), kind, &[ext]), shown.clone()) {
+                    let r = palette::save_rgba(w, h, rgba, &p);
+                    result = Some((p, r));
+                }
+            }
+        }
+        ui.separator();
+        if ui.button("Temperatures as TIFF (°C)…").clicked() {
+            ui.close();
+            if let Some(p) = ask(format!("{stem}.tiff"), "TIFF image", &["tif", "tiff"]) {
+                let r = plain::write_tiff(&doc.t, &p);
+                result = Some((p, r));
+            }
+        }
+        if ui.button("Temperatures as 16-bit PNG (centikelvin)…").clicked() {
+            ui.close();
+            if let Some(p) = ask(format!("{stem}-ck.png"), "PNG image", &["png"]) {
+                let r = plain::write_png16(&doc.t, &p);
+                result = Some((p, r));
+            }
+        }
+        if let Some((p, r)) = result {
+            self.status = match r {
+                Ok(()) => format!("Saved {}", p.display()),
+                Err(e) => format!("error: {e}"),
+            };
+        }
+    }
+
+    fn status_bar(&mut self, root: &mut egui::Ui) {
+        egui::Panel::bottom("status").frame(egui::Frame::new().fill(BAR).inner_margin(egui::Margin::symmetric(12, 4))).show(root, |ui| {
+            ui.horizontal(|ui| {
+                let color = if self.status.starts_with("error") { HOT } else { MUTED };
+                ui.label(egui::RichText::new(&self.status).color(color));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new("Scroll: zoom · Drag: pan or move a spot · Double-click: add spot · F: fit · ←/→: files")
+                            .color(MUTED)
+                            .size(12.0),
+                    );
+                });
+            });
+        });
+    }
+
+    fn canvas(&mut self, ui: &mut egui::Ui) {
+        let area = ui.max_rect();
+        let response = ui.allocate_rect(area, Sense::click_and_drag());
+        let painter = ui.painter_at(area);
+        let unit = self.unit;
+        let Some(doc) = self.doc.as_ref() else {
+            painter.text(area.center(), Align2::CENTER_CENTER, "Open a thermogram (Ctrl+O) or drop one here", FontId::proportional(18.0), MUTED);
+            return;
+        };
+        let (Some(tex), Some(comp)) = (doc.texture.as_ref(), doc.composite.as_ref()) else { return };
+        let size = vec2(comp.width as f32, comp.height as f32);
+        let map = comp.thermal;
+        let tex_id = tex.id();
+        if size.x < 1.0 || size.y < 1.0 {
+            return;
+        }
+        let inner = area.shrink(12.0);
+        let fit_zoom = (inner.width() / size.x).min(inner.height() / size.y).max(f32::MIN_POSITIVE);
+        if self.fit_view {
+            self.zoom = fit_zoom;
+            self.pan = Vec2::ZERO;
+        }
+
+        // Zoom about the cursor.
+        if let Some(cursor) = response.hover_pos() {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let factor = (scroll * 0.002).exp() * pinch;
+            if (factor - 1.0).abs() > 1e-4 {
+                let new_zoom = (self.zoom * factor).clamp(fit_zoom * MIN_ZOOM_OF_FIT, MAX_ZOOM.max(fit_zoom));
+                let applied = new_zoom / self.zoom;
+                let center = area.center() + self.pan;
+                self.pan = cursor + (center - cursor) * applied - area.center();
+                self.zoom = new_zoom;
+                self.fit_view = false;
+            }
+        }
+        let rect = Rect::from_center_size(area.center() + self.pan, size * self.zoom);
+        let zoom = self.zoom;
+        // Thermal coordinates ↔ screen, through the picture's thermal map.
+        let to_screen = move |x: f32, y: f32| -> Option<Pos2> {
+            let (px, py) = map?.to_picture(x, y);
+            Some(rect.min + vec2(px, py) * zoom)
+        };
+        let to_thermal = move |p: Pos2| -> Option<(f32, f32)> {
+            let q = (p - rect.min) / zoom;
+            map?.to_thermal(q.x, q.y)
+        };
+        let shown = move |x: f32, y: f32| map.is_some_and(|m| m.contains_thermal(x, y));
+
+        // Which spot the pointer is over.
+        let hover = response.hover_pos();
+        let spot_at = |p: Pos2| -> Option<usize> {
+            doc.measurements.iter().enumerate().find_map(|(i, m)| match m.shape {
+                Shape::Spot { x, y } if shown(x, y) => to_screen(x, y).filter(|s| s.distance(p) <= GRAB_RADIUS).map(|_| i),
+                _ => None,
+            })
+        };
+
+        // Gestures: a drag that starts on a spot moves it, any other drag pans.
+        let mut moved_spot: Option<(usize, f32, f32)> = None;
+        if response.drag_started() {
+            let origin = ui.input(|i| i.pointer.press_origin()).or(hover);
+            self.gesture = match origin.and_then(spot_at) {
+                Some(i) => Gesture::Spot(i),
+                None => Gesture::Pan,
+            };
+        }
+        if response.dragged() {
+            match self.gesture {
+                Gesture::Pan => {
+                    self.pan += response.drag_delta();
+                    self.fit_view = false;
+                }
+                Gesture::Spot(i) => {
+                    if let Some((x, y)) = response.interact_pointer_pos().and_then(to_thermal) {
+                        moved_spot = Some((i, x, y));
+                    }
+                }
+                Gesture::None | Gesture::Stale => {}
+            }
+        }
+        if response.drag_stopped() {
+            self.gesture = Gesture::None;
+        }
+        let mut added: Option<(f32, f32)> = None;
+        if response.double_clicked()
+            && let Some(p) = response.interact_pointer_pos().and_then(to_thermal)
+        {
+            added = Some(p);
+        }
+
+        painter.image(tex_id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+
+        // Measurements.
+        let t = &doc.t;
+        for m in &doc.measurements {
+            draw_measurement(&painter, m, t, unit, &to_screen, &shown, area);
+        }
+        if self.mark_extremes
+            && let Some((cold, hot)) = doc.extremes
+        {
+            for ((x, y), color) in [(cold, COLD), (hot, HOT)] {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                if shown(fx, fy)
+                    && let Some(s) = to_screen(fx, fy)
+                {
+                    painter.circle(s, 5.0, Color32::TRANSPARENT, Stroke::new(2.0, color));
+                    tag(&painter, s + vec2(9.0, -9.0), &unit.format(t.at(x, y)), color, area);
+                }
+            }
+        }
+
+        // Cursor readout.
+        if let Some(pos) = hover {
+            if matches!(self.gesture, Gesture::Spot(_)) || spot_at(pos).is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+            } else if let Some((x, y)) = to_thermal(pos) {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // inside the thermal area
+                let label = unit.format(t.at(x as usize, y as usize));
+                tag(&painter, pos + vec2(16.0, -12.0), &label, TEXT, area);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+        }
+
+        // Apply edits after drawing (the document was borrowed).
+        if let Some(doc) = self.doc.as_mut() {
+            if let Some((i, x, y)) = moved_spot
+                && let Some(Measurement { shape: Shape::Spot { x: sx, y: sy }, .. }) = doc.measurements.get_mut(i)
+            {
+                *sx = x;
+                *sy = y;
+            }
+            if let Some((x, y)) = added {
+                let label = measure::next_spot_label(&doc.measurements);
+                self.status = format!("Added {label}");
+                doc.measurements.push(Measurement { label, shape: Shape::Spot { x, y } });
+            }
+        }
+    }
+
+    fn side_panel(&mut self, ui: &mut egui::Ui) {
+        let unit = self.unit;
+        let Some(doc) = self.doc.as_ref() else { return };
+        let t = &doc.t;
+
+        section(ui, "Image");
+        egui::Grid::new("image").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+            row(ui, "Format", t.format.label());
+            row(ui, "Size", &format!("{} × {} px", t.width(), t.height()));
+            if let Some(s) = doc.stats {
+                row(ui, "Minimum", &unit.format(Some(s.min)));
+                row(ui, "Maximum", &unit.format(Some(s.max)));
+                row(ui, "Mean", &unit.format(Some(s.mean)));
+            }
+        });
+        let mut mark = self.mark_extremes;
+        ui.checkbox(&mut mark, "Mark hottest and coldest pixel");
+
+        section(ui, "Temperature range");
+        let mut auto = self.auto_range;
+        let mut range = self.range;
+        ui.checkbox(&mut auto, "Fit to image");
+        ui.horizontal(|ui| {
+            let mut lo = unit.from_celsius(range.0);
+            let mut hi = unit.from_celsius(range.1);
+            let suffix = format!(" {}", unit.symbol());
+            let a = ui.add(egui::DragValue::new(&mut lo).speed(0.1).fixed_decimals(1).suffix(suffix.clone()));
+            ui.label("to");
+            let b = ui.add(egui::DragValue::new(&mut hi).speed(0.1).fixed_decimals(1).suffix(suffix));
+            if a.changed() || b.changed() {
+                range = (unit.to_celsius(lo), unit.to_celsius(hi));
+                auto = false;
+            }
+        });
+        colorbar(ui, &self.palette.lut_for(t), unit.format(Some(range.0)), unit.format(Some(range.1)));
+
+        // Measurements (working copy).
+        section(ui, "Measurements");
+        let mut remove: Option<usize> = None;
+        let mut add_spot = false;
+        egui::Grid::new("measurements").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
+            for (i, m) in doc.measurements.iter().enumerate() {
+                ui.label(egui::RichText::new(m.display_label()).strong());
+                let value = match (m.shape, m.read(t)) {
+                    (_, None) => "–".to_owned(),
+                    (Shape::Spot { .. }, Some(r)) => unit.format(Some(r.mean)),
+                    (_, Some(r)) => format!("max {}  min {}  mean {}", unit.format(Some(r.max)), unit.format(Some(r.min)), unit.format(Some(r.mean))),
+                };
+                ui.label(value);
+                if ui.small_button("✕").on_hover_text("Remove").clicked() {
+                    remove = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+        if doc.measurements.is_empty() {
+            ui.label(egui::RichText::new("No measurements").color(MUTED));
+        }
+        if ui.button("+ Spot").on_hover_text("Add a spot in the middle (or double-click the image)").clicked() {
+            add_spot = true;
+        }
+
+        // Photo: edges and alignment.
+        let mut edges = self.edges;
+        let mut auto_align = self.auto_align;
+        let mut shift = self.shift;
+        if doc.stored_geometry.is_some() {
+            section(ui, "Photo");
+            ui.add_enabled_ui(self.mode != Mode::Visible, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Edges");
+                    let mut pct = edges * 100.0;
+                    if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix(" %").fixed_decimals(0)).changed() {
+                        edges = pct / 100.0;
+                    }
+                });
+            });
+            ui.checkbox(&mut auto_align, "Correct parallax automatically");
+            let status = match &doc.fit {
+                FitState::NotNeeded => "Alignment is checked when Overlay or edges are used".to_owned(),
+                FitState::Running { .. } => "Checking alignment…".to_owned(),
+                FitState::Done(f) if f.is_improvement() => {
+                    format!("Corrected for parallax (edge agreement {:.2} → {:.2})", f.stored_score, f.score)
+                }
+                FitState::Done(_) => "Camera alignment kept (no clearly better fit)".to_owned(),
+                FitState::Failed(e) => format!("Alignment check failed: {e}"),
+            };
+            ui.label(egui::RichText::new(status).color(MUTED).size(12.0));
+            ui.horizontal(|ui| {
+                ui.label("Shift");
+                ui.add(egui::DragValue::new(&mut shift.0).speed(0.5).range(-MAX_SHIFT..=MAX_SHIFT).prefix("X ").suffix(" px"));
+                ui.add(egui::DragValue::new(&mut shift.1).speed(0.5).range(-MAX_SHIFT..=MAX_SHIFT).prefix("Y ").suffix(" px"));
+                if ui.add_enabled(shift != (0.0, 0.0), egui::Button::new("Reset")).clicked() {
+                    shift = (0.0, 0.0);
+                }
+            });
+        }
+
+        // Measurement parameters.
+        let mut edited: Option<Radiometry> = None;
+        let mut reset = false;
+        if let Some(r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) {
+            section(ui, "Measurement parameters");
+            let mut e = r;
+            egui::Grid::new("params").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                ui.label("Emissivity");
+                ui.add(egui::DragValue::new(&mut e.emissivity).speed(0.005).range(0.01..=1.0).fixed_decimals(3));
+                ui.end_row();
+                ui.label("Distance");
+                ui.add(egui::DragValue::new(&mut e.distance_m).speed(0.05).range(0.0..=10_000.0).fixed_decimals(2).suffix(" m"));
+                ui.end_row();
+                temperature_field(ui, "Reflected temperature", &mut e.reflected_c, unit);
+                temperature_field(ui, "Air temperature", &mut e.atmosphere_c, unit);
+                ui.label("Relative humidity");
+                let mut rh = e.humidity * 100.0;
+                if ui.add(egui::DragValue::new(&mut rh).speed(0.5).range(0.0..=100.0).fixed_decimals(0).suffix(" %")).changed() {
+                    e.humidity = rh / 100.0;
+                }
+                ui.end_row();
+                ui.label("Window transmission");
+                ui.add(egui::DragValue::new(&mut e.window_transmission).speed(0.005).range(0.01..=1.0).fixed_decimals(3));
+                ui.end_row();
+            });
+            if e != r {
+                edited = Some(e);
+            }
+            if doc.file_radiometry.is_some_and(|f| f != r) && ui.button("Reset to the file's values").clicked() {
+                reset = true;
+            }
+        }
+
+        // Camera and file.
+        let m = &t.metadata;
+        let fields: Vec<(&str, String)> = [
+            ("Camera", m.camera_model.clone()),
+            ("Serial number", m.camera_serial.clone()),
+            ("Part number", m.camera_part_number.clone()),
+            ("Software", m.camera_software.clone()),
+            ("Lens", m.lens_model.clone()),
+            ("Field of view", m.field_of_view_deg.map(|v| format!("{v:.1}°"))),
+            ("Captured", m.captured.map(|d| d.format("%Y-%m-%d %H:%M:%S %:z").to_string())),
+            ("Camera range", m.camera_range_celsius.map(|(lo, hi)| format!("{} to {}", unit.format(Some(lo)), unit.format(Some(hi))))),
+            ("Visible photo", t.visible.as_ref().map(|p| format!("{} × {} px", p.width(), p.height()))),
+            ("Camera palette", m.camera_palette.as_ref().map(|p| p.name.clone().unwrap_or_else(|| "unnamed".to_owned()))),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|v| (k, v)))
+        .collect();
+        if !fields.is_empty() || m.gps.is_some() {
+            section(ui, "Camera");
+            egui::Grid::new("camera").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                for (k, v) in &fields {
+                    row(ui, k, v);
+                }
+                if let Some(g) = m.gps {
+                    ui.label(egui::RichText::new("Location").color(MUTED));
+                    ui.vertical(|ui| {
+                        ui.label(format!("{:.5}°, {:.5}°", g.latitude, g.longitude));
+                        if let Some(a) = g.altitude_m {
+                            ui.label(format!("{a:.0} m above sea level"));
+                        }
+                        ui.hyperlink_to("Open in map", g.map_url());
+                    });
+                    ui.end_row();
+                }
+            });
+        }
+        if !m.notes.is_empty() {
+            section(ui, "Notes");
+            for n in &m.notes {
+                ui.label(egui::RichText::new(n).color(WARN));
+            }
+        }
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(doc.path.display().to_string()).color(MUTED).size(11.0));
+
+        // Apply changes after drawing (the panel borrowed the document).
+        let centre = doc.composite.as_ref().and_then(|c| c.thermal).map(|m| ((m.area[0] + m.area[2]) / 2.0, (m.area[1] + m.area[3]) / 2.0));
+        let new_radiometry = if reset { doc.file_radiometry } else { edited };
+        let mut dirty = false;
+        if let Some(doc) = self.doc.as_mut() {
+            if let Some(i) = remove
+                && i < doc.measurements.len()
+            {
+                let m = doc.measurements.remove(i);
+                self.status = format!("Removed {}", m.display_label());
+                if matches!(self.gesture, Gesture::Spot(_)) {
+                    self.gesture = Gesture::Stale;
+                }
+            }
+            if add_spot && let Some((x, y)) = centre {
+                let label = measure::next_spot_label(&doc.measurements);
+                self.status = format!("Added {label}");
+                doc.measurements.push(Measurement { label, shape: Shape::Spot { x, y } });
+            }
+            if let Some(r) = new_radiometry {
+                doc.t.set_radiometry(r);
+                doc.refresh_stats();
+                self.status = "Temperatures recomputed".to_owned();
+                dirty = true;
+            }
+        }
+        if new_radiometry.is_some() && auto {
+            self.auto_range = true;
+            self.auto_fit_range();
+        }
+        self.mark_extremes = mark;
+        if auto != self.auto_range || range != self.range {
+            self.auto_range = auto;
+            self.range = range;
+            if auto {
+                self.auto_fit_range();
+            }
+            dirty = true;
+        }
+        if edges != self.edges || auto_align != self.auto_align || shift != self.shift {
+            self.edges = edges;
+            self.auto_align = auto_align;
+            self.shift = shift;
+            dirty = true;
+        }
+        if dirty {
+            self.invalidate();
+        }
+    }
+
+    fn handle_screenshot(&mut self, ctx: &egui::Context) {
+        let Some((path, frames)) = self.screenshot.as_mut() else { return };
+        // Wait for a running alignment so the picture is final.
+        let busy = self.doc.as_ref().is_some_and(|d| matches!(d.fit, FitState::Running { .. }));
+        if !busy {
+            *frames = frames.saturating_add(1);
+        }
+        if *frames == 4 {
+            let path = path.clone();
+            let done = Arc::clone(&self.shot_done);
+            ctx.request_screenshot(move |image| {
+                if let Err(e) = write_screenshot(&path, &image) {
+                    eprintln!("error: screenshot: {e}");
+                }
+                done.store(true, Ordering::SeqCst);
+            });
+        }
+        if self.shot_done.load(Ordering::SeqCst) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        ctx.request_repaint();
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Last-resort guard: a panic while drawing becomes an error message and the window stays open.
+        if catch_unwind(AssertUnwindSafe(|| self.frame(ui))).is_err() {
+            self.status = "error: internal error while drawing; please report it with the file that caused it".to_owned();
+        }
+        let ctx = ui.ctx().clone();
+        self.handle_screenshot(&ctx);
+    }
+}
+
+fn draw_measurement(
+    painter: &egui::Painter,
+    m: &Measurement,
+    t: &Thermogram,
+    unit: Unit,
+    to_screen: &impl Fn(f32, f32) -> Option<Pos2>,
+    shown: &impl Fn(f32, f32) -> bool,
+    clip: Rect,
+) {
+    let white = Stroke::new(1.5, Color32::WHITE);
+    let shadow = Stroke::new(3.5, Color32::from_black_alpha(140));
+    let reading = m.read(t);
+    let name = m.display_label();
+    match m.shape {
+        Shape::Spot { x, y } => {
+            if !shown(x, y) {
+                return;
+            }
+            let Some(c) = to_screen(x, y) else { return };
+            for s in [shadow, white] {
+                painter.circle_stroke(c, 5.0, s);
+                for (a, b) in [
+                    (vec2(-12.0, 0.0), vec2(-6.0, 0.0)),
+                    (vec2(6.0, 0.0), vec2(12.0, 0.0)),
+                    (vec2(0.0, -12.0), vec2(0.0, -6.0)),
+                    (vec2(0.0, 6.0), vec2(0.0, 12.0)),
+                ] {
+                    painter.line_segment([c + a, c + b], s);
+                }
+            }
+            spot_label(painter, c, &name, &unit.format(reading.map(|r| r.mean)), clip);
+        }
+        Shape::Area { x, y, w, h } => {
+            let (Some(a), Some(b)) = (to_screen(x, y), to_screen(x + w, y + h)) else { return };
+            let r = Rect::from_two_pos(a, b);
+            painter.rect_stroke(r, 0.0, shadow, egui::StrokeKind::Middle);
+            painter.rect_stroke(r, 0.0, white, egui::StrokeKind::Middle);
+            tag(painter, r.left_top() + vec2(2.0, 0.0), &format!("{name}  max {}", unit.format(reading.map(|r| r.max))), TEXT, clip);
+        }
+        Shape::Ellipse { x1, y1, x2, y2 } => {
+            let (Some(a), Some(b)) = (to_screen(x1, y1), to_screen(x2, y2)) else { return };
+            let r = Rect::from_two_pos(a, b);
+            let pts: Vec<Pos2> = (0..=48)
+                .map(|i| {
+                    let ang = i as f32 / 48.0 * std::f32::consts::TAU;
+                    r.center() + vec2(ang.cos() * r.width() / 2.0, ang.sin() * r.height() / 2.0)
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts.clone(), shadow));
+            painter.add(egui::Shape::line(pts, white));
+            tag(painter, r.left_top(), &format!("{name}  max {}", unit.format(reading.map(|r| r.max))), TEXT, clip);
+        }
+        Shape::Line { x1, y1, x2, y2 } => {
+            let (Some(a), Some(b)) = (to_screen(x1, y1), to_screen(x2, y2)) else { return };
+            painter.line_segment([a, b], shadow);
+            painter.line_segment([a, b], white);
+            tag(painter, b + vec2(6.0, 0.0), &format!("{name}  max {}", unit.format(reading.map(|r| r.max))), TEXT, clip);
+        }
+    }
+}
+
+/// Two-line spot label (name, then temperature) 22.5° below the right of the crosshair, mirrored at the
+/// view's right and bottom edges so it stays visible.
+fn spot_label(painter: &egui::Painter, at: Pos2, name: &str, value: &str, clip: Rect) {
+    let font = FontId::proportional(13.0);
+    let g1 = painter.layout_no_wrap(name.to_owned(), FontId::proportional(12.0), MUTED);
+    let g2 = painter.layout_no_wrap(value.to_owned(), font, TEXT);
+    let size = vec2(g1.size().x.max(g2.size().x), g1.size().y + g2.size().y) + vec2(10.0, 6.0);
+    let d = vec2(LABEL_ANGLE.cos(), LABEL_ANGLE.sin()) * LABEL_DISTANCE;
+    let mut min = at + d;
+    if min.x + size.x > clip.right() {
+        min.x = at.x - d.x - size.x;
+    }
+    if min.y + size.y > clip.bottom() {
+        min.y = at.y - d.y - size.y;
+    }
+    let bg = Rect::from_min_size(min, size);
+    painter.rect_filled(bg, 4.0, Color32::from_black_alpha(190));
+    let h1 = g1.size().y;
+    painter.galley(min + vec2(5.0, 3.0), g1, MUTED);
+    painter.galley(min + vec2(5.0, 3.0 + h1), g2, TEXT);
+}
+
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(10.0);
+    ui.label(egui::RichText::new(title).strong().color(ACCENT));
+    ui.add_space(2.0);
+}
+
+fn row(ui: &mut egui::Ui, key: &str, value: &str) {
+    ui.label(egui::RichText::new(key).color(MUTED));
+    ui.label(value);
+    ui.end_row();
+}
+
+fn temperature_field(ui: &mut egui::Ui, label: &str, celsius: &mut f64, unit: Unit) {
+    ui.label(label);
+    #[allow(clippy::cast_possible_truncation)] // display precision
+    let mut v = f64::from(unit.from_celsius(*celsius as f32));
+    if ui.add(egui::DragValue::new(&mut v).speed(0.1).fixed_decimals(1).suffix(format!(" {}", unit.symbol()))).changed() {
+        #[allow(clippy::cast_possible_truncation)]
+        let c = f64::from(unit.to_celsius(v as f32));
+        *celsius = c;
+    }
+    ui.end_row();
+}
+
+fn colorbar(ui: &mut egui::Ui, lut: &palette::Lut, lo: String, hi: String) {
+    ui.add_space(4.0);
+    let width = ui.available_width().max(40.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 14.0), Sense::hover());
+    let steps = 128usize;
+    for i in 0..steps {
+        let t0 = i as f32 / steps as f32;
+        let t1 = (i + 1) as f32 / steps as f32;
+        let [r, g, b] = lut.get(i * 256 / steps).copied().unwrap_or([0, 0, 0]);
+        let seg = Rect::from_min_max(pos2(rect.left() + rect.width() * t0, rect.top()), pos2(rect.left() + rect.width() * t1 + 0.5, rect.bottom()));
+        ui.painter().rect_filled(seg, 0.0, Color32::from_rgb(r, g, b));
+    }
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(lo).color(MUTED).size(12.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(hi).color(MUTED).size(12.0)));
+    });
+}
+
+/// Text on a dark rounded background, kept inside `clip`.
+fn tag(painter: &egui::Painter, at: Pos2, text: &str, color: Color32, clip: Rect) {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(13.0), color);
+    let size = galley.size() + vec2(10.0, 6.0);
+    let mut min = pos2(at.x, at.y - size.y);
+    if min.x + size.x > clip.right() {
+        min.x = at.x - size.x - 28.0;
+    }
+    if min.y < clip.top() {
+        min.y = at.y + 18.0;
+    }
+    let bg = Rect::from_min_size(min, size);
+    painter.rect_filled(bg, 4.0, Color32::from_black_alpha(190));
+    painter.galley(min + vec2(5.0, 3.0), galley, color);
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+}
+
+/// Files next to `path` with an extension planck opens, sorted by name.
+fn folder_of(path: &Path) -> Vec<PathBuf> {
+    let Some(dir) = path.parent() else { return vec![path.to_path_buf()] };
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    let Ok(entries) = std::fs::read_dir(dir) else { return vec![path.to_path_buf()] };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file())
+        .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())))
+        .map(|p| if p.file_name() == path.file_name() { path.to_path_buf() } else { p })
+        .collect();
+    files.sort();
+    if !files.iter().any(|p| p == path) {
+        files.push(path.to_path_buf());
+    }
+    files
+}
+
+fn write_screenshot(path: &Path, image: &egui::ColorImage) -> Result<(), String> {
+    let [w, h] = image.size;
+    let (w, h) = (u32::try_from(w).map_err(|e| e.to_string())?, u32::try_from(h).map_err(|e| e.to_string())?);
+    let data: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+    let img = image::RgbaImage::from_raw(w, h, data).ok_or("screenshot size mismatch")?;
+    img.save_with_format(path, image::ImageFormat::Png).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn apply_theme(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = vec2(8.0, 6.0);
+        style.spacing.button_padding = vec2(10.0, 4.0);
+        style.spacing.interact_size.y = 24.0;
+        let v = &mut style.visuals;
+        v.dark_mode = true;
+        v.panel_fill = BG;
+        v.window_fill = CARD;
+        v.extreme_bg_color = Color32::from_rgb(0x11, 0x13, 0x16);
+        v.faint_bg_color = CARD;
+        v.selection.bg_fill = ACCENT.gamma_multiply(0.35);
+        v.selection.stroke = Stroke::new(1.0, ACCENT);
+        v.hyperlink_color = ACCENT;
+        v.override_text_color = Some(TEXT);
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+            w.corner_radius = egui::CornerRadius::same(6);
+        }
+    });
+}

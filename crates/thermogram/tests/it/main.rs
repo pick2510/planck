@@ -1,0 +1,328 @@
+//! Integration tests for planck-thermogram. Every file is generated here; no real thermograms are used.
+
+mod fixture;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::AtomicBool;
+
+use fixture::{Builder, Tool};
+use planck_thermogram::align::{self, Geometry};
+use planck_thermogram::compose::{self, Mode};
+use planck_thermogram::measure::{self, Measurement, Shape};
+use planck_thermogram::{Palette, SourceFormat, Thermogram, Unit, plain};
+
+fn temp_path(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("planck-it-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(name)
+}
+
+#[test]
+fn radiometric_jpeg_recovers_the_temperatures_it_was_made_from() {
+    let b = Builder::gradient(32, 24, -10.0, 60.0);
+    let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    assert_eq!(t.format, SourceFormat::RadiometricJpeg);
+    assert!(t.is_radiometric());
+    for (y, x) in [(0, 0), (12, 16), (23, 31)] {
+        let want = b.celsius_at(x, y);
+        let got = t.at(x, y).unwrap();
+        // Raw values are whole numbers, so temperatures come back to within a raw step.
+        assert!((got - want).abs() < 0.1, "({x},{y}): {got} vs {want}");
+    }
+}
+
+#[test]
+fn png_and_plain_raw_data_give_the_same_temperatures() {
+    let b = Builder::gradient(20, 10, 0.0, 40.0);
+    let plain = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let png = Thermogram::from_bytes(&Builder { raw_as_png: true, ..b }.jpeg()).unwrap();
+    assert_eq!(plain.celsius(), png.celsius());
+}
+
+#[test]
+fn bare_fff_and_jpeg_carry_the_same_data() {
+    let b = Builder::gradient(16, 16, 5.0, 25.0);
+    let fff = Thermogram::from_bytes(&b.fff()).unwrap();
+    let jpeg = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    assert_eq!(fff.format, SourceFormat::Fff);
+    assert_eq!(fff.celsius(), jpeg.celsius());
+}
+
+#[test]
+fn app1_segments_are_joined_in_their_numbered_order() {
+    let b = Builder { segment_len: 500, ..Builder::gradient(40, 30, 0.0, 30.0) };
+    let in_order = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let shuffled = Thermogram::from_bytes(&Builder { reverse_segments: true, ..b }.jpeg()).unwrap();
+    assert_eq!(in_order.celsius(), shuffled.celsius());
+}
+
+#[test]
+fn lower_emissivity_reads_warm_objects_warmer() {
+    let b = Builder::gradient(8, 8, 50.0, 60.0);
+    let mut t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let before = t.at(4, 4).unwrap();
+    let mut r = t.metadata.radiometry.unwrap();
+    r.emissivity = 0.7;
+    t.set_radiometry(r);
+    let after = t.at(4, 4).unwrap();
+    // Objects warmer than the reflected surroundings emit more than they reflect: a lower emissivity means
+    // the same signal came from a hotter object.
+    assert!(after > before, "{after} should exceed {before}");
+}
+
+#[test]
+fn distance_and_humidity_increase_the_correction() {
+    let b = Builder { realistic_atmosphere: true, ..Builder::gradient(8, 8, 80.0, 80.0) };
+    let mut t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let near = t.at(1, 1).unwrap();
+    let mut r = t.metadata.radiometry.unwrap();
+    r.distance_m = 100.0;
+    t.set_radiometry(r);
+    let far = t.at(1, 1).unwrap();
+    assert!(far > near, "absorbing air between camera and a hot object hides heat: {far} vs {near}");
+}
+
+#[test]
+fn measurements_keep_shown_tools_and_prefix_bare_numbers() {
+    let b = Builder {
+        tools: vec![
+            Tool { shown: true, kind: 1, params: vec![3, 4], label: "1".into() },
+            Tool { shown: false, kind: 2, params: vec![0, 0, 8, 8], label: "1".into() },
+            Tool { shown: true, kind: 2, params: vec![1, 1, 4, 3], label: "Box A".into() },
+        ],
+        ..Builder::gradient(8, 8, 0.0, 70.0)
+    };
+    let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let labels: Vec<String> = t.measurements.iter().map(Measurement::display_label).collect();
+    assert_eq!(labels, ["Sp1", "Box A"]);
+    let spot = t.measurements[0].read(&t).unwrap();
+    assert_eq!(spot.mean, t.at(3, 4).unwrap());
+    let area = t.measurements[1].read(&t).unwrap();
+    assert!(area.min < area.mean && area.mean < area.max);
+}
+
+#[test]
+fn new_spot_names_skip_the_ones_in_use() {
+    let spot = |label: &str| Measurement { label: label.into(), shape: Shape::Spot { x: 0.0, y: 0.0 } };
+    assert_eq!(measure::next_spot_label(&[]), "Sp1");
+    assert_eq!(measure::next_spot_label(&[spot("1"), spot("Sp3")]), "Sp2");
+    assert_eq!(measure::next_spot_label(&[spot("sp1"), spot("Sp2")]), "Sp3");
+}
+
+#[test]
+fn measurements_outside_the_image_read_nothing_instead_of_failing() {
+    let t = Thermogram::from_bytes(&Builder::gradient(8, 8, 0.0, 10.0).jpeg()).unwrap();
+    for shape in [
+        Shape::Spot { x: -3.0, y: 2.0 },
+        Shape::Spot { x: 50.0, y: f32::NAN },
+        Shape::Area { x: 20.0, y: 20.0, w: 5.0, h: 5.0 },
+        Shape::Line { x1: -100.0, y1: -100.0, x2: -50.0, y2: -50.0 },
+    ] {
+        assert!(Measurement { label: String::new(), shape }.read(&t).is_none(), "{shape:?}");
+    }
+}
+
+#[test]
+fn camera_palette_runs_from_cold_to_hot_colours() {
+    let b = Builder::gradient(8, 8, 0.0, 10.0);
+    let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let p = t.metadata.camera_palette.as_ref().unwrap();
+    assert_eq!(p.name.as_deref(), Some("test ramp"));
+    let lut = Palette::Camera.lut_for(&t);
+    let brightness = |c: [u8; 3]| u32::from(c[0]) + u32::from(c[1]) + u32::from(c[2]);
+    assert!(brightness(lut[255]) > brightness(lut[0]));
+    // Without a stored palette the camera choice still renders.
+    let plain = Thermogram::new(2, 1, vec![0.0, 1.0], SourceFormat::Tiff).unwrap();
+    assert_eq!(Palette::Camera.lut_for(&plain), Palette::Camera.lut());
+}
+
+#[test]
+fn gps_signs_follow_the_hemisphere() {
+    let t = Thermogram::from_bytes(&Builder { gps: Some((33.9, -151.2, 'S', 'W')), ..Builder::gradient(4, 4, 0.0, 1.0) }.jpeg()).unwrap();
+    let g = t.metadata.gps.unwrap();
+    assert!(g.latitude < 0.0 && g.longitude < 0.0);
+    assert!(g.map_url().contains(&format!("{:.6}", g.latitude)));
+    let none = Thermogram::from_bytes(&Builder { gps: Some((0.0, 0.0, 'N', 'E')), ..Builder::gradient(4, 4, 0.0, 1.0) }.jpeg()).unwrap();
+    assert!(none.metadata.gps.is_none(), "0,0 is the no-fix value, not a place");
+}
+
+#[test]
+fn pip_crop_end_is_inclusive_and_offsets_are_photo_pixels() {
+    let pip = align::Pip { real_to_ir: 1.5, offset_x: 0, offset_y: 0, crop_x1: 0, crop_x2: 79, crop_y1: 0, crop_y2: 59 };
+    let g = Geometry::from_pip(&pip, (80, 60), (240, 180)).unwrap();
+    assert_eq!(g.crop, [0.0, 0.0, 80.0, 60.0]);
+    // Centred: the thermal centre lands on the photo centre.
+    let (cx, cy) = g.to_photo(40.0, 30.0);
+    assert!((cx - 120.0).abs() < 1e-3 && (cy - 90.0).abs() < 1e-3);
+    let moved = Geometry::from_pip(&align::Pip { offset_x: 7, offset_y: -3, ..pip }, (80, 60), (240, 180)).unwrap();
+    let (mx, my) = moved.to_photo(40.0, 30.0);
+    assert!((mx - cx - 7.0).abs() < 1e-3 && (my - cy + 3.0).abs() < 1e-3);
+}
+
+#[test]
+fn alignment_fit_finds_a_parallax_shift_and_beats_the_stored_geometry() {
+    let b = Builder::pattern_with_photo(96, 72, 2.0, (14.0, -9.0));
+    let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let stored = Geometry::stored(&t).unwrap();
+    let fit = align::fit(&t, stored, &AtomicBool::new(false)).unwrap();
+    assert!(fit.is_improvement(), "{fit:?}");
+    let dx = fit.geometry.offset_x - stored.offset_x;
+    let dy = fit.geometry.offset_y - stored.offset_y;
+    assert!((dx - 14.0).abs() <= 3.0 && (dy + 9.0).abs() <= 3.0, "found shift ({dx}, {dy})");
+}
+
+#[test]
+fn alignment_fit_stops_when_cancelled() {
+    let b = Builder::pattern_with_photo(64, 48, 2.0, (0.0, 0.0));
+    let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let stored = Geometry::stored(&t).unwrap();
+    assert!(align::fit(&t, stored, &AtomicBool::new(true)).is_err());
+}
+
+#[test]
+fn alignment_refuses_geometries_that_would_need_huge_grids() {
+    let b = Builder::pattern_with_photo(64, 48, 2.0, (0.0, 0.0));
+    let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let tiny = Geometry { scale: 1e-4, ..Geometry::stored(&t).unwrap() };
+    assert!(align::fit(&t, tiny, &AtomicBool::new(false)).is_err());
+}
+
+#[test]
+fn overlay_maps_thermal_points_onto_the_photo_and_back() {
+    let b = Builder::pattern_with_photo(64, 48, 2.0, (0.0, 0.0));
+    let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let lut = Palette::Turbo.lut();
+    let opts = compose::Options { mode: Mode::Overlay, lut: &lut, lo: 0.0, hi: 50.0, edges: 0.0, geometry: Geometry::stored(&t), edge_plane: None };
+    let c = compose::compose(&t, &opts).unwrap();
+    let photo = t.visible.as_ref().unwrap();
+    assert_eq!((c.width, c.height), (photo.width() as usize, photo.height() as usize));
+    let map = c.thermal.unwrap();
+    let (px, py) = map.to_picture(20.5, 10.5);
+    let (tx, ty) = map.to_thermal(px, py).unwrap();
+    assert!((tx - 20.5).abs() < 1e-3 && (ty - 10.5).abs() < 1e-3);
+    assert!(map.to_thermal(-5.0, -5.0).is_none());
+}
+
+#[test]
+fn edges_in_thermal_mode_upscale_and_change_the_picture() {
+    let b = Builder::pattern_with_photo(64, 48, 2.0, (0.0, 0.0));
+    let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let lut = Palette::WhiteHot.lut();
+    let plane = align::edges(t.visible.as_ref().unwrap());
+    let base = |edges| compose::Options {
+        mode: Mode::Thermal,
+        lut: &lut,
+        lo: 0.0,
+        hi: 50.0,
+        edges,
+        geometry: Geometry::stored(&t),
+        edge_plane: Some(&plane),
+    };
+    let off = compose::compose(&t, &base(0.0)).unwrap();
+    let on = compose::compose(&t, &base(1.0)).unwrap();
+    assert_eq!((off.width, off.height), (64, 48));
+    assert!(on.width > off.width && on.width <= off.width * compose::MAX_EDGE_UPSCALE);
+    assert_eq!(on.thermal.unwrap().scale, (on.width / off.width) as f32);
+}
+
+#[test]
+fn tiff_and_png_exports_read_back_as_the_same_temperatures() {
+    let t = Thermogram::new(3, 2, vec![-20.5, 0.0, 21.37, 100.0, f32::NAN, 37.0], SourceFormat::Tiff).unwrap();
+    let tif = temp_path("roundtrip.tiff");
+    plain::write_tiff(&t, &tif).unwrap();
+    let back = Thermogram::open(&tif).unwrap();
+    assert_eq!(back.celsius()[..4], t.celsius()[..4]);
+    assert!(back.at(1, 1).is_none());
+
+    let png = temp_path("roundtrip.png");
+    plain::write_png16(&t, &png).unwrap();
+    let back = Thermogram::open(&png).unwrap();
+    assert_eq!(back.format, SourceFormat::Png16);
+    for (a, b) in back.celsius().iter().zip(t.celsius()) {
+        assert!(a.is_nan() && b.is_nan() || (a - b).abs() <= 0.006, "{a} vs {b}");
+    }
+}
+
+#[test]
+fn renders_save_as_png_and_jpeg_but_not_other_formats() {
+    let t = Thermogram::new(4, 4, (0..16).map(|v| v as f32).collect(), SourceFormat::Tiff).unwrap();
+    let rgba = planck_thermogram::palette::render(&t, Palette::Inferno, 0.0, 15.0);
+    for name in ["r.png", "r.jpg", "r.jpeg"] {
+        planck_thermogram::palette::save_rgba(4, 4, rgba.clone(), &temp_path(name)).unwrap();
+        assert!(image::open(temp_path(name)).is_ok(), "{name}");
+    }
+    assert!(planck_thermogram::palette::save_rgba(4, 4, rgba, &temp_path("r.bmp")).is_err());
+}
+
+#[test]
+fn units_convert_back_and_forth() {
+    for u in Unit::ALL {
+        for c in [-40.0f32, 0.0, 36.6, 500.0] {
+            assert!((u.to_celsius(u.from_celsius(c)) - c).abs() < 1e-3, "{u:?} {c}");
+        }
+    }
+    assert_eq!(Unit::Fahrenheit.from_celsius(-40.0), -40.0);
+}
+
+#[test]
+fn non_thermal_files_are_refused_with_an_error() {
+    let mut photo = Vec::new();
+    image::RgbImage::new(4, 4).write_to(&mut std::io::Cursor::new(&mut photo), image::ImageFormat::Jpeg).unwrap();
+    assert!(matches!(Thermogram::from_bytes(&photo), Err(planck_thermogram::Error::NotThermal(_))));
+    let mut rgb_png = Vec::new();
+    image::RgbImage::new(4, 4).write_to(&mut std::io::Cursor::new(&mut rgb_png), image::ImageFormat::Png).unwrap();
+    assert!(Thermogram::from_bytes(&rgb_png).is_err());
+    assert!(Thermogram::from_bytes(b"hello").is_err());
+    assert!(Thermogram::from_bytes(&[]).is_err());
+}
+
+/// Truncations and bit flips of a valid file must give errors or thermograms, never panics.
+#[test]
+fn hostile_input_sweep_never_panics() {
+    let mut inputs = vec![
+        Builder::gradient(12, 9, 0.0, 30.0).jpeg(),
+        Builder { raw_as_png: true, ..Builder::gradient(12, 9, 0.0, 30.0) }.fff(),
+        Builder::pattern_with_photo(32, 24, 2.0, (3.0, 1.0)).jpeg(),
+    ];
+    let mut tiff = Vec::new();
+    {
+        let mut enc = tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut tiff)).unwrap();
+        enc.write_image::<tiff::encoder::colortype::Gray32Float>(3, 2, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    }
+    inputs.push(tiff);
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for input in &inputs {
+        let mut cases: Vec<Vec<u8>> = (0..input.len()).step_by((input.len() / 97).max(1)).map(|n| input[..n].to_vec()).collect();
+        for _ in 0..300 {
+            let mut v = input.clone();
+            for _ in 0..1 + next() % 4 {
+                let i = (next() as usize) % v.len();
+                v[i] ^= 1 << (next() % 8);
+            }
+            cases.push(v);
+        }
+        for case in cases {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                if let Ok(t) = Thermogram::from_bytes(&case) {
+                    let _ = t.stats();
+                    for m in &t.measurements {
+                        let _ = m.read(&t);
+                    }
+                    if let Some(g) = Geometry::stored(&t) {
+                        let lut = Palette::Camera.lut_for(&t);
+                        let opts =
+                            compose::Options { mode: Mode::Overlay, lut: &lut, lo: 0.0, hi: 1.0, edges: 0.5, geometry: Some(g), edge_plane: None };
+                        let _ = compose::compose(&t, &opts);
+                    }
+                }
+            }));
+            assert!(result.is_ok(), "panic on a {}-byte input", case.len());
+        }
+    }
+}

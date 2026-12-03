@@ -1,0 +1,397 @@
+//! Where the thermal image lies on the visible-light photo, the photo's fine detail ("edges"), and an
+//! automatic correction of the stored alignment for parallax.
+//!
+//! The camera stores the alignment it uses for its own picture-in-picture view (the PiP record): the ratio of
+//! the photo's field of view to the thermal one, an offset of the thermal image from the photo's centre and the
+//! part of the thermal image shown as an inset. That alignment is right at the camera's calibration distance;
+//! for close subjects the two lenses see the scene from slightly different places (parallax) and the photo is
+//! shifted. [`fit`] searches for the shift and scale where the edges of the two images agree best.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::Serialize;
+
+use crate::{Error, Result, Thermogram};
+
+/// The camera's stored picture-in-picture alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Pip {
+    /// Photo field of view divided by thermal field of view.
+    pub real_to_ir: f32,
+    /// Offset of the thermal image's centre from the photo's centre, in photo pixels.
+    pub offset_x: i16,
+    pub offset_y: i16,
+    /// Part of the thermal image shown as the inset; the end column/row is included.
+    pub crop_x1: i16,
+    pub crop_x2: i16,
+    pub crop_y1: i16,
+    pub crop_y2: i16,
+}
+
+/// Maps thermal coordinates to photo coordinates: `photo = offset + scale · thermal` (both in pixels, with
+/// pixel `i` covering `i..i+1`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Geometry {
+    pub scale: f32,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    /// Thermal area shown in the overlay, `x0..x1 × y0..y1` (end excluded).
+    pub crop: [f32; 4],
+}
+
+impl Geometry {
+    /// Geometry from the stored PiP record for a thermal image of `ir` and a photo of `photo` pixels.
+    pub fn from_pip(pip: &Pip, ir: (usize, usize), photo: (u32, u32)) -> Option<Geometry> {
+        let (iw, ih) = (ir.0 as f32, ir.1 as f32);
+        let (pw, ph) = (photo.0 as f32, photo.1 as f32);
+        let scale = pw / (iw * pip.real_to_ir);
+        if !(scale.is_finite() && scale > 0.0) {
+            return None;
+        }
+        let cx = pw / 2.0 + f32::from(pip.offset_x);
+        let cy = ph / 2.0 + f32::from(pip.offset_y);
+        let x0 = f32::from(pip.crop_x1).clamp(0.0, iw);
+        let y0 = f32::from(pip.crop_y1).clamp(0.0, ih);
+        let x1 = (f32::from(pip.crop_x2) + 1.0).clamp(0.0, iw);
+        let y1 = (f32::from(pip.crop_y2) + 1.0).clamp(0.0, ih);
+        let crop = if x1 > x0 && y1 > y0 { [x0, y0, x1, y1] } else { [0.0, 0.0, iw, ih] };
+        Some(Geometry { scale, offset_x: cx - scale * iw / 2.0, offset_y: cy - scale * ih / 2.0, crop })
+    }
+
+    /// Geometry for a thermogram from its stored PiP record.
+    pub fn stored(t: &Thermogram) -> Option<Geometry> {
+        let photo = t.visible.as_ref()?;
+        Geometry::from_pip(t.metadata.pip.as_ref()?, (t.width(), t.height()), photo.dimensions())
+    }
+
+    pub fn to_photo(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.offset_x + self.scale * x, self.offset_y + self.scale * y)
+    }
+
+    pub fn to_thermal(&self, x: f32, y: f32) -> (f32, f32) {
+        ((x - self.offset_x) / self.scale, (y - self.offset_y) / self.scale)
+    }
+
+    /// The same geometry moved by `(dx, dy)` photo pixels.
+    pub fn shifted(&self, dx: f32, dy: f32) -> Geometry {
+        Geometry { offset_x: self.offset_x + dx, offset_y: self.offset_y + dy, ..*self }
+    }
+}
+
+/// Grayscale image as `f32`, row-major.
+#[derive(Debug, Clone)]
+pub struct Plane {
+    pub width: usize,
+    pub height: usize,
+    pub data: Vec<f32>,
+}
+
+impl Plane {
+    fn get(&self, x: usize, y: usize) -> f32 {
+        if x >= self.width || y >= self.height {
+            return 0.0;
+        }
+        self.data.get(y * self.width + x).copied().unwrap_or(0.0)
+    }
+
+    /// Bilinear sample with pixel centres at `i + 0.5`; `None` outside.
+    pub fn sample(&self, x: f32, y: f32) -> Option<f32> {
+        let (fx, fy) = (x - 0.5, y - 0.5);
+        if !(fx >= 0.0 && fy >= 0.0 && fx <= (self.width - 1) as f32 && fy <= (self.height - 1) as f32) {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked non-negative, inside
+        let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+        let (ax, ay) = (fx - x0 as f32, fy - y0 as f32);
+        let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
+        let top = self.get(x0, y0) * (1.0 - ax) + self.get(x1, y0) * ax;
+        let bottom = self.get(x0, y1) * (1.0 - ax) + self.get(x1, y1) * ax;
+        Some(top * (1.0 - ay) + bottom * ay)
+    }
+}
+
+/// Photo luminance (0..1).
+pub fn luminance(photo: &image::RgbImage) -> Plane {
+    let data = photo.pixels().map(|p| (0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])) / 255.0).collect();
+    Plane { width: photo.width() as usize, height: photo.height() as usize, data }
+}
+
+/// Fine detail of the photo: luminance minus its local average (a high-pass filter), about -1..1.
+pub fn edges(photo: &image::RgbImage) -> Plane {
+    let l = luminance(photo);
+    let radius = (l.width.max(l.height) / 600).clamp(1, 8);
+    let blurred = box_blur(&l, radius);
+    let data = l.data.iter().zip(&blurred.data).map(|(a, b)| a - b).collect();
+    Plane { width: l.width, height: l.height, data }
+}
+
+/// Box blur of radius `r` (separable, edges clamped).
+fn box_blur(p: &Plane, r: usize) -> Plane {
+    let pass = |src: &[f32], w: usize, h: usize, horizontal: bool| -> Vec<f32> {
+        let mut out = vec![0.0; src.len()];
+        let (lines, len) = if horizontal { (h, w) } else { (w, h) };
+        let idx = |line: usize, i: usize| if horizontal { line * w + i } else { i * w + line };
+        for line in 0..lines {
+            let mut acc = 0.0f32;
+            let at = |i: isize| -> f32 {
+                let i = i.clamp(0, len as isize - 1) as usize;
+                src.get(idx(line, i)).copied().unwrap_or(0.0)
+            };
+            let r = r as isize;
+            for i in -r..=r {
+                acc += at(i);
+            }
+            let n = (2 * r + 1) as f32;
+            for i in 0..len {
+                if let Some(o) = out.get_mut(idx(line, i)) {
+                    *o = acc / n;
+                }
+                acc += at(i as isize + r + 1) - at(i as isize - r);
+            }
+        }
+        out
+    };
+    let h = pass(&p.data, p.width, p.height, true);
+    Plane { width: p.width, height: p.height, data: pass(&h, p.width, p.height, false) }
+}
+
+/// Largest working grid of the alignment search, in cells (bounds time and memory for odd geometries).
+pub const MAX_GRID: usize = 4 * 1024 * 1024;
+
+/// Result of an alignment fit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Fit {
+    pub geometry: Geometry,
+    /// Edge agreement of the found geometry, -1..1.
+    pub score: f32,
+    /// Edge agreement of the stored geometry.
+    pub stored_score: f32,
+}
+
+impl Fit {
+    /// Whether the found geometry is clearly better than the stored one (at least 30 % higher score).
+    pub fn is_improvement(&self) -> bool {
+        self.score > 0.05 && self.score >= self.stored_score.max(0.0) * 1.3
+    }
+}
+
+/// Edge-direction field: for each cell the gradient's doubled angle `(gx² − gy², 2·gx·gy) / |g|`, so edges
+/// that are bright-on-dark in one image and dark-on-bright in the other still agree.
+struct Field {
+    width: usize,
+    height: usize,
+    re: Vec<f32>,
+    im: Vec<f32>,
+}
+
+fn field(p: &Plane) -> Field {
+    let (w, h) = (p.width, p.height);
+    let mut re = vec![0.0; w * h];
+    let mut im = vec![0.0; w * h];
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let g = |dx: usize, dy: usize| p.get(x + dx - 1, y + dy - 1);
+            let gx = (g(2, 0) + 2.0 * g(2, 1) + g(2, 2)) - (g(0, 0) + 2.0 * g(0, 1) + g(0, 2));
+            let gy = (g(0, 2) + 2.0 * g(1, 2) + g(2, 2)) - (g(0, 0) + 2.0 * g(1, 0) + g(2, 0));
+            let m = (gx * gx + gy * gy).sqrt();
+            if m > 1e-9 && m.is_finite() {
+                let i = y * w + x;
+                if let (Some(r), Some(j)) = (re.get_mut(i), im.get_mut(i)) {
+                    *r = (gx * gx - gy * gy) / m;
+                    *j = 2.0 * gx * gy / m;
+                }
+            }
+        }
+    }
+    Field { width: w, height: h, re, im }
+}
+
+/// Averages `src` over cells of `cell` pixels (non-integer allowed) starting at the origin.
+fn resample(src: &Plane, cell: f32, width: usize, height: usize) -> Plane {
+    // Integral image for O(1) box sums.
+    let (sw, sh) = (src.width, src.height);
+    let mut integral = vec![0.0f64; (sw + 1) * (sh + 1)];
+    for y in 0..sh {
+        let mut row = 0.0f64;
+        for x in 0..sw {
+            row += f64::from(src.get(x, y));
+            let above = integral.get(y * (sw + 1) + x + 1).copied().unwrap_or(0.0);
+            if let Some(v) = integral.get_mut((y + 1) * (sw + 1) + x + 1) {
+                *v = above + row;
+            }
+        }
+    }
+    let at = |x: usize, y: usize| integral.get(y.min(sh) * (sw + 1) + x.min(sw)).copied().unwrap_or(0.0);
+    let mut data = Vec::with_capacity(width * height);
+    for j in 0..height {
+        for i in 0..width {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // non-negative, clamped by `at`
+            let (x0, x1, y0, y1) = (
+                (i as f32 * cell) as usize,
+                (((i + 1) as f32 * cell) as usize).max((i as f32 * cell) as usize + 1),
+                (j as f32 * cell) as usize,
+                (((j + 1) as f32 * cell) as usize).max((j as f32 * cell) as usize + 1),
+            );
+            let (x1, y1) = (x1.min(sw), y1.min(sh));
+            let area = (x1.saturating_sub(x0) * y1.saturating_sub(y0)) as f64;
+            let sum = at(x1, y1) - at(x0, y1) - at(x1, y0) + at(x0, y0);
+            #[allow(clippy::cast_possible_truncation)]
+            data.push(if area > 0.0 { (sum / area) as f32 } else { 0.0 });
+        }
+    }
+    Plane { width, height, data }
+}
+
+/// Thermal temperatures averaged over `f`×`f` blocks; missing temperatures take the image mean.
+fn thermal_plane(t: &Thermogram, f: usize) -> Option<Plane> {
+    let mean = t.stats()?.mean;
+    let (w, h) = (t.width() / f, t.height() / f);
+    if w < 4 || h < 4 {
+        return None;
+    }
+    let mut data = Vec::with_capacity(w * h);
+    for j in 0..h {
+        for i in 0..w {
+            let mut s = 0.0;
+            for y in j * f..(j + 1) * f {
+                for x in i * f..(i + 1) * f {
+                    s += t.at(x, y).unwrap_or(mean);
+                }
+            }
+            data.push(s / (f * f) as f32);
+        }
+    }
+    Some(Plane { width: w, height: h, data })
+}
+
+/// Edge agreement of the thermal field placed at cell `(dx, dy)` of the photo field, inside `area`
+/// (thermal cells `x0..x1 × y0..y1`).
+fn score(t: &Field, p: &Field, dx: isize, dy: isize, area: [usize; 4]) -> f32 {
+    let (mut num, mut nt, mut np) = (0.0f64, 0.0f64, 0.0f64);
+    for y in area[1]..area[3] {
+        let py = y as isize + dy;
+        if py < 0 || py as usize >= p.height {
+            continue;
+        }
+        for x in area[0]..area[2] {
+            let px = x as isize + dx;
+            if px < 0 || px as usize >= p.width {
+                continue;
+            }
+            let ti = y * t.width + x;
+            let pi = py as usize * p.width + px as usize;
+            let (tr, tim) = (t.re.get(ti).copied().unwrap_or(0.0), t.im.get(ti).copied().unwrap_or(0.0));
+            let (pr, pim) = (p.re.get(pi).copied().unwrap_or(0.0), p.im.get(pi).copied().unwrap_or(0.0));
+            num += f64::from(tr * pr + tim * pim);
+            nt += f64::from(tr * tr + tim * tim);
+            np += f64::from(pr * pr + pim * pim);
+        }
+    }
+    let d = (nt * np).sqrt();
+    #[allow(clippy::cast_possible_truncation)]
+    if d > 1e-12 { (num / d) as f32 } else { 0.0 }
+}
+
+/// One level of the search: thermal blocks of `f` pixels, photo cells of `scale · f` photo pixels.
+struct Level {
+    f: usize,
+    thermal: Field,
+    area: [usize; 4],
+}
+
+fn level(t: &Thermogram, f: usize, crop: [f32; 4]) -> Option<Level> {
+    let plane = thermal_plane(t, f)?;
+    let ff = f as f32;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // crop is clamped to the image
+    let area = [
+        ((crop[0] / ff).ceil() as usize).max(1),
+        ((crop[1] / ff).ceil() as usize).max(1),
+        ((crop[2] / ff).floor() as usize).min(plane.width - 1),
+        ((crop[3] / ff).floor() as usize).min(plane.height - 1),
+    ];
+    if area[2] <= area[0] || area[3] <= area[1] {
+        return None;
+    }
+    Some(Level { f, thermal: field(&plane), area })
+}
+
+/// Photo edge field in cells of `cell` photo pixels.
+fn photo_field(lum: &Plane, cell: f32) -> Result<Field> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // positive
+    let (w, h) = ((lum.width as f32 / cell).floor() as usize, (lum.height as f32 / cell).floor() as usize);
+    if w < 4 || h < 4 || cell.is_nan() || cell <= 0.0 {
+        return Err(Error::Unsupported("photo too small for alignment".to_owned()));
+    }
+    if w.saturating_mul(h) > MAX_GRID {
+        return Err(Error::Unsupported("alignment grid too large (unusual geometry)".to_owned()));
+    }
+    Ok(field(&resample(lum, cell, w, h)))
+}
+
+/// Searches for the geometry where thermal and photo edges agree best, starting from `start` (scale ±10 %,
+/// shift ±12 % of the image). Returns `Err` if cancelled or impossible.
+pub fn fit(t: &Thermogram, start: Geometry, cancel: &AtomicBool) -> Result<Fit> {
+    let photo = t.visible.as_ref().ok_or_else(|| Error::Unsupported("no visible photo".to_owned()))?;
+    if !(start.scale.is_finite() && start.scale > 0.0) {
+        return Err(Error::Unsupported("invalid alignment scale".to_owned()));
+    }
+    // The reference grid at full thermal resolution must also stay bounded.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let ref_cells = ((photo.width() as f32 / start.scale) * (photo.height() as f32 / start.scale)) as usize;
+    if ref_cells > MAX_GRID || t.width().saturating_mul(t.height()) > MAX_GRID {
+        return Err(Error::Unsupported("alignment grid too large (unusual geometry)".to_owned()));
+    }
+    let lum = luminance(photo);
+    let cancelled = || cancel.load(Ordering::Relaxed);
+    let stop = || Error::Unsupported("alignment cancelled".to_owned());
+
+    // Score of a geometry at one level.
+    let eval = |lv: &Level, g: &Geometry, pf: &Field| -> f32 {
+        let cell = g.scale * lv.f as f32;
+        #[allow(clippy::cast_possible_truncation)]
+        let (dx, dy) = ((g.offset_x / cell).round() as isize, (g.offset_y / cell).round() as isize);
+        score(&lv.thermal, pf, dx, dy, lv.area)
+    };
+
+    let mut best = start;
+    let mut best_score = f32::MIN;
+    // Coarse to fine: (block size, scale steps, scale step, shift radius in cells).
+    let width = t.width() as f32;
+    let plan: [(usize, i32, f32, isize); 3] = [(4, 5, 0.02, 0), (2, 1, 0.01, 3), (1, 1, 0.005, 2)];
+    for (k, &(f, steps, step, radius)) in plan.iter().enumerate() {
+        if cancelled() {
+            return Err(stop());
+        }
+        let Some(lv) = level(t, f, start.crop) else { continue };
+        #[allow(clippy::cast_possible_truncation)]
+        let radius = if k == 0 { ((width * 0.12) / f as f32).ceil() as isize } else { radius };
+        let centre = best;
+        for s in -steps..=steps {
+            if cancelled() {
+                return Err(stop());
+            }
+            let scale = centre.scale * (1.0 + step * s as f32);
+            let cell = scale * f as f32;
+            let pf = photo_field(&lum, cell)?;
+            #[allow(clippy::cast_possible_truncation)]
+            let (cx, cy) = ((centre.offset_x / cell).round() as isize, (centre.offset_y / cell).round() as isize);
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    let sc = score(&lv.thermal, &pf, cx + dx, cy + dy, lv.area);
+                    if sc > best_score {
+                        best_score = sc;
+                        best = Geometry { scale, offset_x: (cx + dx) as f32 * cell, offset_y: (cy + dy) as f32 * cell, crop: start.crop };
+                    }
+                }
+            }
+        }
+        if k == 0 {
+            // Finer levels compare against each other, not against the coarse score.
+            best_score = f32::MIN;
+        }
+    }
+    let lv = level(t, 1, start.crop).ok_or_else(|| Error::Unsupported("thermal image too small for alignment".to_owned()))?;
+    let stored_score = eval(&lv, &start, &photo_field(&lum, start.scale)?);
+    let score = eval(&lv, &best, &photo_field(&lum, best.scale)?);
+    Ok(Fit { geometry: best, score, stored_score })
+}

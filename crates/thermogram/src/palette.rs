@@ -1,0 +1,220 @@
+//! Colour palettes and rendering temperatures to colour.
+//!
+//! The perceptual palettes come from the `colorous` crate (MIT OR Apache-2.0). "Hot metal" and the
+//! gray ramps are defined here.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result, Thermogram};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Palette {
+    /// The palette stored in the file by the camera (falls back to hot metal when there is none).
+    #[default]
+    Camera,
+    HotMetal,
+    Turbo,
+    Inferno,
+    Magma,
+    Plasma,
+    Viridis,
+    Cividis,
+    WhiteHot,
+    BlackHot,
+}
+
+impl Palette {
+    pub const ALL: [Palette; 10] = [
+        Palette::Camera,
+        Palette::HotMetal,
+        Palette::Turbo,
+        Palette::Inferno,
+        Palette::Magma,
+        Palette::Plasma,
+        Palette::Viridis,
+        Palette::Cividis,
+        Palette::WhiteHot,
+        Palette::BlackHot,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Palette::Camera => "Camera",
+            Palette::HotMetal => "Hot metal",
+            Palette::Turbo => "Turbo",
+            Palette::Inferno => "Inferno",
+            Palette::Magma => "Magma",
+            Palette::Plasma => "Plasma",
+            Palette::Viridis => "Viridis",
+            Palette::Cividis => "Cividis",
+            Palette::WhiteHot => "White hot",
+            Palette::BlackHot => "Black hot",
+        }
+    }
+
+    /// Case-insensitive lookup by label, ignoring spaces, dashes and underscores (`hot-metal`, `whitehot`).
+    pub fn parse(s: &str) -> Option<Palette> {
+        let key = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        let want = key(s);
+        Palette::ALL.into_iter().find(|p| key(p.label()) == want)
+    }
+
+    /// Colour for `t` in 0..=1 (clamped; `NaN` gives 0).
+    pub fn color(self, t: f32) -> [u8; 3] {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+        let g = |grad: colorous::Gradient| {
+            let c = grad.eval_continuous(f64::from(t));
+            [c.r, c.g, c.b]
+        };
+        match self {
+            Palette::Camera | Palette::HotMetal => hot_metal(t),
+            Palette::Turbo => g(colorous::TURBO),
+            Palette::Inferno => g(colorous::INFERNO),
+            Palette::Magma => g(colorous::MAGMA),
+            Palette::Plasma => g(colorous::PLASMA),
+            Palette::Viridis => g(colorous::VIRIDIS),
+            Palette::Cividis => g(colorous::CIVIDIS),
+            Palette::WhiteHot => gray(t),
+            Palette::BlackHot => gray(1.0 - t),
+        }
+    }
+
+    /// 256 colours from cold to hot for `t` (the camera palette needs the thermogram that carries it).
+    pub fn lut_for(self, t: &Thermogram) -> Lut {
+        match (self, t.metadata.camera_palette.as_ref()) {
+            (Palette::Camera, Some(p)) => p.lut(),
+            _ => self.lut(),
+        }
+    }
+
+    /// 256 colours from cold to hot.
+    pub fn lut(self) -> Lut {
+        let mut lut = [[0u8; 3]; 256];
+        for (i, c) in lut.iter_mut().enumerate() {
+            #[allow(clippy::cast_precision_loss)] // i < 256
+            {
+                *c = self.color(i as f32 / 255.0);
+            }
+        }
+        lut
+    }
+}
+
+/// 256 colours from cold to hot.
+pub type Lut = [[u8; 3]; 256];
+
+/// A palette stored in the file by the camera.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CameraPalette {
+    pub name: Option<String>,
+    /// Colours from cold to hot (at least two).
+    pub colors: Vec<[u8; 3]>,
+}
+
+impl CameraPalette {
+    /// Resamples the camera's colours to 256 entries.
+    pub fn lut(&self) -> Lut {
+        let mut lut = [[0u8; 3]; 256];
+        let last = self.colors.len().saturating_sub(1);
+        for (i, c) in lut.iter_mut().enumerate() {
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let j = ((i as f32 / 255.0) * last as f32).round() as usize;
+            *c = self.colors.get(j.min(last)).copied().unwrap_or([0, 0, 0]);
+        }
+        lut
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to 0..=255
+fn to_u8(v: f32) -> u8 {
+    (v * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn gray(t: f32) -> [u8; 3] {
+    let v = to_u8(t);
+    [v, v, v]
+}
+
+/// Black → deep blue-violet → magenta-red → orange → yellow → white (our own stops).
+fn hot_metal(t: f32) -> [u8; 3] {
+    const STOPS: [(f32, [f32; 3]); 6] = [
+        (0.00, [0.00, 0.00, 0.00]),
+        (0.18, [0.16, 0.02, 0.45]),
+        (0.40, [0.70, 0.05, 0.55]),
+        (0.62, [0.95, 0.35, 0.10]),
+        (0.85, [1.00, 0.80, 0.10]),
+        (1.00, [1.00, 1.00, 0.95]),
+    ];
+    for (lower, upper) in STOPS.iter().zip(STOPS.iter().skip(1)) {
+        if t <= upper.0 {
+            let span = upper.0 - lower.0;
+            let f = if span > 0.0 { ((t - lower.0) / span).clamp(0.0, 1.0) } else { 0.0 };
+            let mix = |a: f32, b: f32| a + (b - a) * f;
+            let ([r0, g0, b0], [r1, g1, b1]) = (lower.1, upper.1);
+            return [to_u8(mix(r0, r1)), to_u8(mix(g0, g1)), to_u8(mix(b0, b1))];
+        }
+    }
+    [255, 255, 242]
+}
+
+/// Colour for pixels without a temperature.
+pub const NO_DATA: [u8; 4] = [0, 0, 0, 0];
+
+/// Renders temperatures to RGBA with `lut`, mapping `lo..=hi` °C onto it (values outside clamp).
+pub fn render_lut(t: &Thermogram, lut: &Lut, lo: f32, hi: f32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(t.celsius().len().saturating_mul(4));
+    for &c in t.celsius() {
+        match color_of(lut, c, lo, hi) {
+            Some([r, g, b]) => out.extend_from_slice(&[r, g, b, 255]),
+            None => out.extend_from_slice(&NO_DATA),
+        }
+    }
+    out
+}
+
+/// Renders temperatures to RGBA with `palette` (see [`render_lut`]).
+pub fn render(t: &Thermogram, palette: Palette, lo: f32, hi: f32) -> Vec<u8> {
+    render_lut(t, &palette.lut_for(t), lo, hi)
+}
+
+/// Colour of temperature `c` on `lut` spanning `lo..=hi`; `None` for a missing temperature.
+pub fn color_of(lut: &Lut, c: f32, lo: f32, hi: f32) -> Option<[u8; 3]> {
+    if !c.is_finite() {
+        return None;
+    }
+    let span = hi - lo;
+    let scale = if span.is_finite() && span.abs() > f32::EPSILON { 255.0 / span } else { 0.0 };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to 0..=255
+    let i = ((c - lo) * scale).round().clamp(0.0, 255.0) as usize;
+    Some(lut.get(i).copied().unwrap_or([0, 0, 0]))
+}
+
+/// Image formats a render can be saved as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderFormat {
+    Png,
+    Jpeg,
+}
+
+impl RenderFormat {
+    pub fn from_path(path: &std::path::Path) -> Result<Self> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        match ext.as_str() {
+            "png" => Ok(Self::Png),
+            "jpg" | "jpeg" => Ok(Self::Jpeg),
+            _ => Err(Error::Unsupported(format!("render format \".{ext}\" (use .png, .jpg or .jpeg)"))),
+        }
+    }
+}
+
+/// Saves RGBA pixels as PNG (with transparency) or JPEG (transparent pixels black), by file extension.
+pub fn save_rgba(width: usize, height: usize, rgba: Vec<u8>, path: &std::path::Path) -> Result<()> {
+    let w = u32::try_from(width).map_err(|_| Error::Unsupported("image too wide".to_owned()))?;
+    let h = u32::try_from(height).map_err(|_| Error::Unsupported("image too tall".to_owned()))?;
+    let img = image::RgbaImage::from_raw(w, h, rgba).ok_or_else(|| Error::Malformed("pixel count does not match size".to_owned()))?;
+    let err = |e: image::ImageError| Error::Image(format!("cannot write {}: {e}", path.display()));
+    match RenderFormat::from_path(path)? {
+        RenderFormat::Png => img.save_with_format(path, image::ImageFormat::Png).map_err(err),
+        RenderFormat::Jpeg => image::DynamicImage::ImageRgba8(img).to_rgb8().save_with_format(path, image::ImageFormat::Jpeg).map_err(err),
+    }
+}

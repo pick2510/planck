@@ -1,0 +1,399 @@
+//! `planck-cli`: thermograms from the command line.
+//!
+//! Exit status: 0 success, 1 failure, 2 usage error. Results go to stdout, `error: …` to stderr, and
+//! `--json` prints JSON alone on stdout.
+
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Args, Parser, Subcommand};
+use std::sync::atomic::AtomicBool;
+
+use planck_thermogram::align::{self, Geometry};
+use planck_thermogram::compose::{self, Mode};
+use planck_thermogram::{Palette, Thermogram, Unit, palette, plain};
+use serde::Serialize;
+
+#[derive(Parser)]
+#[command(version, about = "Inspect, read, render and export thermograms")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Format, size, temperature statistics and camera metadata.
+    Inspect {
+        file: PathBuf,
+        #[command(flatten)]
+        params: Params,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Temperature at one pixel (x from the left, y from the top, starting at 0).
+    At {
+        file: PathBuf,
+        x: usize,
+        y: usize,
+        #[command(flatten)]
+        params: Params,
+        /// Unit for the output: c, f or k.
+        #[arg(long, default_value = "c", value_parser = parse_unit)]
+        unit: Unit,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render what the viewer shows to PNG or JPEG (chosen by the output extension).
+    Render {
+        file: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Palette name: camera (the file's own, default), hot-metal, turbo, inferno, white-hot, …
+        #[arg(long, default_value = "camera", value_parser = parse_palette)]
+        palette: Palette,
+        /// What to show: thermal, overlay (photo with the thermal inset) or visible.
+        #[arg(long, default_value = "thermal", value_parser = parse_mode)]
+        mode: Mode,
+        /// Strength of the photo's edges blended onto the thermal image, 0–100 %.
+        #[arg(long, default_value_t = 0.0)]
+        edges: f32,
+        #[command(flatten)]
+        alignment: Alignment,
+        /// Coldest temperature of the palette in °C (default: image minimum).
+        #[arg(long, allow_negative_numbers = true)]
+        min: Option<f32>,
+        /// Hottest temperature of the palette in °C (default: image maximum).
+        #[arg(long, allow_negative_numbers = true)]
+        max: Option<f32>,
+        #[command(flatten)]
+        params: Params,
+    },
+    /// Where the thermal image lies on the photo: the stored alignment and the automatic parallax fit.
+    Align {
+        file: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write the temperatures: .tif/.tiff as 32-bit float °C, .png as 16-bit centikelvin.
+    Export {
+        file: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        #[command(flatten)]
+        params: Params,
+    },
+}
+
+/// Photo alignment for overlay and edges.
+#[derive(Args, Default)]
+struct Alignment {
+    /// Use the camera's stored alignment as is (no automatic parallax correction).
+    #[arg(long)]
+    stored_alignment: bool,
+    /// Extra shift of the photo alignment in photo pixels, as X,Y (e.g. 4,-2).
+    #[arg(long, value_parser = parse_shift, allow_hyphen_values = true)]
+    shift: Option<(f32, f32)>,
+}
+
+fn parse_shift(s: &str) -> Result<(f32, f32), String> {
+    let (x, y) = s.split_once(',').ok_or("use X,Y")?;
+    let n = |v: &str| v.trim().parse::<f32>().ok().filter(|v| v.is_finite()).ok_or(format!("{v:?} is not a number"));
+    Ok((n(x)?, n(y)?))
+}
+
+fn parse_mode(s: &str) -> Result<Mode, String> {
+    Mode::parse(s).ok_or_else(|| format!("unknown mode {s:?} (use thermal, overlay or visible)"))
+}
+
+/// Alignment used for a render: stored, improved by the fit when clearly better, plus a manual shift.
+fn geometry(t: &Thermogram, a: &Alignment) -> Option<Geometry> {
+    let stored = Geometry::stored(t)?;
+    let mut g = stored;
+    if !a.stored_alignment
+        && let Ok(fit) = align::fit(t, stored, &AtomicBool::new(false))
+        && fit.is_improvement()
+    {
+        g = fit.geometry;
+    }
+    let (dx, dy) = a.shift.unwrap_or((0.0, 0.0));
+    Some(g.shifted(dx, dy))
+}
+
+/// Measurement parameters that replace the file's values (radiometric files only).
+#[derive(Args, Default)]
+struct Params {
+    /// Object emissivity, 0..1.
+    #[arg(long)]
+    emissivity: Option<f64>,
+    /// Object distance in metres.
+    #[arg(long)]
+    distance: Option<f64>,
+    /// Reflected apparent temperature in °C.
+    #[arg(long, allow_negative_numbers = true)]
+    reflected: Option<f64>,
+    /// Air temperature in °C.
+    #[arg(long, allow_negative_numbers = true)]
+    air: Option<f64>,
+    /// Relative humidity in percent.
+    #[arg(long)]
+    humidity: Option<f64>,
+}
+
+impl Params {
+    fn is_empty(&self) -> bool {
+        self.emissivity.is_none() && self.distance.is_none() && self.reflected.is_none() && self.air.is_none() && self.humidity.is_none()
+    }
+
+    fn apply(&self, t: &mut Thermogram) -> Result<(), String> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let Some(mut r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) else {
+            return Err("measurement parameters need a radiometric file (this one holds temperatures already)".to_owned());
+        };
+        if let Some(e) = self.emissivity {
+            if !(e > 0.0 && e <= 1.0) {
+                return Err(format!("emissivity {e} is outside 0..1"));
+            }
+            r.emissivity = e;
+        }
+        if let Some(d) = self.distance {
+            if !(d >= 0.0 && d.is_finite()) {
+                return Err(format!("distance {d} must be a non-negative number of metres"));
+            }
+            r.distance_m = d;
+        }
+        if let Some(v) = self.reflected {
+            r.reflected_c = finite(v, "reflected temperature")?;
+        }
+        if let Some(v) = self.air {
+            r.atmosphere_c = finite(v, "air temperature")?;
+        }
+        if let Some(h) = self.humidity {
+            if !(0.0..=100.0).contains(&h) {
+                return Err(format!("humidity {h} is outside 0..100 %"));
+            }
+            r.humidity = h / 100.0;
+        }
+        t.set_radiometry(r);
+        Ok(())
+    }
+}
+
+fn finite(v: f64, what: &str) -> Result<f64, String> {
+    if v.is_finite() { Ok(v) } else { Err(format!("{what} must be a number")) }
+}
+
+fn parse_unit(s: &str) -> Result<Unit, String> {
+    Unit::parse(s).ok_or_else(|| format!("unknown unit {s:?} (use c, f or k)"))
+}
+
+fn parse_palette(s: &str) -> Result<Palette, String> {
+    Palette::parse(s).ok_or_else(|| {
+        let names: Vec<String> = Palette::ALL.iter().map(|p| p.label().to_lowercase().replace(' ', "-")).collect();
+        format!("unknown palette {s:?} (one of: {})", names.join(", "))
+    })
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli.command) {
+        Ok(out) => {
+            if !out.is_empty() {
+                println!("{out}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn load(path: &Path, params: &Params) -> Result<Thermogram, String> {
+    let mut t = Thermogram::open(path).map_err(|e| e.to_string())?;
+    params.apply(&mut t)?;
+    Ok(t)
+}
+
+fn json<T: Serialize>(v: &T) -> Result<String, String> {
+    serde_json::to_string_pretty(v).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+struct Inspect<'a> {
+    format: planck_thermogram::SourceFormat,
+    width: usize,
+    height: usize,
+    radiometric: bool,
+    stats_celsius: Option<planck_thermogram::Stats>,
+    visible_photo: Option<(u32, u32)>,
+    metadata: &'a planck_thermogram::Metadata,
+    measurements: Vec<MeasurementReport>,
+}
+
+#[derive(Serialize)]
+struct MeasurementReport {
+    label: String,
+    shape: planck_thermogram::Shape,
+    celsius: Option<planck_thermogram::measure::Reading>,
+}
+
+fn run(command: Command) -> Result<String, String> {
+    match command {
+        Command::Inspect { file, params, json: as_json } => {
+            let t = load(&file, &params)?;
+            let report = Inspect {
+                format: t.format,
+                width: t.width(),
+                height: t.height(),
+                radiometric: t.is_radiometric(),
+                stats_celsius: t.stats(),
+                visible_photo: t.visible.as_ref().map(|p| (p.width(), p.height())),
+                metadata: &t.metadata,
+                measurements: t
+                    .measurements
+                    .iter()
+                    .map(|m| MeasurementReport { label: m.display_label(), shape: m.shape, celsius: m.read(&t) })
+                    .collect(),
+            };
+            if as_json { json(&report) } else { Ok(inspect_text(&t)) }
+        }
+        Command::At { file, x, y, params, unit, json: as_json } => {
+            let t = load(&file, &params)?;
+            if x >= t.width() || y >= t.height() {
+                return Err(format!("pixel ({x}, {y}) is outside the {}×{} image", t.width(), t.height()));
+            }
+            let c = t.at(x, y);
+            if as_json {
+                #[derive(Serialize)]
+                struct At {
+                    x: usize,
+                    y: usize,
+                    celsius: Option<f32>,
+                    value: Option<f32>,
+                    unit: Unit,
+                    raw: Option<u16>,
+                }
+                json(&At { x, y, celsius: c, value: c.map(|c| unit.from_celsius(c)), unit, raw: t.raw_at(x, y) })
+            } else {
+                c.map(|c| unit.format(Some(c))).ok_or_else(|| format!("no temperature at ({x}, {y})"))
+            }
+        }
+        Command::Render { file, output, palette: pal, mode, edges, alignment, min, max, params } => {
+            let t = load(&file, &params)?;
+            if !(0.0..=100.0).contains(&edges) {
+                return Err(format!("edges {edges} is outside 0..100 %"));
+            }
+            let (lo, hi) = match (mode, t.stats()) {
+                (Mode::Visible, _) => (0.0, 1.0),
+                (_, Some(stats)) => (min.unwrap_or(stats.min), max.unwrap_or(stats.max)),
+                (_, None) => return Err("the file has no temperatures to render".to_owned()),
+            };
+            if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+                return Err(format!("range {lo} to {hi} °C is empty"));
+            }
+            let needs_photo = mode == Mode::Overlay || edges > 0.0;
+            let geometry = if needs_photo { geometry(&t, &alignment) } else { None };
+            if needs_photo && geometry.is_none() {
+                return Err("overlay and edges need a visible photo with alignment data".to_owned());
+            }
+            let plane = if edges > 0.0 { t.visible.as_ref().map(align::edges) } else { None };
+            let lut = pal.lut_for(&t);
+            let opts = compose::Options { mode, lut: &lut, lo, hi, edges: edges / 100.0, geometry, edge_plane: plane.as_ref() };
+            let c = compose::compose(&t, &opts).map_err(|e| e.to_string())?;
+            palette::save_rgba(c.width, c.height, c.rgba, &output).map_err(|e| e.to_string())?;
+            Ok(String::new())
+        }
+        Command::Align { file, json: as_json } => {
+            let t = load(&file, &Params::default())?;
+            let stored = Geometry::stored(&t).ok_or("the file has no visible photo with alignment data")?;
+            let fit = align::fit(&t, stored, &AtomicBool::new(false)).map_err(|e| e.to_string())?;
+            #[derive(Serialize)]
+            struct Report {
+                stored: Geometry,
+                fitted: Geometry,
+                stored_score: f32,
+                fitted_score: f32,
+                used: &'static str,
+            }
+            let used = if fit.is_improvement() { "fitted" } else { "stored" };
+            let r = Report { stored, fitted: fit.geometry, stored_score: fit.stored_score, fitted_score: fit.score, used };
+            if as_json {
+                json(&r)
+            } else {
+                let g = |g: &Geometry| format!("scale {:.3}, offset ({:.1}, {:.1}) px", g.scale, g.offset_x, g.offset_y);
+                Ok(format!(
+                    "stored: {} (edge agreement {:.3})\nfitted: {} (edge agreement {:.3})\nused: {used}",
+                    g(&stored),
+                    fit.stored_score,
+                    g(&fit.geometry),
+                    fit.score
+                ))
+            }
+        }
+        Command::Export { file, output, params } => {
+            let t = load(&file, &params)?;
+            let ext = output.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            match ext.as_str() {
+                "tif" | "tiff" => plain::write_tiff(&t, &output),
+                "png" => plain::write_png16(&t, &output),
+                _ => return Err(format!("cannot export temperatures as \".{ext}\" (use .tif, .tiff or .png)")),
+            }
+            .map_err(|e| e.to_string())?;
+            Ok(String::new())
+        }
+    }
+}
+
+fn inspect_text(t: &Thermogram) -> String {
+    let mut lines = vec![format!("format: {}", t.format.label()), format!("size: {} × {} px", t.width(), t.height())];
+    let c = |v: f32| Unit::Celsius.format(Some(v));
+    match t.stats() {
+        Some(s) => lines.push(format!("temperature: min {}, max {}, mean {}", c(s.min), c(s.max), c(s.mean))),
+        None => lines.push("temperature: none".to_owned()),
+    }
+    if let Some(p) = &t.visible {
+        lines.push(format!("visible photo: {} × {} px", p.width(), p.height()));
+    }
+    let m = &t.metadata;
+    let mut field = |k: &str, v: Option<String>| {
+        if let Some(v) = v {
+            lines.push(format!("{k}: {v}"));
+        }
+    };
+    field("camera", m.camera_model.clone());
+    field("serial", m.camera_serial.clone());
+    field("lens", m.lens_model.clone());
+    field("captured", m.captured.map(|d| d.to_rfc3339()));
+    if let Some(r) = m.radiometry {
+        field("emissivity", Some(format!("{:.3}", r.emissivity)));
+        field("distance", Some(format!("{:.2} m", r.distance_m)));
+        field("reflected temperature", Some(format!("{:.1} °C", r.reflected_c)));
+        field("air temperature", Some(format!("{:.1} °C", r.atmosphere_c)));
+        field("relative humidity", Some(format!("{:.0} %", r.humidity * 100.0)));
+    }
+    if let Some(g) = m.gps {
+        lines.push(format!("location: {:.6}, {:.6} ({})", g.latitude, g.longitude, g.map_url()));
+    }
+    if let Some(p) = &m.camera_palette {
+        lines.push(format!("camera palette: {} ({} colours)", p.name.as_deref().unwrap_or("unnamed"), p.colors.len()));
+    }
+    for meas in &t.measurements {
+        let r = meas.read(t);
+        let v = match (meas.shape, r) {
+            (_, None) => "no temperature".to_owned(),
+            (planck_thermogram::Shape::Spot { .. }, Some(r)) => c(r.mean),
+            (_, Some(r)) => format!("min {}, max {}, mean {}", c(r.min), c(r.max), c(r.mean)),
+        };
+        lines.push(format!("measurement {}: {v}", meas.display_label()));
+    }
+    for n in &m.notes {
+        lines.push(format!("note: {n}"));
+    }
+    lines.join("\n")
+}

@@ -1,0 +1,18 @@
+[package]
+name = "planck"
+description = "Desktop viewer for thermograms: temperatures under the cursor, palettes, ranges, visible photo, export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+planck-thermogram.workspace = true
+clap.workspace = true
+image.workspace = true
+eframe = "0.37"
+rfd = "0.18"
+
+[lints]
+workspace = true

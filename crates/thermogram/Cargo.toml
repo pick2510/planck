@@ -1,0 +1,23 @@
+[package]
+name = "planck-thermogram"
+description = "Reading, converting and rendering thermograms (radiometric JPEG/FFF, single-band TIFF, 16-bit PNG)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+chrono.workspace = true
+image.workspace = true
+tiff = { version = "0.11", default-features = false }
+colorous = "1"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

@@ -1,0 +1,268 @@
+//! Thermograms: reading, converting raw sensor values to temperatures, rendering and exporting.
+//!
+//! Supported inputs (see `docs/formats.md` for where each fact comes from):
+//!
+//! | Format                         | Temperatures | Visible photo | Metadata |
+//! |--------------------------------|--------------|---------------|----------|
+//! | Radiometric JPEG (FLIR APP1)   | yes          | yes           | yes      |
+//! | FFF container                  | yes          | yes           | yes      |
+//! | Single-band TIFF (°C)          | yes          |               |          |
+//! | 16-bit grayscale PNG (cK)      | yes          |               |          |
+//!
+//! Every input is treated as hostile: malformed files return an [`Error`], never a panic.
+
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+#![deny(clippy::indexing_slicing)]
+
+pub mod align;
+mod bytes;
+pub mod compose;
+pub mod flir;
+pub mod measure;
+pub mod palette;
+pub mod plain;
+pub mod radiometry;
+pub mod units;
+
+use std::path::Path;
+
+use serde::Serialize;
+
+pub use compose::Mode;
+pub use measure::{Measurement, Shape};
+pub use palette::Palette;
+pub use radiometry::Radiometry;
+pub use units::Unit;
+
+/// Largest thermal image accepted, in pixels (far above any camera; caps allocations from hostile sizes).
+pub const MAX_PIXELS: usize = 64 * 1024 * 1024;
+/// Largest file read, in bytes.
+pub const MAX_FILE_LEN: u64 = 512 * 1024 * 1024;
+
+/// What went wrong reading or writing a thermogram.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("cannot read {path}: {source}")]
+    Io { path: String, source: std::io::Error },
+    #[error("file is larger than {MAX_FILE_LEN} bytes")]
+    TooLarge,
+    #[error("not a thermogram: {0}")]
+    NotThermal(String),
+    #[error("unsupported: {0}")]
+    Unsupported(String),
+    #[error("malformed file: {0}")]
+    Malformed(String),
+    #[error("image: {0}")]
+    Image(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// The file format a thermogram was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum SourceFormat {
+    /// JPEG with the FFF container in APP1 segments.
+    RadiometricJpeg,
+    /// A bare FFF container.
+    Fff,
+    /// Single-band TIFF holding temperatures.
+    Tiff,
+    /// 16-bit grayscale PNG holding centikelvin.
+    Png16,
+}
+
+impl SourceFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RadiometricJpeg => "Radiometric JPEG",
+            Self::Fff => "FFF container",
+            Self::Tiff => "Single-band TIFF",
+            Self::Png16 => "16-bit PNG",
+        }
+    }
+}
+
+/// Everything known about a thermogram besides its pixels.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Metadata {
+    pub camera_model: Option<String>,
+    pub camera_serial: Option<String>,
+    pub camera_part_number: Option<String>,
+    pub camera_software: Option<String>,
+    pub lens_model: Option<String>,
+    pub field_of_view_deg: Option<f32>,
+    pub captured: Option<chrono::DateTime<chrono::FixedOffset>>,
+    /// Calibration and object parameters used to compute temperatures (radiometric files only).
+    pub radiometry: Option<Radiometry>,
+    /// The camera's own temperature range for this measurement, °C.
+    pub camera_range_celsius: Option<(f32, f32)>,
+    /// The palette the camera used, if stored.
+    pub camera_palette: Option<palette::CameraPalette>,
+    /// Where the photo was taken, if the camera knew.
+    pub gps: Option<Gps>,
+    /// The camera's alignment of the thermal image on the photo.
+    pub pip: Option<align::Pip>,
+    /// Things the reader could not do (shown to the user, never silently dropped).
+    pub notes: Vec<String>,
+}
+
+/// A position on Earth (WGS 84 degrees, north and east positive).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Gps {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub altitude_m: Option<f32>,
+}
+
+impl Gps {
+    /// Link to the position on OpenStreetMap.
+    pub fn map_url(&self) -> String {
+        format!("https://www.openstreetmap.org/?mlat={0:.6}&mlon={1:.6}#map=17/{0:.6}/{1:.6}", self.latitude, self.longitude)
+    }
+}
+
+/// A thermal image: one temperature per pixel, in °C (`NaN` where no temperature could be computed).
+#[derive(Debug, Clone)]
+pub struct Thermogram {
+    width: usize,
+    height: usize,
+    celsius: Vec<f32>,
+    /// Raw sensor values (radiometric files only), kept so temperatures can be recomputed.
+    raw: Option<Vec<u16>>,
+    /// The visible-light photo, if the file has one.
+    pub visible: Option<image::RgbImage>,
+    pub metadata: Metadata,
+    /// Measurement tools stored by the camera.
+    pub measurements: Vec<Measurement>,
+    pub format: SourceFormat,
+}
+
+/// Minimum, maximum and mean of the valid temperatures.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Stats {
+    pub min: f32,
+    pub max: f32,
+    pub mean: f32,
+    /// Pixels with a temperature (not `NaN`).
+    pub valid: usize,
+}
+
+impl Thermogram {
+    /// Builds a thermogram from row-major temperatures in °C.
+    pub fn new(width: usize, height: usize, celsius: Vec<f32>, format: SourceFormat) -> Result<Self> {
+        let n = checked_pixels(width, height)?;
+        if celsius.len() != n {
+            return Err(Error::Malformed(format!("{} temperatures for a {width}×{height} image", celsius.len())));
+        }
+        Ok(Self { width, height, celsius, raw: None, visible: None, metadata: Metadata::default(), measurements: Vec::new(), format })
+    }
+
+    /// Whether temperatures come from raw sensor values and can be recomputed with other parameters.
+    pub fn is_radiometric(&self) -> bool {
+        self.raw.is_some()
+    }
+
+    /// Recomputes every temperature from the raw sensor values with new parameters (emissivity, distance…).
+    /// Does nothing for files without raw values.
+    pub fn set_radiometry(&mut self, radiometry: Radiometry) {
+        let Some(raw) = self.raw.as_ref() else { return };
+        let usable = radiometry.is_usable();
+        let conv = radiometry.converter();
+        #[allow(clippy::cast_possible_truncation)] // temperatures fit f32
+        for (t, &s) in self.celsius.iter_mut().zip(raw) {
+            *t = if usable { conv.celsius(f64::from(s)) as f32 } else { f32::NAN };
+        }
+        self.metadata.radiometry = Some(radiometry);
+    }
+
+    /// Raw sensor value at a pixel (radiometric files only).
+    pub fn raw_at(&self, x: usize, y: usize) -> Option<u16> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        self.raw.as_ref()?.get(y.checked_mul(self.width)?.checked_add(x)?).copied()
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// Row-major temperatures in °C.
+    pub fn celsius(&self) -> &[f32] {
+        &self.celsius
+    }
+
+    /// Temperature at a pixel in °C; `None` outside the image or where there is no temperature.
+    pub fn at(&self, x: usize, y: usize) -> Option<f32> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let i = y.checked_mul(self.width)?.checked_add(x)?;
+        self.celsius.get(i).copied().filter(|t| t.is_finite())
+    }
+
+    /// Statistics over the valid pixels; `None` if no pixel has a temperature.
+    pub fn stats(&self) -> Option<Stats> {
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        let mut sum = 0.0f64;
+        let mut valid = 0usize;
+        for &t in self.celsius.iter().filter(|t| t.is_finite()) {
+            min = min.min(t);
+            max = max.max(t);
+            sum += f64::from(t);
+            valid += 1;
+        }
+        if valid == 0 {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)] // a mean does not need every bit of the count
+        let mean = (sum / valid as f64) as f32;
+        Some(Stats { min, max, mean, valid })
+    }
+
+    /// Opens a file, choosing the reader from its contents (not its extension).
+    pub fn open(path: &Path) -> Result<Self> {
+        let io = |source| Error::Io { path: path.display().to_string(), source };
+        let len = std::fs::metadata(path).map_err(io)?.len();
+        if len > MAX_FILE_LEN {
+            return Err(Error::TooLarge);
+        }
+        let data = std::fs::read(path).map_err(io)?;
+        Self::from_bytes(&data)
+    }
+
+    /// Reads a thermogram from the bytes of a file.
+    pub fn from_bytes(data: &[u8]) -> Result<Self> {
+        if data.starts_with(b"FFF\0") {
+            flir::read_fff(data, SourceFormat::Fff)
+        } else if data.starts_with(&[0xFF, 0xD8]) {
+            flir::read_jpeg(data)
+        } else if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") {
+            plain::read_tiff(data)
+        } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            plain::read_png16(data)
+        } else {
+            Err(Error::NotThermal("unknown file type".to_owned()))
+        }
+    }
+}
+
+/// `width * height`, rejecting empty and oversized images.
+pub(crate) fn checked_pixels(width: usize, height: usize) -> Result<usize> {
+    let n = width.checked_mul(height).ok_or_else(|| Error::Malformed("image size overflows".to_owned()))?;
+    if n == 0 {
+        return Err(Error::Malformed(format!("empty image ({width}×{height})")));
+    }
+    if n > MAX_PIXELS {
+        return Err(Error::Unsupported(format!("image of {width}×{height} pixels is too large")));
+    }
+    Ok(n)
+}
+
+/// File extensions planck opens (for folder browsing and file dialogs).
+pub const EXTENSIONS: &[&str] = &["jpg", "jpeg", "fff", "tif", "tiff", "png"];

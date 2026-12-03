@@ -1,0 +1,79 @@
+//! `planck`: desktop viewer for thermograms.
+
+// No console window for the GUI on Windows (release builds).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+mod app;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Parser;
+use planck_thermogram::{Mode, Palette};
+
+/// View thermograms: temperatures under the cursor, palettes, ranges, the visible photo, export.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    /// Thermogram to open (radiometric JPEG, FFF, single-band TIFF or 16-bit PNG).
+    file: Option<PathBuf>,
+    /// Render a few frames, save the window as PNG and exit (for checks without looking at the window).
+    #[arg(long, value_name = "PNG")]
+    screenshot: Option<PathBuf>,
+    /// What to show first: thermal, overlay or visible.
+    #[arg(long, default_value = "thermal", value_parser = parse_mode)]
+    mode: Mode,
+    /// Strength of the photo's edges on the thermal image at start, 0–100 %.
+    #[arg(long, default_value_t = 0.0)]
+    edges: f32,
+    /// Palette at start: camera (the file's own), hot-metal, turbo, inferno, …
+    #[arg(long, default_value = "camera", value_parser = parse_palette)]
+    palette: Palette,
+}
+
+fn parse_mode(s: &str) -> Result<Mode, String> {
+    Mode::parse(s).ok_or_else(|| format!("unknown mode {s:?} (use thermal, overlay or visible)"))
+}
+
+fn parse_palette(s: &str) -> Result<Palette, String> {
+    Palette::parse(s).ok_or_else(|| format!("unknown palette {s:?}"))
+}
+
+/// The window icon (see `assets/icon/`); an empty icon if it cannot be decoded.
+fn icon() -> eframe::egui::IconData {
+    image::load_from_memory(include_bytes!("../../../assets/icon/planck-256.png"))
+        .map(|i| {
+            let i = i.to_rgba8();
+            eframe::egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }
+        })
+        .unwrap_or_default()
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let state = app::App::new(app::Start {
+        file: cli.file,
+        screenshot: cli.screenshot,
+        mode: cli.mode,
+        edges: (cli.edges / 100.0).clamp(0.0, 1.0),
+        palette: cli.palette,
+    });
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1200.0, 800.0])
+            .with_min_inner_size([640.0, 420.0])
+            .with_title("planck")
+            .with_app_id("planck")
+            .with_drag_and_drop(true)
+            .with_icon(icon()),
+        ..Default::default()
+    };
+    match eframe::run_native("planck", options, Box::new(move |cc| Ok(Box::new(state.with_context(&cc.egui_ctx))))) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}

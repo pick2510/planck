@@ -1,0 +1,66 @@
+//! Temperature units for display.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Unit {
+    #[default]
+    Celsius,
+    Fahrenheit,
+    Kelvin,
+}
+
+impl Unit {
+    pub const ALL: [Unit; 3] = [Unit::Celsius, Unit::Fahrenheit, Unit::Kelvin];
+
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Unit::Celsius => "°C",
+            Unit::Fahrenheit => "°F",
+            Unit::Kelvin => "K",
+        }
+    }
+
+    /// Converts a temperature from °C to this unit.
+    pub fn from_celsius(self, c: f32) -> f32 {
+        match self {
+            Unit::Celsius => c,
+            Unit::Fahrenheit => c * 9.0 / 5.0 + 32.0,
+            Unit::Kelvin => c + 273.15,
+        }
+    }
+
+    /// Converts a temperature in this unit to °C.
+    pub fn to_celsius(self, v: f32) -> f32 {
+        match self {
+            Unit::Celsius => v,
+            Unit::Fahrenheit => (v - 32.0) * 5.0 / 9.0,
+            Unit::Kelvin => v - 273.15,
+        }
+    }
+
+    /// Converts a temperature difference (a span, not a point) from °C to this unit.
+    pub fn span_from_celsius(self, c: f32) -> f32 {
+        match self {
+            Unit::Fahrenheit => c * 9.0 / 5.0,
+            Unit::Celsius | Unit::Kelvin => c,
+        }
+    }
+
+    /// `"21.4 °C"`, or `"–"` for a missing value.
+    pub fn format(self, c: Option<f32>) -> String {
+        match c {
+            Some(c) if c.is_finite() => format!("{:.1} {}", self.from_celsius(c), self.symbol()),
+            _ => "–".to_owned(),
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Unit> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "c" | "celsius" | "°c" => Some(Unit::Celsius),
+            "f" | "fahrenheit" | "°f" => Some(Unit::Fahrenheit),
+            "k" | "kelvin" => Some(Unit::Kelvin),
+            _ => None,
+        }
+    }
+}

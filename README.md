@@ -1,0 +1,85 @@
+# planck
+
+A viewer for thermograms (thermal images), written in Rust with [egui](https://github.com/emilk/egui). Runs on
+Linux, Windows and macOS.
+
+<img src="assets/icon/planck-256.png" width="96" alt="planck icon">
+
+## Features
+
+- **Temperature under the cursor** in °C, °F or K, and the image's minimum, maximum and mean
+- **Palettes:** the camera's own palette stored in the file, plus hot metal, turbo, inferno, magma, plasma,
+  viridis, cividis, white hot and black hot
+- **Temperature range** fitted to the image or set by hand, with a colour bar
+- **Measurements:** the camera's spots, boxes, ellipses and lines with their temperatures. Spots can be moved by
+  dragging, added by double-clicking the image (or with **+ Spot**), and removed. Labels show the name with the
+  temperature below it; bare numbers stored by some cameras get their type prefix (`1` → `Sp1`). Changes stay
+  on screen; the file is never modified.
+- **Three views:** *Thermal*, *Overlay* (the visible-light photo with the thermal image inset where the camera
+  places it) and *Visible photo*. Measurements and the cursor readout work on the thermal part of the overlay too.
+- **Edges:** fine detail from the visible-light photo blended onto the thermal image (Thermal and Overlay view),
+  with a strength slider. In the Thermal view the image is upscaled (up to 4×) so the edges stay sharp.
+- **Parallax correction:** the camera's stored photo alignment is right only at its calibration distance. planck
+  checks it in the background by matching edge directions in both images and uses its own fit when that agrees
+  clearly better (≥ 30 %). Fine-tune by hand with the X/Y shift.
+- **Measurement parameters:** change emissivity, distance, reflected and air temperature, humidity and IR window
+  transmission, and the temperatures are recomputed from the raw sensor values
+- **Camera information:** model, serial number, lens, capture time, camera range, GPS position with a link to
+  the map
+- **Browse a folder** with ← / →, zoom with the scroll wheel, pan by dragging
+- **Export:** the current view as PNG or JPEG (exactly what is shown: view, palette, range, edges, alignment), and
+  the temperatures as 32-bit float TIFF (°C) or 16-bit PNG (centikelvin)
+- **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, check alignment
+
+## File formats
+
+| Format                                   | Temperatures | Visible photo | Measurements | Palette | GPS | Write |
+|------------------------------------------|:------------:|:-------------:|:------------:|:-------:|:---:|:-----:|
+| Radiometric JPEG from FLIR cameras, FFF  | ✓            | ✓             | ✓            | ✓       | ✓   |       |
+| Single-band TIFF (°C as float, or cK)    | ✓            |               |              |         |     | ✓     |
+| 16-bit grayscale PNG (centikelvin)       | ✓            |               |              |         |     | ✓     |
+
+Tested with files from a FLIR Edge Pro. Other cameras that write the same container should work; please report
+files that don't. Fluke, HTI and InfiRay files are planned ([ROADMAP.md](ROADMAP.md)).
+
+## Install
+
+Download a build from [Releases](https://github.com/pick2510/planck/releases): an AppImage for Linux (it can update
+itself with AppImageUpdate), a zip for Windows, an app for macOS (Apple Silicon; unsigned, so right-click ▸ Open the
+first time). Or build it:
+
+```sh
+cargo run --release -p planck -- path/to/thermogram.jpg
+```
+
+## Command line
+
+```sh
+planck-cli inspect IR_0001.jpg                    # format, temperatures, camera, measurements (--json)
+planck-cli at IR_0001.jpg 240 320 --unit f        # temperature of one pixel
+planck-cli render IR_0001.jpg -o view.jpg --mode overlay --edges 50 --palette turbo
+planck-cli export IR_0001.jpg -o temps.tiff       # 32-bit float °C (.png: 16-bit centikelvin)
+planck-cli align IR_0001.jpg                      # stored vs. fitted photo alignment
+planck-cli inspect IR_0001.jpg --emissivity 0.9 --distance 3
+```
+
+Exit status: 0 success, 1 failure, 2 usage error. With `--json`, stdout holds only JSON.
+
+## Documentation
+
+- [docs/formats.md](docs/formats.md): how the files are read and where each fact comes from
+- [AGENTS.md](AGENTS.md): rules for contributors
+- [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md)
+
+## Acknowledgements
+
+planck's feature set follows [Blackbody](https://github.com/anieuwland/blackbody) by Arthur Nieuwland, a GTK
+thermogram viewer. planck is an independent implementation: no Blackbody code was used, and planck does not share
+Blackbody's licence (EUPL-1.2).
+
+FLIR is a trademark of Teledyne FLIR LLC. planck is not affiliated with or endorsed by Teledyne FLIR; the name is
+used only to say which files planck opens.
+
+## Licence
+
+MIT OR Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).
