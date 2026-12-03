@@ -299,7 +299,7 @@ pub fn probe(path: &Path) -> bool {
     }
     // Walk the segments like the reader does: 0xFF fill bytes and stand-alone markers carry no length.
     let mut at = 2u64;
-    for _ in 0..4096 {
+    for _ in 0..256 {
         let mut hdr = [0u8; 9];
         if f.seek(SeekFrom::Start(at)).is_err() {
             return false;

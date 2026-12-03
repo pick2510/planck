@@ -1,10 +1,12 @@
 //! The viewer window.
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::time::SystemTime;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use planck_thermogram::align::{self, Fit, Geometry, Plane};
@@ -100,6 +102,8 @@ pub struct App {
     doc: Option<Doc>,
     /// Siblings of the open file that planck can open, sorted by name.
     folder: Vec<PathBuf>,
+    /// Header checks of files seen while listing folders.
+    probes: ProbeCache,
     palette: Palette,
     unit: Unit,
     auto_range: bool,
@@ -136,6 +140,7 @@ impl App {
         let mut app = Self {
             doc: None,
             folder: Vec::new(),
+            probes: ProbeCache::default(),
             palette: start.palette,
             unit: Unit::default(),
             auto_range: true,
@@ -166,11 +171,6 @@ impl App {
 
     /// Opens a file; on failure the current document stays and the status says why.
     fn open(&mut self, path: PathBuf) -> bool {
-        self.open_with(path, true)
-    }
-
-    /// [`App::open`], listing the folder again only if `relist` (arrow keys keep the list they step through).
-    fn open_with(&mut self, path: PathBuf, relist: bool) -> bool {
         // Absolute, so the folder listing and the open file compare equal.
         let path = std::path::absolute(&path).unwrap_or(path);
         match Thermogram::open(&path) {
@@ -196,10 +196,7 @@ impl App {
                     texture: None,
                 };
                 doc.refresh_stats();
-                // Arrow keys move within the listed folder; any other open lists the folder again.
-                if relist || !self.folder.contains(&doc.path) {
-                    self.folder = folder_of(&doc.path);
-                }
+                self.folder = self.probes.folder_of(&doc.path);
                 self.status = match &doc.stats {
                     Some(_) => format!("Opened {}", file_name(&doc.path)),
                     None => format!("Opened {}: no temperatures in this file", file_name(&doc.path)),
@@ -275,10 +272,7 @@ impl App {
                 vanished = true;
                 continue;
             }
-            if self.open_with(path, false) {
-                if vanished && let Some(doc) = self.doc.as_ref() {
-                    self.folder = folder_of(&doc.path);
-                }
+            if self.open(path) {
                 if skipped > 0 {
                     self.status = format!("{} (skipped {skipped} file{} planck cannot open)", self.status, if skipped == 1 { "" } else { "s" });
                 }
@@ -287,7 +281,7 @@ impl App {
             skipped += 1;
         }
         if vanished && let Some(doc) = self.doc.as_ref() {
-            self.folder = folder_of(&doc.path);
+            self.folder = self.probes.folder_of(&doc.path);
         }
         self.status = match (delta < 0, skipped) {
             (true, 0) => "First file in the folder".to_owned(),
@@ -1221,24 +1215,65 @@ fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }
 
-/// Thermograms next to `path` (by extension and a header check), sorted by name.
-fn folder_of(path: &Path) -> Vec<PathBuf> {
-    let Some(dir) = path.parent() else { return vec![path.to_path_buf()] };
-    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-    let Ok(entries) = std::fs::read_dir(dir) else { return vec![path.to_path_buf()] };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file())
-        .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())))
-        .map(|p| if p.file_name() == path.file_name() { path.to_path_buf() } else { p })
-        // Only files that look like thermograms (header check), plus the open file itself.
-        .filter(|p| p == path || planck_thermogram::probe(p))
-        .collect();
-    if !files.iter().any(|p| p == path) {
-        files.push(path.to_path_buf());
+/// Remembers which files look like thermograms, keyed by path, size and modification time, so listing a folder
+/// again (on every open, including arrow-key steps) only checks new or changed files.
+#[derive(Default)]
+struct ProbeCache {
+    seen: HashMap<PathBuf, (u64, Option<SystemTime>, bool)>,
+}
+
+impl ProbeCache {
+    /// Files checked per listing at most; the rest of a huge folder is checked on later listings.
+    const MAX_NEW_PROBES: usize = 2000;
+    /// Entries kept at most (the cache is cleared beyond this).
+    const MAX_ENTRIES: usize = 100_000;
+
+    /// Thermograms next to `path` (by extension and a header check), sorted by name, always including `path`.
+    fn folder_of(&mut self, path: &Path) -> Vec<PathBuf> {
+        let Some(dir) = path.parent() else { return vec![path.to_path_buf()] };
+        let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+        let Ok(entries) = std::fs::read_dir(dir) else { return vec![path.to_path_buf()] };
+        if self.seen.len() > Self::MAX_ENTRIES {
+            self.seen.clear();
+        }
+        let mut budget = Self::MAX_NEW_PROBES;
+        let mut files = Vec::new();
+        for entry in entries.filter_map(Result::ok) {
+            let p = entry.path();
+            let wanted = p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
+            if !wanted {
+                continue;
+            }
+            let p = if p.file_name() == path.file_name() { path.to_path_buf() } else { p };
+            if p == path {
+                files.push(p);
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&p) else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let key = (meta.len(), meta.modified().ok());
+            let thermal = match self.seen.get(&p) {
+                Some(&(len, modified, thermal)) if (len, modified) == key => thermal,
+                _ if budget == 0 => continue,
+                _ => {
+                    budget -= 1;
+                    let thermal = planck_thermogram::probe(&p);
+                    self.seen.insert(p.clone(), (key.0, key.1, thermal));
+                    thermal
+                }
+            };
+            if thermal {
+                files.push(p);
+            }
+        }
+        if !files.iter().any(|p| p == path) {
+            files.push(path.to_path_buf());
+        }
+        files.sort();
+        files
     }
-    files.sort();
-    files
 }
 
 /// The picture as a texture image, box-reduced by a whole factor if a side exceeds `max_side`.
