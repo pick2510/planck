@@ -120,8 +120,37 @@ fn inspect_measures_added_spots_and_boxes() {
     }
     assert!(cli(&["inspect", &thermal_png(), "--box", "0,0,8,4", "--spot", "7.9,3.9"]).status.success(), "the whole image is fine");
     // Malformed shapes are usage errors.
-    for bad in [["--box", "1,2"], ["--spot", "1,2,3,4"], ["--box", "1,2,0,3"]] {
+    for bad in [["--box", "1,2"], ["--spot", "1,2,3,4"], ["--box", "1,2,0,3"], ["--box", "Hot=1,2"], ["--rename", "Sp1"]] {
         assert_eq!(cli(&["inspect", "/nonexistent.jpg", bad[0], bad[1]]).status.code(), Some(2), "{bad:?}");
+    }
+}
+
+#[test]
+fn inspect_names_and_renames_measurements() {
+    let labels = |args: &[&str]| -> Vec<String> {
+        let out = cli(&[&["inspect", &thermal_png(), "--json"], args].concat());
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["measurements"].as_array().unwrap().iter().map(|m| m["label"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(
+        labels(&["--spot", "Left=1,1", "--box", "a=b=0,0,2,2", "--spot", "2,2"]),
+        ["Left", "Sp1", "a=b"],
+        "spots, then boxes; names may hold '='"
+    );
+    // Renames see the names before them, ignoring case.
+    assert_eq!(labels(&["--spot", "1,1", "--spot", "2,2", "--rename", "sp1=Pipe", "--rename", "SP2=Sp1"]), ["Pipe", "Sp1"]);
+    // A name in use, an empty or unknown one fails like other measurements that can't be made.
+    for bad in [
+        &["--spot", "A=1,1", "--spot", "a=2,2"][..],
+        &["--spot", "=1,1"],
+        &["--spot", "1,1", "--spot", "2,2", "--rename", "Sp2=sp1"],
+        &["--rename", "Sp9=New"],
+    ] {
+        let o = cli(&[&["inspect", &thermal_png()], bad].concat());
+        assert_eq!(o.status.code(), Some(1), "{bad:?}");
+        assert!(String::from_utf8_lossy(&o.stderr).starts_with("error: "), "{bad:?}");
+        assert!(o.stdout.is_empty());
     }
 }
 

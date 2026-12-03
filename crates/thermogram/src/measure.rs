@@ -153,6 +153,32 @@ impl Acc {
     }
 }
 
+/// Longest name a measurement can be given, in characters.
+pub const MAX_LABEL: usize = 64;
+
+/// Checks `name` as the new name of measurement `index` and returns the label to store (trimmed). It must not be
+/// empty, longer than [`MAX_LABEL`] characters or hold control characters, and must not show like another
+/// measurement's name (ignoring case). A bare number shows with the kind's prefix, as file labels do ("2" → "Sp2").
+pub fn rename(existing: &[Measurement], index: usize, name: &str) -> std::result::Result<String, String> {
+    let shape = existing.get(index).ok_or("no such measurement")?.shape;
+    let label = name.trim();
+    if label.is_empty() {
+        return Err("a name can't be empty".to_owned());
+    }
+    if label.chars().count() > MAX_LABEL {
+        return Err(format!("a name can have at most {MAX_LABEL} characters"));
+    }
+    if label.chars().any(char::is_control) {
+        return Err("a name can't hold control characters".to_owned());
+    }
+    let shown = Measurement { label: label.to_owned(), shape }.display_label();
+    let taken = existing.iter().enumerate().any(|(i, m)| i != index && m.display_label().to_lowercase() == shown.to_lowercase());
+    if taken {
+        return Err(format!("{shown} is already in use"));
+    }
+    Ok(label.to_owned())
+}
+
 /// Name for a new measurement: the first of `{prefix}1`, `{prefix}2`, … not used by any measurement (as
 /// displayed, ignoring case). Use [`Shape::prefix`] for the kind's usual prefix.
 pub fn next_label(existing: &[Measurement], prefix: &str) -> String {

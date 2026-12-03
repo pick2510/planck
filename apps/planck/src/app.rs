@@ -141,6 +141,8 @@ pub struct App {
     zoom: f32,
     pan: Vec2,
     gesture: Gesture,
+    /// The measurement whose name is being edited in the side panel, and the text typed so far.
+    renaming: Option<(usize, String)>,
     status: String,
     screenshot: Option<(PathBuf, u32)>,
     shot_done: Arc<AtomicBool>,
@@ -178,6 +180,7 @@ impl App {
             zoom: 1.0,
             pan: Vec2::ZERO,
             gesture: Gesture::None,
+            renaming: None,
             status: "Open a thermogram (Ctrl+O) or drop one on the window".to_owned(),
             screenshot: start.screenshot.map(|p| (p, 0)),
             shot_done: Arc::new(AtomicBool::new(false)),
@@ -245,6 +248,7 @@ impl App {
             None => format!("Opened {}: no temperatures in this file", file_name(&doc.path)),
         };
         self.doc = Some(doc);
+        self.renaming = None;
         self.gesture = match self.gesture {
             Gesture::Edit(..) => Gesture::Stale,
             g => g,
@@ -1016,6 +1020,9 @@ impl App {
         // Measurements (working copy).
         section(ui, "Measurements");
         let mut remove: Option<usize> = None;
+        // A name typed and confirmed (Enter or clicking elsewhere); Esc drops it.
+        let mut renamed: Option<(usize, String)> = None;
+        let mut start_rename: Option<(usize, String)> = None;
         let mut add_spot = false;
         let mut add_box = false;
         // One row per measurement at the panel's width: long values are cut (whole on hover) rather than
@@ -1037,11 +1044,37 @@ impl App {
                 }
             };
             let one_value = matches!(m.shape, Shape::Spot { .. }) || reading.is_none();
+            let editing = self.renaming.as_mut().filter(|(r, _)| *r == i);
             ui.horizontal(|ui| {
                 let name = m.display_label();
+                if let Some((_, text)) = editing {
+                    // The name field takes the row; the value waits until it is done.
+                    let field = ui.add(
+                        egui::TextEdit::singleline(text)
+                            .char_limit(measure::MAX_LABEL)
+                            .desired_width((ui.available_width() - 8.0).max(NAME_WIDTH))
+                            .hint_text(name.as_str()),
+                    );
+                    if !field.has_focus() && !field.lost_focus() {
+                        field.request_focus();
+                    }
+                    if field.lost_focus() {
+                        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        renamed = Some((i, if escaped { name.clone() } else { text.clone() }));
+                    }
+                    return;
+                }
                 let used = ui
                     .allocate_ui_with_layout(vec2(NAME_WIDTH, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(&name).strong()).truncate()).on_hover_text(&name);
+                        let label = ui
+                            .add(egui::Label::new(egui::RichText::new(&name).strong()).truncate().sense(Sense::click()))
+                            .on_hover_text(format!("{name}\nClick to rename"));
+                        if label.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                        }
+                        if label.clicked() {
+                            start_rename = Some((i, name.clone()));
+                        }
                     })
                     .response
                     .rect
@@ -1239,9 +1272,31 @@ impl App {
         let new_radiometry = if reset { doc.file_radiometry } else { edited };
         let mut dirty = false;
         if let Some(doc) = self.doc.as_mut() {
+            // Before a removal, while the index still points at the renamed measurement.
+            if let Some((i, text)) = renamed {
+                self.renaming = None;
+                let old = doc.measurements.get(i).map(Measurement::display_label).unwrap_or_default();
+                // Compared as shown: a file's "1" left as "Sp1" is not a rename.
+                match (measure::rename(&doc.measurements, i, &text), doc.measurements.get_mut(i)) {
+                    (Ok(label), Some(m)) => {
+                        let was = std::mem::replace(&mut m.label, label);
+                        if m.display_label() == old {
+                            m.label = was;
+                        } else {
+                            self.status = format!("Renamed {old} to {}", m.display_label());
+                        }
+                    }
+                    (Ok(_), None) => {}
+                    (Err(e), _) => self.status = format!("Not renamed: {e}"),
+                }
+            }
+            if let Some(start) = start_rename {
+                self.renaming = Some(start);
+            }
             if let Some(i) = remove
                 && i < doc.measurements.len()
             {
+                self.renaming = None;
                 let m = doc.measurements.remove(i);
                 self.status = format!("Removed {}", m.display_label());
                 if matches!(self.gesture, Gesture::Edit(..)) {

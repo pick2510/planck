@@ -135,6 +135,28 @@ fn new_measurement_names_skip_the_ones_in_use() {
 }
 
 #[test]
+fn a_measurement_can_be_renamed_to_any_free_name() {
+    let spot = |label: &str| Measurement { label: label.into(), shape: Shape::Spot { x: 0.0, y: 0.0 } };
+    let area = |label: &str| Measurement { label: label.into(), shape: Shape::Area { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } };
+    let ms = [spot("Sp1"), area("Bx1"), spot("Centre")];
+    assert_eq!(measure::rename(&ms, 0, "  Pipe outlet "), Ok("Pipe outlet".to_owned()), "trimmed");
+    assert_eq!(measure::rename(&ms, 0, "Wärme 1 °C"), Ok("Wärme 1 °C".to_owned()), "any letters");
+    assert!(measure::rename(&ms, 2, "centre").is_ok(), "its own name, in other case");
+    // Shown like another one's name, ignoring case: "1" on a spot shows as Sp1.
+    for (i, taken) in [(0, "centre"), (0, "BX1"), (2, "1")] {
+        assert!(measure::rename(&ms, i, taken).is_err(), "{taken:?}");
+    }
+    // A bare number on a spot shows as Sp1, which is free once the spot itself is the one renamed.
+    assert_eq!(measure::rename(&ms, 0, "1"), Ok("1".to_owned()));
+    let longest = "x".repeat(measure::MAX_LABEL);
+    assert!(measure::rename(&ms, 0, &longest).is_ok());
+    for bad in ["", "   ", "a\nb", "tab\there", &format!("{longest}x")] {
+        assert!(measure::rename(&ms, 0, bad).is_err(), "{bad:?}");
+    }
+    assert!(measure::rename(&ms, ms.len(), "New").is_err(), "no such measurement");
+}
+
+#[test]
 fn a_drawn_box_covers_both_corner_pixels_and_reads_exactly_those_pixels() {
     let t = Thermogram::from_bytes(&Builder::gradient(8, 6, 0.0, 10.0).jpeg()).unwrap();
     // Dragged up and to the left from inside pixel (5, 4) to inside pixel (2, 1).
