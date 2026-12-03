@@ -226,6 +226,13 @@ Checked [bmt-own]: the camera's hot and cold spots sit on the image's maximum an
 of the camera's own preview back through its palette and display range (`Scaling/TempMin`, `…/TempMax`) gives the
 same temperatures to within 0.2 K (40–45 °C scene).
 
+**Settings changed later** [bmt-own: copies of one file saved by Testo's PC software IRSoft with other emissivity
+and reflected temperature]. The software leaves `Images/Ir` unchanged byte for byte. It writes the new values to
+`Environment/EmissivityValue` and `…/ReflectedTemperature`, keeps the camera's in `…/EmissivityValueOriginal` and
+`…/ReflectedTemperatureOriginal`, adds per-pixel `EmissivityMatrix` and `ReflectedTemperatureMatrix` (32-bit float
+matrices) and a `WAS_SAVED_BY_IRSOFT` field, and recomputes temperatures only for display. planck therefore names the
+original values as the ones the temperatures were computed with, and says what was changed.
+
 Not used yet: `FileInfo/DateTime` (seconds since 1970 of the camera's local time, without a time zone).
 
 ## Plain thermal data

@@ -38,7 +38,9 @@ const WANTED: &[&str] = &[
     "Palette/ActivePalette",
     "Palette/Colors",
     "Environment/EmissivityValue",
+    "Environment/EmissivityValueOriginal",
     "Environment/ReflectedTemperature",
+    "Environment/ReflectedTemperatureOriginal",
     "ProtectiveGlass/Attached",
     "ProtectiveGlass/Transmission",
     "MeasAreas/CenterArea/Visible",
@@ -249,11 +251,15 @@ impl<'a> Fields<'a> {
                 m.camera_palette = Some(CameraPalette { name: self.text("Palette/ActivePalette"), colors });
             }
         }
+        // The image holds the camera's temperatures. Testo's PC software can change the settings afterwards; it
+        // then keeps the camera's in the `…Original` fields and recomputes only for display (docs/formats.md).
+        let emissivity = self.f32("Environment/EmissivityValueOriginal").or_else(|| self.f32("Environment/EmissivityValue"));
+        let reflected = self.celsius("Environment/ReflectedTemperatureOriginal").or_else(|| self.celsius("Environment/ReflectedTemperature"));
         let mut conditions = Vec::new();
-        if let Some(e) = self.f32("Environment/EmissivityValue") {
+        if let Some(e) = emissivity {
             conditions.push(format!("emissivity {e:.2}"));
         }
-        if let Some(c) = self.celsius("Environment/ReflectedTemperature") {
+        if let Some(c) = reflected {
             conditions.push(format!("reflected temperature {c:.1} °C"));
         }
         if self.bool("ProtectiveGlass/Attached") == Some(true)
@@ -265,6 +271,24 @@ impl<'a> Fields<'a> {
             "temperatures as the camera computed them{}; planck cannot recompute them with other parameters",
             if conditions.is_empty() { String::new() } else { format!(" ({})", conditions.join(", ")) }
         ));
+        let mut changed = Vec::new();
+        if let (Some(now), Some(cam)) = (self.f32("Environment/EmissivityValue"), emissivity)
+            && (now - cam).abs() > 1e-4
+        {
+            changed.push(format!("emissivity {now:.2}"));
+        }
+        if let (Some(now), Some(cam)) = (self.celsius("Environment/ReflectedTemperature"), reflected)
+            && (now - cam).abs() > 1e-3
+        {
+            #[allow(clippy::cast_possible_truncation)] // temperatures fit f32
+            changed.push(format!("reflected temperature {}", crate::Unit::Celsius.format(Some(now as f32))));
+        }
+        if !changed.is_empty() {
+            notes.push(format!(
+                "the file was later set to {}; Testo's software shows temperatures for those settings, planck still shows the camera's",
+                changed.join(", ")
+            ));
+        }
 
         if self.values.contains_key("Images/Vis") {
             match self.vec("Images/Vis") {
