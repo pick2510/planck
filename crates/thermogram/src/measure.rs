@@ -191,7 +191,8 @@ impl Shape {
         let [x0, y0, x1, y1] = within;
         let place = |v: f32, size: f32, lo: f32, hi: f32| {
             let lo = if lo.is_finite() { lo.floor() } else { 0.0 };
-            let hi = if hi.is_finite() { hi.ceil() } else { lo };
+            // The last pixel a corner or spot can reach too (they stop 0.01 before the end).
+            let hi = if hi.is_finite() { (hi - 0.01).ceil() } else { lo };
             // Never below `lo`, and never NaN (a NaN size leaves no room), so the clamp's bounds are ordered.
             let room = (hi - size).max(lo);
             if v.is_finite() { v.round().clamp(lo, room) } else { lo }

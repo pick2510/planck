@@ -108,6 +108,10 @@ fn inspect_measures_added_spots_and_boxes() {
         ["--box", "0,3,1,2"],
         ["--box", "8,0,0.0000001,1"],
         ["--box", "0,4,1,0.0000001"],
+        // Inside one pixel: covers none.
+        ["--box", "3.5,0,0.2,1"],
+        ["--box", "7.9999995,0,0.0000001,1"],
+        ["--box", "0,1.2,1,0.5"],
     ] {
         let o = cli(&["inspect", &thermal_png(), bad[0], bad[1]]);
         assert_eq!(o.status.code(), Some(1), "{bad:?}");

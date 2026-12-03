@@ -340,6 +340,12 @@ fn run(command: Command) -> Result<String, String> {
                     };
                     return Err(format!("{what} is not inside the {}×{} image", t.width(), t.height()));
                 }
+                // A box reads the pixels from floor(x) to floor(x + w): one inside a single pixel reads none.
+                if let Shape::Area { x, y, w: bw, h: bh } = shape
+                    && ((x + bw).floor() <= x.floor() || (y + bh).floor() <= y.floor())
+                {
+                    return Err(format!("box {x},{y},{bw},{bh} covers no whole pixel"));
+                }
                 let label = measure::next_label(&t.measurements, shape.prefix());
                 t.measurements.push(Measurement { label, shape });
             }

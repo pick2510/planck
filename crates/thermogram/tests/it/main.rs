@@ -182,6 +182,9 @@ fn a_moved_box_stays_on_the_shown_part_of_the_image() {
     assert!(y < shown[3] && y + h >= shown[3], "touches the shown area's bottom edge: {y}");
     let Shape::Area { x, .. } = b.moved_to(50.0, 2.0, shown) else { panic!("still a box") };
     assert!(x < shown[2] && x + w >= shown[2], "touches the shown area's right edge: {x}");
+    // An area ending just past a pixel boundary doesn't open that pixel to moves (corners and spots can't reach it).
+    let Shape::Area { x, .. } = b.moved_to(50.0, 2.0, [2.5, 1.0, 6.004, 5.0]) else { panic!("still a box") };
+    assert!(x + w <= 6.0, "stops at pixel 5: {x}");
     // Bounds a broken map could give never panic, and the box stays a box of the same size.
     for within in [[f32::NAN; 4], [5.0, 5.0, 1.0, 1.0], [f32::NEG_INFINITY, 0.0, f32::INFINITY, 6.0]] {
         assert!(matches!(b.moved_to(1.0, 1.0, within), Shape::Area { w: 2.0, h: 2.0, .. }), "{within:?}");
