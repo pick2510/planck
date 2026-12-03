@@ -100,8 +100,6 @@ pub struct App {
     doc: Option<Doc>,
     /// Siblings of the open file that planck can open, sorted by name.
     folder: Vec<PathBuf>,
-    /// Set while `step` opens a file from `folder`, so the folder is not listed and probed again.
-    stepping: bool,
     palette: Palette,
     unit: Unit,
     auto_range: bool,
@@ -138,7 +136,6 @@ impl App {
         let mut app = Self {
             doc: None,
             folder: Vec::new(),
-            stepping: false,
             palette: start.palette,
             unit: Unit::default(),
             auto_range: true,
@@ -169,6 +166,11 @@ impl App {
 
     /// Opens a file; on failure the current document stays and the status says why.
     fn open(&mut self, path: PathBuf) -> bool {
+        self.open_with(path, true)
+    }
+
+    /// [`App::open`], listing the folder again only if `relist` (arrow keys keep the list they step through).
+    fn open_with(&mut self, path: PathBuf, relist: bool) -> bool {
         // Absolute, so the folder listing and the open file compare equal.
         let path = std::path::absolute(&path).unwrap_or(path);
         match Thermogram::open(&path) {
@@ -195,7 +197,7 @@ impl App {
                 };
                 doc.refresh_stats();
                 // Arrow keys move within the listed folder; any other open lists the folder again.
-                if !(self.stepping && self.folder.contains(&doc.path)) {
+                if relist || !self.folder.contains(&doc.path) {
                     self.folder = folder_of(&doc.path);
                 }
                 self.status = match &doc.stats {
@@ -266,17 +268,26 @@ impl App {
             self.folder.get(start.saturating_add(1)..).unwrap_or_default().to_vec()
         };
         let mut skipped = 0usize;
+        let mut vanished = false;
         for path in candidates {
-            self.stepping = true;
-            let opened = self.open(path);
-            self.stepping = false;
-            if opened {
+            if !path.exists() {
+                // Deleted or renamed since the folder was listed: not a file planck cannot open.
+                vanished = true;
+                continue;
+            }
+            if self.open_with(path, false) {
+                if vanished && let Some(doc) = self.doc.as_ref() {
+                    self.folder = folder_of(&doc.path);
+                }
                 if skipped > 0 {
                     self.status = format!("{} (skipped {skipped} file{} planck cannot open)", self.status, if skipped == 1 { "" } else { "s" });
                 }
                 return;
             }
             skipped += 1;
+        }
+        if vanished && let Some(doc) = self.doc.as_ref() {
+            self.folder = folder_of(&doc.path);
         }
         self.status = match (delta < 0, skipped) {
             (true, 0) => "First file in the folder".to_owned(),
@@ -1239,7 +1250,7 @@ fn texture_image(c: &Composite, max_side: usize) -> egui::ColorImage {
     }
     // Ceiling division keeps the right and bottom edges (their blocks are partial), so the texture covers
     // exactly the picture's rectangle.
-    let (w, h) = (c.width.div_ceil(k), c.height.div_ceil(k));
+    let (w, h) = (c.width.div_ceil(k).max(1), c.height.div_ceil(k).max(1));
     let mut pixels = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {

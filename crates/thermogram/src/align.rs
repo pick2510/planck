@@ -163,6 +163,9 @@ fn box_blur(p: &Plane, r: usize) -> Plane {
 
 /// Largest working grid of the alignment search, in cells (bounds time and memory for odd geometries).
 pub const MAX_GRID: usize = 4 * 1024 * 1024;
+/// Largest reduced photo the alignment works on, in pixels (about 100 MB with its summed-area table).
+pub const MAX_WORKING_PIXELS: u64 = 8 * 1024 * 1024;
+
 /// Most cell comparisons one search level may make (a 480×640 camera needs about 2·10⁸ on the coarse level).
 pub const MAX_WORK: u64 = 600_000_000;
 
@@ -395,7 +398,12 @@ pub fn fit(t: &Thermogram, start: Geometry, cancel: &AtomicBool) -> Result<Fit> 
     // Work in a reduced photo: `k` photo pixels per working pixel, keeping at least 4 working pixels per thermal
     // pixel (cell edges fall on whole working pixels; coarser reduction measurably costs accuracy).
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // positive, small
-    let k = ((start.scale / 4.0).floor() as usize).clamp(1, 256);
+    let mut k = ((start.scale / 4.0).floor() as usize).clamp(1, 256);
+    // Bound the working plane (and its summed-area table, 12 bytes per pixel) for very large photos.
+    let photo_px = u64::from(photo.width()).saturating_mul(u64::from(photo.height()));
+    while k < 256 && photo_px / (k as u64 * k as u64) > MAX_WORKING_PIXELS {
+        k += 1;
+    }
     let kf = k as f32;
     let lum = Integral::new(&reduced_luminance(photo, k));
     if cancelled() {
