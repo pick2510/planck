@@ -108,6 +108,8 @@ pub struct App {
     resume: Option<(PathBuf, isize)>,
     /// A running arrow-key search.
     search: Option<Search>,
+    /// A text field or popup had the keyboard at the end of the last frame.
+    keyboard_busy: bool,
     palette: Palette,
     unit: Unit,
     auto_range: bool,
@@ -149,6 +151,7 @@ impl App {
             folder: Vec::new(),
             resume: None,
             search: None,
+            keyboard_busy: false,
             palette: start.palette,
             unit: Unit::default(),
             auto_range: true,
@@ -481,6 +484,9 @@ impl App {
                 });
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(root, |ui| self.canvas(ui));
+        // egui drops focus when Esc is pressed before the next frame's input handling sees it; remember whether a
+        // field or popup had the keyboard, so that Esc only leaves the field and does not also stop a search.
+        self.keyboard_busy = ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(&ctx);
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
@@ -511,7 +517,10 @@ impl App {
             ]
         });
         let [open, prev, next, fit, thermal, overlay, visible, smooth, escape] = keys;
-        if escape && let Some(search) = self.search.take() {
+        if escape
+            && !self.keyboard_busy
+            && let Some(search) = self.search.take()
+        {
             search.cancel.store(true, Ordering::Relaxed);
             self.status = "Folder search stopped".to_owned();
         }
@@ -696,19 +705,23 @@ impl App {
     fn status_bar(&mut self, root: &mut egui::Ui) {
         egui::Panel::bottom("status").frame(egui::Frame::new().fill(BAR).inner_margin(egui::Margin::symmetric(12, 4))).show(root, |ui| {
             ui.horizontal(|ui| {
-                if self.search.is_some() {
-                    ui.spinner();
-                    ui.label(egui::RichText::new("Searching the folder… (Esc: stop)").color(MUTED));
-                    ui.separator();
-                }
-                let color = if self.status.starts_with("error") { HOT } else { MUTED };
-                ui.label(egui::RichText::new(&self.status).color(color));
+                // Key hints first, from the right, so the status (cut off if long) never runs under them.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
-                        egui::RichText::new("Scroll: zoom · Drag: pan or move a spot · Double-click: add spot · F: fit · ←/→: files")
+                        egui::RichText::new("Scroll: zoom · Drag: pan or move a spot · Double-click: add spot · F: fit · ←/→: files · I: smooth")
                             .color(MUTED)
                             .size(12.0),
                     );
+                    ui.add_space(16.0);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if self.search.is_some() {
+                            ui.spinner();
+                            ui.label(egui::RichText::new("Searching the folder… (Esc: stop)").color(MUTED));
+                            ui.separator();
+                        }
+                        let color = if self.status.starts_with("error") { HOT } else { MUTED };
+                        ui.add(egui::Label::new(egui::RichText::new(&self.status).color(color)).truncate()).on_hover_text(&self.status);
+                    });
                 });
             });
         });

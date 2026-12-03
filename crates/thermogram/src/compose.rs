@@ -109,7 +109,7 @@ fn nearest(t: &Thermogram, x: f32, y: f32) -> Option<f32> {
 /// Temperature at thermal coordinates: interpolated between pixel centres (nearest where a neighbour is missing),
 /// or the containing pixel's.
 fn temperature(t: &Thermogram, x: f32, y: f32, interpolate: bool) -> Option<f32> {
-    if !interpolate {
+    if !interpolate || !(x >= 0.0 && y >= 0.0) {
         return nearest(t, x, y);
     }
     let (fx, fy) = ((x - 0.5).max(0.0), (y - 0.5).max(0.0));
