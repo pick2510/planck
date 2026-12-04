@@ -159,9 +159,22 @@ pub struct App {
     quit: bool,
     /// The inspector's cards hidden on the View tab.
     hidden_cards: Vec<Card>,
+    /// Settings chosen in this window whose save failed: saved with the next one.
+    unsaved: Vec<Pref>,
     /// Picture pixels per pixel of what is shown (edges enlarge the thermal image): the zoom shown and 1:1 count
     /// the image's own pixels.
     detail: f32,
+}
+
+/// A setting this window saves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pref {
+    Theme,
+    Ribbon,
+    Inspector,
+    Palette,
+    Unit,
+    Card(Card),
 }
 
 /// A card of the inspector that can be hidden.
@@ -289,6 +302,7 @@ impl App {
             logo: None,
             cursor_reading: None,
             quit: false,
+            unsaved: Vec::new(),
             hidden_cards: prefs.hidden_cards.clone().unwrap_or_default().into_iter().filter_map(|c| Card::parse(&c)).collect(),
             detail: 1.0,
         };
@@ -359,13 +373,11 @@ impl App {
             "ui.ribbon" => {
                 self.ribbon_minimized = on(self.ribbon_minimized)?;
                 self.peek = false;
-                let v = self.ribbon_minimized;
-                self.save_pref(|p| p.ribbon_minimized = Some(v))
+                self.save_pref(Pref::Ribbon)
             }
             "ui.inspector" => {
                 self.inspector = on(self.inspector)?;
-                let v = self.inspector;
-                self.save_pref(|p| p.inspector = Some(v))
+                self.save_pref(Pref::Inspector)
             }
             "ui.card" => {
                 let name = p.get("card").and_then(Value::as_str).ok_or("card: image, measurements, parameters, camera or notes")?;
@@ -421,52 +433,71 @@ impl App {
         } else if !self.hidden_cards.contains(&card) {
             self.hidden_cards.push(card);
         }
-        // Only this card changes in the file: another window's choices stay as it saved them.
-        self.save_pref(|p| {
-            let saved = p.hidden_cards.as_ref().is_some_and(|h| h.iter().any(|c| Card::parse(c) == Some(card)));
-            if saved == !on {
-                return;
-            }
-            let mut hidden: Vec<String> = p.hidden_cards.take().unwrap_or_default();
-            hidden.retain(|c| Card::parse(c) != Some(card));
-            if !on {
-                hidden.push(card.label().to_owned());
-            }
-            p.hidden_cards = Some(hidden);
-        })
+        self.save_pref(Pref::Card(card))
     }
 
     /// Shows the inspector and one of its cards when something in it is asked for (both kept for next time). Both
     /// show even when the choice can't be saved.
     /// Only what this window had hidden is saved, so a choice another window saved stays when both are shown here.
     fn show_card(&mut self, card: Card) -> Result<String, String> {
-        let shown = if self.hidden_cards.contains(&card) { self.set_card(card, true) } else { Ok(String::new()) };
+        let ask = self.hidden_cards.contains(&card) || self.unsaved.contains(&Pref::Card(card));
+        let shown = if ask { self.set_card(card, true) } else { Ok(String::new()) };
         let opened = self.show_inspector();
         shown.and(opened)
     }
 
     /// Opens the inspector (and keeps it open next time) when something in it is asked for.
     fn show_inspector(&mut self) -> Result<String, String> {
-        if self.inspector {
+        if self.inspector && !self.unsaved.contains(&Pref::Inspector) {
             return Ok(String::new());
         }
         self.inspector = true;
-        self.save_pref(|p| p.inspector = Some(true))
+        self.save_pref(Pref::Inspector)
     }
 
     /// Changes one setting in the settings file (read again first, so another planck's choices are kept). The file
-    /// is written only when the setting changes there, so a choice that failed to save is tried again the next time
-    /// it is made; a file that can't be read is reported, not taken as holding the choice.
-    fn save_pref(&self, change: impl FnOnce(&mut Prefs)) -> Result<String, String> {
-        if let Some(path) = &self.prefs_path {
-            let before = Prefs::load(path);
-            let mut prefs = before.clone();
-            change(&mut prefs);
-            if prefs != before || before.unread().is_some() {
-                prefs.save(path).map_err(|e| format!("setting not saved: {e}"))?;
+    /// is written only when the setting changes there; a file that can't be read is reported, not taken as holding
+    /// the choice. A choice that failed to save is saved with the next one (or when made again).
+    fn save_pref(&mut self, what: Pref) -> Result<String, String> {
+        let Some(path) = self.prefs_path.clone() else { return Ok(String::new()) };
+        if !self.unsaved.contains(&what) {
+            self.unsaved.push(what);
+        }
+        let before = Prefs::load(&path);
+        let mut prefs = before.clone();
+        for &pref in &self.unsaved {
+            self.write_pref(&mut prefs, pref);
+        }
+        if prefs != before || before.unread().is_some() {
+            prefs.save(&path).map_err(|e| format!("setting not saved: {e}"))?;
+        }
+        self.unsaved.clear();
+        Ok(String::new())
+    }
+
+    /// Puts this window's value of one setting into `p`.
+    fn write_pref(&self, p: &mut Prefs, pref: Pref) {
+        let view = self.session.view();
+        match pref {
+            Pref::Theme => p.theme = Some(theme::choice_id(self.theme).to_owned()),
+            Pref::Ribbon => p.ribbon_minimized = Some(self.ribbon_minimized),
+            Pref::Inspector => p.inspector = Some(self.inspector),
+            Pref::Palette => p.palette = Some(planck_engine::cmd::palette_id(view.palette)),
+            Pref::Unit => p.unit = Some(planck_engine::cmd::unit_id(view.unit).to_owned()),
+            // Only this card changes in the file: another window's choices stay as it saved them.
+            Pref::Card(card) => {
+                let hide = self.hidden_cards.contains(&card);
+                let saved = p.hidden_cards.as_ref().is_some_and(|h| h.iter().any(|c| Card::parse(c) == Some(card)));
+                if saved != hide {
+                    let mut hidden: Vec<String> = p.hidden_cards.take().unwrap_or_default();
+                    hidden.retain(|c| Card::parse(c) != Some(card));
+                    if hide {
+                        hidden.push(card.label().to_owned());
+                    }
+                    p.hidden_cards = Some(hidden);
+                }
             }
         }
-        Ok(String::new())
     }
 
     /// Removes a measurement.
@@ -499,19 +530,17 @@ impl App {
         if let Some(i) = removing.filter(|_| r.is_ok()) {
             self.removed(i);
         }
-        // The palette and unit chosen are kept for the next start.
-        if r.is_ok() {
-            let view = *self.session.view();
-            let saved = match id {
-                "view.palette" => self.save_pref(|p| p.palette = Some(planck_engine::cmd::palette_id(view.palette))),
-                "view.unit" => self.save_pref(|p| p.unit = Some(planck_engine::cmd::unit_id(view.unit).to_owned())),
-                _ => Ok(String::new()),
-            };
-            if let Err(e) = saved {
-                self.session.status = format!("error: {e}");
-            }
+        // The palette and unit chosen are kept for the next start; a failed save is the command's error (the
+        // window shows the choice all the same).
+        let pref = match id {
+            "view.palette" => Some(Pref::Palette),
+            "view.unit" => Some(Pref::Unit),
+            _ => None,
+        };
+        match (r, pref) {
+            (Ok(msg), Some(pref)) => self.save_pref(pref).map(|_| msg).map_err(|e| format!("shown, but {e}")),
+            (r, _) => r,
         }
-        r
     }
 
     /// planck's icon for the header, loaded once.
@@ -561,7 +590,7 @@ impl App {
     fn set_theme(&mut self, choice: ThemePreference) -> Result<String, String> {
         self.theme = choice;
         self.themed = false;
-        self.save_pref(|p| p.theme = Some(theme::choice_id(choice).to_owned())).map_err(|e| e.replace("setting", "theme"))
+        self.save_pref(Pref::Theme).map_err(|e| e.replace("setting", "theme"))
     }
 
     /// Opens a file as the Open dialog does (the folder is listed for ← and →).

@@ -802,6 +802,14 @@ fn a_card_asked_for_shows_even_when_the_choice_cannot_be_saved() {
     assert!(h.state_mut().command("ui.parameters", &json!(null)).is_err(), "the failed save is reported");
     h.run_steps(4);
     assert_eq!(h.query_all_by_label("Parameters").count(), 1, "the inspector and its Parameters card show");
+    // A palette is shown but reported as not saved.
+    let e = h.state_mut().command("view.palette", &json!({"palette": "turbo"})).unwrap_err();
+    assert!(e.contains("not saved"), "{e}");
+    // Once the file can be written, asking again saves what failed, and the palette with the next setting.
+    std::fs::remove_dir(&prefs).unwrap();
+    h.state_mut().command("ui.parameters", &json!(null)).unwrap();
+    let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+    assert_eq!(back, json!({"inspector": true, "palette": "turbo"}), "Parameters shown: nothing hidden to save");
 }
 
 #[test]
