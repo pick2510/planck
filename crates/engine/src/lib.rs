@@ -433,10 +433,14 @@ impl Session {
         self.invalidate();
     }
 
-    /// A range set by hand, °C.
+    /// A range set by hand, °C. An inverted range (low above high) is allowed: it reverses the palette, as dragging
+    /// one field past the other does in the viewer. An empty one (low = high) is refused.
     pub fn set_range(&mut self, lo: f32, hi: f32) -> Result<String, String> {
         if !(lo.is_finite() && hi.is_finite()) {
             return Err("the range needs two numbers".to_owned());
+        }
+        if lo == hi {
+            return Err(format!("range {lo} to {hi} °C is empty"));
         }
         self.view.auto_range = false;
         if (lo, hi) != self.view.range {
@@ -676,8 +680,14 @@ impl Session {
 
     /// Replaces a measurement's shape (moving or resizing it); it stays a spot or a box, inside the image.
     pub fn set_shape(&mut self, index: usize, shape: Shape) -> Result<String, String> {
+        check_placed(&self.doc_mut()?.t, shape)?;
+        self.drag_shape(index, shape)
+    }
+
+    /// [`Session::set_shape`] for a drag on the picture, which keeps the shape on the shown image itself: without
+    /// the placement check, so a camera's box larger than the image still moves (to the image's edge).
+    pub fn drag_shape(&mut self, index: usize, shape: Shape) -> Result<String, String> {
         let doc = self.doc_mut()?;
-        check_placed(&doc.t, shape)?;
         let m = doc.measurements.get_mut(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?;
         if std::mem::discriminant(&m.shape) != std::mem::discriminant(&shape) {
             return Err(format!("{} is a {}, not a {}", m.display_label(), kind(m.shape), kind(shape)));

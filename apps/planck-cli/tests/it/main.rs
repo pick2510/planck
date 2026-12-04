@@ -318,20 +318,18 @@ fn run_waits_for_a_folder_search_and_reports_it() {
         image::ImageBuffer::<image::Luma<u16>, _>::from_fn(4, 2, |_, _| image::Luma([ck(c)])).save(d.join(name)).unwrap();
     }
     let a = d.join("a.png");
-    let o = cli(&[
-        "run",
-        a.to_str().unwrap(),
-        "--cmd",
-        &format!("file.open={}", serde_json::json!({"path": a})),
-        "--cmd",
-        "file.next",
-        "--cmd",
-        "file.next",
-    ]);
+    let open_a = format!("file.open={}", serde_json::json!({"path": a}));
+    let o = cli(&["run", a.to_str().unwrap(), "--cmd", &open_a, "--cmd", "file.next"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let out = String::from_utf8_lossy(&o.stdout);
-    let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines, ["Opened a.png", "Opened b.png", "Last thermogram in the folder"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().collect::<Vec<_>>(), ["Opened a.png", "Opened b.png"]);
+    // No further file: the run stops (later commands would act on the wrong file), after saying what it did.
+    let o = cli(&["run", a.to_str().unwrap(), "--cmd", &open_a, "--cmd", "file.next", "--cmd", "file.next", "--cmd", "range.fit"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().collect::<Vec<_>>(), ["Opened a.png", "Opened b.png"]);
+    assert_eq!(String::from_utf8_lossy(&o.stderr).trim(), "error: file.next: Last thermogram in the folder");
+    // A search can be stopped by the next command.
+    let o = cli(&["run", a.to_str().unwrap(), "--cmd", "file.next", "--cmd", "file.stopSearch"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
 #[test]

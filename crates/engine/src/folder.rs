@@ -77,9 +77,10 @@ pub fn list(path: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
         .filter_map(Result::ok)
         .map(|e| e.path())
-        // Regular files only (following links): reading a pipe or a device would block or never end.
-        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
         .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())))
+        // Regular files only (following links): reading a pipe or a device would block or never end. Checked after
+        // the extension, so other entries cost no lookup.
+        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
         .map(|p| if p.file_name() == path.file_name() { path.to_path_buf() } else { p })
         .collect();
     if !files.iter().any(|p| p == path) {

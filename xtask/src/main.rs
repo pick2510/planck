@@ -65,7 +65,8 @@ fn layer(name: &str) -> Option<u8> {
 }
 
 fn layers() -> Result<(), String> {
-    let out = Command::new(cargo()).args(["metadata", "--format-version", "1"]).output().map_err(|e| format!("cargo metadata: {e}"))?;
+    let out =
+        Command::new(cargo()).args(["metadata", "--format-version", "1", "--all-features"]).output().map_err(|e| format!("cargo metadata: {e}"))?;
     if !out.status.success() {
         return Err(format!("cargo metadata failed: {}", String::from_utf8_lossy(&out.stderr)));
     }

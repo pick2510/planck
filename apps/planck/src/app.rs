@@ -650,7 +650,7 @@ impl App {
         // Apply edits after drawing (the document was borrowed). A drag moves the shape directly; adding runs the
         // command.
         if let Some((i, shape)) = edited {
-            let _ = self.session.set_shape(i, shape);
+            let _ = self.session.drag_shape(i, shape);
         }
         if let Some((x, y)) = added {
             self.run("measure.add", &json!({ "items": [{ "shape": [x, y] }] }));

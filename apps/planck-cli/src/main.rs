@@ -105,6 +105,8 @@ enum Command {
         params: Params,
     },
     /// Open FILE and run commands on it by id, in the order given (the viewer runs the same ones); see `commands`.
+    /// Each waits for the background work it starts. A failing command stops the run (exit 1) after printing what
+    /// the earlier ones did; so does `file.next`/`file.previous` when no other thermogram is found.
     Run {
         file: PathBuf,
         /// A command and its parameters as a JSON object, e.g. --cmd view.mode='{"mode":"overlay"}' or
@@ -488,22 +490,50 @@ fn run(command: Command) -> Result<String, String> {
                 message: String,
             }
             let mut done = Vec::new();
-            for (id, params) in cmds {
+            let report = |done: &[Outcome]| -> Result<String, String> {
+                if as_json {
+                    json(&done)
+                } else {
+                    Ok(done.iter().map(|o| o.message.as_str()).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n"))
+                }
+            };
+            let mut cmds = cmds.into_iter().peekable();
+            while let Some((id, params)) = cmds.next() {
                 s.status.clear();
-                let mut message = s.run(&id, &params).map_err(|e| format!("{id}: {e}"))?;
-                // Background work a command starts (browsing the folder, the parallax fit) finishes before the next.
-                while s.poll() {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
+                let generation = s.generation();
+                let browse = matches!(id.as_str(), "file.next" | "file.previous");
+                let outcome = s.run(&id, &params).and_then(|mut message| {
+                    // Background work a command starts (browsing the folder, the parallax fit) finishes before the
+                    // next command, unless that one stops the search.
+                    let stopping = cmds.peek().is_some_and(|(next, _)| next == "file.stopSearch");
+                    while !stopping && s.poll() {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    if let Some(e) = s.status.strip_prefix("error: ") {
+                        return Err(e.to_owned());
+                    }
+                    if message.is_empty() {
+                        message = std::mem::take(&mut s.status);
+                    }
+                    // Browsing that found no other file fails: later commands would act on the wrong file.
+                    if browse && !stopping && s.generation() == generation {
+                        return Err(message);
+                    }
+                    Ok(message)
+                });
+                match outcome {
+                    Ok(message) => done.push(Outcome { id, message }),
+                    // What ran before (files written) is reported, then the failure.
+                    Err(e) => {
+                        let so_far = report(&done)?;
+                        if !so_far.is_empty() {
+                            println!("{so_far}");
+                        }
+                        return Err(format!("{id}: {e}"));
+                    }
                 }
-                if let Some(e) = s.status.strip_prefix("error: ") {
-                    return Err(format!("{id}: {e}"));
-                }
-                if message.is_empty() {
-                    message = std::mem::take(&mut s.status);
-                }
-                done.push(Outcome { id, message });
             }
-            if as_json { json(&done) } else { Ok(done.into_iter().map(|o| o.message).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n")) }
+            report(&done)
         }
         Command::Commands { json: as_json } => {
             #[derive(Serialize)]

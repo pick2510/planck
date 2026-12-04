@@ -163,6 +163,9 @@ fn the_range_follows_the_image_until_set_by_hand() {
     tiff(&b, 8, 6, 50.0);
     let mut s = opened(&a);
     assert_eq!(s.view().range, (20.0, 27.0));
+    assert!(s.run("range.set", &json!({"low": 5, "high": 5})).is_err(), "empty");
+    s.run("range.set", &json!({"low": 30, "high": 10})).unwrap();
+    assert_eq!(s.view().range, (30.0, 10.0), "inverted is allowed");
     s.run("range.set", &json!({"low": 0, "high": 100})).unwrap();
     s.open(&b, false).unwrap();
     assert_eq!(s.view().range, (0.0, 100.0), "kept when set by hand");
