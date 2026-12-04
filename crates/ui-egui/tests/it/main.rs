@@ -945,7 +945,7 @@ fn in_a_browser_files_come_as_bytes_and_leave_as_downloads() {
     h.get_by_role_and_label(Role::Button, "TIFF, °C (32-bit float)").click();
     h.run_steps(2);
     let downloads = h.state_mut().take_downloads();
-    assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r-temperatures.tiff"]);
+    assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r.tiff"], "as the desktop's dialog suggests");
 }
 
 #[test]

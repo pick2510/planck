@@ -154,6 +154,10 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: web
     runs-on: ubuntu-latest
+    # One deployment at a time; a newer push waits rather than racing an older one.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
       pages: write
       id-token: write

@@ -2703,7 +2703,6 @@ dependencies = [
  "planck-engine",
  "planck-thermogram",
  "planck-ui-egui",
- "rfd",
  "wasm-bindgen-futures",
  "web-sys",
 ]

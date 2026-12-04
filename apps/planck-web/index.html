@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>planck</title>
   <meta name="description" content="planck: a thermogram viewer. Files are read in your browser and never uploaded.">
   <link data-trunk rel="icon" href="../../assets/icon/planck-256.png">
@@ -16,13 +16,16 @@
     #planck_loading, #planck_local { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
       justify-content: center; gap: 10px; padding: 24px; box-sizing: border-box; color: #ECE7E1; font: 14px/1.5 system-ui, sans-serif;
       text-align: center; pointer-events: none; }
-    #planck_local[hidden] { display: none; }
+    #planck_local[hidden], #planck_crash[hidden] { display: none; }
+    #planck_crash { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); padding: 10px 16px;
+      border-radius: 8px; background: #E5484D; color: #fff; font: 14px system-ui, sans-serif; }
     #planck_local code { padding: 6px 10px; border-radius: 6px; background: #262320; }
   </style>
 </head>
 <body>
   <canvas id="planck_canvas"></canvas>
   <div id="planck_loading">Loading planck&hellip;</div>
+  <div id="planck_crash" role="alert" hidden>planck stopped after an internal error. Reload the page, and please report it with the file that caused it.</div>
   <div id="planck_local" role="alert" hidden>
     <strong>planck needs a web server</strong>
     <span>Browsers don't start an app from a page opened as a local file. In this folder, run</span>

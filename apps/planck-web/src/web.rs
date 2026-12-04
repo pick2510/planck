@@ -4,19 +4,30 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use eframe::egui;
-use eframe::wasm_bindgen::JsCast;
+use eframe::wasm_bindgen::closure::Closure;
+use eframe::wasm_bindgen::{JsCast, JsValue};
 use planck_engine::Prefs;
+use planck_thermogram::{EXTENSIONS, MAX_FILE_LEN};
 use planck_ui_egui::{App, SettingsStore, Start};
 
 /// The canvas in `index.html`.
 const CANVAS: &str = "planck_canvas";
 /// Where the settings are kept in the browser's storage.
 const SETTINGS_KEY: &str = "planck.settings";
+/// How long a download's data stays available to the browser (it starts the download in its own time).
+const DOWNLOAD_KEEP_MS: f64 = 60_000.0;
 
 pub fn start() {
+    // A panic can't be caught in a browser build: the page says so instead of freezing without a word.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        note("planck_crash", None);
+        previous(info);
+    }));
     wasm_bindgen_futures::spawn_local(async {
         let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
         let Some(canvas) = document.get_element_by_id(CANVAS).and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok()) else {
+            note("planck_loading", Some("planck could not start: the page has no canvas"));
             return;
         };
         let start = Start { store: Some(Box::new(BrowserStore)), browser: true, ..Start::default() };
@@ -24,114 +35,171 @@ pub fn start() {
             .start(
                 canvas,
                 eframe::WebOptions::default(),
-                Box::new(|cc| Ok(Box::new(WebApp { app: App::new(start), inbox: Rc::default(), ctx: cc.egui_ctx.clone() }))),
+                Box::new(|cc| Ok(Box::new(WebApp { app: App::new(start), inbox: Rc::default(), ctx: cc.egui_ctx.clone(), revoke: Vec::new() }))),
             )
             .await;
         // Started: the loading note goes; failed: it says why.
-        if let Some(note) = document.get_element_by_id("planck_loading") {
-            match result {
-                Ok(()) => note.remove(),
-                Err(e) => note.set_text_content(Some(&format!("planck could not start in this browser: {e:?}"))),
+        match result {
+            Ok(()) => {
+                if let Some(e) = document.get_element_by_id("planck_loading") {
+                    e.remove();
+                }
             }
+            Err(e) => note("planck_loading", Some(&format!("planck could not start in this browser: {e:?}"))),
         }
     });
 }
 
-/// Files with their names, as the browser read them.
-type Files = Vec<(String, Vec<u8>)>;
+/// Shows the page's note `id`, with `text` if given.
+fn note(id: &str, text: Option<&str>) {
+    let Some(e) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)) else { return };
+    if let Some(text) = text {
+        e.set_text_content(Some(text));
+    }
+    let _ = e.remove_attribute("hidden");
+}
+
+/// What the browser has read for the viewer, waiting for the next frame.
+#[derive(Default)]
+struct Inbox {
+    /// Files given together (the last batch wins when several arrive before a frame).
+    files: Option<Vec<(String, Vec<u8>)>>,
+    /// Files that couldn't be read, and why.
+    problems: Vec<String>,
+}
 
 /// The viewer, with the files the browser has read for it.
 struct WebApp {
     app: App,
-    /// Files read (picked or dropped), waiting for the next frame.
-    inbox: Rc<RefCell<Files>>,
+    inbox: Rc<RefCell<Inbox>>,
     ctx: egui::Context,
+    /// Download links to free, with when they were made.
+    revoke: Vec<(String, f64)>,
 }
 
 impl eframe::App for WebApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        // Dropped files are read by the browser, asynchronously.
+        // Dropped files are read by the browser, asynchronously; too large ones not at all.
         let dropped = ui.ctx().input(|i| i.raw.dropped_files.clone());
         if !dropped.is_empty() {
             let (inbox, ctx) = (Rc::clone(&self.inbox), self.ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 let mut files = Vec::new();
+                let mut problems = Vec::new();
                 for f in &dropped {
                     let name = f.path().to_string_lossy().into_owned();
-                    if let Ok(bytes) = f.bytes_async().await {
-                        files.push((name, bytes));
+                    if f.web_file().is_some_and(|w| w.size() > MAX_FILE_LEN as f64) {
+                        problems.push(too_large(&name));
+                        continue;
+                    }
+                    match f.bytes_async().await {
+                        Ok(bytes) => files.push((name, bytes)),
+                        Err(e) => problems.push(format!("{name}: could not be read ({e})")),
                     }
                 }
-                inbox.borrow_mut().push_batch(files);
+                deliver(&inbox, files, problems);
                 ctx.request_repaint();
             });
         }
-        let batch = self.inbox.borrow_mut().take_batch();
-        if !batch.is_empty() {
-            self.app.open_files(batch);
+        let Inbox { files, problems } = std::mem::take(&mut *self.inbox.borrow_mut());
+        if let Some(files) = files {
+            self.app.open_files(files);
+        }
+        if !problems.is_empty() {
+            self.app.report(format!("error: {}", problems.join("; ")));
         }
         self.app.ui(ui, frame);
-        if self.app.take_open_request() {
-            self.pick();
+        if self.app.take_open_request()
+            && let Err(e) = self.pick()
+        {
+            self.app.report(format!("error: the file picker didn't open: {e}"));
         }
         for d in self.app.take_downloads() {
-            if let Err(e) = download(&d.name, &d.bytes) {
-                log(&format!("planck: could not save {}: {e}", d.name));
+            match download(&d.name, &d.bytes) {
+                Ok(url) => self.revoke.push((url, js_sys::Date::now())),
+                Err(e) => self.app.report(format!("error: {} wasn't saved: {e}", d.name)),
             }
         }
+        let now = js_sys::Date::now();
+        self.revoke.retain(|(url, made)| {
+            let keep = now - made < DOWNLOAD_KEEP_MS;
+            if !keep {
+                let _ = web_sys::Url::revoke_object_url(url);
+            }
+            keep
+        });
+        if !self.revoke.is_empty() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
+        }
     }
+}
+
+fn too_large(name: &str) -> String {
+    format!("{name} is larger than {} MB", MAX_FILE_LEN / (1024 * 1024))
+}
+
+fn deliver(inbox: &RefCell<Inbox>, files: Vec<(String, Vec<u8>)>, problems: Vec<String>) {
+    let mut inbox = inbox.borrow_mut();
+    if !files.is_empty() {
+        inbox.files = Some(files);
+    }
+    inbox.problems.extend(problems);
+}
+
+fn js(e: JsValue) -> String {
+    e.as_string().unwrap_or_else(|| format!("{e:?}"))
 }
 
 impl WebApp {
     /// Shows the browser's file picker; the files chosen open together.
-    fn pick(&self) {
-        let (inbox, ctx) = (Rc::clone(&self.inbox), self.ctx.clone());
-        wasm_bindgen_futures::spawn_local(async move {
-            let picked = rfd::AsyncFileDialog::new().add_filter("Thermograms", planck_thermogram::EXTENSIONS).pick_files().await;
-            let mut files = Vec::new();
-            for f in picked.unwrap_or_default() {
-                files.push((f.file_name(), f.read().await));
-            }
-            inbox.borrow_mut().push_batch(files);
-            ctx.request_repaint();
+    fn pick(&self) -> Result<(), String> {
+        let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
+        let input: web_sys::HtmlInputElement = document.create_element("input").map_err(js)?.dyn_into().map_err(|_| "not an input".to_owned())?;
+        input.set_type("file");
+        input.set_multiple(true);
+        input.set_accept(&EXTENSIONS.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(","));
+        let (inbox, ctx, chosen) = (Rc::clone(&self.inbox), self.ctx.clone(), input.clone());
+        let on_change = Closure::once_into_js(move || {
+            wasm_bindgen_futures::spawn_local(async move {
+                let (mut files, mut problems) = (Vec::new(), Vec::new());
+                let list = chosen.files();
+                for i in 0..list.as_ref().map_or(0, web_sys::FileList::length) {
+                    let Some(f) = list.as_ref().and_then(|l| l.get(i)) else { continue };
+                    let name = f.name();
+                    if f.size() > MAX_FILE_LEN as f64 {
+                        problems.push(too_large(&name));
+                        continue;
+                    }
+                    match wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await {
+                        Ok(buffer) => files.push((name, js_sys::Uint8Array::new(&buffer).to_vec())),
+                        Err(e) => problems.push(format!("{name}: could not be read ({})", js(e))),
+                    }
+                }
+                deliver(&inbox, files, problems);
+                ctx.request_repaint();
+            });
         });
+        input.set_onchange(Some(on_change.unchecked_ref()));
+        input.click();
+        Ok(())
     }
 }
 
-/// One batch of files given together (the last one wins when several arrive before a frame).
-trait Batch {
-    fn push_batch(&mut self, files: Files);
-    fn take_batch(&mut self) -> Files;
-}
-
-impl Batch for Files {
-    fn push_batch(&mut self, files: Files) {
-        if !files.is_empty() {
-            *self = files;
-        }
-    }
-
-    fn take_batch(&mut self) -> Files {
-        std::mem::take(self)
-    }
-}
-
-/// Hands bytes to the browser as a download named `name`.
-fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
-    let js = |e: eframe::wasm_bindgen::JsValue| format!("{e:?}");
+/// Hands bytes to the browser as a download named `name`; returns the link's address, to free later.
+fn download(name: &str, bytes: &[u8]) -> Result<String, String> {
     let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
+    let body = document.body().ok_or("no page body")?;
     let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
     let blob = web_sys::Blob::new_with_u8_array_sequence(&parts).map_err(js)?;
     let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js)?;
     let a: web_sys::HtmlAnchorElement = document.create_element("a").map_err(js)?.dyn_into().map_err(|_| "not a link".to_owned())?;
     a.set_href(&url);
     a.set_download(name);
+    // In the page while clicked: some browsers ignore a click on a link that isn't.
+    body.append_child(&a).map_err(js)?;
     a.click();
-    web_sys::Url::revoke_object_url(&url).map_err(js)
-}
-
-fn log(text: &str) {
-    web_sys::console::error_1(&text.into());
+    a.remove();
+    Ok(url)
 }
 
 /// The settings in the browser's storage for this site: the same text as the desktop's settings file.
@@ -143,8 +211,16 @@ fn storage() -> Option<web_sys::Storage> {
 
 impl SettingsStore for BrowserStore {
     fn load(&self) -> Prefs {
-        let text = storage().and_then(|s| s.get_item(SETTINGS_KEY).ok().flatten()).unwrap_or_default();
-        if text.is_empty() { Prefs::default() } else { Prefs::from_text(text.as_bytes()) }
+        let Some(storage) = storage() else { return Prefs::default() };
+        match storage.get_item(SETTINGS_KEY) {
+            // Kept, not overwritten, when it can't be read.
+            Err(e) => Prefs::unreadable(format!("could not be read from the browser's storage ({})", js(e))),
+            Ok(None) => Prefs::default(),
+            // Too large to be planck's (nothing else writes this key): replaced on the next save, which a user can't
+            // do by hand in a browser.
+            Ok(Some(text)) if text.len() as u64 > planck_engine::prefs::MAX_BYTES => Prefs::default(),
+            Ok(Some(text)) => Prefs::from_text(text.as_bytes()),
+        }
     }
 
     fn save(&self, prefs: &Prefs) -> Result<(), String> {

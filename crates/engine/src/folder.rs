@@ -50,6 +50,8 @@ impl Files {
         match self {
             Files::Disk => Thermogram::open(path),
             Files::Memory(files) => match files.iter().find(|(p, _)| p == path) {
+                // The limit a file on disk has.
+                Some((_, data)) if data.len() as u64 > planck_thermogram::MAX_FILE_LEN => Err(planck_thermogram::Error::TooLarge),
                 Some((_, data)) => Thermogram::from_bytes(data),
                 None => Err(planck_thermogram::Error::Unsupported(format!("{} is not among the files given", path.display()))),
             },

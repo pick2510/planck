@@ -610,7 +610,10 @@ impl App {
     pub(super) fn windows(&mut self, ctx: &egui::Context) {
         let t = theme::tokens(ctx);
         // In a browser a save is a download in a format chosen here (a desktop dialog takes it from the name).
-        if let Some(what) = self.export_choice {
+        if self.export_choice.is_some_and(|(_, g)| g != self.session.generation()) {
+            self.export_choice = None;
+        }
+        if let Some((what, _)) = self.export_choice {
             let mut open = true;
             let mut chosen = None;
             let title = match what {

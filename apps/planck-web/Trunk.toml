@@ -5,6 +5,11 @@ dist = "../../dist/web"
 public_url = "./"
 filehash = true
 
+# The tools Trunk fetches, at fixed versions (wasm-bindgen must match the crate's version in Cargo.lock).
+[tools]
+wasm_bindgen = "0.2.130"
+wasm_opt = "version_123"
+
 [serve]
 addresses = ["127.0.0.1"]
 port = 8780

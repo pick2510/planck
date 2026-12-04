@@ -612,7 +612,8 @@ fn files_given_as_bytes_browse_like_a_folder() {
     // The first by name that reads is shown.
     s.open_files(files).unwrap();
     assert_eq!(s.doc().unwrap().path, PathBuf::from("a.tiff"));
-    assert_eq!(s.position(), Some((0, 4)), "first of four");
+    // As in a folder, only names planck opens are listed (the photo is, the notes aren't).
+    assert_eq!(s.position(), Some((0, 3)), "first of three");
     // Next passes over what isn't a thermogram, as in a folder; then it is the last.
     s.run("file.next", &Value::Null).unwrap();
     settle(&mut s);
@@ -625,9 +626,13 @@ fn files_given_as_bytes_browse_like_a_folder() {
     settle(&mut s);
     assert_eq!(s.doc().unwrap().path, PathBuf::from("a.tiff"));
     // Nothing readable: an error naming a file, and the open one stays.
-    assert!(s.open_files(vec![("x.txt".to_owned(), b"no".to_vec())]).unwrap_err().contains("x.txt"));
-    assert_eq!(s.doc().unwrap().path, PathBuf::from("a.tiff"));
+    assert!(s.open_files(vec![("x.tiff".to_owned(), b"no".to_vec())]).unwrap_err().contains("x.tiff"));
+    assert!(s.open_files(vec![("x.txt".to_owned(), tiff_bytes(2, 2, 0.0))]).is_err(), "not a name planck opens");
     assert!(s.open_files(Vec::new()).is_err());
+    assert_eq!(s.doc().unwrap().path, PathBuf::from("a.tiff"));
+    // A name given twice is kept twice.
+    s.open_files(vec![("a.tiff".to_owned(), tiff_bytes(4, 3, 10.0)), ("a.tiff".to_owned(), tiff_bytes(4, 3, 20.0))]).unwrap();
+    assert_eq!(s.position(), Some((0, 2)));
 }
 
 #[test]

@@ -132,15 +132,15 @@ pub struct App {
     /// The themes' styles are set up (on the first frame, when there is a context).
     themed: bool,
     /// Where the settings are kept; `None` keeps nothing (tests, screenshots).
-    store: Option<Box<dyn SettingsStore>>,
+    store: Option<std::rc::Rc<dyn SettingsStore>>,
     /// Running in a browser: files come as bytes and leave as downloads, and the browser closes the tab.
     browser: bool,
     /// In a browser: Open was asked for; the page shows its file picker.
     open_requested: bool,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
-    /// In a browser: the export whose format is being chosen.
-    export_choice: Option<Export>,
+    /// In a browser: the export whose format is being chosen, and the file it was asked for (another file closes it).
+    export_choice: Option<(Export, u64)>,
     /// The ribbon's tab shown.
     tab: Tab,
     /// The ribbon shows only its tabs.
@@ -335,7 +335,8 @@ impl Default for Start {
 
 impl App {
     pub fn new(start: Start) -> Self {
-        let store: Option<Box<dyn SettingsStore>> = start.store.or_else(|| start.prefs.clone().map(|p| Box::new(p) as Box<dyn SettingsStore>));
+        let store: Option<std::rc::Rc<dyn SettingsStore>> =
+            start.store.map(std::rc::Rc::from).or_else(|| start.prefs.clone().map(|p| std::rc::Rc::new(p) as std::rc::Rc<dyn SettingsStore>));
         let prefs = store.as_ref().map(|s| s.load()).unwrap_or_default();
         let palette = start.palette.or_else(|| prefs.palette.as_deref().and_then(Palette::parse)).unwrap_or(Palette::Camera);
         let unit = prefs.unit.as_deref().and_then(Unit::parse).unwrap_or(View::default().unit);
@@ -546,10 +547,9 @@ impl App {
     /// holding the choice. A choice that failed to save goes with the next write, unless another window has saved
     /// that setting since; if the two together can't be saved, the new choice is tried alone.
     fn save_prefs(&mut self, what: &[Pref]) -> Result<String, String> {
-        let Some(store) = self.store.take() else { return Ok(String::new()) };
-        let r = self.save_prefs_in(store.as_ref(), what);
-        self.store = Some(store);
-        r
+        // Shared, not taken out: a panic caught mid-save leaves the store in place.
+        let Some(store) = self.store.clone() else { return Ok(String::new()) };
+        self.save_prefs_in(store.as_ref(), what)
     }
 
     fn save_prefs_in(&mut self, store: &dyn SettingsStore, what: &[Pref]) -> Result<String, String> {
@@ -746,6 +746,11 @@ impl App {
     /// In a browser: Open was asked for since the last call (the page then shows its file picker).
     pub fn take_open_request(&mut self) -> bool {
         std::mem::take(&mut self.open_requested)
+    }
+
+    /// Shows a message in the status bar (the browser's page reports a file it couldn't read or save).
+    pub fn report(&mut self, message: impl Into<String>) {
+        self.session.status = message.into();
     }
 
     /// In a browser: the files saved since the last call, to hand to the browser as downloads.
@@ -1059,7 +1064,7 @@ impl App {
     fn export_dialog(&mut self, what: Export) {
         if self.browser {
             if self.session.doc().is_some() {
-                self.export_choice = Some(what);
+                self.export_choice = Some((what, self.session.generation()));
             }
         } else {
             #[cfg(not(target_arch = "wasm32"))]
@@ -1084,7 +1089,7 @@ impl App {
                     TemperatureFormat::Tiff => "tiff",
                     TemperatureFormat::Png16 => "png",
                 };
-                (format!("{stem}-temperatures.{ext}"), self.session.temperatures_bytes(f))
+                (format!("{stem}.{ext}"), self.session.temperatures_bytes(f))
             }
         };
         match bytes {

@@ -73,14 +73,23 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   never in a command; each is listed here with its reason:
   - *Open:* the browser's picker or files dropped on the page, handed over as bytes (`App::open_files`); Previous
     and Next go through the files given together, as through a folder (a page can't list a folder).
-  - *Save:* a download named as the desktop's dialog suggests, its format chosen in a small window (a browser has
-    no save dialog to read an extension from); the bytes are those the desktop writes.
+  - *Save:* a download named as the desktop's dialog suggests (with the extension of the format chosen), its format
+    chosen in a small window (a browser has no save dialog to read an extension from); the bytes are those the
+    desktop writes.
+  - *Files given:* only names with an extension planck opens are kept, as in a folder; a file over the size limit
+    is refused before it is read.
   - *Settings:* the same JSON, kept in the browser's storage for the page (`SettingsStore`).
-  - *Background work* (parallax fit, folder search) runs on the page's thread (no threads to start in a browser).
+  - *Background work* (parallax fit, folder search) runs on the page's thread (no threads to start in a browser):
+    the page waits for it (the fit takes about 40 ms natively on `flir_c2.jpg`, a frame of about 100 ms in a
+    browser), so its Stop control never shows.
+  - *A panic* can't be caught there (the browser's build aborts): the page shows a notice instead of the
+    last-resort message in the status bar.
   - *Quit* is disabled: the browser closes the tab. No command-line flags, no `planck-cli`.
 
-  `the_browser_offers_what_the_desktop_does` (headless, both modes) and `cargo xtask web-parity` (planck-cli built
-  for WebAssembly and natively, same bytes on every sample) check this; CI runs both.
+  `the_browser_offers_what_the_desktop_does` (headless, both modes: same controls, same reasons, downloads with the
+  desktop's bytes) and `cargo xtask web-parity` (planck-cli built for WebAssembly under WASI and natively: same
+  bytes for every result on every sample; WASI shares the code and compiler, not the browser's C library) check
+  this; CI runs both.
 - **Every control has a name** for screen readers: a label, `labelled_by` its row's label, or `named(…)`. The
   headless tests fail on a control without one.
 

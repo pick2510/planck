@@ -279,10 +279,27 @@ impl Session {
 
     /// Opens files given as bytes with their names (a browser's picked or dropped files): the first by name that
     /// reads is shown, and Previous and Next go through the others as through a folder.
+    /// As in a folder, only names with an extension planck opens are kept; a name given twice gets a number.
     pub fn open_files(&mut self, files: Vec<(String, Vec<u8>)>) -> Result<String, String> {
-        let mut files: Vec<(PathBuf, Arc<Vec<u8>>)> = files.into_iter().map(|(name, data)| (PathBuf::from(name), Arc::new(data))).collect();
+        let mut kept: Vec<(PathBuf, Arc<Vec<u8>>)> = Vec::new();
+        for (name, data) in files {
+            let path = PathBuf::from(&name);
+            let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+            if !planck_thermogram::EXTENSIONS.contains(&ext.as_str()) {
+                continue;
+            }
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut unique = path;
+            let mut n = 2;
+            while kept.iter().any(|(p, _)| *p == unique) {
+                unique = PathBuf::from(format!("{stem} ({n}).{ext}"));
+                n += 1;
+            }
+            kept.push((unique, Arc::new(data)));
+        }
+        let mut files = kept;
         files.sort_by(|a, b| a.0.cmp(&b.0));
-        files.dedup_by(|a, b| a.0 == b.0);
         let source = folder::Files::Memory(Arc::new(files));
         let folder::Files::Memory(list) = &source else { return Err("no files given".to_owned()) };
         let mut first_error = None;
@@ -299,7 +316,7 @@ impl Session {
                 }
             }
         }
-        Err(first_error.unwrap_or_else(|| "no files given".to_owned()))
+        Err(first_error.unwrap_or_else(|| "no thermogram among the files given".to_owned()))
     }
 
     /// Shows a loaded thermogram; `folder` is its folder's listing for browsing.

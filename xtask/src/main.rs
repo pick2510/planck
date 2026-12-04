@@ -146,9 +146,11 @@ fn ci() -> Result<(), String> {
     run(cargo, &["deny", "check", "licenses"])
 }
 
-/// `cargo xtask web-parity`: the browser computes what the desktop does. `planck-cli` built for WebAssembly (WASI,
-/// run by Node) and natively reads, renders and exports every published sample; the files must be the same bytes.
-/// Needs `rustup target add wasm32-wasip1` and Node.
+/// `cargo xtask web-parity`: WebAssembly computes what the desktop does. `planck-cli` built for WebAssembly (WASI,
+/// run by Node) and natively reads, fits the parallax, renders and exports every published sample; the results
+/// must be the same bytes, and each kind of result must come out for at least one sample. This is WASI, not the
+/// browser's target: the same code and compiler, but its own C library underneath; the browser's downloads are
+/// checked against the desktop's in the viewer's tests. Needs `rustup target add wasm32-wasip1` and Node.
 fn web_parity() -> Result<(), String> {
     let cargo = cargo();
     run(&cargo, &["build", "--release", "-p", "planck-cli"])?;
@@ -175,10 +177,13 @@ fn web_parity() -> Result<(), String> {
     }
     let mut compared = 0;
     let mut produced = 0;
+    // Per kind of result (its name after the sample's): whether any sample produced it.
+    let mut kinds: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::new();
     let mut differ = Vec::new();
     for s in &samples {
-        let jobs: [(String, Vec<String>); 5] = [
+        let jobs: [(String, Vec<String>); 6] = [
             (format!("{s}.json"), vec!["inspect".into(), s.clone(), "--json".into()]),
+            (format!("{s}-align.json"), vec!["align".into(), s.clone(), "--json".into()]),
             (format!("{s}-thermal.png"), vec!["render".into(), s.clone(), "-o".into(), "OUT".into()]),
             (
                 format!("{s}-overlay.png"),
@@ -205,16 +210,20 @@ fn web_parity() -> Result<(), String> {
                 outputs.push((result.status.code(), result.stdout, written));
             }
             compared += 1;
-            if outputs.first().is_some_and(|(code, stdout, written)| *code == Some(0) && (written.is_some() || !stdout.is_empty())) {
+            let made = outputs.first().is_some_and(|(code, stdout, written)| *code == Some(0) && (written.is_some() || !stdout.is_empty()));
+            if made {
                 produced += 1;
             }
+            let kind = name.strip_prefix(s.as_str()).unwrap_or(&name).to_owned();
+            *kinds.entry(kind).or_default() |= made;
             if outputs.first() != outputs.get(1) {
                 differ.push(name);
             }
         }
     }
-    if produced == 0 {
-        return Err("nothing was produced to compare: are the samples in testfiles/?".to_owned());
+    let missing: Vec<&str> = kinds.iter().filter(|(_, made)| !**made).map(|(k, _)| k.as_str()).collect();
+    if !missing.is_empty() {
+        return Err(format!("no sample produced {}: nothing of that kind was compared (are the samples in testfiles/?)", missing.join(", ")));
     }
     if differ.is_empty() {
         println!(

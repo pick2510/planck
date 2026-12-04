@@ -35,9 +35,14 @@ const UNIT: &str = "unit";
 const HIDDEN_CARDS: &str = "hiddenCards";
 
 /// Largest settings file read; anything bigger is ignored as broken.
-const MAX_BYTES: u64 = 64 * 1024;
+pub const MAX_BYTES: u64 = 64 * 1024;
 
 impl Prefs {
+    /// Settings that could not be read (`why`): the defaults, and saving is refused so what is kept isn't lost.
+    pub fn unreadable(why: impl Into<String>) -> Self {
+        Self { unread: Some(why.into()), ..Self::default() }
+    }
+
     /// Why the file could not be read, if it couldn't: saving it is refused.
     pub fn unread(&self) -> Option<&str> {
         self.unread.as_deref()
