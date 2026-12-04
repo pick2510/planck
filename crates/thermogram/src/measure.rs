@@ -93,6 +93,24 @@ pub fn profile(t: &Thermogram, path: &[(f32, f32)]) -> Vec<Sample> {
     out
 }
 
+/// How many samples [`profile`] would take along `path` without the cap (saturating); a path needing more than
+/// [`MAX_SAMPLES`] is sampled only from its start.
+pub fn samples_needed(path: &[(f32, f32)]) -> usize {
+    path.windows(2).fold(1usize, |n, w| {
+        let steps = match w {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to the cap's range first
+            [(xa, ya), (xb, yb)] => (xb - xa).abs().max((yb - ya).abs()).ceil().clamp(1.0, MAX_SAMPLES as f32) as usize,
+            _ => 1,
+        };
+        n.saturating_add(steps)
+    })
+}
+
+/// Whether [`profile`] samples all of `path` (its samples stop short at [`MAX_SAMPLES`]).
+pub fn profile_complete(path: &[(f32, f32)]) -> bool {
+    samples_needed(path) <= MAX_SAMPLES
+}
+
 /// The length of `path` along its segments (thermal pixels).
 pub fn path_length(path: &[(f32, f32)]) -> f32 {
     path.windows(2).map(|w| if let [(xa, ya), (xb, yb)] = w { (xb - xa).hypot(yb - ya) } else { 0.0 }).sum()

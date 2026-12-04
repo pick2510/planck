@@ -158,7 +158,8 @@ impl App {
         let Some(m) = self.session.doc().and_then(|d| d.measurements.get(i)).cloned() else { return };
         let samples = self.session.profile(i).unwrap_or_default();
         let corners = corner_distances(&m.shape);
-        let full_length = m.shape.path().map_or(0.0, |p| planck_thermogram::measure::path_length(&p));
+        let (full_length, complete) =
+            m.shape.path().map_or((0.0, true), |p| (planck_thermogram::measure::path_length(&p), planck_thermogram::measure::profile_complete(&p)));
         let unit = self.session.view().unit;
         let name = m.display_label();
         // While a picture of the plot is taken, it is drawn without the pointer's readout and mark.
@@ -182,7 +183,7 @@ impl App {
                 let size = vec2(ui.available_width().max(200.0), (ui.available_height() - 34.0).max(140.0));
                 let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, format!("Temperature along {name}")));
-                plot_mark = plot(ui, rect, (!clean).then_some(&response), &name, &samples, &corners, full_length, unit, image_mark);
+                plot_mark = plot(ui, rect, (!clean).then_some(&response), &name, &samples, &corners, (full_length, complete), unit, image_mark);
                 plot_rect = Some(rect);
                 ui.horizontal(|ui| {
                     save_csv = ui.button("Save CSV…").on_hover_text("The samples: distance, x, y (thermal pixels) and °C").clicked();
@@ -392,7 +393,7 @@ fn plot(
     name: &str,
     samples: &[Sample],
     corners: &[f32],
-    full_length: f32,
+    (full_length, complete): (f32, bool),
     unit: Unit,
     mark: Option<f32>,
 ) -> Option<f32> {
@@ -410,15 +411,30 @@ fn plot(
     let mean = (!values.is_empty()).then(|| (mean / values.len() as f64) as f32);
     let sym = unit.symbol();
     let header = match mean {
-        // Past the most samples taken, only the start is sampled: the statistics are of that part.
-        Some(mean) if length + 0.5 < full_length => format!(
-            "{name}   max {hi:.1} {sym}   min {lo:.1} {sym}   mean {mean:.1} {sym}   length {full_length:.1} px, only the first {length:.1} px sampled"
-        ),
+        Some(mean) if !complete => format!("{name}   max {hi:.1} {sym}   min {lo:.1} {sym}   mean {mean:.1} {sym}   length {full_length:.1} px"),
         Some(mean) => format!("{name}   max {hi:.1} {sym}   min {lo:.1} {sym}   mean {mean:.1} {sym}   length {length:.1} px"),
         None => format!("{name}   no temperatures along it"),
     };
-    painter.text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, header, FontId::proportional(12.0), t.text);
-    let plot = Rect::from_min_max(rect.min + vec2(54.0, 44.0), rect.max - vec2(14.0, 38.0));
+    // Wrapped to the plot's width, so a long name keeps the statistics in view (and in a saved picture).
+    let wrap = (rect.width() - 20.0).max(40.0);
+    let header = painter.layout(header, FontId::proportional(12.0), t.text, wrap);
+    let mut top = 8.0 + header.size().y;
+    painter.galley(rect.left_top() + vec2(10.0, 8.0), header, t.text);
+    // Past the most samples taken, only the start is sampled (the statistics are of that part): said on a row of its
+    // own, wrapped to the plot's width.
+    let warning = (!complete && mean.is_some()).then(|| {
+        let text = format!(
+            "Only the first {length:.1} px of {full_length:.1} px are sampled ({} samples at most).",
+            planck_thermogram::measure::MAX_SAMPLES
+        );
+        painter.layout(text, FontId::proportional(11.0), t.warn, wrap)
+    });
+    if let Some(g) = warning {
+        let h = g.size().y;
+        painter.galley(rect.left_top() + vec2(10.0, top + 2.0), g, t.warn);
+        top += h + 2.0;
+    }
+    let plot = Rect::from_min_max(rect.min + vec2(54.0, top + 22.0), rect.max - vec2(14.0, 38.0));
     if mean.is_none() || !(hi - lo).is_finite() || plot.width() < 20.0 || plot.height() < 20.0 {
         return None;
     }
@@ -441,15 +457,18 @@ fn plot(
         painter.text(pos2(plot.left() - 6.0, y), Align2::RIGHT_CENTER, tick_label(v, ystep), small.clone(), t.muted);
     }
     let xstep = nice_step(x1, (plot.width() / 80.0).max(2.0));
-    for d in ticks(0.0, x1, xstep) {
+    // Only ticks on the plot (a step's rounding can put the last just past its end).
+    for d in ticks(0.0, x1, xstep).into_iter().filter(|d| *d <= x1) {
         let x = to_screen(d, y0).x;
         painter.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], grid);
         painter.text(pos2(x, plot.bottom() + 4.0), Align2::CENTER_TOP, tick_label(d, xstep), small.clone(), t.muted);
     }
     painter.text(pos2(plot.left() - 6.0, plot.top() - 4.0), Align2::RIGHT_BOTTOM, sym, small.clone(), t.muted);
     painter.text(pos2(plot.right(), rect.bottom() - 4.0), Align2::RIGHT_BOTTOM, "distance along it, thermal pixels", small.clone(), t.muted);
-    // The polyline's corners.
-    for &d in corners {
+    // The polyline's corners, while they are far enough apart to tell (a dense polyline would hide the curve).
+    let spaced = corners.len() < 2
+        || plot.width() / x1 * corners.windows(2).map(|w| if let [a, b] = w { b - a } else { 0.0 }).fold(f32::INFINITY, f32::min) >= 6.0;
+    for &d in corners.iter().filter(|_| spaced) {
         let x = to_screen(d, y0).x;
         painter.add(egui::Shape::dashed_line(&[pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, t.muted), 3.0, 3.0));
     }

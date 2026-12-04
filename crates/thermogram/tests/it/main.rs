@@ -1033,3 +1033,24 @@ fn a_moved_polyline_keeps_its_shape_and_stays_on_the_image() {
     let Shape::Line { x1, x2, .. } = line.moved_within(6.0, 2.0, IMAGE) else { panic!("a line") };
     assert!(x2 < 8.0 && 8.0 - x2 < 0.02 && (x2 - x1 - 4.0).abs() < 1e-4, "stops at the right edge: {x1}..{x2}");
 }
+
+#[test]
+fn a_profile_says_whether_it_reaches_the_end_of_its_path() {
+    let t = Thermogram::new(2, 1, vec![1.0, 2.0], SourceFormat::Tiff).unwrap();
+    // Steps of exactly one pixel: the count needed is known, around the cap on both sides.
+    let zigzag = |n: usize| (0..n).map(|i| ((i % 2) as f32, 0.0)).collect::<Vec<_>>();
+    for points in [measure::MAX_SAMPLES - 1, measure::MAX_SAMPLES, measure::MAX_SAMPLES + 1] {
+        let path = zigzag(points);
+        let s = measure::profile(&t, &path);
+        assert_eq!(measure::samples_needed(&path), points);
+        assert_eq!(measure::profile_complete(&path), s.len() == points, "{points} points");
+        assert_eq!(measure::profile_complete(&path), points <= measure::MAX_SAMPLES);
+    }
+    // Short of the end by less than half a pixel still counts as short.
+    let mut path = zigzag(measure::MAX_SAMPLES);
+    path.push((1.4, 0.0));
+    let s = measure::profile(&t, &path);
+    assert!(!measure::profile_complete(&path));
+    assert!(measure::path_length(&path) - s.last().unwrap().distance < 0.5);
+    assert!(measure::profile_complete(&[(0.0, 0.0), (1.0, 0.0)]) && measure::profile_complete(&[]));
+}
