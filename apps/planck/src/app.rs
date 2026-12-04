@@ -1004,7 +1004,8 @@ impl App {
         }
         if auto && !view.auto_range {
             self.run("range.fit", &Value::Null);
-        } else if range != view.range || (!auto && view.auto_range) {
+        } else if (range != view.range || (!auto && view.auto_range)) && (range.1 - range.0).abs() > f32::EPSILON {
+            // An empty range (one field dragged onto the other) is passed over; the drag goes on past it.
             self.run("range.set", &json!({ "low": range.0, "high": range.1 }));
         }
         if edges != view.edges {

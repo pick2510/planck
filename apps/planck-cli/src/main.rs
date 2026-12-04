@@ -506,8 +506,19 @@ fn run(command: Command) -> Result<String, String> {
                     // Background work a command starts (browsing the folder, the parallax fit) finishes before the
                     // next command, unless that one stops the search.
                     let stopping = cmds.peek().is_some_and(|(next, _)| next == "file.stopSearch");
-                    while !stopping && s.poll() {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    let settle = |s: &mut Session| {
+                        while s.poll() {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                    };
+                    if !stopping {
+                        settle(&mut s);
+                    }
+                    // A search that paused at its limit (many other files) goes on, as pressing again would.
+                    let delta = if id == "file.previous" { -1 } else { 1 };
+                    while browse && !stopping && s.generation() == generation && s.search_paused(delta) {
+                        s.step(delta)?;
+                        settle(&mut s);
                     }
                     if let Some(e) = s.status.strip_prefix("error: ") {
                         return Err(e.to_owned());
@@ -525,9 +536,8 @@ fn run(command: Command) -> Result<String, String> {
                     Ok(message) => done.push(Outcome { id, message }),
                     // What ran before (files written) is reported, then the failure.
                     Err(e) => {
-                        let so_far = report(&done)?;
-                        if !so_far.is_empty() {
-                            println!("{so_far}");
+                        if !done.is_empty() {
+                            println!("{}", report(&done)?);
                         }
                         return Err(format!("{id}: {e}"));
                     }

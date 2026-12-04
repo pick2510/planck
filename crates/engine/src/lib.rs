@@ -213,6 +213,11 @@ impl Session {
         self.folder.iter().position(|p| p == &doc.path).map(|i| (i, self.folder.len()))
     }
 
+    /// The last folder search stopped at its limit in direction `delta`: another search that way continues it.
+    pub fn search_paused(&self, delta: isize) -> bool {
+        self.resume.as_ref().is_some_and(|(_, d)| *d == delta)
+    }
+
     /// The direction of a running folder search (-1 or 1).
     pub fn searching(&self) -> Option<isize> {
         self.search.as_ref().map(|s| s.delta)
@@ -439,7 +444,8 @@ impl Session {
         if !(lo.is_finite() && hi.is_finite()) {
             return Err("the range needs two numbers".to_owned());
         }
-        if lo == hi {
+        // As the palette sees it: a span this small shows one colour.
+        if (hi - lo).abs() <= f32::EPSILON {
             return Err(format!("range {lo} to {hi} °C is empty"));
         }
         self.view.auto_range = false;
@@ -684,9 +690,18 @@ impl Session {
         self.drag_shape(index, shape)
     }
 
-    /// [`Session::set_shape`] for a drag on the picture, which keeps the shape on the shown image itself: without
-    /// the placement check, so a camera's box larger than the image still moves (to the image's edge).
+    /// [`Session::set_shape`] for a drag on the picture. The caller keeps the shape on the shown image (the
+    /// viewer clamps the pointer); there is no placement check, so a camera's box larger than the image still moves
+    /// (to the image's edge). Only finite numbers are taken.
     pub fn drag_shape(&mut self, index: usize, shape: Shape) -> Result<String, String> {
+        let finite = match shape {
+            Shape::Spot { x, y } => x.is_finite() && y.is_finite(),
+            Shape::Area { x, y, w, h } => [x, y, w, h].iter().all(|v| v.is_finite()),
+            Shape::Ellipse { x1, y1, x2, y2 } | Shape::Line { x1, y1, x2, y2 } => [x1, y1, x2, y2].iter().all(|v| v.is_finite()),
+        };
+        if !finite {
+            return Err("a shape needs finite numbers".to_owned());
+        }
         let doc = self.doc_mut()?;
         let m = doc.measurements.get_mut(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?;
         if std::mem::discriminant(&m.shape) != std::mem::discriminant(&shape) {

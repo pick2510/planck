@@ -327,9 +327,34 @@ fn run_waits_for_a_folder_search_and_reports_it() {
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&o.stdout).lines().collect::<Vec<_>>(), ["Opened a.png", "Opened b.png"]);
     assert_eq!(String::from_utf8_lossy(&o.stderr).trim(), "error: file.next: Last thermogram in the folder");
-    // A search can be stopped by the next command.
-    let o = cli(&["run", a.to_str().unwrap(), "--cmd", "file.next", "--cmd", "file.stopSearch"]);
+    // A search can be stopped by the next command: nothing else opens.
+    let o = cli(&["run", a.to_str().unwrap(), "--cmd", "file.next", "--cmd", "file.stopSearch", "--json"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v[1]["message"], "Folder search stopped");
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("Opened"));
+    // A failing first command prints nothing on stdout, with --json too.
+    let o = cli(&["run", a.to_str().unwrap(), "--json", "--cmd", r#"range.set={"low":5,"high":5}"#]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(o.stdout.is_empty());
+}
+
+#[test]
+fn run_searches_on_past_the_limit_of_files_checked() {
+    let d = std::env::temp_dir().join(format!("planck-cli-limit-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let ck = |c: f32| ((c + 273.15) * 100.0).round() as u16;
+    for name in ["a.png", "z.png"] {
+        image::ImageBuffer::<image::Luma<u16>, _>::from_fn(4, 2, |_, _| image::Luma([ck(20.0)])).save(d.join(name)).unwrap();
+    }
+    // More files with a thermogram's extension than one search checks.
+    for i in 0..1005 {
+        std::fs::write(d.join(format!("m{i:04}.jpg")), b"").unwrap();
+    }
+    let a = d.join("a.png");
+    let o = cli(&["run", a.to_str().unwrap(), "--cmd", "file.next"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "Opened z.png");
 }
 
 #[test]
