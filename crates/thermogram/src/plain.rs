@@ -78,17 +78,30 @@ fn dims(t: &Thermogram) -> Result<(u32, u32)> {
 
 /// Writes the temperatures as a 32-bit float single-band TIFF (°C).
 pub fn write_tiff(t: &Thermogram, path: &Path) -> Result<()> {
+    std::fs::write(path, tiff_bytes(t)?).map_err(|e| write_err(path, e))
+}
+
+/// The bytes [`write_tiff`] writes.
+pub fn tiff_bytes(t: &Thermogram) -> Result<Vec<u8>> {
     let (w, h) = dims(t)?;
-    let file = std::fs::File::create(path).map_err(|e| write_err(path, e))?;
-    let mut encoder = TiffEncoder::new(std::io::BufWriter::new(file)).map_err(|e| write_err(path, e))?;
-    encoder.write_image::<colortype::Gray32Float>(w, h, t.celsius()).map_err(|e| write_err(path, e))
+    let err = |e: tiff::TiffError| Error::Image(format!("cannot encode the temperatures: {e}"));
+    let mut out = std::io::Cursor::new(Vec::new());
+    TiffEncoder::new(&mut out).map_err(err)?.write_image::<colortype::Gray32Float>(w, h, t.celsius()).map_err(err)?;
+    Ok(out.into_inner())
 }
 
 /// Writes the temperatures as a 16-bit grayscale PNG (centikelvin).
 pub fn write_png16(t: &Thermogram, path: &Path) -> Result<()> {
+    std::fs::write(path, png16_bytes(t)?).map_err(|e| write_err(path, e))
+}
+
+/// The bytes [`write_png16`] writes.
+pub fn png16_bytes(t: &Thermogram) -> Result<Vec<u8>> {
     let (w, h) = dims(t)?;
     let data: Vec<u16> = t.celsius().iter().map(|&c| celsius_to_centikelvin(c)).collect();
     let img = image::ImageBuffer::<image::Luma<u16>, _>::from_raw(w, h, data)
         .ok_or_else(|| Error::Malformed("pixel count does not match size".to_owned()))?;
-    img.save_with_format(path, image::ImageFormat::Png).map_err(|e| write_err(path, e))
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).map_err(|e| Error::Image(format!("cannot encode the temperatures: {e}")))?;
+    Ok(out.into_inner())
 }

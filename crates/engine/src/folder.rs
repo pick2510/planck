@@ -1,6 +1,7 @@
 //! The open file's folder: listing it, and the background search for the next or previous thermogram.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use planck_thermogram::{EXTENSIONS, Thermogram};
@@ -22,10 +23,44 @@ pub(crate) enum Found {
     Failed(String),
 }
 
+/// Where files are browsed: a folder on disk, or files held in memory (picked or dropped together in a browser).
+#[derive(Clone)]
+pub(crate) enum Files {
+    Disk,
+    /// Sorted by name.
+    Memory(Arc<Vec<(PathBuf, Arc<Vec<u8>>)>>),
+}
+
+impl Files {
+    fn list(&self, current: &Path) -> std::io::Result<Vec<PathBuf>> {
+        match self {
+            Files::Disk => list(current),
+            Files::Memory(files) => Ok(files.iter().map(|(p, _)| p.clone()).collect()),
+        }
+    }
+
+    fn probe(&self, path: &Path) -> bool {
+        match self {
+            Files::Disk => planck_thermogram::probe(path),
+            Files::Memory(files) => files.iter().any(|(p, data)| p == path && planck_thermogram::probe_bytes(&p.to_string_lossy(), data)),
+        }
+    }
+
+    pub(crate) fn open(&self, path: &Path) -> planck_thermogram::Result<Thermogram> {
+        match self {
+            Files::Disk => Thermogram::open(path),
+            Files::Memory(files) => match files.iter().find(|(p, _)| p == path) {
+                Some((_, data)) => Thermogram::from_bytes(data),
+                None => Err(planck_thermogram::Error::Unsupported(format!("{} is not among the files given", path.display()))),
+            },
+        }
+    }
+}
+
 /// Lists the folder of `current` and looks for the next thermogram in direction `delta`, continuing after `resume`
 /// (the last file a limited search checked) if given. Runs off the UI thread.
-pub(crate) fn search(current: &Path, resume: Option<&Path>, delta: isize, cancel: &AtomicBool) -> Found {
-    let folder = match list(current) {
+pub(crate) fn search(files: &Files, current: &Path, resume: Option<&Path>, delta: isize, cancel: &AtomicBool) -> Found {
+    let folder = match files.list(current) {
         Ok(f) => f,
         Err(e) => return Found::Failed(format!("cannot read the folder: {e}")),
     };
@@ -53,8 +88,8 @@ pub(crate) fn search(current: &Path, resume: Option<&Path>, delta: isize, cancel
             return Found::Failed("folder search cancelled".to_owned());
         }
         // Ordinary images (and files gone since listing) are passed over quietly.
-        if planck_thermogram::probe(&path) {
-            match Thermogram::open(&path) {
+        if files.probe(&path) {
+            match files.open(&path) {
                 Ok(t) => return Found::Opened { path, t: Box::new(t), folder, skipped },
                 Err(_) => skipped += 1,
             }

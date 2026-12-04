@@ -61,11 +61,17 @@ impl Prefs {
         if let Err(e) = read {
             return Self { unread: Some(format!("could not be read ({e})")), ..Self::default() };
         }
+        Self::from_text(&bytes)
+    }
+
+    /// The settings in the text of a settings file (from a browser's storage, where there is no file): the defaults
+    /// if it is too large or not a JSON object.
+    pub fn from_text(bytes: &[u8]) -> Self {
         if bytes.len() as u64 > MAX_BYTES {
             return Self { unread: Some(format!("is larger than {} KiB", MAX_BYTES / 1024)), ..Self::default() };
         }
         // A broken file is replaced on the next save: nothing in it can be kept.
-        let Ok(Value::Object(mut other)) = serde_json::from_slice(&bytes) else {
+        let Ok(Value::Object(mut other)) = serde_json::from_slice(bytes) else {
             return Self::default();
         };
         let theme = match other.remove("theme") {
@@ -100,14 +106,12 @@ impl Prefs {
         Self { theme, ribbon_minimized, inspector, palette, unit, hidden_cards, other, unread: None }
     }
 
-    /// Writes the settings to `path` (through a temporary file of its own, so a crash or another planck saving at
-    /// the same time never leaves a half-written file), creating its folder. A link is followed: the file it points
-    /// to is replaced, not the link.
-    pub fn save(&self, path: &Path) -> Result<(), String> {
+    /// The text of the settings file (also what a browser keeps): readable JSON when it fits, compact when only
+    /// that fits, never more than [`Prefs::from_text`] reads back. Refused when the settings couldn't be read.
+    pub fn to_text(&self) -> Result<String, String> {
         if let Some(why) = &self.unread {
-            return Err(format!("{} {why}; not overwritten", path.display()));
+            return Err(format!("the settings {why}"));
         }
-        let path = &resolve(path)?;
         let mut map = self.other.clone();
         if let Some(t) = &self.theme {
             map.insert("theme".to_owned(), Value::String(t.clone()));
@@ -130,8 +134,20 @@ impl Prefs {
         let pretty = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())? + "\n";
         let text = if pretty.len() as u64 <= MAX_BYTES { pretty } else { serde_json::to_string(&map).map_err(|e| e.to_string())? + "\n" };
         if text.len() as u64 > MAX_BYTES {
-            return Err(format!("the settings would be larger than {} KiB; {} not changed", MAX_BYTES / 1024, path.display()));
+            return Err(format!("the settings would be larger than {} KiB", MAX_BYTES / 1024));
         }
+        Ok(text)
+    }
+
+    /// Writes the settings to `path` (through a temporary file of its own, so a crash or another planck saving at
+    /// the same time never leaves a half-written file), creating its folder. A link is followed: the file it points
+    /// to is replaced, not the link.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(why) = &self.unread {
+            return Err(format!("{} {why}; not overwritten", path.display()));
+        }
+        let path = &resolve(path)?;
+        let text = self.to_text().map_err(|e| format!("{e}; {} not changed", path.display()))?;
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }

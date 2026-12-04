@@ -45,7 +45,7 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
 | L0 | `crates/thermogram` | reading formats, radiometry, palettes, measurements, alignment, composing the picture |
 | L1 | `crates/engine` | the `Session` (open file, folder browsing, view settings, measurements, parameters, alignment, export), the command registry and the saved settings (`Prefs`); background work on plain threads, driven by `Session::poll` |
 | L2 | `crates/ui-egui` | the viewer's screens, the light and dark themes (`theme.rs`: every colour is a named token; no colour literals in widgets except those drawn on the image), the window's own commands (`ui.*`), headless tests and screenshots |
-| apps | `apps/planck`, `apps/planck-cli` | the desktop window (arguments, icon, settings file) and the command line |
+| apps | `apps/planck`, `apps/planck-cli`, `apps/planck-web` | the desktop window (arguments, icon, settings file), the command line, and the browser's page (picker, dropped files, downloads, settings in the browser's storage) |
 
 - **Everything is a command:** a `CommandSpec` in `crates/engine/src/cmd.rs` with a stable id (`view.mode`), a label,
   where the viewer offers it, its parameters (a JSON object), and why it can't run when it can't. Buttons, menus
@@ -67,6 +67,20 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   ink outline, plus at most one accent cue (an arrow, a badge); thermal pictures in the rainbow heat colours; slightly
   rounded corners. Every icon is in `Icon::ALL` and on the contact sheet
   (`cargo run -p planck-ui-egui --example icon_gallery -- OUT.png`).
+- **Desktop and web:** the browser runs the same viewer (`apps/planck-web`, built with Trunk, published to GitHub
+  Pages from `main`). Parity is the rule: the browser offers every control the desktop does, enabled alike and for
+  the same reasons, and computes the same bytes. Differences live in the app shells and behind `Start::browser`,
+  never in a command; each is listed here with its reason:
+  - *Open:* the browser's picker or files dropped on the page, handed over as bytes (`App::open_files`); Previous
+    and Next go through the files given together, as through a folder (a page can't list a folder).
+  - *Save:* a download named as the desktop's dialog suggests, its format chosen in a small window (a browser has
+    no save dialog to read an extension from); the bytes are those the desktop writes.
+  - *Settings:* the same JSON, kept in the browser's storage for the page (`SettingsStore`).
+  - *Background work* (parallax fit, folder search) runs on the page's thread (no threads to start in a browser).
+  - *Quit* is disabled: the browser closes the tab. No command-line flags, no `planck-cli`.
+
+  `the_browser_offers_what_the_desktop_does` (headless, both modes) and `cargo xtask web-parity` (planck-cli built
+  for WebAssembly and natively, same bytes on every sample) check this; CI runs both.
 - **Every control has a name** for screen readers: a label, `labelled_by` its row's label, or `named(…)`. The
   headless tests fail on a control without one.
 
@@ -85,7 +99,9 @@ the maintainer's decision. Tests generate their own synthetic files.
 ## Checks before every commit
 
 `cargo xtask ci`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace`, `cargo xtask layers` and `cargo deny check licenses`.
+`cargo test --workspace`, clippy on the browser's code (`--target wasm32-unknown-unknown`), `cargo xtask layers`
+and `cargo deny check licenses`. For changes to reading, radiometry, composing or export, also `cargo xtask
+web-parity` (needs `rustup target add wasm32-wasip1` and Node).
 
 GUI checks without a display (no Xvfb): `crates/ui-egui/tests/it` drives the real viewer headless with
 egui_kittest (clicks, keys, drags), and `ui_shot` renders it offscreen with wgpu from a script of steps:

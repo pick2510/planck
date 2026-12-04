@@ -11,7 +11,7 @@ use serde_json::Value;
 /// Each crate's layer. A crate may depend on crates of lower layers only; the apps sit on top and don't depend on
 /// each other. A crate not listed here fails the check, so a new one gets its place on purpose.
 const LAYERS: &[(&str, u8)] = &[("planck-thermogram", 0), ("planck-engine", 1), ("planck-ui-egui", 2)];
-const APPS: &[&str] = &["planck", "planck-cli"];
+const APPS: &[&str] = &["planck", "planck-cli", "planck-web"];
 const APP: u8 = 9;
 /// The layer from which GUI crates may be used (the UI layer, then the apps).
 const UI_LAYER: u8 = 2;
@@ -41,8 +41,9 @@ fn main() -> ExitCode {
     let result = match task.as_str() {
         "layers" => layers(),
         "ci" => ci(),
+        "web-parity" => web_parity(),
         _ => {
-            eprintln!("usage: cargo xtask <layers|ci>");
+            eprintln!("usage: cargo xtask <layers|ci|web-parity>");
             return ExitCode::from(2);
         }
     };
@@ -139,8 +140,91 @@ fn ci() -> Result<(), String> {
     for args in steps {
         run(cargo, args)?;
     }
+    // The browser's code too (it needs `rustup target add wasm32-unknown-unknown`).
+    run(cargo, &["clippy", "-p", "planck-web", "-p", "planck-ui-egui", "--target", "wasm32-unknown-unknown", "--", "-D", "warnings"])?;
     layers()?;
     run(cargo, &["deny", "check", "licenses"])
+}
+
+/// `cargo xtask web-parity`: the browser computes what the desktop does. `planck-cli` built for WebAssembly (WASI,
+/// run by Node) and natively reads, renders and exports every published sample; the files must be the same bytes.
+/// Needs `rustup target add wasm32-wasip1` and Node.
+fn web_parity() -> Result<(), String> {
+    let cargo = cargo();
+    run(&cargo, &["build", "--release", "-p", "planck-cli"])?;
+    run(&cargo, &["build", "--release", "-p", "planck-cli", "--target", "wasm32-wasip1"])?;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let native = root.join("target/release/planck-cli");
+    let wasm = root.join("target/wasm32-wasip1/release/planck-cli.wasm");
+    let runner = root.join("xtask/wasi-run.mjs");
+    // WASI sees only the folder it is given: the samples are copied into it.
+    let work = root.join("target/web-parity");
+    let _ = std::fs::remove_dir_all(&work);
+    for d in ["native", "wasm"] {
+        std::fs::create_dir_all(work.join(d)).map_err(|e| format!("{}: {e}", work.display()))?;
+    }
+    let mut samples: Vec<String> = std::fs::read_dir(root.join("testfiles"))
+        .map_err(|e| format!("testfiles: {e}"))?
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_file() && !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    samples.sort();
+    for s in &samples {
+        std::fs::copy(root.join("testfiles").join(s), work.join(s)).map_err(|e| format!("{s}: {e}"))?;
+    }
+    let mut compared = 0;
+    let mut produced = 0;
+    let mut differ = Vec::new();
+    for s in &samples {
+        let jobs: [(String, Vec<String>); 5] = [
+            (format!("{s}.json"), vec!["inspect".into(), s.clone(), "--json".into()]),
+            (format!("{s}-thermal.png"), vec!["render".into(), s.clone(), "-o".into(), "OUT".into()]),
+            (
+                format!("{s}-overlay.png"),
+                vec!["render".into(), s.clone(), "-o".into(), "OUT".into(), "--mode".into(), "overlay".into(), "--edges".into(), "50".into()],
+            ),
+            (format!("{s}.tiff"), vec!["export".into(), s.clone(), "-o".into(), "OUT".into()]),
+            (format!("{s}-ck.png"), vec!["export".into(), s.clone(), "-o".into(), "OUT".into()]),
+        ];
+        for (name, args) in jobs {
+            let mut outputs = Vec::new();
+            for side in ["native", "wasm"] {
+                let out = format!("{side}/{name}");
+                let args: Vec<String> = args.iter().map(|a| if a == "OUT" { out.clone() } else { a.clone() }).collect();
+                let mut cmd = if side == "native" {
+                    Command::new(&native)
+                } else {
+                    let mut c = Command::new("node");
+                    c.arg("--no-warnings").arg(&runner).arg(&wasm);
+                    c
+                };
+                let result = cmd.args(&args).current_dir(&work).output().map_err(|e| format!("{side} planck-cli: {e}"))?;
+                // `inspect` prints; the others write their file (or fail alike, as for an overlay without a photo).
+                let written = std::fs::read(work.join(&out)).ok();
+                outputs.push((result.status.code(), result.stdout, written));
+            }
+            compared += 1;
+            if outputs.first().is_some_and(|(code, stdout, written)| *code == Some(0) && (written.is_some() || !stdout.is_empty())) {
+                produced += 1;
+            }
+            if outputs.first() != outputs.get(1) {
+                differ.push(name);
+            }
+        }
+    }
+    if produced == 0 {
+        return Err("nothing was produced to compare: are the samples in testfiles/?".to_owned());
+    }
+    if differ.is_empty() {
+        println!(
+            "web parity ok: {compared} results of {} samples are the same ({produced} files and reports, the rest refused alike)",
+            samples.len()
+        );
+        Ok(())
+    } else {
+        Err(format!("the WebAssembly build differs from the native one: {}", differ.join(", ")))
+    }
 }
 
 fn run(program: &str, args: &[&str]) -> Result<(), String> {

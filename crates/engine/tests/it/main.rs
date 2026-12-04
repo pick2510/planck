@@ -593,3 +593,62 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
     p.save(&fresh).unwrap();
     assert_eq!(Prefs::load(&fresh).theme.as_deref(), Some("system"));
 }
+
+/// The bytes of a plain °C TIFF (as a browser hands over a picked file).
+fn tiff_bytes(w: usize, h: usize, base: f32) -> Vec<u8> {
+    let celsius = (0..w * h).map(|i| base + (i % w) as f32).collect();
+    plain::tiff_bytes(&Thermogram::new(w, h, celsius, SourceFormat::Tiff).unwrap()).unwrap()
+}
+
+#[test]
+fn files_given_as_bytes_browse_like_a_folder() {
+    let mut s = Session::default();
+    let files = vec![
+        ("c.tiff".to_owned(), tiff_bytes(4, 3, 30.0)),
+        ("notes.txt".to_owned(), b"not a thermogram".to_vec()),
+        ("a.tiff".to_owned(), tiff_bytes(4, 3, 10.0)),
+        ("b.jpg".to_owned(), b"\xFF\xD8 an ordinary photo".to_vec()),
+    ];
+    // The first by name that reads is shown.
+    s.open_files(files).unwrap();
+    assert_eq!(s.doc().unwrap().path, PathBuf::from("a.tiff"));
+    assert_eq!(s.position(), Some((0, 4)), "first of four");
+    // Next passes over what isn't a thermogram, as in a folder; then it is the last.
+    s.run("file.next", &Value::Null).unwrap();
+    settle(&mut s);
+    assert_eq!(s.doc().unwrap().path, PathBuf::from("c.tiff"));
+    s.run("file.next", &Value::Null).unwrap();
+    settle(&mut s);
+    assert_eq!(s.doc().unwrap().path, PathBuf::from("c.tiff"));
+    assert!(s.status.starts_with("Last thermogram"), "{}", s.status);
+    s.run("file.previous", &Value::Null).unwrap();
+    settle(&mut s);
+    assert_eq!(s.doc().unwrap().path, PathBuf::from("a.tiff"));
+    // Nothing readable: an error naming a file, and the open one stays.
+    assert!(s.open_files(vec![("x.txt".to_owned(), b"no".to_vec())]).unwrap_err().contains("x.txt"));
+    assert_eq!(s.doc().unwrap().path, PathBuf::from("a.tiff"));
+    assert!(s.open_files(Vec::new()).is_err());
+}
+
+#[test]
+fn saving_as_bytes_gives_the_bytes_a_file_gets() {
+    let dir = temp_dir("bytes");
+    let mut s = opened(&flir());
+    s.run("view.mode", &json!({"mode": "overlay"})).unwrap();
+    settle(&mut s);
+    s.export_render(&dir.join("r.png")).unwrap();
+    s.export_render(&dir.join("r.jpg")).unwrap();
+    s.export_temperatures(&dir.join("t.tiff"), None).unwrap();
+    s.export_temperatures(&dir.join("t.png"), None).unwrap();
+    let file = |n: &str| std::fs::read(dir.join(n)).unwrap();
+    use planck_engine::TemperatureFormat;
+    use planck_thermogram::palette::RenderFormat;
+    assert_eq!(s.render_bytes(RenderFormat::Png).unwrap(), file("r.png"));
+    assert_eq!(s.render_bytes(RenderFormat::Jpeg).unwrap(), file("r.jpg"));
+    assert_eq!(s.temperatures_bytes(TemperatureFormat::Tiff).unwrap(), file("t.tiff"));
+    assert_eq!(s.temperatures_bytes(TemperatureFormat::Png16).unwrap(), file("t.png"));
+    // The same file given as bytes reads the same.
+    let mut b = Session::default();
+    b.open_files(vec![("flir_c2.jpg".to_owned(), std::fs::read(flir()).unwrap())]).unwrap();
+    assert_eq!(b.temperatures_bytes(TemperatureFormat::Tiff).unwrap(), file("t.tiff"));
+}

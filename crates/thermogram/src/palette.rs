@@ -219,12 +219,21 @@ impl RenderFormat {
 
 /// Saves RGBA pixels as PNG (with transparency) or JPEG (transparent pixels black), by file extension.
 pub fn save_rgba(width: usize, height: usize, rgba: Vec<u8>, path: &std::path::Path) -> Result<()> {
+    let bytes = encode_rgba(width, height, rgba, RenderFormat::from_path(path)?)?;
+    std::fs::write(path, bytes).map_err(|e| Error::Image(format!("cannot write {}: {e}", path.display())))
+}
+
+/// RGBA pixels encoded as PNG (with transparency) or JPEG (transparent pixels black): the bytes [`save_rgba`]
+/// writes.
+pub fn encode_rgba(width: usize, height: usize, rgba: Vec<u8>, format: RenderFormat) -> Result<Vec<u8>> {
     let w = u32::try_from(width).map_err(|_| Error::Unsupported("image too wide".to_owned()))?;
     let h = u32::try_from(height).map_err(|_| Error::Unsupported("image too tall".to_owned()))?;
     let img = image::RgbaImage::from_raw(w, h, rgba).ok_or_else(|| Error::Malformed("pixel count does not match size".to_owned()))?;
-    let err = |e: image::ImageError| Error::Image(format!("cannot write {}: {e}", path.display()));
-    match RenderFormat::from_path(path)? {
-        RenderFormat::Png => img.save_with_format(path, image::ImageFormat::Png).map_err(err),
-        RenderFormat::Jpeg => image::DynamicImage::ImageRgba8(img).to_rgb8().save_with_format(path, image::ImageFormat::Jpeg).map_err(err),
+    let err = |e: image::ImageError| Error::Image(format!("cannot encode the picture: {e}"));
+    let mut out = std::io::Cursor::new(Vec::new());
+    match format {
+        RenderFormat::Png => img.write_to(&mut out, image::ImageFormat::Png).map_err(err)?,
+        RenderFormat::Jpeg => image::DynamicImage::ImageRgba8(img).to_rgb8().write_to(&mut out, image::ImageFormat::Jpeg).map_err(err)?,
     }
+    Ok(out.into_inner())
 }

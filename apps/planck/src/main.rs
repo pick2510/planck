@@ -79,6 +79,7 @@ fn main() -> ExitCode {
         interpolate: cli.smooth,
         theme: cli.theme,
         prefs: Prefs::default_path(),
+        ..Start::default()
     });
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

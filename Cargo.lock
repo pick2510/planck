@@ -2695,6 +2695,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "planck-web"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "js-sys",
+ "planck-engine",
+ "planck-thermogram",
+ "planck-ui-egui",
+ "rfd",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

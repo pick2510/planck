@@ -307,12 +307,26 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 /// Cheap check, from a few header bytes, whether a file is likely a thermogram planck can open (for folder
 /// browsing: ordinary photos are skipped without reading them). JPEG segment bodies are skipped by seeking.
 pub fn probe(path: &Path) -> bool {
-    use std::io::{Read, Seek, SeekFrom};
     // Regular files only: opening a FIFO would block.
-    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !meta.is_file() {
         return false;
     }
-    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let Ok(f) = std::fs::File::open(path) else { return false };
+    probe_reader(f, meta.len(), is_bmt_name(path))
+}
+
+/// [`probe`] for a file already in memory (the browser's picked or dropped files); `name` is its file name.
+pub fn probe_bytes(name: &str, data: &[u8]) -> bool {
+    probe_reader(std::io::Cursor::new(data), data.len() as u64, is_bmt_name(Path::new(name)))
+}
+
+fn is_bmt_name(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmt"))
+}
+
+fn probe_reader<R: std::io::Read + std::io::Seek>(mut f: R, len: u64, bmt: bool) -> bool {
+    use std::io::{Read, SeekFrom};
     let mut head = [0u8; 26];
     let Ok(n) = f.read(&mut head) else { return false };
     let head = head.get(..n).unwrap_or_default();
@@ -328,12 +342,12 @@ pub fn probe(path: &Path) -> bool {
     }
     // A Testo BMT is an ordinary JPEG preview followed by its container; the preview is small, so the
     // container header lies within the first megabyte. Only files named .bmt are searched.
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmt")) {
+    if bmt {
         let mut start = Vec::new();
         if f.seek(SeekFrom::Start(0)).and_then(|_| (&mut f).take(1024 * 1024).read_to_end(&mut start)).is_err() {
             return false;
         }
-        return std::fs::metadata(path).is_ok_and(|m| testo::container_fits(&start, m.len()));
+        return testo::container_fits(&start, len);
     }
     // Walk the segments like the reader does: 0xFF fill bytes and stand-alone markers carry no length.
     let mut at = 2u64;

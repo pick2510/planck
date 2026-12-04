@@ -67,6 +67,7 @@ impl App {
         const SELECT: &str = "Select a measurement first: click it on the image or in the inspector";
         let file = self.session.doc().is_none().then_some(NO_FILE);
         match id {
+            "ui.quit" if self.browser => Some("In a browser, close the tab to leave planck"),
             "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" => file,
             "ui.rename" => file.or_else(|| self.session.disabled_reason("measure.remove")).or_else(|| self.selected.is_none().then_some(SELECT)),
             "ui.parameters" => self.session.disabled_reason("params.set"),
@@ -608,6 +609,31 @@ impl App {
     /// The keyboard shortcuts and About windows, when open.
     pub(super) fn windows(&mut self, ctx: &egui::Context) {
         let t = theme::tokens(ctx);
+        // In a browser a save is a download in a format chosen here (a desktop dialog takes it from the name).
+        if let Some(what) = self.export_choice {
+            let mut open = true;
+            let mut chosen = None;
+            let title = match what {
+                Export::Picture => "Save the picture",
+                Export::Temperatures => "Save the temperatures",
+            };
+            egui::Window::new(title).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(
+                ctx,
+                |ui| {
+                    for &(format, label) in super::export_formats(what) {
+                        if ui.button(label).clicked() {
+                            chosen = Some(format);
+                        }
+                    }
+                },
+            );
+            if let Some(format) = chosen {
+                self.download(format);
+            }
+            if !open || chosen.is_some() {
+                self.export_choice = None;
+            }
+        }
         let mut open = self.show_shortcuts;
         egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             egui::Grid::new("keys").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {

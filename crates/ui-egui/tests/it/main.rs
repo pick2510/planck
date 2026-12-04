@@ -874,3 +874,102 @@ fn a_failed_card_choice_survives_other_cards_and_an_unreadable_file() {
     let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
     assert_eq!(back, json!({"hiddenCards": ["Camera", "Image"], "theme": "dark"}));
 }
+
+/// Every button on every ribbon tab, with whether it is enabled and why not.
+fn ribbon_buttons(h: &mut Harness<'_, App>) -> Vec<(String, String, bool, Option<String>)> {
+    let mut out = Vec::new();
+    every_tab(h, |h, tab| {
+        for n in h.query_all_by_role(Role::Button) {
+            let a = n.accesskit_node();
+            let label = a.label().map(|l| l.to_string()).unwrap_or_default();
+            out.push((tab.to_owned(), label, a.is_disabled(), a.description().map(|d| d.to_string())));
+        }
+    });
+    out
+}
+
+#[test]
+fn the_browser_offers_what_the_desktop_does() {
+    let dir = temp_dir("parity");
+    let file = radiometric(&dir);
+    let mut desktop = harness(Start { file: Some(file.clone()), browser: false, ..Start::default() });
+    settle(&mut desktop);
+    let mut browser = harness(Start { browser: true, ..Start::default() });
+    browser.state_mut().open_files(vec![("r.jpg".to_owned(), std::fs::read(&file).unwrap())]);
+    settle(&mut browser);
+    // The same buttons, enabled alike and for the same reasons, on every tab.
+    assert_eq!(ribbon_buttons(&mut browser), ribbon_buttons(&mut desktop));
+    // The one exception: Quit, which a browser leaves to its tab.
+    for (h, browser) in [(&mut desktop, false), (&mut browser, true)] {
+        h.get_by_role_and_label(Role::Tab, "File").click();
+        h.run_steps(2);
+        let quit = h.get_by_role_and_label(Role::Button, "Quit").accesskit_node().is_disabled();
+        assert_eq!(quit, browser);
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+    }
+    let reason = browser.state_mut().command("ui.quit", &json!(null)).unwrap_err();
+    assert!(reason.contains("close the tab"), "{reason}");
+}
+
+#[test]
+fn in_a_browser_files_come_as_bytes_and_leave_as_downloads() {
+    let dir = temp_dir("downloads");
+    let file = radiometric(&dir);
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.run_steps(2);
+    // Open asks the page for its picker; nothing opens by itself.
+    h.query_all_by_role_and_label(Role::Button, "Open…").next().unwrap().click();
+    h.run_steps(2);
+    assert!(h.state_mut().take_open_request());
+    assert!(!h.state_mut().take_open_request(), "asked once");
+    h.state_mut().open_files(vec![("r.jpg".to_owned(), std::fs::read(&file).unwrap())]);
+    settle(&mut h);
+    // Export › Picture… › PNG: a download named like the desktop's suggestion, with the bytes the desktop writes.
+    h.get_by_role_and_label(Role::Tab, "Export").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Picture…").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "PNG image").click();
+    h.run_steps(2);
+    let downloads = h.state_mut().take_downloads();
+    assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r-render.png"]);
+    let mut desktop = harness(Start { file: Some(file.clone()), ..Start::default() });
+    settle(&mut desktop);
+    desktop.state_mut().command("export.render", &json!({ "path": dir.join("d.png") })).unwrap();
+    assert_eq!(downloads[0].bytes, std::fs::read(dir.join("d.png")).unwrap());
+    assert!(h.query_by_role_and_label(Role::Button, "PNG image").is_none(), "the chooser closed");
+    // Temperatures as TIFF.
+    h.get_by_role_and_label(Role::Button, "Temperatures…").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "TIFF, °C (32-bit float)").click();
+    h.run_steps(2);
+    let downloads = h.state_mut().take_downloads();
+    assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r-temperatures.tiff"]);
+}
+
+#[test]
+fn settings_can_live_outside_a_file() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    /// A browser's storage: text kept under one key.
+    struct Memory(Rc<RefCell<String>>);
+    impl planck_ui_egui::SettingsStore for Memory {
+        fn load(&self) -> planck_engine::Prefs {
+            planck_engine::Prefs::from_text(self.0.borrow().as_bytes())
+        }
+        fn save(&self, prefs: &planck_engine::Prefs) -> Result<(), String> {
+            *self.0.borrow_mut() = prefs.to_text()?;
+            Ok(())
+        }
+    }
+    let kept = Rc::new(RefCell::new(String::new()));
+    let mut h = harness(Start { store: Some(Box::new(Memory(Rc::clone(&kept)))), browser: true, ..Start::default() });
+    h.state_mut().command("ui.theme", &json!({"mode": "light"})).unwrap();
+    h.state_mut().command("view.unit", &json!({"unit": "k"})).unwrap();
+    let back: serde_json::Value = serde_json::from_str(&kept.borrow()).unwrap();
+    assert_eq!(back, json!({"theme": "light", "unit": "k"}));
+    let h = harness(Start { store: Some(Box::new(Memory(Rc::clone(&kept)))), browser: true, ..Start::default() });
+    assert_eq!(h.state().theme(), ThemePreference::Light);
+    assert_eq!(h.state().session().view().unit, planck_thermogram::Unit::Kelvin);
+}

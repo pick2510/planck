@@ -10,4 +10,4 @@ pub mod icons;
 pub mod theme;
 mod widgets;
 
-pub use app::{App, Start, UI_COMMANDS, UiCommand};
+pub use app::{App, Download, SettingsStore, Start, UI_COMMANDS, UiCommand};

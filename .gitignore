@@ -1,5 +1,6 @@
 # Build output
 /target
+/dist
 
 # Real thermograms (they can hold personal data: GPS, serial numbers, people). Tests generate their own.
 *.jpg
