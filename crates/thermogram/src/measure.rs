@@ -324,8 +324,8 @@ impl Shape {
 
     /// The same shape with its top-left corner (a spot: its centre; a line or polyline: its first point) at `x, y`.
     /// A box snaps to whole pixels and stays on the pixels touching `within` (`x0, y0, x1, y1`, end excluded; e.g.
-    /// `[0, 0, width, height]` for the whole image) where it fits; a line or polyline keeps its shape and stays
-    /// within it where it fits; spots and ellipses move freely.
+    /// `[0, 0, width, height]` for the whole image) where it fits; other shapes move freely (see
+    /// [`Shape::moved_within`] for lines and polylines kept within it).
     pub fn moved_to(&self, x: f32, y: f32, within: [f32; 4]) -> Shape {
         let [x0, y0, x1, y1] = within;
         let place = |v: f32, size: f32, lo: f32, hi: f32| {
@@ -339,16 +339,21 @@ impl Shape {
         match self.normalized() {
             Shape::Polyline { points } => {
                 let (fx, fy) = points.first().copied().unwrap_or((x, y));
-                Shape::Polyline { points: shift_within(&points, x - fx, y - fy, within) }
+                Shape::Polyline { points: points.iter().map(|(px, py)| (px - fx + x, py - fy + y)).collect() }
             }
             Shape::Spot { .. } => Shape::Spot { x, y },
             Shape::Area { w, h, .. } => Shape::Area { x: place(x, w, x0, x1), y: place(y, h, y0, y1), w, h },
             Shape::Ellipse { x1, y1, x2, y2 } => Shape::Ellipse { x1: x, y1: y, x2: x + (x2 - x1), y2: y + (y2 - y1) },
-            Shape::Line { x1: ax, y1: ay, x2: bx, y2: by } => match shift_within(&[(ax, ay), (bx, by)], x - ax, y - ay, within).as_slice() {
-                &[(x1, y1), (x2, y2)] => Shape::Line { x1, y1, x2, y2 },
-                _ => Shape::Line { x1: ax, y1: ay, x2: bx, y2: by },
-            },
+            Shape::Line { x1, y1, x2, y2 } => Shape::Line { x1: x, y1: y, x2: x + (x2 - x1), y2: y + (y2 - y1) },
         }
+    }
+
+    /// As [`Shape::moved_to`], but a line or polyline keeps its shape and stays within `within` (end excluded) where it
+    /// fits, as a dragged one does; where it doesn't, its top-left stays at its start.
+    pub fn moved_within(&self, x: f32, y: f32, within: [f32; 4]) -> Shape {
+        let Some(path) = self.path() else { return self.moved_to(x, y, within) };
+        let (fx, fy) = path.first().copied().unwrap_or((x, y));
+        path_shape(shift_within(&path, x - fx, y - fy, within)).unwrap_or_else(|_| self.clone())
     }
 }
 

@@ -6,7 +6,7 @@ use planck_thermogram::Radiometry;
 use planck_thermogram::measure::{self, Measurement, Shape};
 use serde_json::{Value, json};
 
-use super::{App, Card, NAME_WIDTH, colorbar, named, params_change, row, temperature_field};
+use super::{App, Card, NAME_WIDTH, colorbar, named, params_change, profile, row, temperature_field};
 use crate::theme;
 
 /// A card: a collapsible section, open at first; `open` opens it (something in it was asked for). A card hidden
@@ -146,7 +146,13 @@ impl App {
                     if !one_value {
                         ui.horizontal(|ui| {
                             ui.add_space(8.0);
-                            ui.add(egui::Label::new(egui::RichText::new(&short).size(13.0)).truncate()).on_hover_text(&full);
+                            // A line's or polyline's statistics open its profile when clicked (as its name does).
+                            let path = profile::is_path(&m.shape);
+                            let stats = egui::Label::new(egui::RichText::new(&short).size(13.0)).truncate();
+                            let stats = ui.add(if path { stats.sense(Sense::click()) } else { stats }).on_hover_text(&full);
+                            if path && stats.clicked() {
+                                select = Some(i);
+                            }
                         });
                     }
                 });

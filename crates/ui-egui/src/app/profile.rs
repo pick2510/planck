@@ -252,10 +252,13 @@ impl App {
                 if let Some(dir) = self.session.doc().and_then(|d| d.path.parent()) {
                     d = d.set_directory(dir);
                 }
-                match d.save_file() {
-                    Some(path) => ShotTarget::File(path),
-                    None => return,
+                let Some(path) = d.save_file() else { return };
+                // Never over the thermogram being viewed, as the other saves.
+                if self.session.doc().is_some_and(|doc| planck_thermogram::same_file(&path, &doc.path)) {
+                    self.session.status = "error: refusing to overwrite the open thermogram; choose another name".to_owned();
+                    return;
                 }
+                ShotTarget::File(path)
             }
             #[cfg(target_arch = "wasm32")]
             return;
@@ -277,7 +280,9 @@ impl App {
     /// and saved.
     fn take_plot_shot(&mut self, ctx: &egui::Context) {
         let image = self.plot_shot.as_ref().and_then(|s| s.image.lock().ok().and_then(|mut i| i.take()));
-        let (Some(image), Some(shot)) = (image, self.plot_shot.take()) else { return };
+        // Not yet come (the window's picture is of a later frame): the request stays.
+        let Some(image) = image else { return };
+        let Some(shot) = self.plot_shot.take() else { return };
         let ppp = ctx.pixels_per_point();
         let bytes = crop(&image, shot.rect, ppp).and_then(|(w, h, rgba)| {
             planck_thermogram::palette::encode_rgba(w, h, rgba, planck_thermogram::palette::RenderFormat::Png).map_err(|e| e.to_string())

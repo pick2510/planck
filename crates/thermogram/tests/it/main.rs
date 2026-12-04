@@ -1022,12 +1022,14 @@ fn a_moved_polyline_keeps_its_shape_and_stays_on_the_image() {
         path.iter().map(|(x, y)| (x - fx, y - fy)).collect::<Vec<_>>()
     };
     for (x, y) in [(2.0, 1.5), (50.0, -9.0), (-50.0, 50.0), (f32::NAN, 1.0)] {
-        let m = p.moved_to(x, y, IMAGE);
+        let m = p.moved_within(x, y, IMAGE);
         assert_eq!(offsets(&m), offsets(&p), "same shape after a move to {x}, {y}");
         assert!(m.path().unwrap().iter().all(|&(x, y)| (0.0..8.0).contains(&x) && (0.0..6.0).contains(&y)), "{m:?}");
     }
-    assert_eq!(p.moved_to(2.0, 1.5, IMAGE).path().unwrap()[0], (2.0, 1.5), "moves freely where it fits");
+    assert_eq!(p.moved_within(2.0, 1.5, IMAGE).path().unwrap()[0], (2.0, 1.5), "moves freely where it fits");
     let line = Shape::Line { x1: 0.0, y1: 0.0, x2: 4.0, y2: 0.0 };
-    let Shape::Line { x1, x2, .. } = line.moved_to(6.0, 2.0, IMAGE) else { panic!("a line") };
+    // moved_to keeps going where it's told, as it always has; moved_within stops at the edge.
+    assert_eq!(line.moved_to(6.0, 2.0, IMAGE), Shape::Line { x1: 6.0, y1: 2.0, x2: 10.0, y2: 2.0 });
+    let Shape::Line { x1, x2, .. } = line.moved_within(6.0, 2.0, IMAGE) else { panic!("a line") };
     assert!(x2 < 8.0 && 8.0 - x2 < 0.02 && (x2 - x1 - 4.0).abs() < 1e-4, "stops at the right edge: {x1}..{x2}");
 }

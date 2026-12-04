@@ -1422,7 +1422,7 @@ impl App {
                             .and_then(|p| measure::box_between(anchor, p, width, height))
                             .map(|b| (i, b)),
                         (shape @ (Shape::Line { .. } | Shape::Polyline { .. }), Handle::Move { dx, dy }) => {
-                            pointer.and_then(to_thermal_free).zip(shown_area).map(|((x, y), within)| (i, shape.moved_to(x + dx, y + dy, within)))
+                            pointer.and_then(to_thermal_free).zip(shown_area).map(|((x, y), within)| (i, shape.moved_within(x + dx, y + dy, within)))
                         }
                         (shape @ (Shape::Line { .. } | Shape::Polyline { .. }), Handle::Vertex { k, dx, dy }) => {
                             let p = pointer.and_then(to_thermal_free).and_then(|(x, y)| into_shown((x + dx, y + dy)))?;

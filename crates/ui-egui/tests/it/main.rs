@@ -1237,3 +1237,17 @@ fn the_draw_buttons_start_and_stop_drawing() {
     h.run_steps(2);
     assert_eq!(path_of(&h, 0).len(), 3);
 }
+
+#[test]
+fn a_lines_statistics_in_the_inspector_open_its_profile_without_renaming_it() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "2,2;40,30" }] })).unwrap();
+    h.run_steps(2);
+    let stats = h.state().session().doc().unwrap().measurements.iter().position(|m| m.display_label() == "Li1").unwrap();
+    h.get(egui_kittest::kittest::by().label_contains("max ").label_contains("mean ").include_labels()).click();
+    h.run_steps(2);
+    assert_eq!(h.state().selected(), Some(stats));
+    assert!(plot_shown(&mut h, "Li1"));
+    assert!(h.query_by_role(Role::TextInput).is_none(), "no rename started");
+}
