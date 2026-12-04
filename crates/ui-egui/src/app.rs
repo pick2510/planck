@@ -18,7 +18,7 @@ use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::{EXTENSIONS, Palette, Radiometry, Unit, palette};
 use serde_json::{Value, json};
 
-use crate::theme;
+use crate::{hit, theme};
 
 /// Colours drawn on the image itself, the same in both themes: light text on dark label backgrounds, the accent for
 /// the measurement being edited, red and blue for the hottest and coldest pixel.
@@ -157,6 +157,53 @@ pub struct App {
     cursor_reading: Option<String>,
     /// Quit was chosen: the window closes.
     quit: bool,
+    /// The inspector's cards hidden on the View tab.
+    hidden_cards: Vec<Card>,
+    /// Settings chosen in this window whose save failed, each with what the file held then (`None`: it couldn't be
+    /// read): saved with the next one, unless another window has saved that setting since.
+    unsaved: Vec<(Pref, Option<String>)>,
+    /// Picture pixels per pixel of what is shown (edges enlarge the thermal image): the zoom shown and 1:1 count
+    /// the image's own pixels.
+    detail: f32,
+}
+
+/// A setting this window saves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pref {
+    Theme,
+    Ribbon,
+    Inspector,
+    Palette,
+    Unit,
+    Card(Card),
+}
+
+/// A card of the inspector that can be hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Card {
+    Image,
+    Measurements,
+    Parameters,
+    Camera,
+    Notes,
+}
+
+impl Card {
+    const ALL: [Card; 5] = [Card::Image, Card::Measurements, Card::Parameters, Card::Camera, Card::Notes];
+
+    fn label(self) -> &'static str {
+        match self {
+            Card::Image => "Image",
+            Card::Measurements => "Measurements",
+            Card::Parameters => "Parameters",
+            Card::Camera => "Camera",
+            Card::Notes => "Notes",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Card> {
+        Card::ALL.into_iter().find(|c| c.label().eq_ignore_ascii_case(s))
+    }
 }
 
 /// One of the viewer's own commands (about the window rather than the file).
@@ -180,6 +227,12 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.theme", "Theme", None, "mode: \"system\" | \"light\" | \"dark\" (saved for the next start)"),
     ui_cmd("ui.ribbon", "Minimise the ribbon", Some("Mod+F1"), "on?: bool (default: toggle; saved for the next start)"),
     ui_cmd("ui.inspector", "Show the inspector", None, "on?: bool (default: toggle; saved for the next start)"),
+    ui_cmd(
+        "ui.card",
+        "Show a card of the inspector",
+        None,
+        "card: \"image\" | \"measurements\" | \"parameters\" | \"camera\" | \"notes\", on?: bool (default: toggle; saved)",
+    ),
     ui_cmd("ui.fit", "Fit the picture to the window", Some("F"), ""),
     ui_cmd("ui.zoomIn", "Zoom in", Some("Plus"), ""),
     ui_cmd("ui.zoomOut", "Zoom out", Some("Minus"), ""),
@@ -197,7 +250,8 @@ pub struct Start {
     pub screenshot: Option<PathBuf>,
     pub mode: Mode,
     pub edges: f32,
-    pub palette: Palette,
+    /// A palette for this run; otherwise the last one chosen, or the camera's.
+    pub palette: Option<Palette>,
     pub interpolate: bool,
     /// A theme for this run only; otherwise the saved one, or the system's.
     pub theme: Option<ThemePreference>,
@@ -207,14 +261,16 @@ pub struct Start {
 
 impl Default for Start {
     fn default() -> Self {
-        Self { file: None, screenshot: None, mode: Mode::Thermal, edges: 0.0, palette: Palette::Camera, interpolate: false, theme: None, prefs: None }
+        Self { file: None, screenshot: None, mode: Mode::Thermal, edges: 0.0, palette: None, interpolate: false, theme: None, prefs: None }
     }
 }
 
 impl App {
     pub fn new(start: Start) -> Self {
         let prefs = start.prefs.as_deref().map(Prefs::load).unwrap_or_default();
-        let view = View { mode: start.mode, edges: start.edges, palette: start.palette, interpolate: start.interpolate, ..View::default() };
+        let palette = start.palette.or_else(|| prefs.palette.as_deref().and_then(Palette::parse)).unwrap_or(Palette::Camera);
+        let unit = prefs.unit.as_deref().and_then(Unit::parse).unwrap_or(View::default().unit);
+        let view = View { mode: start.mode, edges: start.edges, palette, unit, interpolate: start.interpolate, ..View::default() };
         let mut session = Session::new(view);
         session.status = "Open a thermogram (Ctrl+O) or drop one on the window".to_owned();
         let mut app = Self {
@@ -247,6 +303,9 @@ impl App {
             logo: None,
             cursor_reading: None,
             quit: false,
+            unsaved: Vec::new(),
+            hidden_cards: prefs.hidden_cards.clone().unwrap_or_default().into_iter().filter_map(|c| Card::parse(&c)).collect(),
+            detail: 1.0,
         };
         if let Some(file) = start.file {
             app.open(&file);
@@ -288,6 +347,7 @@ impl App {
         let allowed: &[&str] = match id {
             "ui.theme" => &["mode"],
             "ui.ribbon" | "ui.inspector" => &["on"],
+            "ui.card" => &["card", "on"],
             _ => &[],
         };
         if let Some(k) = p.keys().find(|k| !allowed.contains(&k.as_str())) {
@@ -314,13 +374,17 @@ impl App {
             "ui.ribbon" => {
                 self.ribbon_minimized = on(self.ribbon_minimized)?;
                 self.peek = false;
-                let v = self.ribbon_minimized;
-                self.save_pref(|p| p.ribbon_minimized = Some(v))
+                self.save_pref(Pref::Ribbon)
             }
             "ui.inspector" => {
                 self.inspector = on(self.inspector)?;
-                let v = self.inspector;
-                self.save_pref(|p| p.inspector = Some(v))
+                self.save_pref(Pref::Inspector)
+            }
+            "ui.card" => {
+                let name = p.get("card").and_then(Value::as_str).ok_or("card: image, measurements, parameters, camera or notes")?;
+                let card = Card::parse(name).ok_or_else(|| format!("unknown card {name:?} (image, measurements, parameters, camera or notes)"))?;
+                let on = on(!self.hidden_cards.contains(&card))?;
+                self.set_card(card, on)
             }
             "ui.fit" => {
                 // The last request wins over a zoom not yet done.
@@ -340,11 +404,11 @@ impl App {
                 let i = self.selected.ok_or("no measurement is selected")?;
                 let name = self.session.doc().and_then(|d| d.measurements.get(i)).map(Measurement::display_label).ok_or("no such measurement")?;
                 self.renaming = Some((i, name));
-                self.show_inspector()
+                self.show_card(Card::Measurements)
             }
             "ui.parameters" => {
                 self.focus_params = true;
-                self.show_inspector()
+                self.show_card(Card::Parameters)
             }
             "ui.quit" => {
                 self.quit = true;
@@ -362,23 +426,134 @@ impl App {
         }
     }
 
-    /// Opens the inspector (and keeps it open next time) when something in it is asked for.
-    fn show_inspector(&mut self) -> Result<String, String> {
-        if self.inspector {
-            return Ok(String::new());
+    /// Shows or hides an inspector card, and saves the choice. Names in the settings file this planck doesn't know
+    /// (a newer one's cards) are kept.
+    fn set_card(&mut self, card: Card, on: bool) -> Result<String, String> {
+        if on {
+            self.hidden_cards.retain(|c| *c != card);
+        } else if !self.hidden_cards.contains(&card) {
+            self.hidden_cards.push(card);
         }
-        self.inspector = true;
-        self.save_pref(|p| p.inspector = Some(true))
+        self.save_pref(Pref::Card(card))
     }
 
-    /// Changes one setting in the settings file (read again first, so another planck's choices are kept).
-    fn save_pref(&self, change: impl FnOnce(&mut Prefs)) -> Result<String, String> {
+    /// Shows the inspector and one of its cards when something in it is asked for (both kept for next time). Both
+    /// show even when the choice can't be saved.
+    /// Only what this window had hidden is saved, so a choice another window saved stays when both are shown here.
+    fn show_card(&mut self, card: Card) -> Result<String, String> {
+        // A failed choice another window has since replaced doesn't make this one save over it.
         if let Some(path) = &self.prefs_path {
-            let mut prefs = Prefs::load(path);
-            change(&mut prefs);
-            prefs.save(path).map_err(|e| format!("setting not saved: {e}"))?;
+            let now = Prefs::load(path);
+            self.drop_superseded(&now, &[]);
         }
-        Ok(String::new())
+        let mut save = Vec::new();
+        if self.hidden_cards.contains(&card) || self.pending(Pref::Card(card)) {
+            self.hidden_cards.retain(|c| *c != card);
+            save.push(Pref::Card(card));
+        }
+        if !self.inspector || self.pending(Pref::Inspector) {
+            self.inspector = true;
+            save.push(Pref::Inspector);
+        }
+        // One write for both, so a restart never finds only one of them saved.
+        self.save_prefs(&save)
+    }
+
+    /// A save of this setting failed and is still to be made.
+    fn pending(&self, pref: Pref) -> bool {
+        self.unsaved.iter().any(|(p, _)| *p == pref)
+    }
+
+    fn save_pref(&mut self, what: Pref) -> Result<String, String> {
+        self.save_prefs(&[what])
+    }
+
+    /// Changes settings in the settings file, in one write (read again first, so another planck's choices are kept).
+    /// The file is written only when a setting changes there; a file that can't be read is reported, not taken as
+    /// holding the choice. A choice that failed to save goes with the next write, unless another window has saved
+    /// that setting since; if the two together can't be saved, the new choice is tried alone.
+    fn save_prefs(&mut self, what: &[Pref]) -> Result<String, String> {
+        let Some(path) = self.prefs_path.clone() else { return Ok(String::new()) };
+        if what.is_empty() && self.unsaved.is_empty() {
+            return Ok(String::new());
+        }
+        let before = Prefs::load(&path);
+        self.drop_superseded(&before, what);
+        let pending: Vec<Pref> = self.unsaved.iter().map(|(p, _)| *p).collect();
+        let write = |this: &Self, prefs: &[Pref]| -> Result<(), String> {
+            let mut p = before.clone();
+            for &pref in prefs {
+                this.write_pref(&mut p, pref);
+            }
+            if p != before || before.unread().is_some() {
+                p.save(&path).map_err(|e| format!("setting not saved: {e}"))?;
+            }
+            Ok(())
+        };
+        let all: Vec<Pref> = what.iter().copied().chain(pending.iter().copied()).collect();
+        let result = match write(self, &all) {
+            Ok(()) => {
+                self.unsaved.clear();
+                Ok(())
+            }
+            Err(e) if !pending.is_empty() && !what.is_empty() => write(self, what).map_err(|_| e),
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(()) => Ok(String::new()),
+            Err(e) => {
+                for &p in what {
+                    let was = before.unread().is_none().then(|| Self::saved_value(&before, p));
+                    self.unsaved.push((p, was));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Forgets failed choices another window has saved over since (theirs is newer), and those about to be made
+    /// again (`what`). A file that can't be read shows no change, so nothing else is forgotten then.
+    fn drop_superseded(&mut self, now: &Prefs, what: &[Pref]) {
+        let readable = now.unread().is_none();
+        self.unsaved.retain(|(p, was)| !what.contains(p) && (!readable || was.as_ref().is_none_or(|was| Self::saved_value(now, *p) == *was)));
+    }
+
+    /// What the settings file holds for one setting, to tell whether another window has changed it.
+    fn saved_value(p: &Prefs, pref: Pref) -> String {
+        match pref {
+            Pref::Theme => format!("{:?}", p.theme),
+            Pref::Ribbon => format!("{:?}", p.ribbon_minimized),
+            Pref::Inspector => format!("{:?}", p.inspector),
+            Pref::Palette => format!("{:?}", p.palette),
+            Pref::Unit => format!("{:?}", p.unit),
+            // Hidden or not: another card's change, or a list written for the first time, doesn't count.
+            Pref::Card(card) => p.hidden_cards.as_ref().is_some_and(|h| h.iter().any(|c| Card::parse(c) == Some(card))).to_string(),
+        }
+    }
+
+    /// Puts this window's value of one setting into `p`.
+    fn write_pref(&self, p: &mut Prefs, pref: Pref) {
+        let view = self.session.view();
+        match pref {
+            Pref::Theme => p.theme = Some(theme::choice_id(self.theme).to_owned()),
+            Pref::Ribbon => p.ribbon_minimized = Some(self.ribbon_minimized),
+            Pref::Inspector => p.inspector = Some(self.inspector),
+            Pref::Palette => p.palette = Some(planck_engine::cmd::palette_id(view.palette)),
+            Pref::Unit => p.unit = Some(planck_engine::cmd::unit_id(view.unit).to_owned()),
+            // Only this card changes in the file: another window's choices stay as it saved them.
+            Pref::Card(card) => {
+                let hide = self.hidden_cards.contains(&card);
+                let saved = p.hidden_cards.as_ref().is_some_and(|h| h.iter().any(|c| Card::parse(c) == Some(card)));
+                if saved != hide {
+                    let mut hidden: Vec<String> = p.hidden_cards.take().unwrap_or_default();
+                    hidden.retain(|c| Card::parse(c) != Some(card));
+                    if hide {
+                        hidden.push(card.label().to_owned());
+                    }
+                    p.hidden_cards = Some(hidden);
+                }
+            }
+        }
     }
 
     /// Removes a measurement.
@@ -411,7 +586,17 @@ impl App {
         if let Some(i) = removing.filter(|_| r.is_ok()) {
             self.removed(i);
         }
-        r
+        // The palette and unit chosen are kept for the next start; a failed save is the command's error (the
+        // window shows the choice all the same).
+        let pref = match id {
+            "view.palette" => Some(Pref::Palette),
+            "view.unit" => Some(Pref::Unit),
+            _ => None,
+        };
+        match (r, pref) {
+            (Ok(msg), Some(pref)) => self.save_pref(pref).map(|_| msg).map_err(|e| format!("shown, but {e}")),
+            (r, _) => r,
+        }
     }
 
     /// planck's icon for the header, loaded once.
@@ -461,7 +646,7 @@ impl App {
     fn set_theme(&mut self, choice: ThemePreference) -> Result<String, String> {
         self.theme = choice;
         self.themed = false;
-        self.save_pref(|p| p.theme = Some(theme::choice_id(choice).to_owned())).map_err(|e| e.replace("setting", "theme"))
+        self.save_pref(Pref::Theme).map_err(|e| e.replace("setting", "theme"))
     }
 
     /// Opens a file as the Open dialog does (the folder is listed for ← and →).
@@ -558,6 +743,7 @@ impl App {
             Err(e) => {
                 self.session.status = format!("error: {e}");
                 self.fit_view = true;
+                self.detail = 1.0;
                 return;
             }
         };
@@ -573,6 +759,11 @@ impl App {
             self.zoom *= old as f32 / c.width as f32;
         }
         self.previous_width = Some(c.width);
+        // Only the thermal view is enlarged for edges; its map's scale says by how much.
+        self.detail = match (self.view().mode, c.thermal) {
+            (Mode::Thermal, Some(m)) if m.scale >= 1.0 => m.scale,
+            _ => 1.0,
+        };
         // The GPU limits texture sides (often 8192): show larger pictures reduced. The picture itself, its thermal
         // map and "Save render" keep full resolution.
         let max_side = ctx.input(|i| i.max_texture_side).max(1);
@@ -783,7 +974,8 @@ impl App {
                     if self.session.doc().is_some() {
                         ui.separator();
                         let ppp = ui.ctx().pixels_per_point();
-                        ui.label(muted(format!("{:.0} %", self.zoom * ppp * 100.0))).on_hover_text("Zoom: screen pixels per picture pixel");
+                        ui.label(muted(format!("{:.0} %", self.zoom * ppp * self.detail * 100.0)))
+                            .on_hover_text("Zoom: screen pixels per pixel of the image");
                         let fit = match self.session.fit_status() {
                             FitStatus::NotNeeded => None,
                             FitStatus::Running => Some("Checking alignment…".to_owned()),
@@ -870,7 +1062,7 @@ impl App {
             let new_zoom = match by {
                 ZoomBy::Factor(f) => stepped_zoom(self.zoom, f, fit_zoom),
                 // 1:1 is 1:1, even below the smallest zoom a step reaches.
-                ZoomBy::Actual => 1.0 / ui.ctx().pixels_per_point(),
+                ZoomBy::Actual => 1.0 / (ui.ctx().pixels_per_point() * self.detail),
             };
             self.pan *= new_zoom / self.zoom;
             self.zoom = new_zoom;
@@ -1013,15 +1205,9 @@ impl App {
                 doc.measurements.iter().enumerate().rev().find_map(|(i, m)| {
                     let near = match m.shape {
                         Shape::Ellipse { x1, y1, x2, y2 } => {
-                            // The outline as short segments, the distance in screen points.
-                            let r = Rect::from_two_pos(to_screen(x1, y1)?, to_screen(x2, y2)?);
-                            let at = |k: usize| {
-                                let a = k as f32 / OUTLINE_STEPS as f32 * std::f32::consts::TAU;
-                                r.center() + vec2(a.cos() * r.width() / 2.0, a.sin() * r.height() / 2.0)
-                            };
-                            (0..OUTLINE_STEPS).any(|k| segment_distance(p, at(k), at(k + 1)) <= GRAB_RADIUS)
+                            hit::ellipse_distance(p, Rect::from_two_pos(to_screen(x1, y1)?, to_screen(x2, y2)?)) <= GRAB_RADIUS
                         }
-                        Shape::Line { x1, y1, x2, y2 } => segment_distance(p, to_screen(x1, y1)?, to_screen(x2, y2)?) <= GRAB_RADIUS,
+                        Shape::Line { x1, y1, x2, y2 } => hit::segment_distance(p, to_screen(x1, y1)?, to_screen(x2, y2)?) <= GRAB_RADIUS,
                         _ => false,
                     };
                     near.then_some(i)
@@ -1136,16 +1322,6 @@ impl App {
         }
         ctx.request_repaint();
     }
-}
-
-/// Segments an ellipse's outline is checked in for a click.
-const OUTLINE_STEPS: usize = 72;
-
-/// Screen distance from `p` to the segment `a`–`b`.
-fn segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.length_sq().max(f32::EPSILON)).clamp(0.0, 1.0);
-    (a + ab * t).distance(p)
 }
 
 /// A zoom step by `factor` from `zoom` within the bounds relative to fitting (`fit`). A step never goes the other

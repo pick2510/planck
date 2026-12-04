@@ -17,4 +17,8 @@ First version: see [README.md](README.md) for the feature list.
   and 1:1 (`+`, `-`, `1`), F2 renames, F1 lists the shortcuts, Ctrl+F1 (Cmd+F1 on macOS) minimises the ribbon, an About window, and
   the status bar shows the temperature under the pointer, the zoom and the alignment. The ribbon's and the
   inspector's state are kept for the next start.
+- The viewer keeps the last palette and unit for the next start (`planck --palette` still picks one for a run), and
+  the View tab chooses which of the inspector's cards show. A minimised ribbon opens over the picture rather than
+  pushing it down; disabled ribbon buttons can be reached with Tab; the zoom shown counts the image's own pixels,
+  also with edges.
 - `cargo xtask layers` checks the crate layering; `cargo xtask ci` runs every check before a commit.

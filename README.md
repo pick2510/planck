@@ -33,9 +33,11 @@ Linux, Windows and macOS.
 - **Browse a folder** with ← / →, zoom with the scroll wheel, pan by dragging
 - **Ribbon:** the controls in tabs (Home, Measure, Photo, Export, View, Help) with planck's own icons; hover a
   ribbon button for its shortcut, or why it can't be used now. Ctrl+F1 (Cmd+F1 on macOS) or a double-click on a tab minimises the ribbon; F1
-  lists every shortcut. The inspector pane on the right holds the file's details, measurements and parameters.
+  lists every shortcut. The inspector pane on the right holds the file's details, measurements and parameters; the
+  View tab chooses which of its cards show. When minimised, a click on a tab opens the ribbon over the picture.
 - **Light and dark theme:** follows the system (dark where it reports none), or chosen on the View tab; kept for the
-  next start like the ribbon and inspector choices
+  next start like the ribbon and inspector choices, the palette and the unit (`planck --palette` picks one for a
+  run)
 - **Export:** the current view as PNG or JPEG (exactly what is shown: view, palette, range, edges, alignment), and
   the temperatures as 32-bit float TIFF (°C) or 16-bit PNG (centikelvin)
 - **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, check alignment, and run any of

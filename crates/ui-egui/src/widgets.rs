@@ -82,7 +82,8 @@ pub fn big(ui: &mut Ui, look: Look<'_>) -> Response {
     let color = if enabled { t.text } else { t.muted.gamma_multiply(0.7) };
     let galley = ui.painter().layout(look.label.to_owned(), font, color, 104.0);
     let width = (galley.size().x + 14.0).max(52.0);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    // Disabled, it can still take the keyboard (Tab), so its reason can be found.
+    let sense = if enabled { Sense::click() } else { Sense::FOCUSABLE };
     let (rect, r) = ui.allocate_exact_size(vec2(width, GROUP_HEIGHT), sense);
     background(ui, &t, rect, &r, look.selected, enabled);
     let icon = Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 20.0), vec2(32.0, 32.0));
@@ -100,7 +101,8 @@ pub fn small(ui: &mut Ui, look: Look<'_>) -> Response {
     let color = if enabled { t.text } else { t.muted.gamma_multiply(0.7) };
     let galley = ui.painter().layout_no_wrap(look.label.to_owned(), FontId::proportional(12.5), color);
     let width = 6.0 + 18.0 + 6.0 + galley.size().x + 8.0;
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    // Disabled, it can still take the keyboard (Tab), so its reason can be found.
+    let sense = if enabled { Sense::click() } else { Sense::FOCUSABLE };
     let (rect, r) = ui.allocate_exact_size(vec2(width, SMALL_HEIGHT), sense);
     background(ui, &t, rect, &r, look.selected, enabled);
     let icon = Rect::from_center_size(egui::pos2(rect.left() + 15.0, rect.center().y), vec2(18.0, 18.0));
@@ -114,7 +116,8 @@ pub fn small(ui: &mut Ui, look: Look<'_>) -> Response {
 pub fn icon_button(ui: &mut Ui, look: Look<'_>) -> Response {
     let t = theme::tokens(ui.ctx());
     let enabled = look.disabled.is_none();
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    // Disabled, it can still take the keyboard (Tab), so its reason can be found.
+    let sense = if enabled { Sense::click() } else { Sense::FOCUSABLE };
     let (rect, r) = ui.allocate_exact_size(vec2(28.0, 26.0), sense);
     background(ui, &t, rect, &r, look.selected, enabled);
     icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), look.icon, icon_colors(ui, enabled));
@@ -154,6 +157,8 @@ pub fn group<R>(ui: &mut Ui, caption: &str, add: impl FnOnce(&mut Ui) -> R) -> R
             let inner = ui
                 .allocate_ui_with_layout(vec2(0.0, GROUP_HEIGHT), egui::Layout::left_to_right(egui::Align::Min), |ui| {
                     ui.set_min_height(GROUP_HEIGHT);
+                    // Labels in a group take the room they need; the ribbon scrolls when it runs out.
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     add(ui)
                 })
                 .inner;

@@ -28,9 +28,10 @@ struct Cli {
     /// Strength of the photo's edges on the thermal image at start, 0–100 %.
     #[arg(long, default_value_t = 0.0)]
     edges: f32,
-    /// Palette at start: camera (the file's own), hot-metal, turbo, inferno, …
-    #[arg(long, default_value = "camera", value_parser = parse_palette)]
-    palette: Palette,
+    /// Palette at start: camera (the file's own), hot-metal, turbo, inferno, … (default: the last one chosen in
+    /// the window, else camera)
+    #[arg(long, value_parser = parse_palette)]
+    palette: Option<Palette>,
     /// Smooth the picture between pixels (default: show the pixels).
     #[arg(long)]
     smooth: bool,

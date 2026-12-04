@@ -441,6 +441,17 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
     p.save(&path).unwrap();
     let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(back, json!({"ribbonMinimized": true, "inspector": false}));
+    // Palette, unit and hidden cards: kept; one this planck doesn't know is left as it was.
+    std::fs::write(&path, r#"{"palette": "turbo", "unit": "f", "hiddenCards": ["Camera"]}"#).unwrap();
+    let p = Prefs::load(&path);
+    assert_eq!((p.palette.as_deref(), p.unit.as_deref(), p.hidden_cards.as_deref()), (Some("turbo"), Some("f"), Some(&["Camera".to_owned()][..])));
+    std::fs::write(&path, r#"{"palette": "sepia", "unit": "x", "hiddenCards": [1]}"#).unwrap();
+    let mut p = Prefs::load(&path);
+    assert_eq!((p.palette.as_deref(), p.unit.as_deref(), p.hidden_cards.as_deref()), (None, None, None));
+    p.unit = Some("k".to_owned());
+    p.save(&path).unwrap();
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(back, json!({"palette": "sepia", "unit": "k", "hiddenCards": [1]}));
     // A file too large to read is not overwritten (it may hold a newer planck's settings).
     std::fs::write(&path, format!(r#"{{"theme": "dark", "pad": "{}"}}"#, "x".repeat(100_000))).unwrap();
     let mut big = Prefs::load(&path);

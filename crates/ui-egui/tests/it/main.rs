@@ -2,6 +2,11 @@
 //! their accessibility labels.
 
 use std::path::{Path, PathBuf};
+
+// The synthetic radiometric files the reading crate's tests build.
+#[allow(dead_code, reason = "shared with the reading crate's tests, which use more of it")]
+#[path = "../../../thermogram/tests/it/fixture.rs"]
+mod fixture;
 use std::sync::Arc;
 
 use eframe::egui::{self, Key, Theme, ThemePreference};
@@ -26,6 +31,13 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 /// A 16-bit centikelvin PNG at `c` °C.
+/// A radiometric JPEG with a photo (for edges, overlay and the parameters), written to `dir`.
+fn radiometric(dir: &Path) -> PathBuf {
+    let path = dir.join("r.jpg");
+    std::fs::write(&path, fixture::Builder::pattern_with_photo(64, 48, 2.0, (0.0, 0.0)).jpeg()).unwrap();
+    path
+}
+
 fn png16(path: &Path, c: f32) {
     let ck = ((c + 273.15) * 100.0).round() as u16;
     image::ImageBuffer::<image::Luma<u16>, _>::from_fn(8, 6, |_, _| image::Luma([ck])).save(path).unwrap();
@@ -578,4 +590,287 @@ fn a_removal_by_a_whole_float_index_keeps_the_selection_on_its_measurement() {
     h.run_steps(2);
     let sel = h.state().selected().unwrap();
     assert_eq!(h.state().session().doc().unwrap().measurements[sel].display_label(), names[2]);
+}
+
+#[test]
+fn palette_unit_and_hidden_cards_are_kept_for_the_next_start() {
+    let dir = temp_dir("keep");
+    let prefs = dir.join("prefs.json");
+    png16(&dir.join("a.png"), 20.0);
+    let start = || Start { file: Some(dir.join("a.png")), prefs: Some(prefs.clone()), ..Start::default() };
+    let mut h = harness(start());
+    settle(&mut h);
+    assert_eq!(h.state().session().view().palette, planck_thermogram::Palette::Camera);
+    h.state_mut().command("view.palette", &json!({"palette": "turbo"})).unwrap();
+    h.state_mut().command("view.unit", &json!({"unit": "f"})).unwrap();
+    h.state_mut().command("ui.card", &json!({"card": "image", "on": false})).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("Image").is_none(), "the Image card is hidden");
+    let mut h = harness(start());
+    settle(&mut h);
+    let view = *h.state().session().view();
+    assert_eq!((view.palette, view.unit), (planck_thermogram::Palette::Turbo, planck_thermogram::Unit::Fahrenheit));
+    assert!(h.query_by_label("Image").is_none());
+    assert!(h.query_by_label("Measurements").is_some());
+    // Hiding is a toggle too.
+    h.state_mut().command("ui.card", &json!({"card": "measurements"})).unwrap();
+    h.state_mut().command("measure.addSpot", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("Measurements").is_none());
+    // A palette given for the run wins, and isn't saved.
+    let mut h = harness(Start { palette: Some(planck_thermogram::Palette::Inferno), ..start() });
+    settle(&mut h);
+    assert_eq!(h.state().session().view().palette, planck_thermogram::Palette::Inferno);
+    assert!(std::fs::read_to_string(&prefs).unwrap().contains("turbo"));
+}
+
+#[test]
+fn a_peek_opens_over_the_picture() {
+    let dir = temp_dir("peek");
+    png16(&dir.join("a.png"), 20.0);
+    let mut h = harness(Start { file: Some(dir.join("a.png")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("ui.ribbon", &json!({"on": true})).unwrap();
+    h.run_steps(2);
+    let before = h.get_by_label("Image").rect();
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Spot").is_some(), "the ribbon shows");
+    assert_eq!(h.get_by_label("Image").rect(), before, "nothing below it moved");
+    // A click on the peek's empty part, over the picture, reaches neither the picture nor closes it.
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [4, 3] }] })).unwrap();
+    h.run_steps(2);
+    let spot = h.get_by_role_and_label(Role::Button, "Spot").rect();
+    click_at(&mut h, egui::pos2(700.0, spot.center().y));
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Spot").is_some(), "still open");
+    assert_eq!(h.state().session().doc().unwrap().measurements.len(), 1);
+    h.get_by_role_and_label(Role::Button, "Spot").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Spot").is_none(), "an action ends the peek");
+    // A click on the picture below closes a peek too.
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    click_at(&mut h, egui::pos2(300.0, 600.0));
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Spot").is_none());
+}
+
+#[test]
+fn the_zoom_shown_counts_the_image_pixels_whatever_the_edges() {
+    let dir = temp_dir("zoomedges");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), ..Start::default() });
+    settle(&mut h);
+    // The zoom in the status bar (the edges field shows a per cent too).
+    let zoom = |h: &Harness<'_, App>| -> f32 {
+        let t: Vec<String> = h
+            .query_all_by_label_contains(" %")
+            .filter(|n| n.rect().top() > 800.0 - 30.0)
+            .filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string())))
+            .collect();
+        let [one] = t.as_slice() else { panic!("{t:?}") };
+        one.trim_end_matches(" %").parse().unwrap()
+    };
+    h.get_by_role_and_label(Role::Tab, "Photo").click();
+    h.run_steps(2);
+    let plain = zoom(&h);
+    h.state_mut().command("view.edges", &json!({"percent": 50})).unwrap();
+    settle(&mut h);
+    assert!((zoom(&h) - plain).abs() <= 1.0, "{} vs {plain}", zoom(&h));
+    h.state_mut().command("ui.zoom100", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert_eq!(zoom(&h), 100.0);
+}
+
+#[test]
+fn a_disabled_ribbon_button_takes_the_keyboard() {
+    let mut h = harness(Start::default());
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    let mut reached = false;
+    for _ in 0..60 {
+        h.key_press(Key::Tab);
+        h.run_steps(1);
+        if h.get_by_role_and_label(Role::Button, "Spot").is_focused() {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab never reached the disabled Spot button");
+    // Its reason is there for a screen reader.
+    assert_eq!(h.get_by_role_and_label(Role::Button, "Spot").accesskit_node().description().as_deref(), Some("Open a thermogram first"));
+}
+
+#[test]
+fn a_click_counts_on_an_outline_not_inside_or_beside_it() {
+    use planck_ui_egui::hit;
+    let r = egui::Rect::from_center_size(egui::Pos2::ZERO, egui::vec2(400.0, 20.0));
+    assert!(hit::ellipse_distance(egui::pos2(200.0, 0.0), r) < 1.0);
+    assert!(hit::ellipse_distance(egui::pos2(0.0, 10.0), r) < 1.0);
+    // Far beside a long, flat ellipse: far, whatever its proportions.
+    assert!((hit::ellipse_distance(egui::pos2(300.0, 0.0), r) - 100.0).abs() < 1.0);
+    // Its middle is 10 points from the outline.
+    assert!((hit::ellipse_distance(egui::Pos2::ZERO, r) - 10.0).abs() < 0.5);
+    let (a, b) = (egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0));
+    assert_eq!(hit::segment_distance(egui::pos2(50.0, 7.0), a, b), 7.0);
+    assert_eq!(hit::segment_distance(egui::pos2(103.0, 4.0), a, b), 5.0);
+}
+
+#[test]
+fn ribbon_labels_keep_to_one_line() {
+    let mut h = harness(Start::default());
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Tab, "View").click();
+    h.run_steps(2);
+    // A checkbox's label in a group is not wrapped into a column of letters: the checkboxes stay within the height
+    // of the big button in the group beside them, and are wider than tall.
+    let big = h.get_by_role_and_label(Role::Button, "Inspector").rect();
+    for card in ["Image", "Measurements", "Parameters", "Camera", "Notes"] {
+        let r = h.get_by_role_and_label(Role::CheckBox, card).rect();
+        assert!(r.top() >= big.top() - 1.0 && r.bottom() <= big.bottom() + 1.0, "{card}: {r:?} beside {big:?}");
+        assert!(r.width() > r.height(), "{card}: {r:?}");
+    }
+}
+
+#[test]
+fn a_card_asked_for_shows_and_cards_this_planck_does_not_know_are_kept() {
+    let dir = temp_dir("cards");
+    let prefs = dir.join("prefs.json");
+    std::fs::write(&prefs, r#"{"hiddenCards": ["Parameters", "Histogram"]}"#).unwrap();
+    let mut h = harness(Start { file: Some(radiometric(&dir)), prefs: Some(prefs.clone()), ..Start::default() });
+    settle(&mut h);
+    // On the Home tab only the card is called Parameters.
+    assert_eq!(h.query_all_by_label("Parameters").count(), 0);
+    h.state_mut().command("ui.parameters", &json!(null)).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_label("Parameters").count(), 1, "shown, and it stays");
+    h.state_mut().command("ui.card", &json!({"card": "camera", "on": false})).unwrap();
+    let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+    assert_eq!(back["hiddenCards"], json!(["Histogram", "Camera"]));
+    // A file that can't be read isn't taken as holding a choice: asking for a card reports it.
+    std::fs::write(&prefs, vec![b' '; 128 * 1024]).unwrap();
+    assert!(h.state_mut().command("ui.card", &json!({"card": "camera", "on": true})).is_err());
+}
+
+#[test]
+fn starting_writes_no_settings() {
+    let dir = temp_dir("nowrite");
+    let prefs = dir.join("prefs.json");
+    png16(&dir.join("a.png"), 20.0);
+    let mut h = harness(Start { file: Some(dir.join("a.png")), prefs: Some(prefs.clone()), ..Start::default() });
+    settle(&mut h);
+    assert!(!prefs.exists(), "the camera palette and °C are defaults, not choices");
+}
+
+#[test]
+fn card_choices_save_one_card_at_a_time_and_retry_after_a_failed_save() {
+    let dir = temp_dir("cardsave");
+    let prefs = dir.join("prefs.json");
+    let start = || Start { prefs: Some(prefs.clone()), ..Start::default() };
+    // Two windows: each one's choice is kept.
+    let mut a = harness(start());
+    let mut b = harness(start());
+    a.state_mut().command("ui.card", &json!({"card": "image", "on": false})).unwrap();
+    b.state_mut().command("ui.card", &json!({"card": "camera", "on": false})).unwrap();
+    let saved = || -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&prefs).unwrap()).unwrap()["hiddenCards"].clone()
+    };
+    assert_eq!(saved(), json!(["Image", "Camera"]));
+    // The file can't be written (a folder in its place): the choice holds for this run and is saved when asked
+    // again once it can be.
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(a.state_mut().command("ui.card", &json!({"card": "notes", "on": false})).is_err());
+    a.get_by_role_and_label(Role::Tab, "View").click();
+    a.run_steps(2);
+    assert_eq!(a.get_by_role_and_label(Role::CheckBox, "Notes").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+    std::fs::remove_dir(&prefs).unwrap();
+    a.state_mut().command("ui.card", &json!({"card": "notes", "on": false})).unwrap();
+    assert_eq!(saved(), json!(["Notes"]));
+}
+
+#[test]
+fn a_card_asked_for_shows_even_when_the_choice_cannot_be_saved() {
+    let dir = temp_dir("cardfail");
+    let prefs = dir.join("prefs.json");
+    std::fs::write(&prefs, r#"{"hiddenCards": ["Parameters"], "inspector": false}"#).unwrap();
+    let mut h = harness(Start { file: Some(radiometric(&dir)), prefs: Some(prefs.clone()), ..Start::default() });
+    settle(&mut h);
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(h.state_mut().command("ui.parameters", &json!(null)).is_err(), "the failed save is reported");
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_label("Parameters").count(), 1, "the inspector and its Parameters card show");
+    // A palette is shown but reported as not saved.
+    let e = h.state_mut().command("view.palette", &json!({"palette": "turbo"})).unwrap_err();
+    assert!(e.contains("not saved"), "{e}");
+    // Once the file can be written, asking again saves what failed, and the palette with the next setting.
+    std::fs::remove_dir(&prefs).unwrap();
+    h.state_mut().command("ui.parameters", &json!(null)).unwrap();
+    let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+    assert_eq!(back, json!({"inspector": true, "palette": "turbo"}), "Parameters shown: nothing hidden to save");
+}
+
+#[test]
+fn a_card_checkbox_ends_a_peek() {
+    let mut h = harness(Start::default());
+    h.run_steps(2);
+    h.state_mut().command("ui.ribbon", &json!({"on": true})).unwrap();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Tab, "View").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "Camera").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Camera").is_none(), "the peek closed");
+}
+
+#[test]
+fn asking_for_a_shown_card_leaves_another_windows_choices_alone() {
+    let dir = temp_dir("otherwindow");
+    let prefs = dir.join("prefs.json");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), prefs: Some(prefs.clone()), ..Start::default() });
+    settle(&mut h);
+    // Another window closed the inspector and hid Parameters; this one shows both.
+    std::fs::write(&prefs, r#"{"inspector": false, "hiddenCards": ["Parameters"]}"#).unwrap();
+    h.state_mut().command("ui.parameters", &json!(null)).unwrap();
+    let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+    assert_eq!(back, json!({"inspector": false, "hiddenCards": ["Parameters"]}));
+}
+
+#[test]
+fn a_failed_choice_does_not_overwrite_a_newer_one_from_another_window() {
+    let dir = temp_dir("superseded");
+    let prefs = dir.join("prefs.json");
+    let mut a = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+    // This window's palette can't be saved (a folder in the file's place)…
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(a.state_mut().command("view.palette", &json!({"palette": "turbo"})).is_err());
+    std::fs::remove_dir(&prefs).unwrap();
+    // …another window then saves its own…
+    std::fs::write(&prefs, r#"{"palette": "inferno"}"#).unwrap();
+    // …and this window's next setting leaves it.
+    a.state_mut().command("ui.theme", &json!({"mode": "light"})).unwrap();
+    let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+    assert_eq!(back, json!({"palette": "inferno", "theme": "light"}));
+}
+
+#[test]
+fn a_failed_card_choice_survives_other_cards_and_an_unreadable_file() {
+    let dir = temp_dir("pendingcard");
+    let prefs = dir.join("prefs.json");
+    let mut a = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(a.state_mut().command("ui.card", &json!({"card": "image", "on": false})).is_err());
+    std::fs::remove_dir(&prefs).unwrap();
+    // Another window hides another card; then the file can't be read for a while.
+    std::fs::write(&prefs, r#"{"hiddenCards": ["Camera"]}"#).unwrap();
+    let kept = std::fs::read(&prefs).unwrap();
+    std::fs::write(&prefs, vec![b' '; 128 * 1024]).unwrap();
+    assert!(a.state_mut().command("ui.theme", &json!({"mode": "light"})).is_err());
+    std::fs::write(&prefs, kept).unwrap();
+    // This window's next setting saves its Image choice beside the other window's.
+    a.state_mut().command("ui.theme", &json!({"mode": "dark"})).unwrap();
+    let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+    assert_eq!(back, json!({"hiddenCards": ["Camera", "Image"], "theme": "dark"}));
 }
