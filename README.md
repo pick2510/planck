@@ -15,7 +15,8 @@ Linux, Windows and macOS.
   boxes. Double-click the image (or **+ Spot**) to add a spot; Shift+drag on the image (or **+ Box**) to draw a box,
   which shows its maximum, minimum and mean. Drag a spot, or a box's border or label, to move it; drag a box's corner
   to resize it. This works for the camera's boxes too, in the Thermal and Overlay views, for every file planck
-  opens. Click any measurement's name in the side panel to rename it (Enter or clicking elsewhere applies the
+  opens. Click a measurement on the image or its name in the inspector to select it (Measure tab: Rename, Remove); click
+  its name in the inspector to rename it (Enter or clicking elsewhere applies the
   new name, Esc cancels); a name shows exactly as typed. Bare numbers stored by some cameras get their type prefix
   (`1` → `Sp1`). Changes stay on screen; the file is never modified.
 - **Three views:** *Thermal*, *Overlay* (the visible-light photo with the thermal image inset where the camera
@@ -30,7 +31,11 @@ Linux, Windows and macOS.
 - **Camera information:** model, serial number, lens, capture time, camera range, GPS position with a link to
   the map
 - **Browse a folder** with ← / →, zoom with the scroll wheel, pan by dragging
-- **Light and dark theme:** follows the system (dark where it reports none), or chosen in the window
+- **Ribbon:** the controls in tabs (Home, Measure, Photo, Export, View, Help) with planck's own icons; hover a
+  ribbon button for its shortcut, or why it can't be used now. Ctrl+F1 (Cmd+F1 on macOS) or a double-click on a tab minimises the ribbon; F1
+  lists every shortcut. The inspector pane on the right holds the file's details, measurements and parameters.
+- **Light and dark theme:** follows the system (dark where it reports none), or chosen on the View tab; kept for the
+  next start like the ribbon and inspector choices
 - **Export:** the current view as PNG or JPEG (exactly what is shown: view, palette, range, edges, alignment), and
   the temperatures as 32-bit float TIFF (°C) or 16-bit PNG (centikelvin)
 - **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, check alignment, and run any of

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Key, Theme, ThemePreference};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_system_font_provider::SystemFontProvider;
 use planck_thermogram::compose::Mode;
 use planck_ui_egui::theme::{self, DARK, LIGHT, contrast};
@@ -87,12 +87,12 @@ fn theme_follows_the_system_else_dark_and_a_choice_is_kept() {
 }
 
 #[test]
-fn the_theme_menu_switches_the_theme() {
+fn the_view_tab_switches_the_theme() {
     let mut h = harness(Start::default());
     h.run_steps(2);
-    h.get_by_label("Theme").click();
+    h.get_by_role_and_label(Role::Tab, "View").click();
     h.run_steps(2);
-    h.get_by_label("Light").click();
+    h.get_by_role_and_label(Role::Button, "Light").click();
     h.run_steps(2);
     assert_eq!(h.state().theme(), ThemePreference::Light);
     assert_eq!(h.ctx.theme(), Theme::Light);
@@ -101,12 +101,17 @@ fn the_theme_menu_switches_the_theme() {
 #[test]
 fn ui_commands_check_their_parameters() {
     let mut h = harness(Start::default());
-    // Every listed command is one the window runs (it checks its parameters rather than not knowing it).
-    for (id, params) in UI_COMMANDS {
-        assert!(!params.is_empty());
-        let e = h.state_mut().command(id, &json!({})).unwrap_err();
-        assert!(!e.starts_with("unknown command"), "{id}: {e}");
+    // Every listed command is one the window runs, and refuses parameters it doesn't take.
+    for c in UI_COMMANDS {
+        assert!(!c.label.is_empty() && c.id.starts_with("ui."));
+        if let Err(e) = h.state_mut().command(c.id, &json!({})) {
+            assert!(!e.starts_with("unknown command"), "{}: {e}", c.id);
+        }
+        let e = h.state_mut().command(c.id, &json!({"nonsense": 1})).unwrap_err();
+        assert!(e.contains("nonsense"), "{}: {e}", c.id);
     }
+    h.state_mut().command("ui.ribbon", &json!({"on": false})).unwrap();
+    assert!(h.state_mut().command("ui.ribbon", &json!({"on": "yes"})).is_err());
     // Success keeps the status line; an error replaces it.
     let before = h.state().session().status.clone();
     h.state_mut().command("ui.theme", &json!({"mode": "dark"})).unwrap();
@@ -193,8 +198,384 @@ fn every_control_has_a_name() {
         h.state_mut().command("view.markExtremes", &json!({"on": true})).unwrap();
         settle(&mut h);
         h.check_accessibility();
-        h.get_by_label("Theme").click();
-        h.run_steps(2);
-        h.check_accessibility();
+        // Every tab of the ribbon, in both themes.
+        for theme in ["dark", "light"] {
+            h.state_mut().command("ui.theme", &json!({ "mode": theme })).unwrap();
+            for tab in ["Home", "Measure", "Photo", "Export", "View", "Help"] {
+                h.get_by_role_and_label(Role::Tab, tab).click();
+                h.run_steps(2);
+                h.check_accessibility();
+            }
+        }
     }
+}
+
+/// Every tab's controls, with a file open and without.
+fn every_tab(h: &mut Harness<'_, App>, mut each: impl FnMut(&mut Harness<'_, App>, &str)) {
+    for tab in ["Home", "Measure", "Photo", "Export", "View", "Help"] {
+        h.get_by_role_and_label(Role::Tab, tab).click();
+        h.run_steps(2);
+        each(h, tab);
+    }
+}
+
+#[test]
+fn every_ribbon_control_runs_a_known_command() {
+    for start in [Start::default(), Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() }] {
+        let mut h = harness(start);
+        settle(&mut h);
+        let mut seen = 0;
+        every_tab(&mut h, |h, tab| {
+            let controls = h.state().ribbon_controls().to_vec();
+            assert!(controls.iter().filter(|(place, _)| place.starts_with(tab)).count() > 1, "{tab}: {controls:?}");
+            for (place, id) in controls {
+                let known = planck_engine::cmd::find(id).is_some() || UI_COMMANDS.iter().any(|c| c.id == id);
+                assert!(known, "{place}: {id} is not a command");
+                // A command sits in the ribbon where it says it is (the header and File menu repeat some).
+                if let Some(c) = planck_engine::cmd::find(id).filter(|_| place != "Header") {
+                    assert_eq!(c.location, place, "{id}");
+                }
+            }
+            seen += 1;
+        });
+        assert_eq!(seen, 6);
+    }
+}
+
+#[test]
+fn a_disabled_control_says_why() {
+    let mut h = harness_with(Start::default(), |ctx| ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    let spot = h.get_by_role_and_label(Role::Button, "Spot");
+    assert!(spot.accesskit_node().is_disabled());
+    spot.hover();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Open a thermogram first").is_some());
+}
+
+#[test]
+fn the_ribbon_minimises_and_its_choice_is_kept() {
+    let dir = temp_dir("ribbon");
+    let prefs = dir.join("prefs.json");
+    let mut h = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Open…").count(), 2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::F1);
+    h.run_steps(2);
+    assert!(h.state().ribbon_minimized());
+    // Only the header's Open is left; a tab shows its ribbon for a moment.
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Open…").count(), 1);
+    h.get_by_role_and_label(Role::Tab, "Home").click();
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Open…").count(), 2);
+    assert!(std::fs::read_to_string(&prefs).unwrap().contains("\"ribbonMinimized\": true"));
+    let mut h = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+    h.run_steps(2);
+    assert!(h.state().ribbon_minimized());
+    // F1 shows the shortcuts.
+    h.key_press(Key::F1);
+    h.run_steps(2);
+    assert!(h.state().shortcuts_shown());
+    assert!(h.query_all_by_label("Keyboard shortcuts").count() > 0);
+}
+
+#[test]
+fn a_clicked_measurement_is_selected_for_the_ribbon() {
+    let dir = temp_dir("select");
+    png16(&dir.join("a.png"), 20.0);
+    let mut h = harness(Start { file: Some(dir.join("a.png")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("measure.addSpot", &json!(null)).unwrap();
+    h.state_mut().command("measure.addSpot", &json!(null)).unwrap();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Remove").accesskit_node().is_disabled());
+    // Clicking a name in the inspector selects it (and starts renaming it); Esc keeps the name.
+    let names: Vec<String> = h.state().session().doc().unwrap().measurements.iter().map(|m| m.display_label()).collect();
+    h.get_by_label(&names[1]).click();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().selected(), Some(1));
+    h.get_by_role_and_label(Role::Button, "Remove").click();
+    h.run_steps(2);
+    let doc = h.state().session().doc().unwrap();
+    assert_eq!(doc.measurements.iter().map(|m| m.display_label()).collect::<Vec<_>>(), names[..1]);
+    assert_eq!(h.state().selected(), None);
+}
+
+#[test]
+fn zoom_commands_change_the_zoom() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), mode: Mode::Overlay, ..Start::default() });
+    settle(&mut h);
+    // The zoom in the status bar, in per cent.
+    let zoom = |h: &Harness<'_, App>| -> f32 {
+        let texts: Vec<String> =
+            h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect();
+        let [one] = texts.as_slice() else { panic!("{texts:?}") };
+        one.trim_end_matches(" %").parse().unwrap()
+    };
+    let fit = zoom(&h);
+    let step = |h: &mut Harness<'_, App>, id: &str| {
+        h.state_mut().command(id, &json!(null)).unwrap();
+        h.run_steps(2);
+        zoom(h)
+    };
+    let bigger = step(&mut h, "ui.zoomIn");
+    assert!(bigger > fit);
+    assert!((step(&mut h, "ui.zoomOut") - fit).abs() <= 1.0, "zoom out undoes zoom in");
+    assert_eq!(step(&mut h, "ui.zoom100"), 100.0);
+    assert_eq!(step(&mut h, "ui.fit"), fit);
+    // The keys do the same, but not while a name is typed.
+    h.key_press(Key::Plus);
+    h.run_steps(2);
+    assert!(zoom(&h) > fit);
+    h.key_press(Key::Num1);
+    h.run_steps(2);
+    assert_eq!(zoom(&h), 100.0);
+    h.key_press(Key::Minus);
+    h.run_steps(2);
+    assert!(zoom(&h) < 100.0);
+    let before = zoom(&h);
+    h.state_mut().command("measure.addSpot", &json!(null)).unwrap();
+    h.run_steps(2);
+    // Selected (Esc leaves the name field the click opened), then F2 opens it again.
+    let name = h.state().session().doc().unwrap().measurements[0].display_label();
+    h.get_by_label(&name).click();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    let fields = |h: &Harness<'_, App>| h.query_all_by_role(Role::TextInput).count();
+    assert_eq!(fields(&h), 0);
+    h.key_press(Key::F2);
+    h.run_steps(3);
+    assert_eq!(fields(&h), 1, "F2 opens the name field");
+    h.key_press(Key::Plus);
+    h.run_steps(2);
+    assert_eq!(zoom(&h), before, "typing + into the name field doesn't zoom");
+}
+
+#[test]
+fn removing_a_measurement_keeps_the_selection_and_a_name_being_typed_on_theirs() {
+    let dir = temp_dir("remove");
+    png16(&dir.join("a.png"), 20.0);
+    let mut h = harness(Start { file: Some(dir.join("a.png")), ..Start::default() });
+    settle(&mut h);
+    for _ in 0..3 {
+        h.state_mut().command("measure.addSpot", &json!(null)).unwrap();
+    }
+    h.run_steps(2);
+    let names: Vec<String> = h.state().session().doc().unwrap().measurements.iter().map(|m| m.display_label()).collect();
+    // The last is selected and being renamed; the first goes, by name, as a script would do it.
+    h.get_by_label(&names[2]).click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("x".to_owned()));
+    h.run_steps(2);
+    h.state_mut().command("measure.remove", &json!({ "name": names[0] })).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().selected(), Some(1));
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let now: Vec<String> = h.state().session().doc().unwrap().measurements.iter().map(|m| m.display_label()).collect();
+    assert_eq!(now, [names[1].clone(), "x".to_owned()]);
+    // Removing the selected one ends the selection.
+    h.state_mut().command("measure.remove", &json!({ "index": 1 })).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().selected(), None);
+}
+
+/// A press and release of the primary button at `at`, with nothing in between.
+fn click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    }
+}
+
+#[test]
+fn a_click_on_the_image_selects_the_measurement_under_it() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [40, 30], "name": "Mid" }] })).unwrap();
+    h.run_steps(2);
+    // The spot sits in the middle of the fitted picture, the canvas's centre.
+    let pane = h.get_by_label("Image").rect();
+    let canvas_mid = egui::pos2((pane.left() - 12.0) / 2.0, 0.0);
+    let ribbon_bottom = h.get_by_role_and_label(Role::Button, "Fit").rect().bottom() + 20.0;
+    let status_top = 800.0 - 26.0;
+    let at = egui::pos2(canvas_mid.x, (ribbon_bottom + status_top) / 2.0);
+    let n = h.state().session().doc().unwrap().measurements.len();
+    let spot = n - 1;
+    let mut found = None;
+    // Within a few points of the centre: the crosshair is grabbed within 10.
+    for dy in [-6.0, -3.0, 0.0, 3.0, 6.0] {
+        click_at(&mut h, at + egui::vec2(0.0, dy));
+        h.run_steps(2);
+        if h.state().selected() == Some(spot) {
+            found = Some(dy);
+            break;
+        }
+    }
+    assert!(found.is_some(), "no click near {at:?} selected the spot");
+    // A click on empty canvas clears it.
+    click_at(&mut h, egui::pos2(20.0, status_top - 10.0));
+    h.run_steps(2);
+    assert_eq!(h.state().selected(), None);
+}
+
+#[test]
+fn esc_closes_the_shortcuts_window_and_fit_to_image_toggles() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.key_press(Key::F1);
+    h.run_steps(2);
+    assert!(h.state().shortcuts_shown());
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().shortcuts_shown());
+    // Fit to image off keeps the range where it was.
+    let fitted = h.state().session().view().range;
+    assert!(h.state().session().view().auto_range);
+    h.get_by_role_and_label(Role::Button, "Fit to image").click();
+    h.run_steps(2);
+    assert!(!h.state().session().view().auto_range);
+    assert_eq!(h.state().session().view().range, fitted);
+    h.get_by_role_and_label(Role::Button, "Fit to image").click();
+    h.run_steps(2);
+    assert!(h.state().session().view().auto_range);
+}
+
+#[test]
+fn every_icon_draws_something_in_both_themes() {
+    use planck_ui_egui::icons::{self, Icon, IconColors};
+    let ctx = egui::Context::default();
+    for icon in Icon::ALL {
+        for colors in [IconColors::of(Theme::Dark), IconColors::of(Theme::Light), IconColors::of(Theme::Light).disabled()] {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(32.0, 32.0));
+                icons::paint(ui.painter(), rect, icon, colors);
+            });
+            let shapes = out.shapes.iter().filter(|s| !matches!(s.shape, egui::Shape::Noop)).count();
+            assert!(shapes >= 1, "{icon:?} draws nothing");
+            out.textures_delta.clear();
+        }
+    }
+}
+
+#[test]
+fn a_narrow_window_keeps_the_picture_and_scrolls_the_ribbon() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let zoom_in = |h: &Harness<'_, App>| h.get_by_role_and_label(Role::Button, "Zoom in").rect();
+    assert!(zoom_in(&h).right() <= 1200.0);
+    // Narrowed while running: the inspector gives way to the picture, the ribbon runs past the edge.
+    h.set_size(egui::vec2(640.0, 480.0));
+    h.run_steps(3);
+    let pane = h.get_by_label("Image").rect();
+    assert!(pane.left() >= 640.0 * 0.5 - 20.0, "the inspector takes {pane:?}");
+    let hidden = zoom_in(&h);
+    assert!(hidden.left() > 640.0, "{hidden:?}");
+    // The wheel over the ribbon scrolls it until the control is in view.
+    for _ in 0..20 {
+        h.event(egui::Event::PointerMoved(egui::pos2(300.0, 100.0)));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    let shown = zoom_in(&h);
+    assert!(shown.right() <= 640.0 && shown.left() >= 0.0, "{shown:?}");
+    h.get_by_role_and_label(Role::Button, "Zoom in").click();
+    h.run_steps(2);
+    // Dragging the inspector's edge: never past half the window.
+    h.set_size(egui::vec2(1200.0, 800.0));
+    h.run_steps(3);
+    // Just left of the pane's edge (320 points from the right at this width), on the canvas side.
+    let edge = 1200.0 - 320.0 - 2.0;
+    h.hover_at(egui::pos2(edge, 400.0));
+    h.run_steps(1);
+    h.drag_at(egui::pos2(edge, 400.0));
+    h.run_steps(1);
+    for x in [edge - 100.0, edge - 300.0, 100.0] {
+        h.hover_at(egui::pos2(x, 400.0));
+        h.run_steps(1);
+    }
+    h.drop_at(egui::pos2(100.0, 400.0));
+    h.run_steps(3);
+    let pane = h.get_by_label("Image").rect();
+    assert!(pane.left() < edge - 100.0 && pane.left() >= 600.0, "{edge} → {pane:?}");
+    // A long file name leaves the chevron in view.
+    let dir = temp_dir("narrow");
+    let long = dir.join(format!("{}.png", "a-very-long-file-name".repeat(8)));
+    png16(&long, 20.0);
+    h.state_mut().open_path(&long);
+    h.set_size(egui::vec2(640.0, 480.0));
+    settle(&mut h);
+    let chevron = h.get_by_role_and_label(Role::Button, "Minimise the ribbon").rect();
+    assert!(chevron.right() <= 640.0, "{chevron:?}");
+    // Wider again: the ribbon fits.
+    h.set_size(egui::vec2(1600.0, 900.0));
+    h.run_steps(3);
+    assert!(zoom_in(&h).right() <= 1600.0);
+}
+
+#[test]
+fn one_to_one_fit_and_held_keys_do_what_they_say() {
+    // An 8 × 6 picture fits at far more than 1:1, below the smallest zoom a step reaches.
+    let dir = temp_dir("one");
+    png16(&dir.join("a.png"), 20.0);
+    let mut h = harness(Start { file: Some(dir.join("a.png")), ..Start::default() });
+    settle(&mut h);
+    let zoom = |h: &Harness<'_, App>| -> String {
+        h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect()
+    };
+    let fit = zoom(&h);
+    h.state_mut().command("ui.zoom100", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert_eq!(zoom(&h), "100 %");
+    // Already below the smallest step: zooming out stays (it never enlarges).
+    h.state_mut().command("ui.zoomOut", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert_eq!(zoom(&h), "100 %");
+    // Zoom in then Fit before a frame is drawn: Fit wins.
+    h.state_mut().command("ui.zoomIn", &json!(null)).unwrap();
+    h.state_mut().command("ui.fit", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert_eq!(zoom(&h), fit);
+    // A held Ctrl+F1 toggles once.
+    let press = |repeat: bool| egui::Event::Key { key: Key::F1, physical_key: None, pressed: true, repeat, modifiers: egui::Modifiers::COMMAND };
+    h.event(press(false));
+    h.event(press(true));
+    h.event(press(true));
+    h.run_steps(2);
+    assert!(h.state().ribbon_minimized());
+}
+
+#[test]
+fn a_removal_by_a_whole_float_index_keeps_the_selection_on_its_measurement() {
+    let dir = temp_dir("float");
+    png16(&dir.join("a.png"), 20.0);
+    let mut h = harness(Start { file: Some(dir.join("a.png")), ..Start::default() });
+    settle(&mut h);
+    for _ in 0..3 {
+        h.state_mut().command("measure.addSpot", &json!(null)).unwrap();
+    }
+    h.run_steps(2);
+    let names: Vec<String> = h.state().session().doc().unwrap().measurements.iter().map(|m| m.display_label()).collect();
+    h.get_by_label(&names[2]).click();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    h.state_mut().command("measure.remove", &json!({ "index": 0.0 })).unwrap();
+    h.run_steps(2);
+    let sel = h.state().selected().unwrap();
+    assert_eq!(h.state().session().doc().unwrap().measurements[sel].display_label(), names[2]);
 }

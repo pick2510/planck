@@ -57,6 +57,16 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   which can't carry a file name that isn't valid UTF-8.
 - **Ids are stable:** renaming or moving a control never changes its command's id or parameters.
 - The existing `planck-cli` subcommands keep their flags and output; they run on a `Session` too.
+- **The ribbon** (`crates/ui-egui/src/app/ribbon.rs`): each control runs one command by id and takes its hover
+  text (label, shortcut) and the reason it is disabled from that command (`App::reason`). Tabs group by task, groups
+  carry a caption; a big button (32 px icon over the label) for a group's main action, small ones (18 px, up to
+  three stacked) for the rest. New controls go where their command's `location` says. What belongs to the open
+  file and isn't a view setting goes in the inspector (`inspector.rs`).
+- **Icons** (`icons.rs`) are drawn in code from their own colour set per theme (`IconColors`, the one place besides
+  `theme.rs` and colours drawn on the image that holds colour values): one object in warm neutral faces with an
+  ink outline, plus at most one accent cue (an arrow, a badge); thermal pictures in the rainbow heat colours; slightly
+  rounded corners. Every icon is in `Icon::ALL` and on the contact sheet
+  (`cargo run -p planck-ui-egui --example icon_gallery -- OUT.png`).
 - **Every control has a name** for screen readers: a label, `labelled_by` its row's label, or `named(…)`. The
   headless tests fail on a control without one.
 

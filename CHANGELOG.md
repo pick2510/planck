@@ -8,7 +8,13 @@ First version: see [README.md](README.md) for the feature list.
   `planck-cli commands` lists them and `planck-cli run FILE --cmd ID[=JSON]` runs them, including the measurement
   window transmission and removing measurements, which the command line could not change before.
 - The viewer has a light and a dark theme. It follows the system's, dark where the system reports none; the choice
-  in the window (top right) is kept for the next start, and `planck --theme light|dark|system` picks one for a run.
+  on the View tab is kept for the next start, and `planck --theme light|dark|system` picks one for a run.
 - The viewer lives in its own crate (`crates/ui-egui`). Headless tests drive it through its accessibility tree,
   and `ui_shot` (an example in that crate) saves screenshots from a script without a window or display.
+- The viewer's controls are in a ribbon: a header with quick access (open, previous, next, export, theme), tabs
+  for Home, Measure, Photo, Export, View and Help, and an inspector pane of cards for the file. Icons are planck's
+  own, drawn in code for both themes. New: a selected measurement (Rename, Remove on the Measure tab), zoom in, out
+  and 1:1 (`+`, `-`, `1`), F2 renames, F1 lists the shortcuts, Ctrl+F1 (Cmd+F1 on macOS) minimises the ribbon, an About window, and
+  the status bar shows the temperature under the pointer, the zoom and the alignment. The ribbon's and the
+  inspector's state are kept for the next start.
 - `cargo xtask layers` checks the crate layering; `cargo xtask ci` runs every check before a commit.

@@ -1,0 +1,22 @@
+# Each tab of the ribbon with the FLIR sample in Overlay, light theme; a spot is selected on the Measure tab.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "light"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "view.mode", "params": {"mode": "overlay"}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [40, 30], "name": "Wall"}, {"shape": [10, 35, 25, 15]}]}}
+{"cmd": "view.markExtremes", "params": {"on": true}}
+{"click": "Home", "role": "tab"}
+{"shot": "ribbon-home-light.png"}
+{"click": "Measure", "role": "tab"}
+{"click": "Wall"}
+{"key": "Escape"}
+{"shot": "ribbon-measure-light.png"}
+{"click": "Photo", "role": "tab"}
+{"shot": "ribbon-photo-light.png"}
+{"click": "Export", "role": "tab"}
+{"shot": "ribbon-export-light.png"}
+{"click": "View", "role": "tab"}
+{"shot": "ribbon-view-light.png"}
+{"click": "Help", "role": "tab"}
+{"shot": "ribbon-help-light.png"}
+{"cmd": "ui.ribbon", "params": {"on": true}}
+{"shot": "ribbon-minimised-light.png"}

@@ -1,0 +1,22 @@
+# Each tab of the ribbon with the FLIR sample in Overlay, dark theme; a spot is selected on the Measure tab.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "view.mode", "params": {"mode": "overlay"}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [40, 30], "name": "Wall"}, {"shape": [10, 35, 25, 15]}]}}
+{"cmd": "view.markExtremes", "params": {"on": true}}
+{"click": "Home", "role": "tab"}
+{"shot": "ribbon-home-dark.png"}
+{"click": "Measure", "role": "tab"}
+{"click": "Wall"}
+{"key": "Escape"}
+{"shot": "ribbon-measure-dark.png"}
+{"click": "Photo", "role": "tab"}
+{"shot": "ribbon-photo-dark.png"}
+{"click": "Export", "role": "tab"}
+{"shot": "ribbon-export-dark.png"}
+{"click": "View", "role": "tab"}
+{"shot": "ribbon-view-dark.png"}
+{"click": "Help", "role": "tab"}
+{"shot": "ribbon-help-dark.png"}
+{"cmd": "ui.ribbon", "params": {"on": true}}
+{"shot": "ribbon-minimised-dark.png"}

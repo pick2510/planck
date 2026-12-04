@@ -1,5 +1,5 @@
-# The empty window, then the theme menu open, light theme.
+# The empty window, then the File menu open, light theme.
 {"width": 1100, "height": 640, "pixelsPerPoint": 1, "theme": "light"}
 {"shot": "start-light.png"}
-{"click": "Theme"}
-{"shot": "theme-menu-light.png"}
+{"click": "File", "role": "tab"}
+{"shot": "file-menu-light.png"}

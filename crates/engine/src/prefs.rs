@@ -10,12 +10,19 @@ use serde_json::{Map, Value};
 pub struct Prefs {
     /// `system`, `light` or `dark`; `None` until chosen.
     pub theme: Option<String>,
+    /// The ribbon shows only its tabs; `None` until chosen.
+    pub ribbon_minimized: Option<bool>,
+    /// The inspector pane is shown; `None` until chosen.
+    pub inspector: Option<bool>,
     /// Everything else in the file, written back as read.
     other: Map<String, Value>,
     /// Why the file could not be read (too large, no permission): saving would lose what it holds, so it is
     /// refused.
     unread: Option<String>,
 }
+
+const RIBBON_MINIMIZED: &str = "ribbonMinimized";
+const INSPECTOR: &str = "inspector";
 
 /// Largest settings file read; anything bigger is ignored as broken.
 const MAX_BYTES: u64 = 64 * 1024;
@@ -50,7 +57,18 @@ impl Prefs {
             Some(Value::String(s)) if matches!(s.as_str(), "system" | "light" | "dark") => Some(s),
             _ => None,
         };
-        Self { theme, other, unread: None }
+        let mut flag = |key: &str| match other.remove(key) {
+            Some(Value::Bool(b)) => Some(b),
+            Some(v) => {
+                // Kept as it was, though not understood.
+                other.insert(key.to_owned(), v);
+                None
+            }
+            None => None,
+        };
+        let ribbon_minimized = flag(RIBBON_MINIMIZED);
+        let inspector = flag(INSPECTOR);
+        Self { theme, ribbon_minimized, inspector, other, unread: None }
     }
 
     /// Writes the settings to `path` (through a temporary file of its own, so a crash or another planck saving at
@@ -64,6 +82,11 @@ impl Prefs {
         let mut map = self.other.clone();
         if let Some(t) = &self.theme {
             map.insert("theme".to_owned(), Value::String(t.clone()));
+        }
+        for (key, value) in [(RIBBON_MINIMIZED, self.ribbon_minimized), (INSPECTOR, self.inspector)] {
+            if let Some(v) = value {
+                map.insert(key.to_owned(), Value::Bool(v));
+            }
         }
         // Readable when it fits; compact when only that fits; never more than `load` reads back.
         let map = Value::Object(map);

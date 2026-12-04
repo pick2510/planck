@@ -1,0 +1,617 @@
+//! The window's top: a header (name, quick access, the file, the ribbon's chevron), the tab strip and the ribbon
+//! of the chosen tab. Every control runs a command by id; its hover text and the reason it is disabled come from
+//! the command.
+
+use eframe::egui::{self, Sense, ThemePreference, vec2};
+use planck_engine::cmd::{self, palette_id, unit_id};
+use planck_thermogram::compose::Mode;
+use planck_thermogram::{Palette, Unit};
+use serde_json::{Value, json};
+
+use super::{App, Export, MAX_SHIFT, Tab, UI_COMMANDS, named};
+use crate::icons::{self, Icon, IconColors};
+use crate::theme;
+use crate::widgets::{self, Look};
+
+/// The size of a ribbon control.
+#[derive(Clone, Copy)]
+enum Size {
+    Big,
+    Small,
+    Icon,
+}
+
+/// `Mod+O` → `Ctrl+O`, `ArrowLeft` → `←`.
+pub(super) fn key_label(shortcut: &str) -> String {
+    let mod_key = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+    shortcut
+        .replace("Mod", mod_key)
+        .replace("ArrowLeft", "←")
+        .replace("ArrowRight", "→")
+        .replace("Escape", "Esc")
+        .replace("Plus", "+")
+        .replace("Minus", "−")
+}
+
+impl App {
+    /// A control's hover text: its label (a big button's two lines joined) and its command's shortcut.
+    fn hint(id: &str, label: &str) -> String {
+        let shortcut = match (id, label) {
+            // One command, three keys.
+            ("view.mode", "Thermal") => Some("T"),
+            ("view.mode", "Overlay") => Some("O"),
+            ("view.mode", "Visible photo") => Some("V"),
+            _ => cmd::find(id).map(|c| c.shortcut).or_else(|| UI_COMMANDS.iter().find(|c| c.id == id).map(|c| c.shortcut)).flatten(),
+        };
+        let name = label.replace('\n', " ");
+        match shortcut {
+            Some(s) => format!("{name} ({})", key_label(s)),
+            None => name,
+        }
+    }
+
+    /// Notes that a control for command `id` is shown where the ribbon is drawing now.
+    fn record(&mut self, id: &'static str) {
+        self.ribbon_ids.push((self.place.clone(), id));
+    }
+
+    /// A captioned group of the current tab; its controls are recorded as "Tab › Caption".
+    fn group(&mut self, ui: &mut egui::Ui, caption: &str, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
+        self.place = format!("{} › {caption}", self.tab.label());
+        widgets::group(ui, caption, |ui| add(self, ui));
+    }
+
+    /// Why a command can't run now, if it can't.
+    pub(super) fn reason(&self, id: &str) -> Option<&'static str> {
+        const NO_FILE: &str = "Open a thermogram first";
+        const SELECT: &str = "Select a measurement first: click it on the image or in the inspector";
+        let file = self.session.doc().is_none().then_some(NO_FILE);
+        match id {
+            "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" => file,
+            "ui.rename" => file.or_else(|| self.session.disabled_reason("measure.remove")).or_else(|| self.selected.is_none().then_some(SELECT)),
+            "ui.parameters" => self.session.disabled_reason("params.set"),
+            "measure.remove" => self.session.disabled_reason(id).or_else(|| self.selected.is_none().then_some(SELECT)),
+            "params.reset" => self.session.disabled_reason(id).or_else(|| {
+                let doc = self.session.doc()?;
+                (doc.file_radiometry == doc.t.metadata.radiometry).then_some("The parameters are the file's")
+            }),
+            "align.resetShift" => self.session.disabled_reason(id).or_else(|| (self.view().shift == (0.0, 0.0)).then_some("There is no shift")),
+            _ if id.starts_with("ui.") => None,
+            _ => self.session.disabled_reason(id),
+        }
+    }
+
+    /// A control for command `id`; true when clicked. The id is recorded, so tests can check every control's
+    /// command exists.
+    #[allow(clippy::too_many_arguments)] // what a control shows, each plainly named at the call
+    fn control(&mut self, ui: &mut egui::Ui, size: Size, id: &'static str, icon: Icon, label: &str, selected: bool, disabled: Option<&str>) -> bool {
+        self.record(id);
+        let look = Look { icon, label, hint: Self::hint(id, label), disabled: disabled.or_else(|| self.reason(id)), selected };
+        let clicked = match size {
+            Size::Big => widgets::big(ui, look),
+            Size::Small => widgets::small(ui, look),
+            Size::Icon => widgets::icon_button(ui, look),
+        }
+        .clicked();
+        if clicked {
+            self.peek = false;
+        }
+        clicked
+    }
+
+    fn button(&mut self, ui: &mut egui::Ui, size: Size, id: &'static str, icon: Icon, label: &str) -> bool {
+        self.control(ui, size, id, icon, label, false, None)
+    }
+
+    fn toggle(&mut self, ui: &mut egui::Ui, size: Size, id: &'static str, icon: Icon, label: &str, on: bool) -> bool {
+        self.control(ui, size, id, icon, label, on, None)
+    }
+
+    /// An icon in front of a field, as a small button's would be.
+    fn field_icon(ui: &mut egui::Ui, icon: Icon, enabled: bool) {
+        let (rect, _) = ui.allocate_exact_size(vec2(22.0, widgets::SMALL_HEIGHT), Sense::hover());
+        let theme = if ui.visuals().dark_mode { egui::Theme::Dark } else { egui::Theme::Light };
+        let c = IconColors::of(theme);
+        icons::paint(ui.painter(), egui::Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), icon, if enabled { c } else { c.disabled() });
+    }
+
+    /// Shows the header, the tabs and (unless minimised) the ribbon.
+    pub(super) fn top(&mut self, root: &mut egui::Ui) {
+        self.ribbon_ids.clear();
+        self.place = "Header".to_owned();
+        let t = theme::tokens(root.ctx());
+        egui::Panel::top("header")
+            .frame(egui::Frame::new().fill(t.bar).inner_margin(egui::Margin { left: 10, right: 8, top: 4, bottom: 2 }))
+            .show(root, |ui| self.header(ui));
+        let tabs = egui::Panel::top("tabs")
+            .frame(egui::Frame::new().fill(t.bar).inner_margin(egui::Margin { left: 6, right: 8, top: 0, bottom: 0 }))
+            .show(root, |ui| self.tab_strip(ui))
+            .response
+            .rect;
+        let mut covered = tabs;
+        if !self.ribbon_minimized || self.peek {
+            let body = egui::Panel::top("ribbon")
+                .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin { left: 8, right: 8, top: 6, bottom: 2 }))
+                .show(root, |ui| {
+                    // Too narrow a window: the groups scroll sideways (the wheel does it too), with a bar that
+                    // always shows there is more.
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                    ui.style_mut().always_scroll_the_only_direction = true;
+                    egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+                            self.ribbon_body(ui);
+                        });
+                    });
+                })
+                .response
+                .rect;
+            covered = covered.union(body);
+            // A peek closes when the pointer goes down anywhere else.
+            let elsewhere = root.ctx().input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !covered.contains(p)));
+            if self.peek && elsewhere && !egui::Popup::is_any_open(root.ctx()) {
+                self.peek = false;
+            }
+        }
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui) {
+        let t = theme::tokens(ui.ctx());
+        ui.horizontal(|ui| {
+            ui.set_min_height(28.0);
+            if let Some(logo) = self.logo(ui.ctx()) {
+                ui.add(egui::Image::new((logo.id(), vec2(20.0, 20.0))))
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, "planck"));
+            }
+            ui.label(egui::RichText::new("planck").strong().size(15.0).color(t.text));
+            ui.add_space(12.0);
+            if self.button(ui, Size::Icon, "file.open", Icon::Open, "Open…") {
+                self.open_dialog();
+            }
+            if self.button(ui, Size::Icon, "file.previous", Icon::Previous, "Previous file") {
+                self.run("file.previous", &Value::Null);
+            }
+            if self.button(ui, Size::Icon, "file.next", Icon::Next, "Next file") {
+                self.run("file.next", &Value::Null);
+            }
+            if self.button(ui, Size::Icon, "export.render", Icon::ExportPicture, "Export picture…") {
+                self.export_dialog(Export::Picture);
+            }
+            let dark = ui.visuals().dark_mode;
+            let (icon, other, name) = if dark { (Icon::ThemeLight, "light", "Light theme") } else { (Icon::ThemeDark, "dark", "Dark theme") };
+            if self.button(ui, Size::Icon, "ui.theme", icon, name) {
+                self.run_ui("ui.theme", &json!({ "mode": other }));
+            }
+            ui.add_space(16.0);
+            if let (Some(doc), Some((i, count))) = (self.session.doc(), self.session.position()) {
+                // A long name is cut (whole on hover), leaving room for the position and the chevron.
+                let name = planck_engine::file_name(&doc.path);
+                let room = (ui.available_width() - 110.0).max(40.0);
+                ui.allocate_ui(vec2(room, 24.0), |ui| ui.add(egui::Label::new(egui::RichText::new(&name).strong()).truncate()).on_hover_text(&name));
+                ui.label(egui::RichText::new(format!("{} / {count}", i.saturating_add(1))).color(t.muted))
+                    .on_hover_text("Position among the folder's files with thermogram extensions; ←/→ skip ordinary images");
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (icon, label) =
+                    if self.ribbon_minimized { (Icon::RibbonExpand, "Expand the ribbon") } else { (Icon::RibbonCollapse, "Minimise the ribbon") };
+                if self.toggle(ui, Size::Icon, "ui.ribbon", icon, label, false) {
+                    self.run_ui("ui.ribbon", &Value::Null);
+                }
+            });
+        });
+    }
+
+    fn tab_strip(&mut self, ui: &mut egui::Ui) {
+        let t = theme::tokens(ui.ctx());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+            let file = widgets::tab(ui, "File", false, t.panel);
+            egui::Popup::menu(&file).show(|ui| self.file_menu(ui));
+            for tab in Tab::ALL {
+                let active = self.tab == tab && (!self.ribbon_minimized || self.peek);
+                let r = widgets::tab(ui, tab.label(), active, t.panel);
+                if r.double_clicked() {
+                    self.peek = false;
+                    self.run_ui("ui.ribbon", &Value::Null);
+                } else if r.clicked() {
+                    // Minimised, a click shows the ribbon until the next action (a peek).
+                    self.peek = self.ribbon_minimized && !(self.peek && self.tab == tab);
+                    self.tab = tab;
+                }
+            }
+        });
+    }
+
+    fn file_menu(&mut self, ui: &mut egui::Ui) {
+        self.place = "File".to_owned();
+        ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
+        if self.button(ui, Size::Small, "file.open", Icon::Open, "Open…") {
+            ui.close();
+            self.open_dialog();
+        }
+        if self.button(ui, Size::Small, "file.previous", Icon::Previous, "Previous file") {
+            self.run("file.previous", &Value::Null);
+        }
+        if self.button(ui, Size::Small, "file.next", Icon::Next, "Next file") {
+            self.run("file.next", &Value::Null);
+        }
+        ui.separator();
+        if self.button(ui, Size::Small, "export.render", Icon::ExportPicture, "Export picture…") {
+            ui.close();
+            self.export_dialog(Export::Picture);
+        }
+        if self.button(ui, Size::Small, "export.temperatures", Icon::ExportTemperatures, "Export temperatures…") {
+            ui.close();
+            self.export_dialog(Export::Temperatures);
+        }
+        ui.separator();
+        if self.button(ui, Size::Small, "ui.quit", Icon::Quit, "Quit") {
+            self.run_ui("ui.quit", &Value::Null);
+        }
+    }
+
+    fn ribbon_body(&mut self, ui: &mut egui::Ui) {
+        match self.tab {
+            Tab::Home => self.home(ui),
+            Tab::Measure => self.measure(ui),
+            Tab::Photo => self.photo(ui),
+            Tab::Export => self.export_tab(ui),
+            Tab::View => self.view_tab(ui),
+            Tab::Help => self.help(ui),
+        }
+    }
+
+    fn home(&mut self, ui: &mut egui::Ui) {
+        self.group(ui, "File", |this, ui| {
+            if this.button(ui, Size::Big, "file.open", Icon::Open, "Open…") {
+                this.open_dialog();
+            }
+            widgets::stack(ui, |ui| {
+                if this.button(ui, Size::Small, "file.previous", Icon::Previous, "Previous") {
+                    this.run("file.previous", &Value::Null);
+                }
+                if this.button(ui, Size::Small, "file.next", Icon::Next, "Next") {
+                    this.run("file.next", &Value::Null);
+                }
+                if this.button(ui, Size::Small, "file.stopSearch", Icon::StopSearch, "Stop search") {
+                    this.run("file.stopSearch", &Value::Null);
+                }
+            });
+        });
+        self.group(ui, "View", |this, ui| {
+            for (mode, icon) in [(Mode::Thermal, Icon::ViewThermal), (Mode::Overlay, Icon::ViewOverlay), (Mode::Visible, Icon::ViewVisible)] {
+                let why = this.session.doc().is_none().then_some("Open a thermogram first").or(this.session.mode_available(mode).err());
+                let on = this.session.doc().is_some() && this.view().mode == mode;
+                if this.control(ui, Size::Big, "view.mode", icon, mode.label(), on, why) {
+                    this.set_mode(mode);
+                }
+            }
+        });
+        self.group(ui, "Colours", |this, ui| {
+            widgets::stack(ui, |ui| {
+                ui.horizontal(|ui| {
+                    Self::field_icon(ui, Icon::Palette, true);
+                    this.record("view.palette");
+                    this.palette_choice(ui);
+                });
+                ui.horizontal(|ui| {
+                    Self::field_icon(ui, Icon::Unit, true);
+                    this.record("view.unit");
+                    let mut unit = this.view().unit;
+                    let r = egui::ComboBox::from_id_salt("unit").selected_text(unit.symbol()).width(64.0).show_ui(ui, |ui| {
+                        for u in Unit::ALL {
+                            ui.selectable_value(&mut unit, u, u.symbol());
+                        }
+                    });
+                    named(r.response, "Unit");
+                    if unit != this.view().unit {
+                        // A choice made from a peeked ribbon ends the peek, as a button does.
+                        this.peek = false;
+                        this.run("view.unit", &json!({ "unit": unit_id(unit) }));
+                    }
+                });
+            });
+        });
+        self.group(ui, "Range", |this, ui| {
+            let view = this.view();
+            // On: fitted to each image (range.fit). Off again: the range stays where it is (range.set).
+            let id = if view.auto_range { "range.set" } else { "range.fit" };
+            if this.toggle(ui, Size::Big, id, Icon::RangeFit, "Fit to image", view.auto_range) {
+                if view.auto_range {
+                    this.run(id, &json!({ "low": view.range.0, "high": view.range.1 }));
+                } else {
+                    this.run(id, &Value::Null);
+                }
+            }
+            if view.auto_range {
+                this.record("range.set");
+            }
+            let unit = view.unit;
+            let (mut lo, mut hi) = (unit.from_celsius(view.range.0), unit.from_celsius(view.range.1));
+            let suffix = format!(" {}", unit.symbol());
+            let changed = widgets::stack(ui, |ui| {
+                ui.add_space(4.0);
+                let field = |ui: &mut egui::Ui, name: &str, v: &mut f32| {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(vec2(34.0, 20.0), egui::Label::new(name));
+                        let field = ui.add(egui::DragValue::new(v).speed(0.1).fixed_decimals(1).suffix(suffix.clone()));
+                        named(field, &format!("Range {}", name.to_lowercase())).changed()
+                    })
+                    .inner
+                };
+                let a = field(ui, "High", &mut hi);
+                let b = field(ui, "Low", &mut lo);
+                a || b
+            });
+            // An empty range (one field dragged onto the other) is passed over; the drag goes on past it.
+            if changed && (hi - lo).abs() > f32::EPSILON {
+                this.run("range.set", &json!({ "low": unit.to_celsius(lo), "high": unit.to_celsius(hi) }));
+            }
+        });
+        self.group(ui, "Zoom", |this, ui| {
+            if this.button(ui, Size::Big, "ui.fit", Icon::ZoomFit, "Fit") {
+                this.run_ui("ui.fit", &Value::Null);
+            }
+            widgets::stack(ui, |ui| {
+                for (id, icon, label) in
+                    [("ui.zoomIn", Icon::ZoomIn, "Zoom in"), ("ui.zoomOut", Icon::ZoomOut, "Zoom out"), ("ui.zoom100", Icon::Zoom100, "1:1")]
+                {
+                    if this.button(ui, Size::Small, id, icon, label) {
+                        this.run_ui(id, &Value::Null);
+                    }
+                }
+            });
+        });
+    }
+
+    /// The palette drop-down: each palette with its colours.
+    fn palette_choice(&mut self, ui: &mut egui::Ui) {
+        let mut chosen = self.view().palette;
+        let camera = self.session.doc().and_then(|d| d.t.metadata.camera_palette.clone());
+        let label = |p: Palette| match (p, camera.as_ref().and_then(|c| c.name.clone())) {
+            (Palette::Camera, Some(n)) => format!("Camera ({n})"),
+            _ => p.label().to_owned(),
+        };
+        let lut = |p: Palette| match (p, &camera) {
+            (Palette::Camera, Some(c)) => c.lut(),
+            _ => p.lut(),
+        };
+        let r = egui::ComboBox::from_id_salt("palette").selected_text(label(chosen)).width(150.0).height(400.0).show_ui(ui, |ui| {
+            for p in Palette::ALL {
+                ui.horizontal(|ui| {
+                    super::strip(ui, &lut(p), vec2(48.0, 12.0));
+                    ui.selectable_value(&mut chosen, p, label(p));
+                });
+            }
+        });
+        named(r.response, "Palette");
+        if chosen != self.view().palette {
+            self.peek = false;
+            self.run("view.palette", &json!({ "palette": palette_id(chosen) }));
+        }
+    }
+
+    fn measure(&mut self, ui: &mut egui::Ui) {
+        self.group(ui, "Add", |this, ui| {
+            if this.button(ui, Size::Big, "measure.addSpot", Icon::Spot, "Spot") {
+                this.run("measure.addSpot", &Value::Null);
+            }
+            if this.button(ui, Size::Big, "measure.addBox", Icon::Box, "Box") {
+                this.run("measure.addBox", &Value::Null);
+            }
+        });
+        self.group(ui, "Selected", |this, ui| {
+            widgets::stack(ui, |ui| {
+                if this.button(ui, Size::Small, "ui.rename", Icon::Rename, "Rename") {
+                    this.run_ui("ui.rename", &Value::Null);
+                }
+                if this.button(ui, Size::Small, "measure.remove", Icon::Remove, "Remove")
+                    && let Some(i) = this.selected
+                {
+                    this.remove_measurement(i);
+                }
+            });
+        });
+        self.group(ui, "Show", |this, ui| {
+            let on = this.view().mark_extremes;
+            if this.toggle(ui, Size::Big, "view.markExtremes", Icon::Extremes, "Hottest and\ncoldest", on) {
+                this.run("view.markExtremes", &json!({ "on": !on }));
+            }
+        });
+        self.group(ui, "Parameters", |this, ui| {
+            if this.button(ui, Size::Big, "ui.parameters", Icon::Params, "Parameters") {
+                this.run_ui("ui.parameters", &Value::Null);
+            }
+            widgets::stack(ui, |ui| {
+                if this.button(ui, Size::Small, "params.reset", Icon::ParamsReset, "Reset to the file's") {
+                    this.run("params.reset", &Value::Null);
+                }
+            });
+        });
+    }
+
+    fn photo(&mut self, ui: &mut egui::Ui) {
+        let view = self.view();
+        // Each field's reason from its own command, then what the field itself needs.
+        let no_shift = self.session.disabled_reason("align.shift");
+        let edges_why = self
+            .session
+            .disabled_reason("view.edges")
+            // Edges come from the photo where the camera placed it, as the overlay does.
+            .or_else(|| self.session.mode_available(Mode::Overlay).err())
+            .or((view.mode == Mode::Visible).then_some("Edges are drawn on the thermal image: switch to Thermal or Overlay"));
+        self.group(ui, "Edges", |this, ui| {
+            this.record("view.edges");
+            let why = edges_why;
+            widgets::stack(ui, |ui| {
+                ui.add_space(6.0);
+                let mut pct = view.edges * 100.0;
+                let r = ui.add_enabled_ui(why.is_none(), |ui| {
+                    ui.horizontal(|ui| {
+                        Self::field_icon(ui, Icon::Edges, why.is_none());
+                        ui.add_space(2.0);
+                        let l = ui.label("Strength");
+                        ui.add_space(4.0);
+                        let a = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).show_value(false)).labelled_by(l.id);
+                        let b = named(ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).suffix(" %").fixed_decimals(0)), "Edges %");
+                        a.changed() || b.changed()
+                    })
+                    .inner
+                });
+                if let Some(why) = why {
+                    r.response.on_disabled_hover_text(why);
+                }
+                if r.inner {
+                    this.run("view.edges", &json!({ "percent": pct }));
+                }
+            });
+        });
+        self.group(ui, "Alignment", |this, ui| {
+            if this.toggle(ui, Size::Big, "align.auto", Icon::Parallax, "Auto parallax", view.auto_align) {
+                this.run("align.auto", &json!({ "on": !view.auto_align }));
+            }
+            if this.button(ui, Size::Big, "align.check", Icon::AlignCheck, "Check now") {
+                this.run("align.check", &Value::Null);
+            }
+        });
+        self.group(ui, "Shift", |this, ui| {
+            this.record("align.shift");
+            let mut shift = view.shift;
+            let changed = widgets::stack(ui, |ui| {
+                let r = ui.add_enabled_ui(no_shift.is_none(), |ui| {
+                    let field = |ui: &mut egui::Ui, axis: &str, v: &mut f32| {
+                        ui.horizontal(|ui| {
+                            Self::field_icon(ui, Icon::Shift, no_shift.is_none());
+                            named(
+                                ui.add(
+                                    egui::DragValue::new(v)
+                                        .speed(0.5)
+                                        .range(-MAX_SHIFT..=MAX_SHIFT)
+                                        .clamp_existing_to_range(false)
+                                        .prefix(format!("{axis} "))
+                                        .suffix(" px"),
+                                ),
+                                &format!("Shift {axis}"),
+                            )
+                            .changed()
+                        })
+                        .inner
+                    };
+                    let a = field(ui, "X", &mut shift.0);
+                    let b = field(ui, "Y", &mut shift.1);
+                    a || b
+                });
+                if let Some(why) = no_shift {
+                    r.response.on_disabled_hover_text(why);
+                }
+                let reset = this.button(ui, Size::Small, "align.resetShift", Icon::ShiftReset, "Reset shift");
+                (r.inner, reset)
+            });
+            if changed.1 {
+                this.run("align.resetShift", &Value::Null);
+            } else if changed.0 {
+                this.run("align.shift", &json!({ "x": shift.0, "y": shift.1 }));
+            }
+        });
+    }
+
+    fn export_tab(&mut self, ui: &mut egui::Ui) {
+        self.group(ui, "Picture", |this, ui| {
+            if this.button(ui, Size::Big, "export.render", Icon::ExportPicture, "Picture…") {
+                this.export_dialog(Export::Picture);
+            }
+        });
+        self.group(ui, "Temperatures", |this, ui| {
+            if this.button(ui, Size::Big, "export.temperatures", Icon::ExportTemperatures, "Temperatures…") {
+                this.export_dialog(Export::Temperatures);
+            }
+        });
+    }
+
+    fn view_tab(&mut self, ui: &mut egui::Ui) {
+        self.group(ui, "Theme", |this, ui| {
+            for (choice, icon, label) in [
+                (ThemePreference::Light, Icon::ThemeLight, "Light"),
+                (ThemePreference::Dark, Icon::ThemeDark, "Dark"),
+                (ThemePreference::System, Icon::ThemeSystem, "Follow system"),
+            ] {
+                if this.toggle(ui, Size::Big, "ui.theme", icon, label, this.theme == choice) {
+                    this.run_ui("ui.theme", &json!({ "mode": theme::choice_id(choice) }));
+                }
+            }
+        });
+        self.group(ui, "Picture", |this, ui| {
+            let on = this.view().interpolate;
+            if this.toggle(ui, Size::Big, "view.smooth", Icon::Smooth, "Smooth pixels", on) {
+                this.run("view.smooth", &json!({ "on": !on }));
+            }
+        });
+        self.group(ui, "Window", |this, ui| {
+            if this.toggle(ui, Size::Big, "ui.inspector", Icon::Inspector, "Inspector", this.inspector) {
+                this.run_ui("ui.inspector", &Value::Null);
+            }
+            if this.toggle(ui, Size::Big, "ui.ribbon", Icon::RibbonCollapse, "Minimise ribbon", this.ribbon_minimized) {
+                this.run_ui("ui.ribbon", &Value::Null);
+            }
+        });
+    }
+
+    fn help(&mut self, ui: &mut egui::Ui) {
+        self.group(ui, "Help", |this, ui| {
+            if this.button(ui, Size::Big, "ui.shortcuts", Icon::Keyboard, "Shortcuts") {
+                this.run_ui("ui.shortcuts", &Value::Null);
+            }
+            if this.button(ui, Size::Big, "ui.about", Icon::About, "About") {
+                this.run_ui("ui.about", &Value::Null);
+            }
+        });
+    }
+
+    /// The keyboard shortcuts and About windows, when open.
+    pub(super) fn windows(&mut self, ctx: &egui::Context) {
+        let t = theme::tokens(ctx);
+        let mut open = self.show_shortcuts;
+        egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            egui::Grid::new("keys").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
+                let mut row = |key: String, what: &str| {
+                    ui.label(egui::RichText::new(key).strong());
+                    ui.label(what);
+                    ui.end_row();
+                };
+                for c in cmd::commands() {
+                    if let Some(s) = c.shortcut {
+                        row(key_label(s), c.label);
+                    }
+                }
+                for c in UI_COMMANDS {
+                    if let Some(s) = c.shortcut {
+                        row(key_label(s), c.label);
+                    }
+                }
+                for (key, what) in [
+                    ("T / O / V", "Thermal, Overlay, Visible photo"),
+                    ("PgUp / PgDn", "Previous or next file"),
+                    ("=", "Zoom in"),
+                    ("Scroll", "Zoom about the pointer"),
+                    ("Drag", "Pan, or move a measurement"),
+                    ("Shift+drag", "Draw a box"),
+                    ("Double-click", "Add a spot"),
+                    ("Double-click a tab", "Minimise or expand the ribbon"),
+                ] {
+                    row(key.to_owned(), what);
+                }
+            });
+        });
+        self.show_shortcuts = open;
+        let mut open = self.show_about;
+        egui::Window::new("About planck").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.label(egui::RichText::new(format!("planck {}", env!("CARGO_PKG_VERSION"))).strong().size(16.0));
+            ui.label("A viewer for thermograms.");
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("MIT OR Apache-2.0").color(t.muted));
+            ui.label(egui::RichText::new("Credits and licences of everything used: ATTRIBUTION.md").color(t.muted));
+            ui.hyperlink_to("github.com/pick2510/planck", "https://github.com/pick2510/planck");
+        });
+        self.show_about = open;
+    }
+}
