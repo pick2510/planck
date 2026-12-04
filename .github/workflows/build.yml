@@ -140,6 +140,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin" && tar xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$RUNNER_TEMP/bin" trunk
           (cd apps/planck-web && "$RUNNER_TEMP/bin/trunk" build --release --locked)
           test -f dist/web/index.html
+          for f in robots.txt sitemap.xml planck-social.png; do test -f "dist/web/$f"; done
           ls dist/web/*_bg.wasm
           echo "Site: $(du -sh dist/web | cut -f1)"
       - name: Zip for self-hosting
