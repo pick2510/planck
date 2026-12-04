@@ -157,6 +157,8 @@ pub fn group<R>(ui: &mut Ui, caption: &str, add: impl FnOnce(&mut Ui) -> R) -> R
             let inner = ui
                 .allocate_ui_with_layout(vec2(0.0, GROUP_HEIGHT), egui::Layout::left_to_right(egui::Align::Min), |ui| {
                     ui.set_min_height(GROUP_HEIGHT);
+                    // Labels in a group take the room they need; the ribbon scrolls when it runs out.
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     add(ui)
                 })
                 .inner;

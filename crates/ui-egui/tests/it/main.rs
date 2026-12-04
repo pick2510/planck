@@ -680,3 +680,16 @@ fn a_click_counts_on_an_outline_not_inside_or_beside_it() {
     assert_eq!(hit::segment_distance(egui::pos2(50.0, 7.0), a, b), 7.0);
     assert_eq!(hit::segment_distance(egui::pos2(103.0, 4.0), a, b), 5.0);
 }
+
+#[test]
+fn ribbon_labels_keep_to_one_line() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "View").click();
+    h.run_steps(2);
+    // A checkbox's label in a group is not wrapped into a column of letters.
+    for card in ["Image", "Measurements", "Parameters", "Camera", "Notes"] {
+        let r = h.get_by_role_and_label(Role::CheckBox, card).rect();
+        assert!(r.height() <= 24.0 && r.width() > r.height(), "{card}: {r:?}");
+    }
+}
