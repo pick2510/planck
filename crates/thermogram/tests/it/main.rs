@@ -148,6 +148,7 @@ fn new_measurement_names_skip_the_ones_in_use() {
     // Hidden characters from a file don't make a number look like a name; in a name they show as `?`.
     assert_eq!(from_file("1\u{200B}").display_label(), "Sp1");
     assert_eq!(from_file("\t1\r\n").display_label(), "Sp1");
+    assert_eq!(from_file("\t\r").display_label(), "Sp", "only control characters: empty");
     assert_eq!(from_file("1\t2").display_label(), "1?2");
     assert_eq!(from_file("Pi\u{202E}pe\n").display_label(), "Pi?pe?");
 }

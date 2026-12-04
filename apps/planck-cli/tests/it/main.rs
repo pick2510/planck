@@ -171,6 +171,31 @@ fn inspect_names_and_renames_measurements() {
 }
 
 #[test]
+fn inspect_adds_and_renames_next_to_the_files_measurements() {
+    // A testo 883 file with its own spots and a box.
+    let file = format!("{}/../../testfiles/IR000574.BMT", env!("CARGO_MANIFEST_DIR"));
+    let labels = |args: &[&str]| -> Vec<String> {
+        let out = cli(&[&["inspect", &file, "--json"], args].concat());
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["measurements"].as_array().unwrap().iter().map(|m| m["label"].as_str().unwrap().to_owned()).collect()
+    };
+    let own = labels(&[]);
+    assert!(!own.is_empty());
+    // Additions follow the file's own, in the order given; a rename changes only the one named.
+    let renamed = own.first().unwrap().clone();
+    let got = labels(&["--box", "X=0,0,4,4", "--spot", "1,1", "--rename", &format!("{renamed}=Door")]);
+    assert_eq!(got.len(), own.len() + 2);
+    assert_eq!(got.first().map(String::as_str), Some("Door"));
+    assert_eq!(got.get(1..own.len()), own.get(1..));
+    assert_eq!(got.get(own.len()..), Some(&["Sp1".to_owned(), "X".to_owned()][..]));
+    // A file's name is taken, in any case.
+    let o = cli(&["inspect", &file, "--spot", &format!("{}=1,1", renamed.to_uppercase())]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(o.stdout.is_empty());
+}
+
+#[test]
 fn inspect_json_is_only_json() {
     let out = cli(&["inspect", &thermal_png(), "--json"]);
     assert!(out.status.success());
