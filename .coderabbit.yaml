@@ -7,17 +7,18 @@ reviews:
   path_instructions:
     - path: "**"
       instructions: |
-        Project rule: don't change anyone's existing defaults unless the change is purely additive and belongs in the application.
+        Project rule: don't change anyone's existing defaults unless the change is purely additive and belongs in the application, or the maintainer accepts it as declared in the PR description.
         Flag any change to something a user already relies on: a default setting or preference value, what a command or tool does when used the usual way, the UI's default layout or behaviour, a keyboard or mouse shortcut, or the result an existing saved design rebuilds to.
         Don't flag purely additive changes: a new command, a new setting whose default keeps today's behaviour, or a new option that appears only when someone chooses it. Don't flag bug fixes that only turn a crash or an error into the result the feature always promised.
-        When you flag one, start the comment with "Changes a default:", say what a user sees before and after, whether a setting keeps the old behaviour, and whether the PR description's `Changes a default:` line says so.
-        If the description's `Changes a default:` section already declares that change with before and after, don't comment on it: it is the maintainer's decision.
+        Don't flag a change that the description's `Changes a default:` section already declares, named specifically, with concrete before and after that match what the code does: it is left to the maintainer.
+        When you flag one, start the comment with "Changes a default:", say what a user sees before and after, whether a setting keeps the old behaviour, and whether the description's `Changes a default:` section mentions it (missing, incomplete, or says no).
   pre_merge_checks:
     custom_checks:
       - name: "Existing defaults unchanged"
         mode: "warning"
         instructions: |
           A default is something a user already relies on: a default setting or preference value, what a command or tool does when used the usual way, the UI's default layout or behaviour, a shortcut, or the result an existing saved design rebuilds to.
-          Pass if the pull request changes no default, or if its changes are purely additive.
-          Also pass if every default it changes is declared in the description's `Changes a default:` section: each named, with what a user sees before and after. A declared change is the maintainer's decision; don't ask to make it opt-in or to undo it.
-          Fail if the pull request changes a default the description doesn't declare, or declares it without before and after, naming each such default and what a user sees before and after. Also fail if the description says `Changes a default: no` (or none) while the code changes one.
+          Pass if the pull request changes no default, or if its changes are purely additive: a new command, a new setting whose default keeps today's behaviour, or a new option that appears only when someone chooses it.
+          Also pass for bug fixes that only turn a crash or an error into the result the feature always promised; these are not default changes.
+          Also pass if every default it changes is declared in the description's `Changes a default:` section: each named specifically (which setting, command, shortcut or behaviour), with concrete before and after behaviour that matches what the code actually does. A generic statement such as "some defaults change" or "behaviour improved" declares nothing. A declared change is left to the maintainer to accept or reject at merge; don't ask to make it opt-in or to undo it. When passing because of declarations, list the declared defaults in the result.
+          Fail if the pull request changes a default the description doesn't declare in this way, naming each such default and what a user sees before and after. Also fail if the description says `Changes a default: no` (or none) while the code changes one.
