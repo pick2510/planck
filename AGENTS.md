@@ -93,9 +93,12 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   - *Quit* is disabled: the browser closes the tab. No command-line flags, no `planck-cli`.
 
   `the_browser_offers_what_the_desktop_does` (headless, both modes: same controls, same reasons, downloads with the
-  desktop's bytes) and `cargo xtask web-parity` (planck-cli built for WebAssembly under WASI and natively: same
-  bytes for every result on every sample; WASI shares the code and compiler, not the browser's C library) check
-  this; CI runs both.
+  desktop's bytes) and `cargo xtask web-parity` check this; CI runs both. `web-parity` runs the engine's tests built
+  for WebAssembly under WASI (by Node; all but the Unix-only one), then compares `planck-cli` built for WASI and
+  natively on every sample: readings, parallax fit, renders and both exports must be exactly the same bytes (no
+  tolerance). WASI shares the code and compiler with the browser's build, not its C library. A failing test there
+  aborts its program (no unwinding), so the tests after it don't run; the tests run on Unix hosts only (they use
+  absolute paths); elsewhere they are compiled, not run. Tests that need a temporary folder take it from `PLANCK_TEST_TMP` when set (WASI has none, nor process ids or threads).
 - **Every control has a name** for screen readers: a label, `labelled_by` its row's label, or `named(…)`. The
   headless tests fail on a control without one.
 
@@ -117,7 +120,7 @@ the maintainer's decision. Tests generate their own synthetic files.
 `cargo test --workspace`, clippy on the browser's code (`--target wasm32-unknown-unknown`, skipped with a note
 where that target isn't installed; CI always runs it), `cargo xtask layers`
 and `cargo deny check licenses`. For changes to reading, radiometry, composing or export, also `cargo xtask
-web-parity` (needs `rustup target add wasm32-wasip1` and Node; it also compiles the engine's tests for WASI).
+web-parity` (needs `rustup target add wasm32-wasip1` and Node).
 
 GUI checks without a display (no Xvfb): `crates/ui-egui/tests/it` drives the real viewer headless with
 egui_kittest (clicks, keys, drags), and `ui_shot` renders it offscreen with wgpu from a script of steps:

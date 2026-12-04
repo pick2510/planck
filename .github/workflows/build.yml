@@ -122,8 +122,14 @@ jobs:
           targets: wasm32-unknown-unknown, wasm32-wasip1
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      # Node runs the WASI programs (node:wasi, preview1). Not 22: a WASI program there is killed at exit and loses
+      # the end of its output.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - run: cargo clippy -p planck-web -p planck-ui-egui --target wasm32-unknown-unknown -- -D warnings
-      # planck-cli built for WebAssembly and natively gives the same bytes on every published sample.
+      # The engine's tests run under WASI; planck-cli built for WebAssembly and natively gives the same bytes on
+      # every published sample.
       - run: cargo xtask web-parity
       - name: Build the site
         run: |

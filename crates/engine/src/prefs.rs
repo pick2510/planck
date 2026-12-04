@@ -159,11 +159,15 @@ impl Prefs {
         static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".{}-{n}.tmp", std::process::id()));
+        // WebAssembly has no process ids (asking panics); one program runs there, and the count tells its saves apart.
+        let pid = if cfg!(target_arch = "wasm32") { 0 } else { std::process::id() };
+        name.push(format!(".{pid}-{n}.tmp"));
         let tmp = path.with_file_name(name);
         // The new file keeps the old one's permissions (a private file stays private). The temporary file is
         // private from its creation, so the settings are never readable by others while it is written.
         let keep = |tmp: &Path| match std::fs::metadata(path) {
+            // WebAssembly (WASI) has no permissions to keep; setting them fails there.
+            _ if cfg!(target_arch = "wasm32") => Ok(()),
             Ok(m) => std::fs::set_permissions(tmp, m.permissions()),
             Err(_) => Ok(()),
         };

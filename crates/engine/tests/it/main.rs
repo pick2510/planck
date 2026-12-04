@@ -42,7 +42,13 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("planck-engine-{}-{name}", std::process::id()));
+    // Under WASI (cargo xtask web-parity) there is no temporary folder or process id: the runner names a folder,
+    // one per run (it wipes it first and runs one test program at a time).
+    let (base, id) = match std::env::var_os("PLANCK_TEST_TMP") {
+        Some(base) => (PathBuf::from(base), 0),
+        None => (std::env::temp_dir(), std::process::id()),
+    };
+    let dir = base.join(format!("planck-engine-{id}-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -458,23 +464,28 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
     big.theme = Some("light".to_owned());
     assert!(big.save(&path).is_err());
     assert!(std::fs::metadata(&path).unwrap().len() > 100_000);
-    // Saves leave no temporary files, and two at once each write a whole file.
+    // Saves leave no temporary files, and two at once each write a whole file (one after the other under WASI,
+    // which has no threads).
     std::fs::write(&path, r#"{"theme": "dark"}"#).unwrap();
-    let writers: Vec<_> = ["light", "dark"]
-        .into_iter()
-        .map(|t| {
-            let path = path.clone();
-            std::thread::spawn(move || {
-                for _ in 0..50 {
-                    let mut p = Prefs::load(&path);
-                    p.theme = Some(t.to_owned());
-                    p.save(&path).unwrap();
-                }
-            })
-        })
-        .collect();
-    for w in writers {
-        w.join().unwrap();
+    let write = |path: PathBuf, t: &'static str| {
+        move || {
+            for _ in 0..50 {
+                let mut p = Prefs::load(&path);
+                p.theme = Some(t.to_owned());
+                p.save(&path).unwrap();
+            }
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let writers: Vec<_> = ["light", "dark"].into_iter().map(|t| std::thread::spawn(write(path.clone(), t))).collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    for t in ["light", "dark"] {
+        write(path.clone(), t)();
     }
     assert!(Prefs::load(&path).theme.is_some());
     let names: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();

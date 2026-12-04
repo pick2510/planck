@@ -155,13 +155,12 @@ fn ci() -> Result<(), String> {
 /// run by Node) and natively reads, fits the parallax, renders and exports every published sample; the results
 /// must be the same bytes, and each kind of result must come out for at least one sample. This is WASI, not the
 /// browser's target: the same code and compiler, but its own C library underneath; the browser's downloads are
-/// checked against the desktop's in the viewer's tests. Needs `rustup target add wasm32-wasip1` and Node.
+/// checked against the desktop's in the viewer's tests. The engine's tests run under WASI first. Needs `rustup
+/// target add wasm32-wasip1` and Node.
 fn web_parity() -> Result<(), String> {
     let cargo = cargo();
     run(&cargo, &["build", "--release", "-p", "planck-cli"])?;
     run(&cargo, &["build", "--release", "-p", "planck-cli", "--target", "wasm32-wasip1"])?;
-    // The engine's tests compile for WebAssembly too (running them needs threads and temporary folders WASI lacks).
-    run(&cargo, &["test", "-p", "planck-engine", "--target", "wasm32-wasip1", "--no-run"])?;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     // Cargo reads a relative `CARGO_TARGET_DIR` from where it runs; the programs below run elsewhere.
     let here = std::env::current_dir().map_err(|e| format!("current folder: {e}"))?;
@@ -172,8 +171,21 @@ fn web_parity() -> Result<(), String> {
     // WASI sees only the folder it is given: the samples are copied into it.
     let work = root.join("target/web-parity");
     let _ = std::fs::remove_dir_all(&work);
-    for d in ["native", "wasm"] {
+    for d in ["native", "wasm", "tmp"] {
         std::fs::create_dir_all(work.join(d)).map_err(|e| format!("{}: {e}", work.display()))?;
+    }
+    // Which Node runs the WASI programs (its WASI support differs between versions).
+    match Command::new("node").arg("--version").output() {
+        Ok(o) => println!("node {}", String::from_utf8_lossy(&o.stdout).trim()),
+        Err(e) => return Err(format!("node is needed to run WASI programs: {e}")),
+    }
+    // The tests reach their files by absolute path, which WASI maps only where paths start at `/`.
+    if cfg!(unix) {
+        wasi_tests(&cargo, &runner, &work.join("tmp"))?;
+    } else {
+        // Compiled still, as before; running them needs a Unix host (absolute paths starting at /).
+        run(&cargo, &["test", "-p", "planck-engine", "--target", "wasm32-wasip1", "--no-run"])?;
+        println!("compiled, not run, the engine's tests for WASI: running them needs a Unix host");
     }
     let mut samples: Vec<String> = std::fs::read_dir(root.join("testfiles"))
         .map_err(|e| format!("testfiles: {e}"))?
@@ -193,6 +205,8 @@ fn web_parity() -> Result<(), String> {
     // Per kind of result (its name after the sample's): whether any sample produced it.
     let mut kinds: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::new();
     let mut differ = Vec::new();
+    // How the first difference came about, to say so.
+    let mut first_difference = None;
     for s in &samples {
         let jobs: [(String, Vec<String>); 7] = [
             (format!("{s}.json"), vec!["inspect".into(), s.clone(), "--json".into()]),
@@ -208,6 +222,7 @@ fn web_parity() -> Result<(), String> {
         ];
         for (name, args) in jobs {
             let mut outputs = Vec::new();
+            let mut errors = Vec::new();
             for side in ["native", "wasm"] {
                 let out = format!("{side}/{name}");
                 let args: Vec<String> = args.iter().map(|a| if a == "OUT" { out.clone() } else { a.clone() }).collect();
@@ -222,6 +237,7 @@ fn web_parity() -> Result<(), String> {
                 // `inspect` prints; the others write their file (or fail alike, as for an overlay without a photo).
                 let written = std::fs::read(work.join(&out)).ok();
                 outputs.push((result.status.code(), result.stdout, written));
+                errors.push(String::from_utf8_lossy(&result.stderr).into_owned());
             }
             compared += 1;
             let made = outputs.first().is_some_and(|(code, stdout, written)| *code == Some(0) && (written.is_some() || !stdout.is_empty()));
@@ -231,6 +247,21 @@ fn web_parity() -> Result<(), String> {
             let kind = name.strip_prefix(s.as_str()).unwrap_or(&name).to_owned();
             *kinds.entry(kind).or_default() |= made;
             if outputs.first() != outputs.get(1) {
+                if first_difference.is_none() {
+                    let side = |i: usize, label: &str| {
+                        let (code, stdout, written) = match outputs.get(i) {
+                            Some(o) => o,
+                            None => return format!("{label}: nothing"),
+                        };
+                        let err = errors.get(i).map(|e| e.trim().chars().take(600).collect::<String>()).unwrap_or_default();
+                        format!(
+                            "{label}: exit {code:?}, {} bytes printed, file {:?} bytes; stderr: {err}",
+                            stdout.len(),
+                            written.as_ref().map(Vec::len)
+                        )
+                    };
+                    first_difference = Some(format!("{name}\n  {}\n  {}", side(0, "native"), side(1, "wasm")));
+                }
                 differ.push(name);
             }
         }
@@ -246,7 +277,7 @@ fn web_parity() -> Result<(), String> {
         );
         Ok(())
     } else {
-        Err(format!("the WebAssembly build differs from the native one: {}", differ.join(", ")))
+        Err(format!("the WebAssembly build differs from the native one: {}\nfirst: {}", differ.join(", "), first_difference.unwrap_or_default()))
     }
 }
 
@@ -256,6 +287,54 @@ fn target_installed(target: &str) -> bool {
         .args(["target", "list", "--installed"])
         .output()
         .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim() == target))
+}
+
+/// The engine's tests, built for WASI and run by Node, one at a time (WASI has no threads); `tmp` is their
+/// temporary folder (WASI has none of its own).
+fn wasi_tests(cargo: &str, runner: &std::path::Path, tmp: &std::path::Path) -> Result<(), String> {
+    // Compiler messages are shown as usual (rendered to stderr); only the artefact records (stdout) are read.
+    let args = ["test", "-p", "planck-engine", "--target", "wasm32-wasip1", "--no-run", "--message-format=json-render-diagnostics"];
+    println!("$ cargo {}", args.join(" "));
+    let out = Command::new(cargo).args(args).stderr(std::process::Stdio::inherit()).output().map_err(|e| format!("cargo test: {e}"))?;
+    if !out.status.success() {
+        return Err("building the engine's tests for WASI failed".to_owned());
+    }
+    let programs: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|m| m.get("executable").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let mut passed = 0usize;
+    for program in &programs {
+        println!("$ node {} --tests {program}", runner.display());
+        let out = Command::new("node")
+            .arg("--no-warnings")
+            .arg(runner)
+            .arg("--tests")
+            .arg(program)
+            .arg("--test-threads=1")
+            .env("PLANCK_TEST_TMP", tmp)
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .map_err(|e| format!("node: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        print!("{text}");
+        // A failing test aborts its program there (no unwinding in WebAssembly): the tests after it don't run.
+        if !out.status.success() {
+            return Err(format!("the engine's tests failed under WASI: {program}"));
+        }
+        // "test result: ok. 17 passed; …"
+        passed += text
+            .lines()
+            .filter_map(|l| l.strip_prefix("test result: ok. "))
+            .filter_map(|l| l.split(' ').next().and_then(|n| n.parse::<usize>().ok()))
+            .sum::<usize>();
+    }
+    if passed == 0 {
+        return Err("no engine test ran under WASI".to_owned());
+    }
+    println!("{passed} engine tests passed under WASI");
+    Ok(())
 }
 
 fn run(program: &str, args: &[&str]) -> Result<(), String> {
