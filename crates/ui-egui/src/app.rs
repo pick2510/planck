@@ -438,27 +438,31 @@ impl App {
 
     /// Shows the inspector and one of its cards when something in it is asked for (both kept for next time). Both
     /// show even when the choice can't be saved.
+    /// Only what this window had hidden is saved, so a choice another window saved stays when both are shown here.
     fn show_card(&mut self, card: Card) -> Result<String, String> {
-        let shown = self.set_card(card, true);
+        let shown = if self.hidden_cards.contains(&card) { self.set_card(card, true) } else { Ok(String::new()) };
         let opened = self.show_inspector();
         shown.and(opened)
     }
 
     /// Opens the inspector (and keeps it open next time) when something in it is asked for.
     fn show_inspector(&mut self) -> Result<String, String> {
+        if self.inspector {
+            return Ok(String::new());
+        }
         self.inspector = true;
         self.save_pref(|p| p.inspector = Some(true))
     }
 
     /// Changes one setting in the settings file (read again first, so another planck's choices are kept). The file
     /// is written only when the setting changes there, so a choice that failed to save is tried again the next time
-    /// it is made.
+    /// it is made; a file that can't be read is reported, not taken as holding the choice.
     fn save_pref(&self, change: impl FnOnce(&mut Prefs)) -> Result<String, String> {
         if let Some(path) = &self.prefs_path {
             let before = Prefs::load(path);
             let mut prefs = before.clone();
             change(&mut prefs);
-            if prefs != before {
+            if prefs != before || before.unread().is_some() {
                 prefs.save(path).map_err(|e| format!("setting not saved: {e}"))?;
             }
         }

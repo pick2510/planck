@@ -38,6 +38,11 @@ const HIDDEN_CARDS: &str = "hiddenCards";
 const MAX_BYTES: u64 = 64 * 1024;
 
 impl Prefs {
+    /// Why the file could not be read, if it couldn't: saving it is refused.
+    pub fn unread(&self) -> Option<&str> {
+        self.unread.as_deref()
+    }
+
     /// The settings in `path`; the defaults if it is missing, too large or not a JSON object.
     pub fn load(path: &Path) -> Self {
         use std::io::Read;

@@ -2,6 +2,11 @@
 //! their accessibility labels.
 
 use std::path::{Path, PathBuf};
+
+// The synthetic radiometric files the reading crate's tests build.
+#[allow(dead_code, reason = "shared with the reading crate's tests, which use more of it")]
+#[path = "../../../thermogram/tests/it/fixture.rs"]
+mod fixture;
 use std::sync::Arc;
 
 use eframe::egui::{self, Key, Theme, ThemePreference};
@@ -26,6 +31,13 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 /// A 16-bit centikelvin PNG at `c` °C.
+/// A radiometric JPEG with a photo (for edges, overlay and the parameters), written to `dir`.
+fn radiometric(dir: &Path) -> PathBuf {
+    let path = dir.join("r.jpg");
+    std::fs::write(&path, fixture::Builder::pattern_with_photo(64, 48, 2.0, (0.0, 0.0)).jpeg()).unwrap();
+    path
+}
+
 fn png16(path: &Path, c: f32) {
     let ck = ((c + 273.15) * 100.0).round() as u16;
     image::ImageBuffer::<image::Luma<u16>, _>::from_fn(8, 6, |_, _| image::Luma([ck])).save(path).unwrap();
@@ -646,7 +658,8 @@ fn a_peek_opens_over_the_picture() {
 
 #[test]
 fn the_zoom_shown_counts_the_image_pixels_whatever_the_edges() {
-    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    let dir = temp_dir("zoomedges");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), ..Start::default() });
     settle(&mut h);
     // The zoom in the status bar (the edges field shows a per cent too).
     let zoom = |h: &Harness<'_, App>| -> f32 {
@@ -725,7 +738,7 @@ fn a_card_asked_for_shows_and_cards_this_planck_does_not_know_are_kept() {
     let dir = temp_dir("cards");
     let prefs = dir.join("prefs.json");
     std::fs::write(&prefs, r#"{"hiddenCards": ["Parameters", "Histogram"]}"#).unwrap();
-    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), prefs: Some(prefs.clone()), ..Start::default() });
+    let mut h = harness(Start { file: Some(radiometric(&dir)), prefs: Some(prefs.clone()), ..Start::default() });
     settle(&mut h);
     // On the Home tab only the card is called Parameters.
     assert_eq!(h.query_all_by_label("Parameters").count(), 0);
@@ -735,6 +748,9 @@ fn a_card_asked_for_shows_and_cards_this_planck_does_not_know_are_kept() {
     h.state_mut().command("ui.card", &json!({"card": "camera", "on": false})).unwrap();
     let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
     assert_eq!(back["hiddenCards"], json!(["Histogram", "Camera"]));
+    // A file that can't be read isn't taken as holding a choice: asking for a card reports it.
+    std::fs::write(&prefs, vec![b' '; 128 * 1024]).unwrap();
+    assert!(h.state_mut().command("ui.card", &json!({"card": "camera", "on": true})).is_err());
 }
 
 #[test]
@@ -779,7 +795,7 @@ fn a_card_asked_for_shows_even_when_the_choice_cannot_be_saved() {
     let dir = temp_dir("cardfail");
     let prefs = dir.join("prefs.json");
     std::fs::write(&prefs, r#"{"hiddenCards": ["Parameters"], "inspector": false}"#).unwrap();
-    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), prefs: Some(prefs.clone()), ..Start::default() });
+    let mut h = harness(Start { file: Some(radiometric(&dir)), prefs: Some(prefs.clone()), ..Start::default() });
     settle(&mut h);
     std::fs::remove_file(&prefs).unwrap();
     std::fs::create_dir(&prefs).unwrap();
@@ -799,4 +815,17 @@ fn a_card_checkbox_ends_a_peek() {
     h.get_by_role_and_label(Role::CheckBox, "Camera").click();
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::CheckBox, "Camera").is_none(), "the peek closed");
+}
+
+#[test]
+fn asking_for_a_shown_card_leaves_another_windows_choices_alone() {
+    let dir = temp_dir("otherwindow");
+    let prefs = dir.join("prefs.json");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), prefs: Some(prefs.clone()), ..Start::default() });
+    settle(&mut h);
+    // Another window closed the inspector and hid Parameters; this one shows both.
+    std::fs::write(&prefs, r#"{"inspector": false, "hiddenCards": ["Parameters"]}"#).unwrap();
+    h.state_mut().command("ui.parameters", &json!(null)).unwrap();
+    let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+    assert_eq!(back, json!({"inspector": false, "hiddenCards": ["Parameters"]}));
 }
