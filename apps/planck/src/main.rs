@@ -4,13 +4,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-mod app;
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+use eframe::egui::ThemePreference;
+use planck_engine::Prefs;
 use planck_thermogram::{Mode, Palette};
+use planck_ui_egui::{App, Start, theme};
 
 /// View thermograms: temperatures under the cursor, palettes, ranges, the visible photo, export.
 #[derive(Parser)]
@@ -33,6 +34,13 @@ struct Cli {
     /// Smooth the picture between pixels (default: show the pixels).
     #[arg(long)]
     smooth: bool,
+    /// Theme for this run: system, light or dark (default: the one chosen last in the window, else the system's).
+    #[arg(long, value_parser = parse_theme)]
+    theme: Option<ThemePreference>,
+}
+
+fn parse_theme(s: &str) -> Result<ThemePreference, String> {
+    theme::parse_choice(s).ok_or_else(|| format!("unknown theme {s:?} (use system, light or dark)"))
 }
 
 fn parse_mode(s: &str) -> Result<Mode, String> {
@@ -61,13 +69,15 @@ fn main() -> ExitCode {
         eprintln!("error: refusing to write the screenshot over the thermogram");
         return ExitCode::from(1);
     }
-    let state = app::App::new(app::Start {
+    let state = App::new(Start {
         file: cli.file,
         screenshot: cli.screenshot,
         mode: cli.mode,
         edges: (cli.edges / 100.0).clamp(0.0, 1.0),
         palette: cli.palette,
         interpolate: cli.smooth,
+        theme: cli.theme,
+        prefs: Prefs::default_path(),
     });
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -79,7 +89,7 @@ fn main() -> ExitCode {
             .with_icon(icon()),
         ..Default::default()
     };
-    match eframe::run_native("planck", options, Box::new(move |cc| Ok(Box::new(state.with_context(&cc.egui_ctx))))) {
+    match eframe::run_native("planck", options, Box::new(move |_| Ok(Box::new(state)))) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");

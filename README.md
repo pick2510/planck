@@ -30,6 +30,7 @@ Linux, Windows and macOS.
 - **Camera information:** model, serial number, lens, capture time, camera range, GPS position with a link to
   the map
 - **Browse a folder** with ← / →, zoom with the scroll wheel, pan by dragging
+- **Light and dark theme:** follows the system (dark where it reports none), or chosen in the window
 - **Export:** the current view as PNG or JPEG (exactly what is shown: view, palette, range, edges, alignment), and
   the temperatures as 32-bit float TIFF (°C) or 16-bit PNG (centikelvin)
 - **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, check alignment, and run any of
@@ -88,6 +89,9 @@ Exit status: 0 success, 1 failure, 2 usage error. With `--json`, stdout holds on
 planck's feature set follows [Blackbody](https://github.com/anieuwland/blackbody) by Arthur Nieuwland, a GTK
 thermogram viewer. planck is an independent implementation: no Blackbody code was used, and planck does not share
 Blackbody's licence (EUPL-1.2).
+
+The headless screenshots (`ui_shot`: egui_kittest with an offscreen wgpu renderer, driven by a JSON-lines script)
+follow the approach of [RustGIS](https://github.com/opengeos/RustGIS) (Apache-2.0); no RustGIS code was used.
 
 FLIR is a trademark of Teledyne FLIR LLC. planck is not affiliated with or endorsed by Teledyne FLIR; the name is
 used only to say which files planck opens.

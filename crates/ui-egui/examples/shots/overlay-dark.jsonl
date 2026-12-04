@@ -1,0 +1,6 @@
+# The FLIR sample in Overlay with a spot and a box, dark theme.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "view.mode", "params": {"mode": "overlay"}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [40, 30], "name": "Wall"}, {"shape": [10, 35, 25, 15]}]}}
+{"shot": "overlay-dark.png"}

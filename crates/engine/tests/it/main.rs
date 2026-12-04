@@ -10,6 +10,37 @@ use planck_thermogram::{SourceFormat, Thermogram, plain};
 use serde_json::{Value, json};
 
 /// A folder of its own per test.
+/// Removes a test's folder when the test ends, passed or failed.
+struct Cleanup(PathBuf);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        // Permissions a test took away come back first, so everything can be removed.
+        #[cfg(unix)]
+        for e in walk(&self.0) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&e, std::fs::Permissions::from_mode(0o700));
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Every folder and file under `dir` (not following links), folders first.
+#[cfg(unix)]
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![dir.to_path_buf()];
+    let mut i = 0;
+    while let Some(d) = out.get(i).cloned() {
+        i += 1;
+        if std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
+            out.extend(std::fs::read_dir(&d).into_iter().flatten().flatten().map(|e| e.path()));
+        }
+    }
+    out
+}
+
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("planck-engine-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -372,4 +403,171 @@ fn the_parallax_fit_runs_when_the_photo_is_used() {
     assert_eq!((moved.offset_x - g.offset_x, moved.offset_y - g.offset_y), (4.0, -2.0));
     s.open(&flir(), false).unwrap();
     assert_eq!(s.view().shift, (0.0, 0.0));
+}
+
+#[test]
+fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
+    use planck_engine::Prefs;
+    let dir = temp_dir("prefs");
+    let _cleanup = Cleanup(dir.clone());
+    let path = dir.join("sub").join("prefs.json");
+    // Missing, broken, the wrong shape, an unknown theme, too large, a folder: the defaults.
+    assert_eq!(Prefs::load(&path), Prefs::default());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for text in ["{", "[1]", "\"light\"", r#"{"theme": "blue"}"#, r#"{"theme": 1}"#] {
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(Prefs::load(&path).theme, None, "{text}");
+    }
+    std::fs::write(&path, format!(r#"{{"theme": "light", "pad": "{}"}}"#, "x".repeat(100_000))).unwrap();
+    assert_eq!(Prefs::load(&path).theme, None, "too large");
+    assert_eq!(Prefs::load(&dir).theme, None, "a folder");
+    // A newer planck's keys are written back as read.
+    std::fs::write(&path, r#"{"theme": "dark", "ribbon": {"minimised": true}}"#).unwrap();
+    let mut p = Prefs::load(&path);
+    assert_eq!(p.theme.as_deref(), Some("dark"));
+    p.theme = Some("light".to_owned());
+    p.save(&path).unwrap();
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(back, json!({"theme": "light", "ribbon": {"minimised": true}}));
+    assert!(!path.with_extension("json.tmp").exists());
+    // A file too large to read is not overwritten (it may hold a newer planck's settings).
+    std::fs::write(&path, format!(r#"{{"theme": "dark", "pad": "{}"}}"#, "x".repeat(100_000))).unwrap();
+    let mut big = Prefs::load(&path);
+    big.theme = Some("light".to_owned());
+    assert!(big.save(&path).is_err());
+    assert!(std::fs::metadata(&path).unwrap().len() > 100_000);
+    // Saves leave no temporary files, and two at once each write a whole file.
+    std::fs::write(&path, r#"{"theme": "dark"}"#).unwrap();
+    let writers: Vec<_> = ["light", "dark"]
+        .into_iter()
+        .map(|t| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for _ in 0..50 {
+                    let mut p = Prefs::load(&path);
+                    p.theme = Some(t.to_owned());
+                    p.save(&path).unwrap();
+                }
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    assert!(Prefs::load(&path).theme.is_some());
+    let names: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, [std::ffi::OsString::from("prefs.json")]);
+    // A link to the settings stays a link; the file it points to changes.
+    #[cfg(unix)]
+    {
+        let real = dir.join("real.json");
+        let link = dir.join("link.json");
+        std::fs::write(&real, r#"{"theme": "dark"}"#).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut p = Prefs::load(&link);
+        p.theme = Some("light".to_owned());
+        p.save(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(Prefs::load(&real).theme.as_deref(), Some("light"));
+    }
+    // A dangling link is followed: its target is created and the link kept.
+    #[cfg(unix)]
+    {
+        let target = dir.join("made.json");
+        let link = dir.join("dangling.json");
+        std::os::unix::fs::symlink("made.json", &link).unwrap();
+        let mut p = Prefs::default();
+        p.theme = Some("dark".to_owned());
+        p.save(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(Prefs::load(&target).theme.as_deref(), Some("dark"));
+        // Eight links deep is followed; nine is not.
+        let chain = |n: usize, tag: &str| {
+            for i in 0..n {
+                let next = if i + 1 == n { "made.json".to_owned() } else { format!("{tag}{}.json", i + 1) };
+                std::os::unix::fs::symlink(next, dir.join(format!("{tag}{i}.json"))).unwrap();
+            }
+            dir.join(format!("{tag}0.json"))
+        };
+        assert!(p.save(&chain(8, "eight")).is_ok());
+        assert!(p.save(&chain(9, "nine")).is_err());
+        let looped = dir.join("loop.json");
+        std::os::unix::fs::symlink("loop.json", &looped).unwrap();
+        assert!(p.save(&looped).is_err());
+    }
+    // What is saved can be read back: readable when it fits, compact when only that fits, never past the limit.
+    let near = dir.join("near.json");
+    for (pad, compact) in [(65_400, false), (65_505, true)] {
+        std::fs::write(&near, format!(r#"{{"theme":"dark","pad":"{}"}}"#, "x".repeat(pad))).unwrap();
+        let mut p = Prefs::load(&near);
+        assert_eq!(p.theme.as_deref(), Some("dark"));
+        p.theme = Some("light".to_owned());
+        p.save(&near).unwrap();
+        assert_eq!(Prefs::load(&near).theme.as_deref(), Some("light"), "{pad}");
+        let text = std::fs::read_to_string(&near).unwrap();
+        assert!(text.len() <= 64 * 1024);
+        assert_eq!(!text.contains("\n  "), compact, "{pad}");
+    }
+    std::fs::write(&near, format!(r#"{{"theme":"dark","pad":"{}"}}"#, "x".repeat(65_510))).unwrap();
+    let mut p = Prefs::load(&near);
+    p.theme = Some("system".to_owned());
+    assert!(p.save(&near).is_err(), "would not fit");
+    assert_eq!(Prefs::load(&near).theme.as_deref(), Some("dark"), "left as it was");
+    // A file that can't be read is not overwritten either (unless running with permission to read anything).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.join("locked.json");
+        std::fs::write(&locked, r#"{"theme": "dark", "other": 1}"#).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o200)).unwrap();
+        if std::fs::read(&locked).is_err() {
+            let mut p = Prefs::load(&locked);
+            assert_eq!(p.theme, None);
+            p.theme = Some("light".to_owned());
+            assert!(p.save(&locked).unwrap_err().contains("not overwritten"));
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(Prefs::load(&locked).theme.as_deref(), Some("dark"));
+        }
+    }
+    // A private file stays private; a folder that can't be looked into is not written over.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let private = dir.join("private.json");
+        std::fs::write(&private, r#"{"theme": "dark"}"#).unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut p = Prefs::load(&private);
+        p.theme = Some("light".to_owned());
+        p.save(&private).unwrap();
+        assert_eq!(std::fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o600);
+        // A file others may read stays readable to them (the temporary file's privacy is not carried over).
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o644)).unwrap();
+        p.save(&private).unwrap();
+        assert_eq!(std::fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o644);
+        // A new file is private.
+        let fresh = dir.join("fresh.json");
+        p.save(&fresh).unwrap();
+        assert_eq!(std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o600);
+        let shut = dir.join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::write(shut.join("prefs.json"), r#"{"theme": "dark"}"#).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o200)).unwrap();
+        // Root may look into any folder: then there is nothing to check.
+        if std::fs::metadata(shut.join("prefs.json")).is_err() {
+            let mut p = Prefs::load(&shut.join("prefs.json"));
+            p.theme = Some("light".to_owned());
+            let refused = p.save(&shut.join("prefs.json"));
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(refused.unwrap_err().contains("not overwritten"));
+            assert_eq!(Prefs::load(&shut.join("prefs.json")).theme.as_deref(), Some("dark"));
+        } else {
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    // Saving creates the folder.
+    let fresh = dir.join("new").join("prefs.json");
+    let mut p = Prefs::default();
+    p.theme = Some("system".to_owned());
+    p.save(&fresh).unwrap();
+    assert_eq!(Prefs::load(&fresh).theme.as_deref(), Some("system"));
 }

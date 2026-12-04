@@ -1,0 +1,8 @@
+# Keys work headless: → opens the next file in the folder, I smooths, a scroll zooms in.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"key": "ArrowRight"}
+{"settle": true}
+{"key": "I"}
+{"scroll": [430, 400], "dy": 240}
+{"shot": "keys-dark.png"}

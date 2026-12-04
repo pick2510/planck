@@ -43,8 +43,9 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
 | Layer | Crate | Job |
 |---|---|---|
 | L0 | `crates/thermogram` | reading formats, radiometry, palettes, measurements, alignment, composing the picture |
-| L1 | `crates/engine` | the `Session` (open file, folder browsing, view settings, measurements, parameters, alignment, export) and the command registry; background work on plain threads, driven by `Session::poll` |
-| apps | `apps/planck`, `apps/planck-cli` | the desktop viewer (egui) and the command line |
+| L1 | `crates/engine` | the `Session` (open file, folder browsing, view settings, measurements, parameters, alignment, export), the command registry and the saved settings (`Prefs`); background work on plain threads, driven by `Session::poll` |
+| L2 | `crates/ui-egui` | the viewer's screens, the light and dark themes (`theme.rs`: every colour is a named token; no colour literals in widgets except those drawn on the image), the window's own commands (`ui.*`), headless tests and screenshots |
+| apps | `apps/planck`, `apps/planck-cli` | the desktop window (arguments, icon, settings file) and the command line |
 
 - **Everything is a command:** a `CommandSpec` in `crates/engine/src/cmd.rs` with a stable id (`view.mode`), a label,
   where the viewer offers it, its parameters (a JSON object), and why it can't run when it can't. Buttons, menus
@@ -56,6 +57,8 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   which can't carry a file name that isn't valid UTF-8.
 - **Ids are stable:** renaming or moving a control never changes its command's id or parameters.
 - The existing `planck-cli` subcommands keep their flags and output; they run on a `Session` too.
+- **Every control has a name** for screen readers: a label, `labelled_by` its row's label, or `named(…)`. The
+  headless tests fail on a control without one.
 
 ## Deliberately different
 
@@ -74,7 +77,10 @@ the maintainer's decision. Tests generate their own synthetic files.
 `cargo xtask ci`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, `cargo xtask layers` and `cargo deny check licenses`.
 
-GUI check without a display:
-`env -u WAYLAND_DISPLAY xvfb-run -a cargo run --release -p planck -- FILE --screenshot out.png --mode overlay --edges 50`.
+GUI checks without a display (no Xvfb): `crates/ui-egui/tests/it` drives the real viewer headless with
+egui_kittest (clicks, keys, drags), and `ui_shot` renders it offscreen with wgpu from a script of steps:
+`cargo run -p planck-ui-egui --example ui_shot -- SCRIPT.jsonl` (format at the top of
+`crates/ui-egui/examples/ui_shot.rs`; `crates/ui-egui/examples/shots/render.sh OUT` renders every script there).
+Screenshots for pull requests come from `ui_shot`. The viewer's `--screenshot out.png` still saves a real window.
 
 Before pushing: an independent review of the change, and screenshots for the maintainer.

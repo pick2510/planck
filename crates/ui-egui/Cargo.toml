@@ -1,0 +1,28 @@
+[package]
+name = "planck-ui-egui"
+description = "planck's egui interface: the viewer's screens, theme and headless screenshots"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+planck-thermogram.workspace = true
+planck-engine.workspace = true
+serde_json.workspace = true
+image.workspace = true
+eframe = "0.37"
+rfd = "0.18"
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["eframe", "wgpu"] }
+# The fonts the real window falls back to (eframe adds the same provider).
+egui_system_font_provider = "0.37"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true
