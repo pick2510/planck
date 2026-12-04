@@ -481,6 +481,22 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
     p.theme = Some("system".to_owned());
     assert!(p.save(&near).is_err(), "would not fit");
     assert_eq!(Prefs::load(&near).theme.as_deref(), Some("dark"), "left as it was");
+    // A file that can't be read is not overwritten either (unless running with permission to read anything).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.join("locked.json");
+        std::fs::write(&locked, r#"{"theme": "dark", "other": 1}"#).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o200)).unwrap();
+        if std::fs::read(&locked).is_err() {
+            let mut p = Prefs::load(&locked);
+            assert_eq!(p.theme, None);
+            p.theme = Some("light".to_owned());
+            assert!(p.save(&locked).unwrap_err().contains("not overwritten"));
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(Prefs::load(&locked).theme.as_deref(), Some("dark"));
+        }
+    }
     // Saving creates the folder.
     let fresh = dir.join("new").join("prefs.json");
     let mut p = Prefs::default();

@@ -12,8 +12,9 @@ pub struct Prefs {
     pub theme: Option<String>,
     /// Everything else in the file, written back as read.
     other: Map<String, Value>,
-    /// The file was too large to read: saving would lose what it holds, so it is refused.
-    oversized: bool,
+    /// Why the file could not be read (too large, no permission): saving would lose what it holds, so it is
+    /// refused.
+    unread: Option<String>,
 }
 
 /// Largest settings file read; anything bigger is ignored as broken.
@@ -30,11 +31,11 @@ impl Prefs {
         // Read at most one byte past the limit, whatever the size said a moment ago.
         let mut bytes = Vec::new();
         let read = std::fs::File::open(path).and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes));
-        if read.is_err() {
-            return Self::default();
+        if let Err(e) = read {
+            return Self { unread: Some(format!("could not be read ({e})")), ..Self::default() };
         }
         if bytes.len() as u64 > MAX_BYTES {
-            return Self { oversized: true, ..Self::default() };
+            return Self { unread: Some(format!("is larger than {} KiB", MAX_BYTES / 1024)), ..Self::default() };
         }
         // A broken file is replaced on the next save: nothing in it can be kept.
         let Ok(Value::Object(mut other)) = serde_json::from_slice(&bytes) else {
@@ -44,15 +45,15 @@ impl Prefs {
             Some(Value::String(s)) if matches!(s.as_str(), "system" | "light" | "dark") => Some(s),
             _ => None,
         };
-        Self { theme, other, oversized: false }
+        Self { theme, other, unread: None }
     }
 
     /// Writes the settings to `path` (through a temporary file of its own, so a crash or another planck saving at
     /// the same time never leaves a half-written file), creating its folder. A link is followed: the file it points
     /// to is replaced, not the link.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if self.oversized {
-            return Err(format!("{} is larger than {} KiB; not overwritten", path.display(), MAX_BYTES / 1024));
+        if let Some(why) = &self.unread {
+            return Err(format!("{} {why}; not overwritten", path.display()));
         }
         let path = &resolve(path)?;
         let mut map = self.other.clone();
