@@ -294,6 +294,11 @@ impl App {
                 self.downloads.push(super::Download { name, bytes });
                 status
             }
+            // Checked again: another file may have opened since the name was chosen.
+            #[cfg(not(target_arch = "wasm32"))]
+            (Ok(_), ShotTarget::File(path)) if self.session.doc().is_some_and(|doc| planck_thermogram::same_file(&path, &doc.path)) => {
+                "error: refusing to overwrite the open thermogram; choose another name".to_owned()
+            }
             #[cfg(not(target_arch = "wasm32"))]
             (Ok(bytes), ShotTarget::File(path)) => match std::fs::write(&path, bytes) {
                 Ok(()) => format!("Saved {}", path.display()),

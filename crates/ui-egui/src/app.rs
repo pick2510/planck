@@ -866,6 +866,8 @@ impl App {
             self.renaming = None;
             self.selected = None;
             self.drawing = None;
+            // A save of the old file's plot still waiting for the window's picture is dropped.
+            self.plot_shot = None;
             self.gesture = match self.gesture {
                 Gesture::Edit(..) => Gesture::Stale,
                 g => g,
