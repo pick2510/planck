@@ -104,8 +104,8 @@ impl Prefs {
 /// whose target is missing is followed too (the target is created); a path that doesn't exist yet is itself.
 fn resolve(path: &Path) -> Result<PathBuf, String> {
     let mut at = path.to_path_buf();
-    // A few links deep at most: a loop is an error, not a hang.
-    for _ in 0..8 {
+    // Eight links deep at most (each pass follows one; the last checks where they led): a loop is an error.
+    for _ in 0..=8 {
         match std::fs::symlink_metadata(&at) {
             Ok(m) if m.file_type().is_symlink() => {
                 let target = std::fs::read_link(&at).map_err(|e| format!("{}: {e}", at.display()))?;

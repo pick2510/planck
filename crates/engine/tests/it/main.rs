@@ -449,18 +449,33 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
         p.save(&link).unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(Prefs::load(&target).theme.as_deref(), Some("dark"));
+        // Eight links deep is followed; nine is not.
+        let chain = |n: usize, tag: &str| {
+            for i in 0..n {
+                let next = if i + 1 == n { "made.json".to_owned() } else { format!("{tag}{}.json", i + 1) };
+                std::os::unix::fs::symlink(next, dir.join(format!("{tag}{i}.json"))).unwrap();
+            }
+            dir.join(format!("{tag}0.json"))
+        };
+        assert!(p.save(&chain(8, "eight")).is_ok());
+        assert!(p.save(&chain(9, "nine")).is_err());
         let looped = dir.join("loop.json");
         std::os::unix::fs::symlink("loop.json", &looped).unwrap();
         assert!(p.save(&looped).is_err());
     }
-    // What is saved can be read back: a file just under the limit is written compactly, never past it.
+    // What is saved can be read back: readable when it fits, compact when only that fits, never past the limit.
     let near = dir.join("near.json");
-    std::fs::write(&near, format!(r#"{{"theme":"dark","pad":"{}"}}"#, "x".repeat(65_400))).unwrap();
-    let mut p = Prefs::load(&near);
-    assert_eq!(p.theme.as_deref(), Some("dark"));
-    p.theme = Some("light".to_owned());
-    p.save(&near).unwrap();
-    assert_eq!(Prefs::load(&near).theme.as_deref(), Some("light"));
+    for (pad, compact) in [(65_400, false), (65_505, true)] {
+        std::fs::write(&near, format!(r#"{{"theme":"dark","pad":"{}"}}"#, "x".repeat(pad))).unwrap();
+        let mut p = Prefs::load(&near);
+        assert_eq!(p.theme.as_deref(), Some("dark"));
+        p.theme = Some("light".to_owned());
+        p.save(&near).unwrap();
+        assert_eq!(Prefs::load(&near).theme.as_deref(), Some("light"), "{pad}");
+        let text = std::fs::read_to_string(&near).unwrap();
+        assert!(text.len() <= 64 * 1024);
+        assert_eq!(!text.contains("\n  "), compact, "{pad}");
+    }
     std::fs::write(&near, format!(r#"{{"theme":"dark","pad":"{}"}}"#, "x".repeat(65_510))).unwrap();
     let mut p = Prefs::load(&near);
     p.theme = Some("system".to_owned());

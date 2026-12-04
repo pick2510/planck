@@ -188,10 +188,13 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
     } else if let Some(id) = step.get("cmd") {
         let id = id.as_str().ok_or_else(|| Failure::Script("cmd takes a command id".to_owned()))?;
         let params = step.get("params").cloned().unwrap_or(Value::Null);
+        let before = h.state().session().status.clone();
         h.state_mut().command(id, &params).map_err(|e| Failure::Step(format!("{id}: {e}")))?;
         settle(h)?;
-        // Background work the command started (a folder search) reports its failure in the status line.
-        if let Some(e) = h.state().session().status.strip_prefix("error: ") {
+        // Background work the command started (a folder search) reports its failure in the status line; an error
+        // left there by an earlier step is not this command's.
+        let status = &h.state().session().status;
+        if let Some(e) = status.strip_prefix("error: ").filter(|_| *status != before) {
             return Err(Failure::Step(format!("{id}: {e}")));
         }
     } else if let Some(v) = step.get("settle") {
