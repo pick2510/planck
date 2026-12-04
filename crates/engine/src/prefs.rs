@@ -80,12 +80,23 @@ impl Prefs {
         let mut name = path.file_name().unwrap_or_default().to_os_string();
         name.push(format!(".{}-{n}.tmp", std::process::id()));
         let tmp = path.with_file_name(name);
-        // The new file keeps the old one's permissions (a private file stays private).
+        // The new file keeps the old one's permissions (a private file stays private). The temporary file is
+        // private from its creation, so the settings are never readable by others while it is written.
         let keep = |tmp: &Path| match std::fs::metadata(path) {
             Ok(m) => std::fs::set_permissions(tmp, m.permissions()),
             Err(_) => Ok(()),
         };
-        let written = std::fs::write(&tmp, text)
+        let write = |tmp: &Path| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut f = options.open(tmp)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()
+        };
+        let written = write(&tmp)
             .and_then(|()| keep(&tmp))
             .map_err(|e| format!("{}: {e}", tmp.display()))
             .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display())));

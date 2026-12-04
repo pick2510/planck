@@ -10,6 +10,37 @@ use planck_thermogram::{SourceFormat, Thermogram, plain};
 use serde_json::{Value, json};
 
 /// A folder of its own per test.
+/// Removes a test's folder when the test ends, passed or failed.
+struct Cleanup(PathBuf);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        // Permissions a test took away come back first, so everything can be removed.
+        #[cfg(unix)]
+        for e in walk(&self.0) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&e, std::fs::Permissions::from_mode(0o700));
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Every folder and file under `dir` (not following links), folders first.
+#[cfg(unix)]
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![dir.to_path_buf()];
+    let mut i = 0;
+    while let Some(d) = out.get(i).cloned() {
+        i += 1;
+        if std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
+            out.extend(std::fs::read_dir(&d).into_iter().flatten().flatten().map(|e| e.path()));
+        }
+    }
+    out
+}
+
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("planck-engine-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -378,6 +409,7 @@ fn the_parallax_fit_runs_when_the_photo_is_used() {
 fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
     use planck_engine::Prefs;
     let dir = temp_dir("prefs");
+    let _cleanup = Cleanup(dir.clone());
     let path = dir.join("sub").join("prefs.json");
     // Missing, broken, the wrong shape, an unknown theme, too large, a folder: the defaults.
     assert_eq!(Prefs::load(&path), Prefs::default());
@@ -508,6 +540,14 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
         p.theme = Some("light".to_owned());
         p.save(&private).unwrap();
         assert_eq!(std::fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o600);
+        // A file others may read stays readable to them (the temporary file's privacy is not carried over).
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o644)).unwrap();
+        p.save(&private).unwrap();
+        assert_eq!(std::fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o644);
+        // A new file is private.
+        let fresh = dir.join("fresh.json");
+        p.save(&fresh).unwrap();
+        assert_eq!(std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o600);
         let shut = dir.join("shut");
         std::fs::create_dir(&shut).unwrap();
         std::fs::write(shut.join("prefs.json"), r#"{"theme": "dark"}"#).unwrap();
