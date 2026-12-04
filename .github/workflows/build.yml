@@ -26,6 +26,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: cargo xtask layers
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses

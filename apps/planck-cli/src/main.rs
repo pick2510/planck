@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use std::sync::atomic::AtomicBool;
 
-use planck_thermogram::align::{self, Geometry};
-use planck_thermogram::compose::{self, Mode};
+use planck_engine::{ParamsChange, Session};
+use planck_thermogram::align::Geometry;
+use planck_thermogram::compose::Mode;
 use planck_thermogram::measure::{self, Measurement};
-use planck_thermogram::{Palette, Shape, Thermogram, Unit, palette, plain};
+use planck_thermogram::{Palette, Shape, Thermogram, Unit, palette};
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -104,6 +104,37 @@ enum Command {
         #[command(flatten)]
         params: Params,
     },
+    /// Open FILE and run commands on it by id, in the order given (the viewer runs the same ones); see `commands`.
+    Run {
+        file: PathBuf,
+        /// A command and its parameters as a JSON object, e.g. --cmd view.mode='{"mode":"overlay"}' or
+        /// --cmd range.fit (repeatable).
+        #[arg(long = "cmd", value_name = "ID[=JSON]", value_parser = parse_cmd, required = true)]
+        cmds: Vec<(String, serde_json::Value)>,
+        /// Print each command's outcome as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The commands `run` takes: id, what it does, where the viewer offers it, and its parameters.
+    Commands {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// `ID` or `ID=JSON`: a known command and a JSON object (or nothing).
+fn parse_cmd(s: &str) -> Result<(String, serde_json::Value), String> {
+    let (id, params) = match s.split_once('=') {
+        Some((id, json)) => (id.trim(), serde_json::from_str(json).map_err(|e| format!("parameters are not JSON: {e}"))?),
+        None => (s.trim(), serde_json::Value::Null),
+    };
+    if planck_engine::cmd::find(id).is_none() {
+        return Err(format!("unknown command {id:?} (see planck-cli commands)"));
+    }
+    if !(params.is_object() || params.is_null()) {
+        return Err("parameters are a JSON object".to_owned());
+    }
+    Ok((id.to_owned(), params))
 }
 
 /// Photo alignment for overlay and edges.
@@ -161,20 +192,6 @@ fn parse_mode(s: &str) -> Result<Mode, String> {
     Mode::parse(s).ok_or_else(|| format!("unknown mode {s:?} (use thermal, overlay or visible)"))
 }
 
-/// Alignment used for a render: stored, improved by the fit when clearly better, plus a manual shift.
-fn geometry(t: &Thermogram, a: &Alignment) -> Option<Geometry> {
-    let stored = Geometry::stored(t)?;
-    let mut g = stored;
-    if !a.stored_alignment
-        && let Ok(fit) = align::fit(t, stored, &AtomicBool::new(false))
-        && fit.is_improvement()
-    {
-        g = fit.geometry;
-    }
-    let (dx, dy) = a.shift.unwrap_or((0.0, 0.0));
-    Some(g.shifted(dx, dy))
-}
-
 /// Measurement parameters that replace the file's values (radiometric files only).
 #[derive(Args, Default)]
 struct Params {
@@ -200,37 +217,31 @@ impl Params {
         self.emissivity.is_none() && self.distance.is_none() && self.reflected.is_none() && self.air.is_none() && self.humidity.is_none()
     }
 
-    fn apply(&self, t: &mut Thermogram) -> Result<(), String> {
+    fn apply(&self, s: &mut Session) -> Result<(), String> {
         if self.is_empty() {
             return Ok(());
         }
-        let Some(mut r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) else {
+        let t = s.doc().map(|d| &d.t).ok_or("no file is open")?;
+        let Some(r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) else {
             return Err("measurement parameters need a radiometric file (this one holds temperatures already)".to_owned());
         };
         if !r.models_atmosphere() && (self.distance.is_some() || self.air.is_some() || self.humidity.is_some()) {
             return Err("this file has no atmosphere model: --distance, --air and --humidity would change nothing".to_owned());
         }
         // Values were range-checked when the arguments were parsed.
-        if let Some(e) = self.emissivity {
-            r.emissivity = e;
+        let change = ParamsChange {
+            emissivity: self.emissivity,
+            distance: self.distance,
+            reflected: self.reflected,
+            air: self.air,
+            humidity: self.humidity,
+            window_transmission: None,
+        };
+        s.set_params(&change)?;
+        match s.doc().and_then(|d| d.t.metadata.radiometry).and_then(|r| r.problem()) {
+            Some(p) => Err(format!("no temperatures: {p}")),
+            None => Ok(()),
         }
-        if let Some(d) = self.distance {
-            r.distance_m = d;
-        }
-        if let Some(v) = self.reflected {
-            r.reflected_c = v;
-        }
-        if let Some(v) = self.air {
-            r.atmosphere_c = v;
-        }
-        if let Some(h) = self.humidity {
-            r.humidity = h / 100.0;
-        }
-        if let Some(p) = r.problem() {
-            return Err(format!("no temperatures: {p}"));
-        }
-        t.set_radiometry(r);
-        Ok(())
     }
 }
 
@@ -316,10 +327,17 @@ fn main() -> ExitCode {
     }
 }
 
-fn load(path: &Path, params: &Params) -> Result<Thermogram, String> {
-    let mut t = Thermogram::open(path).map_err(|e| e.to_string())?;
-    params.apply(&mut t)?;
-    Ok(t)
+/// A session with `path` open (its folder is not listed) and the parameters applied.
+fn load(path: &Path, params: &Params) -> Result<Session, String> {
+    let mut s = Session::default();
+    s.open(path, false).map_err(|e| e.to_string())?;
+    params.apply(&mut s)?;
+    Ok(s)
+}
+
+/// The open thermogram and its working measurements.
+fn doc(s: &Session) -> Result<&planck_engine::Doc, String> {
+    s.doc().ok_or_else(|| "no file is open".to_owned())
 }
 
 fn json<T: Serialize>(v: &T) -> Result<String, String> {
@@ -348,68 +366,17 @@ struct MeasurementReport {
 fn run(command: Command) -> Result<String, String> {
     match command {
         Command::Inspect { file, params, spots, boxes, renames, json: as_json } => {
-            let mut t = load(&file, &params)?;
+            let mut s = load(&file, &params)?;
             // Added after the file's own, named as given or like the viewer names them.
             let added: Vec<(Option<String>, Shape)> = spots.into_iter().chain(boxes).collect();
-            for &(_, shape) in &added {
-                let (w, h) = (t.width() as f32, t.height() as f32);
-                let inside = match shape {
-                    Shape::Spot { x, y } => (0.0..w).contains(&x) && (0.0..h).contains(&y),
-                    // The origin on a pixel too: a tiny width can round `x + bw` back to `w`.
-                    Shape::Area { x, y, w: bw, h: bh } => (0.0..w).contains(&x) && (0.0..h).contains(&y) && x + bw <= w && y + bh <= h,
-                    _ => true,
-                };
-                if !inside {
-                    let what = match shape {
-                        Shape::Spot { x, y } => format!("spot {x},{y}"),
-                        Shape::Area { x, y, w, h } => format!("box {x},{y},{w},{h}"),
-                        _ => "measurement".to_owned(),
-                    };
-                    return Err(format!("{what} is not inside the {}×{} image", t.width(), t.height()));
-                }
-                // A box reads the pixels from floor(x) to floor(x + w): one inside a single pixel reads none.
-                if let Shape::Area { x, y, w: bw, h: bh } = shape
-                    && ((x + bw).floor() <= x.floor() || (y + bh).floor() <= y.floor())
-                {
-                    return Err(format!("box {x},{y},{bw},{bh} covers no whole pixel"));
-                }
-            }
-            // Given names first, checked against the file's and each other; then numbers for the rest (so an
-            // unnamed spot can't take the "Sp1" a later --box Sp1=… asks for).
-            // Staged at the end of the file's list (not a copy of it), then put back in the order given.
-            let file_len = t.measurements.len();
-            let mut n_named = 0;
-            for (name, shape) in &added {
-                if let Some(name) = name {
-                    t.measurements.push(Measurement { label: String::new(), shape: *shape });
-                    let i = t.measurements.len().saturating_sub(1);
-                    let label = measure::rename(&t.measurements, i, name).map_err(|e| format!("can't name a measurement {name:?}: {e}"))?;
-                    if let Some(m) = t.measurements.last_mut() {
-                        m.label = label;
-                    }
-                    n_named += 1;
-                }
-            }
-            for (name, shape) in &added {
-                if name.is_none() {
-                    let label = measure::next_label(&t.measurements, shape.prefix());
-                    t.measurements.push(Measurement { label, shape: *shape });
-                }
-            }
-            let mut tail = t.measurements.split_off(file_len);
-            let mut unnamed = tail.split_off(n_named.min(tail.len())).into_iter();
-            let mut named = tail.into_iter();
-            for (name, _) in &added {
-                t.measurements.extend(if name.is_some() { named.next() } else { unnamed.next() });
-            }
+            s.add_measurements(&added)?;
             // Then renames, of the file's measurements or added ones, in the order given.
             for (old, new) in renames {
-                let i = measure::find(&t.measurements, &old)?;
-                let label = measure::rename(&t.measurements, i, &new).map_err(|e| format!("can't rename {old:?}: {e}"))?;
-                if let Some(m) = t.measurements.get_mut(i) {
-                    m.label = label;
-                }
+                let i = s.find_measurement(&old)?;
+                s.rename_measurement(i, &new).map_err(|e| format!("can't rename {old:?}: {e}"))?;
             }
+            let d = doc(&s)?;
+            let t = &d.t;
             let report = Inspect {
                 format: t.format,
                 width: t.width(),
@@ -418,16 +385,17 @@ fn run(command: Command) -> Result<String, String> {
                 stats_celsius: t.stats(),
                 visible_photo: t.visible.as_ref().map(|p| (p.width(), p.height())),
                 metadata: &t.metadata,
-                measurements: t
+                measurements: d
                     .measurements
                     .iter()
-                    .map(|m| MeasurementReport { label: m.display_label(), shape: m.shape, celsius: m.read(&t) })
+                    .map(|m| MeasurementReport { label: m.display_label(), shape: m.shape, celsius: m.read(t) })
                     .collect(),
             };
-            if as_json { json(&report) } else { Ok(inspect_text(&t)) }
+            if as_json { json(&report) } else { Ok(inspect_text(t, &d.measurements)) }
         }
         Command::At { file, x, y, params, unit, json: as_json } => {
-            let t = load(&file, &params)?;
+            let s = load(&file, &params)?;
+            let t = &doc(&s)?.t;
             if x >= t.width() || y >= t.height() {
                 return Err(format!("pixel ({x}, {y}) is outside the {}×{} image", t.width(), t.height()));
             }
@@ -448,8 +416,9 @@ fn run(command: Command) -> Result<String, String> {
             }
         }
         Command::Render { file, output, palette: pal, mode, edges, smooth, alignment, min, max, params } => {
-            let t = load(&file, &params)?;
-            let (lo, hi) = match (mode, t.stats()) {
+            let mut s = load(&file, &params)?;
+            let d = doc(&s)?;
+            let (lo, hi) = match (mode, d.t.stats()) {
                 (Mode::Visible, _) => (0.0, 1.0),
                 (_, Some(stats)) => (min.unwrap_or(stats.min), max.unwrap_or(stats.max)),
                 (_, None) => return Err("the file has no temperatures to render".to_owned()),
@@ -458,21 +427,31 @@ fn run(command: Command) -> Result<String, String> {
                 return Err(format!("range {lo} to {hi} °C is empty"));
             }
             let needs_photo = mode == Mode::Overlay || edges > 0.0;
-            let geometry = if needs_photo { geometry(&t, &alignment) } else { None };
-            if needs_photo && geometry.is_none() {
+            if needs_photo && d.stored_geometry.is_none() {
                 return Err("overlay and edges need a visible photo with alignment data".to_owned());
             }
-            let plane = if edges > 0.0 { t.visible.as_deref().map(align::edges) } else { None };
-            let lut = pal.lut_for(&t);
-            let opts = compose::Options { mode, lut: &lut, lo, hi, edges: edges / 100.0, geometry, edge_plane: plane.as_ref(), interpolate: smooth };
-            let c = compose::compose(&t, &opts).map_err(|e| e.to_string())?;
-            palette::save_rgba(c.width, c.height, c.rgba, &output).map_err(|e| e.to_string())?;
+            if mode == Mode::Visible && d.t.visible.is_none() {
+                return Err(planck_thermogram::Error::Unsupported("this file has no visible photo".to_owned()).to_string());
+            }
+            s.set_palette(pal);
+            s.set_mode(mode)?;
+            s.set_edges(edges / 100.0)?;
+            s.set_interpolate(smooth);
+            s.set_range(lo, hi)?;
+            s.set_auto_align(!alignment.stored_alignment);
+            let (dx, dy) = alignment.shift.unwrap_or((0.0, 0.0));
+            s.set_shift(dx, dy)?;
+            // The automatic fit, when the photo is used; without a clearly better fit the stored alignment stays.
+            if needs_photo && !alignment.stored_alignment {
+                let _ = s.fit_now();
+            }
+            s.export_render(&output)?;
             Ok(String::new())
         }
         Command::Align { file, json: as_json } => {
-            let t = load(&file, &Params::default())?;
-            let stored = Geometry::stored(&t).ok_or("the file has no visible photo with alignment data")?;
-            let fit = align::fit(&t, stored, &AtomicBool::new(false)).map_err(|e| e.to_string())?;
+            let mut s = load(&file, &Params::default())?;
+            let stored = doc(&s)?.stored_geometry.ok_or("the file has no visible photo with alignment data")?;
+            let fit = s.fit_now()?;
             #[derive(Serialize)]
             struct Report {
                 stored: Geometry,
@@ -497,15 +476,62 @@ fn run(command: Command) -> Result<String, String> {
             }
         }
         Command::Export { file, output, params } => {
-            let t = load(&file, &params)?;
-            let ext = output.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            if ext == "png" { plain::write_png16(&t, &output) } else { plain::write_tiff(&t, &output) }.map_err(|e| e.to_string())?;
+            let mut s = load(&file, &params)?;
+            s.export_temperatures(&output, None)?;
             Ok(String::new())
+        }
+        Command::Run { file, cmds, json: as_json } => {
+            let mut s = load(&file, &Params::default())?;
+            #[derive(Serialize)]
+            struct Outcome {
+                id: String,
+                message: String,
+            }
+            let mut done = Vec::new();
+            for (id, params) in cmds {
+                s.status.clear();
+                let mut message = s.run(&id, &params).map_err(|e| format!("{id}: {e}"))?;
+                // Background work a command starts (browsing the folder, the parallax fit) finishes before the next.
+                while s.poll() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                if let Some(e) = s.status.strip_prefix("error: ") {
+                    return Err(format!("{id}: {e}"));
+                }
+                if message.is_empty() {
+                    message = std::mem::take(&mut s.status);
+                }
+                done.push(Outcome { id, message });
+            }
+            if as_json { json(&done) } else { Ok(done.into_iter().map(|o| o.message).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n")) }
+        }
+        Command::Commands { json: as_json } => {
+            #[derive(Serialize)]
+            struct Spec {
+                id: &'static str,
+                label: &'static str,
+                location: &'static str,
+                shortcut: Option<&'static str>,
+                params: &'static str,
+            }
+            let specs: Vec<Spec> = planck_engine::commands()
+                .iter()
+                .map(|c| Spec { id: c.id, label: c.label, location: c.location, shortcut: c.shortcut, params: c.params })
+                .collect();
+            if as_json {
+                json(&specs)
+            } else {
+                Ok(specs
+                    .iter()
+                    .map(|c| if c.params.is_empty() { format!("{}  {}", c.id, c.label) } else { format!("{}  {}  ({})", c.id, c.label, c.params) })
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
         }
     }
 }
 
-fn inspect_text(t: &Thermogram) -> String {
+fn inspect_text(t: &Thermogram, measurements: &[Measurement]) -> String {
     let mut lines = vec![format!("format: {}", t.format.label()), format!("size: {} × {} px", t.width(), t.height())];
     let c = |v: f32| Unit::Celsius.format(Some(v));
     match t.stats() {
@@ -544,7 +570,7 @@ fn inspect_text(t: &Thermogram) -> String {
     if let Some(p) = &m.camera_palette {
         lines.push(format!("camera palette: {} ({} colours)", p.name.as_deref().unwrap_or("unnamed"), p.colors.len()));
     }
-    for meas in &t.measurements {
+    for meas in measurements {
         let r = meas.read(t);
         let v = match (meas.shape, r) {
             (_, None) => "no temperature".to_owned(),

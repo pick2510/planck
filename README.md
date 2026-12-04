@@ -32,7 +32,8 @@ Linux, Windows and macOS.
 - **Browse a folder** with ← / →, zoom with the scroll wheel, pan by dragging
 - **Export:** the current view as PNG or JPEG (exactly what is shown: view, palette, range, edges, alignment), and
   the temperatures as 32-bit float TIFF (°C) or 16-bit PNG (centikelvin)
-- **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, check alignment
+- **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, check alignment, and run any of
+  the viewer's actions by id
 
 ## File formats
 
@@ -70,6 +71,8 @@ planck-cli align IR_0001.jpg                      # stored vs. fitted photo alig
 planck-cli inspect IR_0001.jpg --emissivity 0.9 --distance 3
 planck-cli inspect IR_0001.jpg --box 40,30,80,60 --spot 120,90   # own measurements (thermal pixels)
 planck-cli inspect IR_0001.jpg --box Door=40,30,80,60 --rename Sp1=Pipe   # named; renamed (by shown name)
+planck-cli commands                               # every action of the viewer, by id
+planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
 ```
 
 Exit status: 0 success, 1 failure, 2 usage error. With `--json`, stdout holds only JSON.

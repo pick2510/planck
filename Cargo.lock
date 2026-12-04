@@ -2615,8 +2615,10 @@ dependencies = [
  "clap",
  "eframe",
  "image",
+ "planck-engine",
  "planck-thermogram",
  "rfd",
+ "serde_json",
 ]
 
 [[package]]
@@ -2625,8 +2627,17 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "image",
+ "planck-engine",
  "planck-thermogram",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "planck-engine"
+version = "0.1.0"
+dependencies = [
+ "planck-thermogram",
  "serde_json",
 ]
 
@@ -4401,6 +4412,13 @@ name = "xml-rs"
 version = "0.8.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "yeslogic-fontconfig-sys"

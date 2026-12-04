@@ -264,3 +264,84 @@ fn usage_errors_exit_2() {
     assert_eq!(cli(&["render", "x.jpg", "-o", "y.png", "--palette", "nope"]).status.code(), Some(2));
     assert_eq!(cli(&["frobnicate"]).status.code(), Some(2));
 }
+
+#[test]
+fn run_applies_commands_in_order_and_says_what_they_did() {
+    let file = thermal_png();
+    let out = dir().join(format!("run-{}.tiff", std::process::id()));
+    let o = cli(&[
+        "run",
+        &file,
+        "--cmd",
+        r#"measure.add={"items":[{"shape":"1,1"},{"shape":"0,0,4,2","name":"Door"}]}"#,
+        "--cmd",
+        r#"measure.rename={"name":"sp1","to":"Pipe"}"#,
+        "--cmd",
+        &format!(r#"export.temperatures={{"path":{}}}"#, serde_json::to_string(&out).unwrap()),
+        "--json",
+    ]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let ids: Vec<&str> = v.as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["measure.add", "measure.rename", "export.temperatures"]);
+    assert_eq!(v[1]["message"], "Renamed Sp1 to Pipe");
+    assert!(out.exists());
+    // A failing command stops the run with exit 1; an unknown one or bad JSON is a usage error.
+    let o = cli(&["run", &file, "--cmd", r#"measure.rename={"name":"nope","to":"X"}"#]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).starts_with("error: measure.rename: "));
+    for bad in ["no.such", "view.mode={", "view.mode=[1]"] {
+        assert_eq!(cli(&["run", &file, "--cmd", bad]).status.code(), Some(2), "{bad}");
+    }
+}
+
+#[test]
+fn commands_lists_every_command_run_takes() {
+    let o = cli(&["commands", "--json"]);
+    assert!(o.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let ids: Vec<&str> = v.as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"view.mode") && ids.contains(&"export.render"));
+    for id in ids {
+        // Each listed id is accepted by `run` (it may then fail for want of parameters, never as unknown).
+        let o = cli(&["run", &thermal_png(), "--cmd", id]);
+        assert_ne!(o.status.code(), Some(2), "{id}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
+#[test]
+fn run_waits_for_a_folder_search_and_reports_it() {
+    let d = std::env::temp_dir().join(format!("planck-cli-browse-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let ck = |c: f32| ((c + 273.15) * 100.0).round() as u16;
+    for (name, c) in [("a.png", 20.0), ("b.png", 30.0)] {
+        image::ImageBuffer::<image::Luma<u16>, _>::from_fn(4, 2, |_, _| image::Luma([ck(c)])).save(d.join(name)).unwrap();
+    }
+    let a = d.join("a.png");
+    let o = cli(&[
+        "run",
+        a.to_str().unwrap(),
+        "--cmd",
+        &format!("file.open={}", serde_json::json!({"path": a})),
+        "--cmd",
+        "file.next",
+        "--cmd",
+        "file.next",
+    ]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8_lossy(&o.stdout);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines, ["Opened a.png", "Opened b.png", "Last thermogram in the folder"]);
+}
+
+#[test]
+fn errors_name_the_file_as_given_and_buttons_work_from_scripts() {
+    let o = cli(&["inspect", "no-such-dir/none.jpg"]);
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains(" no-such-dir/none.jpg") && !err.contains(&*std::env::current_dir().unwrap().to_string_lossy()), "{err}");
+    // The viewer's + Spot and + Box: in the middle of the shown image, without drawing it first.
+    let o = cli(&["run", &thermal_png(), "--cmd", "measure.addSpot", "--cmd", "measure.addBox"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().collect::<Vec<_>>(), ["Added Sp1", "Added Bx1"]);
+}
