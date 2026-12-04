@@ -342,3 +342,64 @@ fn every_icon_draws_something_in_both_themes() {
         }
     }
 }
+
+#[test]
+fn a_narrow_window_keeps_the_picture_and_scrolls_the_ribbon() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let zoom_in = |h: &Harness<'_, App>| h.get_by_role_and_label(Role::Button, "Zoom in").rect();
+    assert!(zoom_in(&h).right() <= 1200.0);
+    // Narrowed while running: the inspector gives way to the picture, the ribbon runs past the edge.
+    h.set_size(egui::vec2(640.0, 480.0));
+    h.run_steps(3);
+    let pane = h.get_by_label("Image").rect();
+    assert!(pane.left() >= 640.0 * 0.5 - 20.0, "the inspector takes {pane:?}");
+    let hidden = zoom_in(&h);
+    assert!(hidden.left() > 640.0, "{hidden:?}");
+    // The wheel over the ribbon scrolls it until the control is in view.
+    for _ in 0..20 {
+        h.event(egui::Event::PointerMoved(egui::pos2(300.0, 100.0)));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    let shown = zoom_in(&h);
+    assert!(shown.right() <= 640.0 && shown.left() >= 0.0, "{shown:?}");
+    h.get_by_role_and_label(Role::Button, "Zoom in").click();
+    h.run_steps(2);
+    // Dragging the inspector's edge: never past half the window.
+    h.set_size(egui::vec2(1200.0, 800.0));
+    h.run_steps(3);
+    // Just left of the pane's edge (320 points from the right at this width), on the canvas side.
+    let edge = 1200.0 - 320.0 - 2.0;
+    h.hover_at(egui::pos2(edge, 400.0));
+    h.run_steps(1);
+    h.drag_at(egui::pos2(edge, 400.0));
+    h.run_steps(1);
+    for x in [edge - 100.0, edge - 300.0, 100.0] {
+        h.hover_at(egui::pos2(x, 400.0));
+        h.run_steps(1);
+    }
+    h.drop_at(egui::pos2(100.0, 400.0));
+    h.run_steps(3);
+    let pane = h.get_by_label("Image").rect();
+    assert!(pane.left() < edge - 100.0 && pane.left() >= 600.0, "{edge} → {pane:?}");
+    // A long file name leaves the chevron in view.
+    let dir = temp_dir("narrow");
+    let long = dir.join(format!("{}.png", "a-very-long-file-name".repeat(8)));
+    png16(&long, 20.0);
+    h.state_mut().open_path(&long);
+    h.set_size(egui::vec2(640.0, 480.0));
+    settle(&mut h);
+    let chevron = h.get_by_role_and_label(Role::Button, "Minimise the ribbon").rect();
+    assert!(chevron.right() <= 640.0, "{chevron:?}");
+    // Wider again: the ribbon fits.
+    h.set_size(egui::vec2(1600.0, 900.0));
+    h.run_steps(3);
+    assert!(zoom_in(&h).right() <= 1600.0);
+}

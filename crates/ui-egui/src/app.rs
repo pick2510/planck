@@ -40,6 +40,8 @@ const LABEL_DISTANCE: f32 = 16.0;
 const LABEL_ANGLE: f32 = std::f32::consts::PI / 8.0;
 /// Largest manual alignment shift offered by the fields, photo pixels.
 const MAX_SHIFT: f32 = 400.0;
+/// Narrowest the inspector gets.
+const INSPECTOR_MIN: f32 = 220.0;
 /// Zoom in or out by this factor.
 const ZOOM_STEP: f32 = 1.25;
 
@@ -551,9 +553,13 @@ impl App {
         self.top(root);
         self.status_bar(root);
         if self.session.doc().is_some() && self.inspector {
+            // At most half the window, so the picture keeps room however narrow it gets.
+            let width = root.available_width();
+            let max = (width * 0.5).max(INSPECTOR_MIN);
             egui::Panel::right("inspector")
                 .resizable(true)
-                .default_size(320.0)
+                .default_size(320.0_f32.min(width * 0.4).max(INSPECTOR_MIN))
+                .size_range(INSPECTOR_MIN..=max)
                 .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::symmetric(12, 8)))
                 .show(root, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
@@ -756,7 +762,10 @@ impl App {
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
         let area = ui.max_rect();
-        let response = ui.allocate_rect(area, Sense::click_and_drag());
+        // The inspector's resize handle reaches into the canvas: the canvas leaves it that strip, or a press there
+        // would pan instead of resizing the pane.
+        let handle = if self.inspector && self.session.doc().is_some() { ui.style().interaction.resize_grab_radius_side } else { 0.0 };
+        let response = ui.allocate_rect(area.with_max_x(area.max.x - handle), Sense::click_and_drag());
         let painter = ui.painter_at(area);
         let view = *self.session.view();
         // The status bar was drawn before the canvas: a change shows on the next frame, asked for here.

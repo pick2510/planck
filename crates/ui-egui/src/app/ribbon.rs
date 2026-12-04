@@ -112,6 +112,10 @@ impl App {
             let body = egui::Panel::top("ribbon")
                 .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin { left: 8, right: 8, top: 6, bottom: 2 }))
                 .show(root, |ui| {
+                    // Too narrow a window: the groups scroll sideways (the wheel does it too), with a bar that
+                    // always shows there is more.
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                    ui.style_mut().always_scroll_the_only_direction = true;
                     egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
@@ -159,7 +163,10 @@ impl App {
             }
             ui.add_space(16.0);
             if let (Some(doc), Some((i, count))) = (self.session.doc(), self.session.position()) {
-                ui.label(egui::RichText::new(planck_engine::file_name(&doc.path)).strong());
+                // A long name is cut (whole on hover), leaving room for the position and the chevron.
+                let name = planck_engine::file_name(&doc.path);
+                let room = (ui.available_width() - 110.0).max(40.0);
+                ui.allocate_ui(vec2(room, 24.0), |ui| ui.add(egui::Label::new(egui::RichText::new(&name).strong()).truncate()).on_hover_text(&name));
                 ui.label(egui::RichText::new(format!("{} / {count}", i.saturating_add(1))).color(t.muted))
                     .on_hover_text("Position among the folder's files with thermogram extensions; ←/→ skip ordinary images");
             }
