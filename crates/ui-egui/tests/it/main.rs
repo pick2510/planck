@@ -973,3 +973,140 @@ fn settings_can_live_outside_a_file() {
     assert_eq!(h.state().theme(), ThemePreference::Light);
     assert_eq!(h.state().session().view().unit, planck_thermogram::Unit::Kelvin);
 }
+
+/// Two presses and releases at `at` in one frame: a double-click (the harness moves a quarter second a frame,
+/// beyond a double-click's 0.3 s).
+fn double_click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+    }
+    h.run_steps(2);
+}
+
+/// Whether the profile window shows `name`'s plot, after the frames a new window takes to appear.
+fn plot_shown(h: &mut Harness<'_, App>, name: &str) -> bool {
+    h.run_steps(3);
+    h.query_by_label(&format!("Temperature along {name}")).is_some()
+}
+
+#[test]
+fn a_line_is_drawn_by_two_clicks_and_clicking_it_shows_its_profile() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Line").click();
+    h.run_steps(2);
+    let (a, b) = (egui::pos2(300.0, 350.0), egui::pos2(550.0, 450.0));
+    click_at(&mut h, a);
+    h.run_steps(2);
+    assert!(h.state().session().doc().unwrap().measurements.is_empty(), "one point is no line yet");
+    click_at(&mut h, b);
+    h.run_steps(2);
+    let doc = h.state().session().doc().unwrap();
+    assert_eq!(doc.measurements.len(), 1);
+    assert!(matches!(doc.measurements[0].shape, planck_thermogram::Shape::Line { .. }));
+    // Added, selected and its profile shown; Esc closes it.
+    assert_eq!(h.state().selected(), Some(0));
+    assert!(plot_shown(&mut h, "Li1"));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(!plot_shown(&mut h, "Li1"));
+    // A click elsewhere draws nothing more; a click on the line shows its profile again.
+    click_at(&mut h, egui::pos2(300.0, 450.0));
+    h.run_steps(2);
+    assert_eq!((h.state().session().doc().unwrap().measurements.len(), h.state().selected()), (1, None));
+    click_at(&mut h, a + (b - a) / 2.0);
+    h.run_steps(2);
+    assert_eq!(h.state().selected(), Some(0));
+    assert!(plot_shown(&mut h, "Li1"));
+    // Removed: the profile goes with it.
+    h.get_by_role_and_label(Role::Button, "Remove").click();
+    h.run_steps(2);
+    assert!(!plot_shown(&mut h, "Li1"));
+}
+
+#[test]
+fn a_polyline_ends_with_enter_or_a_double_click_and_esc_cancels_it() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let count = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
+    let points = [egui::pos2(300.0, 350.0), egui::pos2(400.0, 450.0), egui::pos2(500.0, 330.0), egui::pos2(600.0, 420.0)];
+    // Esc cancels.
+    h.state_mut().command("ui.drawPolyline", &json!(null)).unwrap();
+    click_at(&mut h, points[0]);
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    click_at(&mut h, points[1]);
+    h.run_steps(2);
+    assert_eq!(count(&h), 0);
+    // Enter with two points: too few, and drawing goes on; Backspace takes one back.
+    h.state_mut().command("ui.drawPolyline", &json!(null)).unwrap();
+    for p in &points[..2] {
+        click_at(&mut h, *p);
+        h.run_steps(2);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(count(&h), 0);
+    click_at(&mut h, points[3]);
+    h.run_steps(2);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    click_at(&mut h, points[2]);
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let shape = h.state().session().doc().unwrap().measurements[0].shape.clone();
+    let planck_thermogram::Shape::Polyline { points: drawn } = shape else { panic!("a polyline: {shape:?}") };
+    assert_eq!(drawn.len(), 3);
+    assert!(plot_shown(&mut h, "Pl1"));
+    // A double-click on the last point ends it too (the plot window, over the picture, closed first).
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(!plot_shown(&mut h, "Pl1"));
+    h.state_mut().command("ui.drawPolyline", &json!(null)).unwrap();
+    for p in &points[..3] {
+        click_at(&mut h, *p + egui::vec2(0.0, 40.0));
+        h.run_steps(2);
+    }
+    double_click_at(&mut h, points[3] + egui::vec2(0.0, 40.0));
+    let shape = h.state().session().doc().unwrap().measurements[1].shape.clone();
+    assert!(matches!(shape, planck_thermogram::Shape::Polyline { ref points } if points.len() == 4), "{shape:?}");
+    assert!(plot_shown(&mut h, "Pl2"));
+}
+
+#[test]
+fn in_a_browser_a_profile_downloads_the_bytes_the_command_saves() {
+    let dir = temp_dir("profile-download");
+    let file = radiometric(&dir);
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.state_mut().open_files(vec![("r.jpg".to_owned(), std::fs::read(&file).unwrap())]);
+    settle(&mut h);
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "2,2;40,30;60,5" }] })).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Pl1").click();
+    h.run_steps(2);
+    h.key_press(Key::Escape); // ends the rename a click on the name starts
+    h.run_steps(2);
+    assert!(plot_shown(&mut h, "Pl1"));
+    h.get_by_role_and_label(Role::Button, "Save CSV…").click();
+    h.run_steps(2);
+    let downloads = h.state_mut().take_downloads();
+    assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r-Pl1.csv"]);
+    let mut desktop = harness(Start { file: Some(file.clone()), ..Start::default() });
+    settle(&mut desktop);
+    desktop.state_mut().command("measure.add", &json!({ "items": [{ "shape": "2,2;40,30;60,5" }] })).unwrap();
+    desktop.state_mut().command("measure.saveProfile", &json!({ "name": "Pl1", "path": dir.join("p.csv") })).unwrap();
+    assert_eq!(downloads[0].bytes, std::fs::read(dir.join("p.csv")).unwrap());
+}

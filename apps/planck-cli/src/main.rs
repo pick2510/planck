@@ -39,6 +39,12 @@ enum Command {
         /// NAME if given.
         #[arg(long = "box", value_name = "[NAME=]X,Y,W,H", value_parser = parse_box, allow_hyphen_values = true)]
         boxes: Vec<(Option<String>, Shape)>,
+        /// Also measure the line X1,Y1;X2,Y2 (thermal pixels; repeatable), named NAME if given.
+        #[arg(long = "line", value_name = "[NAME=]X,Y;X,Y", value_parser = parse_line, allow_hyphen_values = true)]
+        lines: Vec<(Option<String>, Shape)>,
+        /// Also measure the polyline through three or more points X,Y;X,Y;X,Y;… (repeatable), named NAME if given.
+        #[arg(long = "polyline", value_name = "[NAME=]X,Y;X,Y;X,Y…", value_parser = parse_polyline, allow_hyphen_values = true)]
+        polylines: Vec<(Option<String>, Shape)>,
         /// Rename the measurement shown as OLD (ignoring case; OLD can't hold "=") to NEW. Applies after --spot and
         /// --box, so it can rename the file's measurements or added ones; repeatable, in the order given.
         #[arg(long = "rename", value_name = "OLD=NEW", value_parser = parse_rename, allow_hyphen_values = true)]
@@ -93,6 +99,25 @@ enum Command {
     Align {
         file: PathBuf,
         #[arg(long)]
+        json: bool,
+    },
+    /// Temperatures along a line or polyline, as CSV (distance_px, x, y, celsius; one row per pixel step, the
+    /// viewer's Save profile writes the same) or JSON.
+    Profile {
+        file: PathBuf,
+        /// The path: X,Y;X,Y for a line, three or more points for a polyline (thermal pixels).
+        #[arg(long, value_name = "X,Y;X,Y…", value_parser = parse_path, allow_hyphen_values = true, required_unless_present = "name", conflicts_with = "name")]
+        path: Option<Shape>,
+        /// One of the file's lines, by its name (ignoring case).
+        #[arg(long)]
+        name: Option<String>,
+        /// Write the CSV here instead of printing it.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[command(flatten)]
+        params: Params,
+        /// Print the samples and their minimum, maximum and mean as JSON.
+        #[arg(long, conflicts_with = "output")]
         json: bool,
     },
     /// Write the temperatures: .tif/.tiff as 32-bit float °C, .png as 16-bit centikelvin.
@@ -177,6 +202,29 @@ fn parse_box(s: &str) -> Result<(Option<String>, Shape), String> {
     match measure::parse_shape(numbers)? {
         area @ Shape::Area { .. } => Ok((name, area)),
         _ => Err("use [NAME=]X,Y,W,H".to_owned()),
+    }
+}
+
+fn parse_line(s: &str) -> Result<(Option<String>, Shape), String> {
+    let (name, numbers) = named(s)?;
+    match measure::parse_shape(numbers)? {
+        line @ Shape::Line { .. } => Ok((name, line)),
+        _ => Err("use [NAME=]X,Y;X,Y".to_owned()),
+    }
+}
+
+fn parse_polyline(s: &str) -> Result<(Option<String>, Shape), String> {
+    let (name, numbers) = named(s)?;
+    match measure::parse_shape(numbers)? {
+        poly @ Shape::Polyline { .. } => Ok((name, poly)),
+        _ => Err("use [NAME=]X,Y;X,Y;X,Y… (three or more points)".to_owned()),
+    }
+}
+
+fn parse_path(s: &str) -> Result<Shape, String> {
+    match measure::parse_shape(s)? {
+        path @ (Shape::Line { .. } | Shape::Polyline { .. }) => Ok(path),
+        _ => Err("use X,Y;X,Y (a line) or three or more points (a polyline)".to_owned()),
     }
 }
 
@@ -309,7 +357,8 @@ fn main() -> ExitCode {
         eprintln!("error: --min {lo} must be below --max {hi}");
         return ExitCode::from(2);
     }
-    if let Command::Render { file, output, .. } | Command::Export { file, output, .. } = &cli.command
+    if let Command::Render { file, output, .. } | Command::Export { file, output, .. } | Command::Profile { file, output: Some(output), .. } =
+        &cli.command
         && planck_thermogram::same_file(file, output)
     {
         eprintln!("error: refusing to overwrite the input file");
@@ -367,10 +416,10 @@ struct MeasurementReport {
 
 fn run(command: Command) -> Result<String, String> {
     match command {
-        Command::Inspect { file, params, spots, boxes, renames, json: as_json } => {
+        Command::Inspect { file, params, spots, boxes, lines, polylines, renames, json: as_json } => {
             let mut s = load(&file, &params)?;
             // Added after the file's own, named as given or like the viewer names them.
-            let added: Vec<(Option<String>, Shape)> = spots.into_iter().chain(boxes).collect();
+            let added: Vec<(Option<String>, Shape)> = spots.into_iter().chain(boxes).chain(lines).chain(polylines).collect();
             s.add_measurements(&added)?;
             // Then renames, of the file's measurements or added ones, in the order given.
             for (old, new) in renames {
@@ -390,7 +439,7 @@ fn run(command: Command) -> Result<String, String> {
                 measurements: d
                     .measurements
                     .iter()
-                    .map(|m| MeasurementReport { label: m.display_label(), shape: m.shape, celsius: m.read(t) })
+                    .map(|m| MeasurementReport { label: m.display_label(), shape: m.shape.clone(), celsius: m.read(t) })
                     .collect(),
             };
             if as_json { json(&report) } else { Ok(inspect_text(t, &d.measurements)) }
@@ -475,6 +524,34 @@ fn run(command: Command) -> Result<String, String> {
                     g(&fit.geometry),
                     fit.score
                 ))
+            }
+        }
+        Command::Profile { file, path, name, output, params, json: as_json } => {
+            let mut s = load(&file, &params)?;
+            let i = match (path, name) {
+                (Some(path), _) => {
+                    s.add_measurements(&[(None, path)])?;
+                    doc(&s)?.measurements.len().saturating_sub(1)
+                }
+                (None, Some(name)) => s.find_measurement(&name)?,
+                (None, None) => return Err("give --path or --name".to_owned()),
+            };
+            if let Some(output) = output {
+                return s.export_profile(i, &output).map(|_| String::new());
+            }
+            if as_json {
+                #[derive(Serialize)]
+                struct Profile {
+                    label: String,
+                    celsius: Option<planck_thermogram::measure::Reading>,
+                    samples: Vec<planck_thermogram::measure::Sample>,
+                }
+                let d = doc(&s)?;
+                let m = d.measurements.get(i).ok_or("no such measurement")?;
+                json(&Profile { label: m.display_label(), celsius: m.read(&d.t), samples: s.profile(i)? })
+            } else {
+                let csv = String::from_utf8(s.profile_csv(i)?).map_err(|e| e.to_string())?;
+                Ok(csv.trim_end().to_owned())
             }
         }
         Command::Export { file, output, params } => {
@@ -613,7 +690,7 @@ fn inspect_text(t: &Thermogram, measurements: &[Measurement]) -> String {
     }
     for meas in measurements {
         let r = meas.read(t);
-        let v = match (meas.shape, r) {
+        let v = match (&meas.shape, r) {
             (_, None) => "no temperature".to_owned(),
             (planck_thermogram::Shape::Spot { .. }, Some(r)) => c(r.mean),
             (_, Some(r)) => format!("min {}, max {}, mean {}", c(r.min), c(r.max), c(r.mean)),

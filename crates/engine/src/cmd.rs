@@ -133,10 +133,25 @@ fn path(p: &Map<String, Value>) -> Result<PathBuf, String> {
     text(p, "path")?.filter(|s| !s.is_empty()).map(PathBuf::from).ok_or_else(|| "path is required".to_owned())
 }
 
-/// A shape as `"X,Y"` / `"X,Y,W,H"` or `[x, y]` / `[x, y, w, h]` (thermal pixels).
+/// A shape as `"X,Y"` / `"X,Y,W,H"` / `"X,Y;X,Y;…"` or `[x, y]` / `[x, y, w, h]` / `[[x, y], [x, y], …]` (thermal
+/// pixels): a spot, a box, a line (two points) or a polyline (three or more).
 fn shape(v: &Value) -> Result<Shape, String> {
     match v {
         Value::String(s) => measure::parse_shape(s),
+        Value::Array(a) if a.first().is_some_and(Value::is_array) => {
+            if a.len() > measure::MAX_POINTS {
+                return Err(format!("a polyline has at most {} points", measure::MAX_POINTS));
+            }
+            let point = |p: &Value| -> Result<(f32, f32), String> {
+                let n = |v: Option<&Value>| v.and_then(Value::as_f64).filter(|v| v.is_finite() && v.abs() < 1e9);
+                match p.as_array().map(Vec::as_slice) {
+                    #[allow(clippy::cast_possible_truncation)] // bounded above
+                    Some([x, y]) => n(Some(x)).zip(n(Some(y))).map(|(x, y)| (x as f32, y as f32)).ok_or_else(|| format!("{p} is not a point [x, y]")),
+                    _ => Err(format!("{p} is not a point [x, y]")),
+                }
+            };
+            measure::path_shape(a.iter().map(point).collect::<Result<_, _>>()?)
+        }
         Value::Array(a) => {
             let n: Vec<String> = a
                 .iter()
@@ -144,7 +159,7 @@ fn shape(v: &Value) -> Result<Shape, String> {
                 .collect::<Result<_, _>>()?;
             measure::parse_shape(&n.join(","))
         }
-        _ => Err("a shape is \"X,Y\" (spot) or \"X,Y,W,H\" (box)".to_owned()),
+        _ => Err("a shape is \"X,Y\" (spot), \"X,Y,W,H\" (box), \"X,Y;X,Y\" (line) or \"X,Y;X,Y;X,Y…\" (polyline)".to_owned()),
     }
 }
 
@@ -258,7 +273,7 @@ static COMMANDS: &[CommandSpec] = &[
         "measure.add",
         "Add measurements",
         "Measure › Add",
-        "items: [{shape: \"X,Y\" | \"X,Y,W,H\" | [x, y] | [x, y, w, h], name?: string}]",
+        "items: [{shape: \"X,Y\" | \"X,Y,W,H\" | \"X,Y;X,Y\" (line) | \"X,Y;X,Y;X,Y…\" (polyline) | [x, y] | [x, y, w, h] | [[x, y], …], name?: string}]",
         &["items"],
         need_file,
         |s, p| {
@@ -271,8 +286,8 @@ static COMMANDS: &[CommandSpec] = &[
                         return Err(format!("unknown item key {k:?} (an item takes shape and name)"));
                     }
                     let shape = shape(it.get("shape").ok_or("each item needs a shape")?)?;
-                    if !matches!(shape, Shape::Spot { .. } | Shape::Area { .. }) {
-                        return Err("only spots and boxes can be added".to_owned());
+                    if matches!(shape, Shape::Ellipse { .. }) {
+                        return Err("spots, boxes, lines and polylines can be added, not ellipses".to_owned());
                     }
                     let name = match it.get("name") {
                         None | Some(Value::Null) => None,
@@ -291,7 +306,7 @@ static COMMANDS: &[CommandSpec] = &[
         "measure.setShape",
         "Move or resize",
         "Measure › Selected",
-        "index?: number | name?: string, shape: \"X,Y\" | \"X,Y,W,H\" | [x, y] | [x, y, w, h]",
+        "index?: number | name?: string, shape: as measure.add's (the same kind)",
         &["index", "name", "shape"],
         need_measurement,
         |s, p| {
@@ -309,6 +324,18 @@ static COMMANDS: &[CommandSpec] = &[
         |s, p| {
             let i = target(s, p)?;
             s.rename_measurement(i, text(p, "to")?.ok_or("to is required")?)
+        },
+    ),
+    spec(
+        "measure.saveProfile",
+        "Save profile…",
+        "Measure › Selected",
+        "index?: number | name?: string (a line or polyline), path: string (CSV: distance_px, x, y, celsius)",
+        &["index", "name", "path"],
+        need_measurement,
+        |s, p| {
+            let i = target(s, p)?;
+            s.export_profile(i, &path(p)?)
         },
     ),
     spec("measure.remove", "Remove", "Measure › Selected", "index?: number | name?: string", &["index", "name"], need_measurement, |s, p| {

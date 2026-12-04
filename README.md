@@ -20,6 +20,12 @@ and never uploaded).
   its name in the inspector to rename it (Enter or clicking elsewhere applies the
   new name, Esc cancels); a name shows exactly as typed. Bare numbers stored by some cameras get their type prefix
   (`1` → `Sp1`). Changes stay on screen; the file is never modified.
+- **Profiles:** draw a straight line (**+ Line**: click its start and end) or a polyline (**+ Polyline**: click its
+  points; a double-click or Enter ends it, Backspace takes back a point, Esc cancels). Clicking one, on the image or
+  in the inspector, opens its profile: the temperature along it against the distance (thermal pixels), with its
+  maximum, minimum, mean and length. Hover the plot to mark the point on the image, or the line on the image to mark
+  the plot. Save the samples as CSV or the plot as PNG. Drag a line or polyline to move it, or one of its points to
+  move that point.
 - **Three views:** *Thermal*, *Overlay* (the visible-light photo with the thermal image inset where the camera
   places it) and *Visible photo*. Measurements and the cursor readout work on the thermal part of the overlay too.
 - **Edges:** fine detail from the visible-light photo blended onto the thermal image (Thermal and Overlay view),
@@ -86,6 +92,9 @@ planck-cli align IR_0001.jpg                      # stored vs. fitted photo alig
 planck-cli inspect IR_0001.jpg --emissivity 0.9 --distance 3
 planck-cli inspect IR_0001.jpg --box 40,30,80,60 --spot 120,90   # own measurements (thermal pixels)
 planck-cli inspect IR_0001.jpg --box Door=40,30,80,60 --rename Sp1=Pipe   # named; renamed (by shown name)
+planck-cli inspect IR_0001.jpg --line "10,10;70,50" --polyline "Pipe=5,5;40,30;70,8"   # lines, polylines
+planck-cli profile IR_0001.jpg --path "10,10;70,50"   # temperature along a line or polyline, as CSV (-o, --json)
+planck-cli profile IR_0001.jpg --name Li1 -o li1.csv # along one of the file's lines
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
 ```

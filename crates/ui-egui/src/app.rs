@@ -3,6 +3,7 @@
 //! the ribbon and the inspector pane are in their own files.
 
 mod inspector;
+mod profile;
 mod ribbon;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -97,6 +98,8 @@ enum Handle {
     /// Resizes a box: the pointer (plus the offset to the grabbed corner pixel's centre) drags one corner, the
     /// anchor (the opposite corner pixel's centre, thermal coordinates) stays.
     Corner { anchor: (f32, f32), dx: f32, dy: f32 },
+    /// Moves point `k` of a line or polyline; the offset from the pointer to it.
+    Vertex { k: usize, dx: f32, dy: f32 },
 }
 
 /// A gesture on the canvas.
@@ -174,6 +177,16 @@ pub struct App {
     /// Picture pixels per pixel of what is shown (edges enlarge the thermal image): the zoom shown and 1:1 count
     /// the image's own pixels.
     detail: f32,
+    /// A line or polyline being drawn.
+    drawing: Option<profile::Drawing>,
+    /// The profile window, when open.
+    profile: Option<profile::ProfileWindow>,
+    /// The distance along the profile the pointer is at on the plot (marked on the image), and near the path on the
+    /// image (marked on the plot).
+    profile_mark: Option<f32>,
+    image_mark: Option<f32>,
+    /// A picture of the plot asked for, waiting for the window's.
+    plot_shot: Option<profile::PlotShot>,
 }
 
 /// A setting this window saves.
@@ -265,6 +278,9 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.zoomOut", "Zoom out", Some("Minus"), ""),
     ui_cmd("ui.zoom100", "Actual size (1:1)", Some("1"), ""),
     ui_cmd("ui.rename", "Rename the selected measurement", Some("F2"), ""),
+    ui_cmd("ui.drawLine", "Draw a line: click its start and end on the image", None, ""),
+    ui_cmd("ui.drawPolyline", "Draw a polyline: click its points on the image, double-click or Enter ends it", None, ""),
+    ui_cmd("ui.profile", "Show the selected line's or polyline's temperature along it", None, ""),
     ui_cmd("ui.parameters", "Show the measurement parameters", None, ""),
     ui_cmd("ui.shortcuts", "Keyboard shortcuts", Some("F1"), ""),
     ui_cmd("ui.about", "About planck", None, ""),
@@ -380,6 +396,11 @@ impl App {
             unsaved: Vec::new(),
             hidden_cards: prefs.hidden_cards.clone().unwrap_or_default().into_iter().filter_map(|c| Card::parse(&c)).collect(),
             detail: 1.0,
+            drawing: None,
+            profile: None,
+            profile_mark: None,
+            image_mark: None,
+            plot_shot: None,
         };
         if let Some(file) = start.file {
             app.open(&file);
@@ -479,6 +500,16 @@ impl App {
                 let name = self.session.doc().and_then(|d| d.measurements.get(i)).map(Measurement::display_label).ok_or("no such measurement")?;
                 self.renaming = Some((i, name));
                 self.show_card(Card::Measurements)
+            }
+            "ui.drawLine" | "ui.drawPolyline" => {
+                let kind = if id == "ui.drawLine" { profile::PathKind::Line } else { profile::PathKind::Polyline };
+                self.session.status = self.start_drawing(kind);
+                Ok(String::new())
+            }
+            "ui.profile" => {
+                let i = self.selected.ok_or("no measurement is selected")?;
+                self.open_profile(i);
+                Ok(String::new())
             }
             "ui.parameters" => {
                 self.focus_params = true;
@@ -649,6 +680,7 @@ impl App {
             std::cmp::Ordering::Greater => Some(s - 1),
         };
         self.selected = self.selected.and_then(shift);
+        self.profile = self.profile.and_then(|w| shift(w.index).map(|index| profile::ProfileWindow { index, ..w }));
         self.renaming = self.renaming.take().and_then(|(r, text)| shift(r).map(|r| (r, text)));
         // A drag on another measurement goes on; one on the removed measurement ends.
         self.gesture = match self.gesture {
@@ -828,6 +860,7 @@ impl App {
             self.generation = self.session.generation();
             self.renaming = None;
             self.selected = None;
+            self.drawing = None;
             self.gesture = match self.gesture {
                 Gesture::Edit(..) => Gesture::Stale,
                 g => g,
@@ -914,6 +947,7 @@ impl App {
                 });
         }
         self.windows(&ctx);
+        self.profile_window(&ctx);
         if std::mem::take(&mut self.quit) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -985,14 +1019,28 @@ impl App {
                 k(egui::Key::V),
                 k(egui::Key::I),
                 k(egui::Key::Escape),
+                k(egui::Key::Enter),
+                k(egui::Key::Backspace),
             ]
         });
-        let [open, prev, next, fit, thermal, overlay, visible, smooth, escape] = keys;
-        // Esc closes the shortcuts, About or format window first, then stops a search.
-        if escape && (self.show_shortcuts || self.show_about || self.export_choice.is_some()) {
+        let [open, prev, next, fit, thermal, overlay, visible, smooth, escape, enter, backspace] = keys;
+        // While drawing: Enter ends it, Backspace takes back a point, Esc cancels it (before anything else).
+        let drawing = self.drawing.is_some() && !self.keyboard_busy;
+        if drawing && enter {
+            self.finish_drawing();
+        }
+        if drawing && backspace {
+            self.drawing_undo();
+        }
+        // Esc cancels a drawing, then closes the shortcuts, About, format or profile window, then stops a search.
+        if escape && drawing {
+            self.cancel_drawing();
+        } else if escape && (self.show_shortcuts || self.show_about || self.export_choice.is_some()) {
             self.show_shortcuts = false;
             self.show_about = false;
             self.export_choice = None;
+        } else if escape && !self.keyboard_busy && self.profile.is_some() {
+            self.profile = None;
         } else if escape && !self.keyboard_busy && self.session.searching().is_some() {
             self.run("file.stopSearch", &Value::Null);
         }
@@ -1310,9 +1358,22 @@ impl App {
                         box_label_rect(painter, r, &m.display_label(), &box_value(readings.get(i).copied().flatten(), unit), area).contains(p);
                     (on_border || on_label).then_some((i, Handle::Move { dx: x - tx, dy: y - ty }))
                 }
+                // A line or polyline: by a point (moves it) or along it (moves all of it).
+                ref shape @ (Shape::Line { .. } | Shape::Polyline { .. }) => {
+                    let path = shape.path()?;
+                    let screen: Vec<Pos2> = path.iter().map(|&(x, y)| to_screen(x, y)).collect::<Option<_>>()?;
+                    if let Some(k) = screen.iter().position(|s| s.distance(p) <= GRAB_RADIUS * 0.8) {
+                        let (x, y) = path.get(k).copied()?;
+                        return Some((i, Handle::Vertex { k, dx: x - tx, dy: y - ty }));
+                    }
+                    let near = screen.windows(2).any(|w| matches!(w, [a, b] if hit::segment_distance(p, *a, *b) <= GRAB_RADIUS / 2.0 + 2.0));
+                    let (x, y) = path.first().copied()?;
+                    near.then_some((i, Handle::Move { dx: x - tx, dy: y - ty }))
+                }
                 _ => None,
             })
         };
+        let drawing = self.drawing.is_some();
 
         // Gestures: Shift+drag draws a box, a drag that starts on a measurement edits it, any other drag pans.
         let mut edited: Option<(usize, Shape)> = None;
@@ -1320,7 +1381,9 @@ impl App {
         if response.drag_started() {
             let origin = ui.input(|i| i.pointer.press_origin()).or(hover);
             let shift = ui.input(|i| i.modifiers.shift);
-            self.gesture = match (origin.and_then(grab_at), origin.filter(|_| shift).and_then(to_thermal)) {
+            // While drawing a line or polyline, a drag pans (clicks add its points).
+            let grab = origin.filter(|_| !drawing).and_then(grab_at);
+            self.gesture = match (grab, origin.filter(|_| shift && !drawing).and_then(to_thermal)) {
                 (_, Some(p)) => {
                     new_box = Some(p);
                     Gesture::None
@@ -1337,7 +1400,7 @@ impl App {
                 }
                 Gesture::Edit(i, handle) => {
                     let pointer = response.interact_pointer_pos();
-                    edited = doc.measurements.get(i).and_then(|m| match (m.shape, handle) {
+                    edited = doc.measurements.get(i).and_then(|m| match (m.shape.clone(), handle) {
                         // A spot stays on the shown thermal image.
                         // The grab offset is added before clamping, so every edge pixel can be reached.
                         (Shape::Spot { .. }, Handle::Move { dx, dy }) => {
@@ -1352,6 +1415,15 @@ impl App {
                             .and_then(|(x, y)| into_shown((x + dx, y + dy)))
                             .and_then(|p| measure::box_between(anchor, p, width, height))
                             .map(|b| (i, b)),
+                        (shape @ (Shape::Line { .. } | Shape::Polyline { .. }), Handle::Move { dx, dy }) => {
+                            pointer.and_then(to_thermal_free).zip(shown_area).map(|((x, y), within)| (i, shape.moved_to(x + dx, y + dy, within)))
+                        }
+                        (shape @ (Shape::Line { .. } | Shape::Polyline { .. }), Handle::Vertex { k, dx, dy }) => {
+                            let p = pointer.and_then(to_thermal_free).and_then(|(x, y)| into_shown((x + dx, y + dy)))?;
+                            let mut path = shape.path()?;
+                            *path.get_mut(k)? = p;
+                            measure::path_shape(path).ok().map(|s| (i, s))
+                        }
                         _ => None,
                     });
                 }
@@ -1360,7 +1432,19 @@ impl App {
         }
         // A click selects the measurement under it, or none.
         let mut select: Option<Option<usize>> = None;
-        if response.clicked() {
+        // While drawing, a click adds a point (on the thermal image), a double-click ends a polyline.
+        let mut draw_click: Option<((f32, f32), bool)> = None;
+        let mut draw_done = false;
+        if drawing {
+            if response.clicked()
+                && let Some(pos) = response.interact_pointer_pos()
+                && let Some(p) = to_thermal(pos)
+            {
+                let last = self.drawing.as_ref().and_then(|d| d.points.last().copied()).and_then(|(x, y)| to_screen(x, y));
+                draw_click = Some((p, last.is_some_and(|l| l.distance(pos) <= profile::SAME_POINT)));
+            }
+            draw_done = response.double_clicked();
+        } else if response.clicked() {
             // Spots and boxes where they are grabbed; the camera's ellipses and lines by their outline (they
             // can't be dragged, but can be renamed and removed).
             let outline_at = |p: Pos2| -> Option<usize> {
@@ -1383,7 +1467,8 @@ impl App {
             select = Some(Some(i));
         }
         let mut added: Option<(f32, f32)> = None;
-        if response.double_clicked()
+        if !drawing
+            && response.double_clicked()
             && let Some(p) = response.interact_pointer_pos().and_then(to_thermal)
         {
             added = Some(p);
@@ -1391,8 +1476,28 @@ impl App {
         // What the pointer is on: highlighted, with a matching cursor.
         let active = match self.gesture {
             Gesture::Edit(i, handle) => Some((i, handle)),
-            _ => hover.filter(|_| self.gesture == Gesture::None).and_then(grab_at),
+            _ => hover.filter(|_| self.gesture == Gesture::None && !drawing).and_then(grab_at),
         };
+        // The profile shown: where along it the pointer is, when near it (marked on the plot).
+        let profiled = self.profiled();
+        let image_mark = profiled.and_then(|i| doc.measurements.get(i)).and_then(|m| m.shape.path()).and_then(|path| {
+            let p = hover?;
+            let mut along = 0.0;
+            let mut best: Option<(f32, f32)> = None;
+            for w in path.windows(2) {
+                let [(xa, ya), (xb, yb)] = w else { continue };
+                let (a, b) = (to_screen(*xa, *ya)?, to_screen(*xb, *yb)?);
+                let ab = b - a;
+                let f = ((p - a).dot(ab) / ab.length_sq().max(f32::EPSILON)).clamp(0.0, 1.0);
+                let d = (a + ab * f).distance(p);
+                let len = (xb - xa).hypot(yb - ya);
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, along + len * f));
+                }
+                along += len;
+            }
+            best.filter(|(d, _)| *d <= GRAB_RADIUS).map(|(_, at)| at)
+        });
 
         painter.image(tex_id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 
@@ -1402,6 +1507,29 @@ impl App {
             let reading = readings.get(i).copied().flatten();
             let lit = active.is_some_and(|(a, _)| a == i) || self.selected == Some(i);
             draw_measurement(painter, m, reading, unit, &to_screen, &shown, area, lit);
+        }
+        // Where the plot's pointer is, on the profile.
+        if let Some(i) = profiled
+            && let Some(d) = self.profile_mark
+            && let Some(s) = self.session.profile(i).ok().as_deref().and_then(|s| profile::sample_at(s, d).copied())
+            && let Some(c) = to_screen(s.x, s.y)
+        {
+            painter.circle(c, 5.0, MARK, Stroke::new(2.0, Color32::BLACK));
+            tag(painter, c + vec2(9.0, -9.0), &unit.format(s.celsius), ON_IMAGE_TEXT, area);
+        }
+        // The line or polyline being drawn, and its next segment to the pointer.
+        if let Some(d) = &self.drawing {
+            let mut pts: Vec<Pos2> = d.points.iter().filter_map(|&(x, y)| to_screen(x, y)).collect();
+            if let Some(p) = hover.and_then(to_thermal_free).and_then(into_shown).and_then(|(x, y)| to_screen(x, y)) {
+                pts.push(p);
+            }
+            if pts.len() >= 2 {
+                painter.add(egui::Shape::line(pts.clone(), Stroke::new(3.5, Color32::from_black_alpha(140))));
+                painter.add(egui::Shape::line(pts.clone(), Stroke::new(1.5, MARK)));
+            }
+            for p in pts.iter().take(d.points.len()) {
+                painter.rect_filled(Rect::from_center_size(*p, vec2(6.0, 6.0)), 1.0, MARK);
+            }
         }
         if view.mark_extremes
             && let Some((cold, hot)) = doc.extremes
@@ -1447,6 +1575,17 @@ impl App {
         }
         if let Some(sel) = select {
             self.selected = sel;
+            // A line's or polyline's profile shows when it is picked.
+            if let Some(i) = sel {
+                self.open_profile(i);
+            }
+        }
+        self.image_mark = image_mark;
+        if let Some((p, same)) = draw_click {
+            self.drawing_click(p, same);
+        }
+        if draw_done && self.drawing.as_ref().is_some_and(|d| d.kind == profile::PathKind::Polyline) {
+            self.finish_drawing();
         }
         if let Some((x, y)) = added {
             self.run("measure.add", &json!({ "items": [{ "shape": [x, y] }] }));
@@ -1543,6 +1682,19 @@ fn draw_measurement(
     let shadow = Stroke::new(3.5, Color32::from_black_alpha(140));
     let name = m.display_label();
     match m.shape {
+        Shape::Polyline { ref points } => {
+            let pts: Vec<Pos2> = points.iter().filter_map(|&(x, y)| to_screen(x, y)).collect();
+            painter.add(egui::Shape::line(pts.clone(), shadow));
+            painter.add(egui::Shape::line(pts.clone(), white));
+            if highlight {
+                for c in &pts {
+                    painter.rect_filled(Rect::from_center_size(*c, vec2(6.0, 6.0)), 1.0, MARK);
+                }
+            }
+            if let Some(b) = pts.last() {
+                tag(painter, *b + vec2(6.0, 0.0), &format!("{name}  max {}", unit.format(reading.map(|r| r.max))), ON_IMAGE_TEXT, clip);
+            }
+        }
         Shape::Spot { x, y } => {
             if !shown(x, y) {
                 return;
@@ -1595,6 +1747,11 @@ fn draw_measurement(
             let (Some(a), Some(b)) = (to_screen(x1, y1), to_screen(x2, y2)) else { return };
             painter.line_segment([a, b], shadow);
             painter.line_segment([a, b], white);
+            if highlight {
+                for c in [a, b] {
+                    painter.rect_filled(Rect::from_center_size(c, vec2(6.0, 6.0)), 1.0, MARK);
+                }
+            }
             tag(painter, b + vec2(6.0, 0.0), &format!("{name}  max {}", unit.format(reading.map(|r| r.max))), ON_IMAGE_TEXT, clip);
         }
     }

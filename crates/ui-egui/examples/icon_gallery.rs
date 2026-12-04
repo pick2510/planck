@@ -36,6 +36,9 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
         &[
             (Icon::Spot, "Spot"),
             (Icon::Box, "Box"),
+            (Icon::Line, "Line"),
+            (Icon::Polyline, "Polyline"),
+            (Icon::Profile, "Profile"),
             (Icon::Rename, "Rename"),
             (Icon::Remove, "Remove"),
             (Icon::Extremes, "Hottest / coldest"),

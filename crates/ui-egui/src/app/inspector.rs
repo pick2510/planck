@@ -67,7 +67,7 @@ impl App {
             // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
             for (i, m) in doc.measurements.iter().enumerate() {
                 let reading = m.read(t);
-                let (short, full) = match (m.shape, reading) {
+                let (short, full) = match (&m.shape, reading) {
                     (_, None) => ("–".to_owned(), "no temperature".to_owned()),
                     (Shape::Spot { .. }, Some(r)) => (unit.format(Some(r.mean)), unit.format(Some(r.mean))),
                     (shape, Some(r)) => {
@@ -76,6 +76,10 @@ impl App {
                         let full = format!("max {}  min {}  mean {}", unit.format(Some(r.max)), unit.format(Some(r.min)), unit.format(Some(r.mean)));
                         let full = match shape {
                             Shape::Area { w, h, .. } => format!("{full}\n{w} × {h} px"),
+                            Shape::Line { .. } | Shape::Polyline { .. } => match shape.path().map(|p| measure::path_length(&p)) {
+                                Some(len) => format!("{full}\n{len:.1} px long; click to see the profile"),
+                                None => full,
+                            },
                             _ => full,
                         };
                         (short, full)
@@ -303,6 +307,8 @@ impl App {
         }
         if let Some(i) = select {
             self.selected = Some(i);
+            // A line's or polyline's profile shows when it is picked.
+            self.open_profile(i);
         }
         if let Some(start) = start_rename {
             self.renaming = Some(start);

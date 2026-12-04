@@ -26,4 +26,10 @@ First version: see [README.md](README.md) for the feature list.
   in the browser's storage. The reading crate writes exports to bytes as well as files, and the engine opens files
   given as bytes. `cargo xtask web-parity` runs the engine's tests built for WebAssembly (WASI) and checks that
   planck-cli built for it gives exactly the same bytes as the native one for every result on every sample.
+- Profiles: straight lines and polylines drawn on the image (Measure › Line and Polyline). Clicking one shows the
+  temperature along it in a window, with its statistics, a mark that follows the pointer between plot and image,
+  and saving as CSV or PNG. `measure.add` takes lines (`X,Y;X,Y`) and polylines (three or more points, or a list
+  of `[x, y]`); `measure.saveProfile` writes the CSV; `planck-cli profile` prints it (or `--json`), and
+  `planck-cli inspect` takes `--line` and `--polyline`. Readings and profiles take one sample per pixel step along
+  the path. Lines and polylines can be dragged (whole, or by a point).
 - `cargo xtask layers` checks the crate layering; `cargo xtask ci` runs every check before a commit.
