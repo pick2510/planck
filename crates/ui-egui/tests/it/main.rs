@@ -208,7 +208,13 @@ fn every_control_has_a_name() {
         h.state_mut().command("measure.addSpot", &json!(null)).unwrap();
         h.state_mut().command("measure.addBox", &json!(null)).unwrap();
         h.state_mut().command("view.markExtremes", &json!({"on": true})).unwrap();
+        // A polyline, picked in the inspector: its profile window shows.
+        h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "1,1;5,4;9,2", "name": "Path" }] })).unwrap();
         settle(&mut h);
+        h.get_by_label("Path").click();
+        h.run_steps(2);
+        h.key_press(Key::Escape); // ends the rename the click starts
+        assert!(plot_shown(&mut h, "Path"), "{file}");
         h.check_accessibility();
         // Every tab of the ribbon, in both themes.
         for theme in ["dark", "light"] {
@@ -899,6 +905,16 @@ fn the_browser_offers_what_the_desktop_does() {
     settle(&mut browser);
     // The same buttons, enabled alike and for the same reasons, on every tab.
     assert_eq!(ribbon_buttons(&mut browser), ribbon_buttons(&mut desktop));
+    // Also with a line selected and its profile shown (its window's buttons too).
+    for h in [&mut desktop, &mut browser] {
+        h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "2,2;40,30" }] })).unwrap();
+        h.run_steps(2);
+        h.get_by_label("Li1").click();
+        h.run_steps(2);
+        h.key_press(Key::Escape);
+        assert!(plot_shown(h, "Li1"));
+    }
+    assert_eq!(ribbon_buttons(&mut browser), ribbon_buttons(&mut desktop));
     // The one exception: Quit, which a browser leaves to its tab.
     for (h, browser) in [(&mut desktop, false), (&mut browser, true)] {
         h.get_by_role_and_label(Role::Tab, "File").click();
@@ -972,4 +988,266 @@ fn settings_can_live_outside_a_file() {
     let h = harness(Start { store: Some(Box::new(Memory(Rc::clone(&kept)))), browser: true, ..Start::default() });
     assert_eq!(h.state().theme(), ThemePreference::Light);
     assert_eq!(h.state().session().view().unit, planck_thermogram::Unit::Kelvin);
+}
+
+/// Two presses and releases at `at` in one frame: a double-click (the harness moves a quarter second a frame,
+/// beyond a double-click's 0.3 s).
+fn double_click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+    }
+    h.run_steps(2);
+}
+
+/// Whether the profile window shows `name`'s plot, after the frames a new window takes to appear.
+fn plot_shown(h: &mut Harness<'_, App>, name: &str) -> bool {
+    h.run_steps(3);
+    h.query_by_label(&format!("Temperature along {name}")).is_some()
+}
+
+#[test]
+fn a_line_is_drawn_by_two_clicks_and_clicking_it_shows_its_profile() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Line").click();
+    h.run_steps(2);
+    let (a, b) = (egui::pos2(300.0, 350.0), egui::pos2(550.0, 450.0));
+    click_at(&mut h, a);
+    h.run_steps(2);
+    assert!(h.state().session().doc().unwrap().measurements.is_empty(), "one point is no line yet");
+    click_at(&mut h, b);
+    h.run_steps(2);
+    let doc = h.state().session().doc().unwrap();
+    assert_eq!(doc.measurements.len(), 1);
+    assert!(matches!(doc.measurements[0].shape, planck_thermogram::Shape::Line { .. }));
+    // Added, selected and its profile shown; Esc closes it.
+    assert_eq!(h.state().selected(), Some(0));
+    assert!(plot_shown(&mut h, "Li1"));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(!plot_shown(&mut h, "Li1"));
+    // A click elsewhere draws nothing more; a click on the line shows its profile again.
+    click_at(&mut h, egui::pos2(300.0, 450.0));
+    h.run_steps(2);
+    assert_eq!((h.state().session().doc().unwrap().measurements.len(), h.state().selected()), (1, None));
+    click_at(&mut h, a + (b - a) / 2.0);
+    h.run_steps(2);
+    assert_eq!(h.state().selected(), Some(0));
+    assert!(plot_shown(&mut h, "Li1"));
+    // Removed: the profile goes with it.
+    h.get_by_role_and_label(Role::Button, "Remove").click();
+    h.run_steps(2);
+    assert!(!plot_shown(&mut h, "Li1"));
+}
+
+#[test]
+fn a_polyline_ends_with_enter_or_a_double_click_and_esc_cancels_it() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let count = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
+    let points = [egui::pos2(300.0, 350.0), egui::pos2(400.0, 450.0), egui::pos2(500.0, 330.0), egui::pos2(600.0, 420.0)];
+    // Esc cancels.
+    h.state_mut().command("ui.drawPolyline", &json!(null)).unwrap();
+    click_at(&mut h, points[0]);
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    click_at(&mut h, points[1]);
+    h.run_steps(2);
+    assert_eq!(count(&h), 0);
+    // Enter with two points: too few, and drawing goes on; Backspace takes one back.
+    h.state_mut().command("ui.drawPolyline", &json!(null)).unwrap();
+    for p in &points[..2] {
+        click_at(&mut h, *p);
+        h.run_steps(2);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(count(&h), 0);
+    click_at(&mut h, points[3]);
+    h.run_steps(2);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    click_at(&mut h, points[2]);
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let shape = h.state().session().doc().unwrap().measurements[0].shape.clone();
+    let planck_thermogram::Shape::Polyline { points: drawn } = shape else { panic!("a polyline: {shape:?}") };
+    assert_eq!(drawn.len(), 3);
+    assert!(plot_shown(&mut h, "Pl1"));
+    // A double-click on the last point ends it too (the plot window, over the picture, closed first).
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(!plot_shown(&mut h, "Pl1"));
+    h.state_mut().command("ui.drawPolyline", &json!(null)).unwrap();
+    for p in &points[..3] {
+        click_at(&mut h, *p + egui::vec2(0.0, 40.0));
+        h.run_steps(2);
+    }
+    double_click_at(&mut h, points[3] + egui::vec2(0.0, 40.0));
+    let shape = h.state().session().doc().unwrap().measurements[1].shape.clone();
+    assert!(matches!(shape, planck_thermogram::Shape::Polyline { ref points } if points.len() == 4), "{shape:?}");
+    assert!(plot_shown(&mut h, "Pl2"));
+}
+
+#[test]
+fn in_a_browser_a_profile_downloads_the_bytes_the_command_saves() {
+    let dir = temp_dir("profile-download");
+    let file = radiometric(&dir);
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.state_mut().open_files(vec![("r.jpg".to_owned(), std::fs::read(&file).unwrap())]);
+    settle(&mut h);
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "2,2;40,30;60,5" }] })).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Pl1").click();
+    h.run_steps(2);
+    h.key_press(Key::Escape); // ends the rename a click on the name starts
+    h.run_steps(2);
+    assert!(plot_shown(&mut h, "Pl1"));
+    h.get_by_role_and_label(Role::Button, "Save CSV…").click();
+    h.run_steps(2);
+    let downloads = h.state_mut().take_downloads();
+    assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r-Pl1.csv"]);
+    let mut desktop = harness(Start { file: Some(file.clone()), ..Start::default() });
+    settle(&mut desktop);
+    desktop.state_mut().command("measure.add", &json!({ "items": [{ "shape": "2,2;40,30;60,5" }] })).unwrap();
+    desktop.state_mut().command("measure.saveProfile", &json!({ "name": "Pl1", "path": dir.join("p.csv") })).unwrap();
+    assert_eq!(downloads[0].bytes, std::fs::read(dir.join("p.csv")).unwrap());
+}
+
+/// A drag with the primary button from `from` to `to`, in steps.
+fn drag(h: &mut Harness<'_, App>, from: egui::Pos2, to: egui::Pos2) {
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    h.run_steps(1);
+    for i in 1..=6 {
+        h.hover_at(from + (to - from) * (i as f32 / 6.0));
+        h.run_steps(1);
+    }
+    h.drop_at(to);
+    h.run_steps(2);
+}
+
+fn path_of(h: &Harness<'_, App>, i: usize) -> Vec<(f32, f32)> {
+    h.state().session().doc().unwrap().measurements[i].shape.path().unwrap()
+}
+
+#[test]
+fn a_line_drags_whole_or_by_a_point_and_stays_on_the_image() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("ui.drawLine", &json!(null)).unwrap();
+    let (a, b) = (egui::pos2(300.0, 350.0), egui::pos2(550.0, 450.0));
+    click_at(&mut h, a);
+    h.run_steps(2);
+    click_at(&mut h, b);
+    h.run_steps(2);
+    h.key_press(Key::Escape); // the profile window, over the picture's bottom left
+    h.run_steps(2);
+    let before = path_of(&h, 0);
+    // By its middle: both ends move alike.
+    let mid = a + (b - a) / 2.0;
+    drag(&mut h, mid, mid + egui::vec2(60.0, -40.0));
+    let moved = path_of(&h, 0);
+    let shift = |k: usize| (moved[k].0 - before[k].0, moved[k].1 - before[k].1);
+    assert!(shift(0).0 > 0.0 && shift(0).1 < 0.0, "{before:?} → {moved:?}");
+    assert!((shift(0).0 - shift(1).0).abs() < 1e-3 && (shift(0).1 - shift(1).1).abs() < 1e-3, "the same shape");
+    // By its end, far past the image's right edge: only that end moves, and it stops on the image.
+    let end = a + egui::vec2(60.0, -40.0) + (b - a);
+    drag(&mut h, end, end + egui::vec2(2000.0, 0.0));
+    let dragged = path_of(&h, 0);
+    assert_eq!(dragged[0], moved[0]);
+    assert!(dragged[1].0 > moved[1].0 && dragged[1].0 < 80.0, "{dragged:?}");
+    // What a drag leaves, the command takes as it is.
+    let shape = json!([[dragged[0].0, dragged[0].1], [dragged[1].0, dragged[1].1]]);
+    h.state_mut().command("measure.setShape", &json!({ "index": 0, "shape": shape })).unwrap();
+}
+
+#[test]
+fn another_file_closes_the_profile_and_ends_a_drawing() {
+    let dir = temp_dir("profile-file");
+    let file = radiometric(&dir);
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "2,2;40,30" }] })).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Li1").click();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    assert!(plot_shown(&mut h, "Li1"));
+    h.state_mut().command("ui.drawPolyline", &json!(null)).unwrap();
+    click_at(&mut h, egui::pos2(500.0, 300.0));
+    h.run_steps(2);
+    h.state_mut().open_path(&file);
+    settle(&mut h);
+    assert!(!plot_shown(&mut h, "Li1"));
+    // Clicks no longer draw: two more and Enter add nothing.
+    for p in [egui::pos2(520.0, 320.0), egui::pos2(560.0, 300.0)] {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().session().doc().unwrap().measurements.iter().all(|m| m.shape.path().is_none()));
+}
+
+#[test]
+fn the_draw_buttons_start_and_stop_drawing() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Line").click();
+    h.run_steps(2);
+    click_at(&mut h, egui::pos2(300.0, 350.0));
+    h.run_steps(2);
+    // Pressed again: stops, so the next two clicks draw nothing.
+    h.get_by_role_and_label(Role::Button, "Line").click();
+    h.run_steps(2);
+    for p in [egui::pos2(400.0, 350.0), egui::pos2(500.0, 420.0)] {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    assert!(h.state().session().doc().unwrap().measurements.is_empty());
+    // Polyline while drawing a line: switches, starting afresh.
+    h.get_by_role_and_label(Role::Button, "Line").click();
+    h.run_steps(2);
+    click_at(&mut h, egui::pos2(300.0, 350.0));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Polyline").click();
+    h.run_steps(2);
+    for p in [egui::pos2(400.0, 350.0), egui::pos2(500.0, 420.0), egui::pos2(600.0, 330.0)] {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(path_of(&h, 0).len(), 3);
+}
+
+#[test]
+fn a_lines_statistics_in_the_inspector_open_its_profile_without_renaming_it() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "2,2;40,30" }] })).unwrap();
+    h.run_steps(2);
+    let stats = h.state().session().doc().unwrap().measurements.iter().position(|m| m.display_label() == "Li1").unwrap();
+    h.get(egui_kittest::kittest::by().label_contains("max ").label_contains("mean ").include_labels()).click();
+    h.run_steps(2);
+    assert_eq!(h.state().selected(), Some(stats));
+    assert!(plot_shown(&mut h, "Li1"));
+    assert!(h.query_by_role(Role::TextInput).is_none(), "no rename started");
 }

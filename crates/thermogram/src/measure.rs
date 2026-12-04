@@ -1,4 +1,5 @@
-//! Measurements: spots, boxes, ellipses and lines on the thermal image, from the file or added by the user.
+//! Measurements: spots, boxes, ellipses, lines and polylines on the thermal image, from the file or added by the
+//! user. A line or a polyline is a profile: it gives its temperatures along its length ([`profile`]).
 //!
 //! The camera stores its measurement tools in the measurement record. Each tool has a type (spot, area,
 //! ellipse, line), coordinates in thermal pixels and a label. Record layout and evidence: `docs/formats.md`.
@@ -9,7 +10,7 @@ use crate::bytes::{Order, Reader};
 use crate::{Error, Result, Thermogram};
 
 /// Where a measurement is, in thermal pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum Shape {
     Spot {
         x: f32,
@@ -35,6 +36,84 @@ pub enum Shape {
         x2: f32,
         y2: f32,
     },
+    /// A path through three or more points (at most [`MAX_POINTS`]); two make a [`Shape::Line`].
+    Polyline {
+        points: Vec<(f32, f32)>,
+    },
+}
+
+/// Most points a polyline has.
+pub const MAX_POINTS: usize = 1000;
+/// Most samples taken along a line or polyline (one per pixel step).
+pub const MAX_SAMPLES: usize = 100_000;
+
+/// One point along a line or polyline.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Sample {
+    /// Along the path from its first point, in thermal pixels.
+    pub distance: f32,
+    pub x: f32,
+    pub y: f32,
+    /// The temperature of the pixel under the point; `None` outside the image or where it has none.
+    pub celsius: Option<f32>,
+}
+
+/// Temperatures along `path` (thermal pixels): a sample at the first point, then along each segment one per pixel
+/// step (the larger of its horizontal and vertical extent), each the temperature of the pixel under it. Every column
+/// (or row) a segment spans gets a sample; a pixel whose corner a diagonal only clips may get none. At most
+/// [`MAX_SAMPLES`]; empty for an empty path or one with a coordinate that isn't a number.
+pub fn profile(t: &Thermogram, path: &[(f32, f32)]) -> Vec<Sample> {
+    let px = |v: f32| -> Option<usize> {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked non-negative and finite
+        (v.is_finite() && v >= 0.0).then(|| v.floor() as usize)
+    };
+    let sample = |distance: f32, x: f32, y: f32| Sample { distance, x, y, celsius: px(x).zip(px(y)).and_then(|(x, y)| t.at(x, y)) };
+    if path.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+        return Vec::new();
+    }
+    let Some(&(x0, y0)) = path.first() else { return Vec::new() };
+    let mut out = vec![sample(0.0, x0, y0)];
+    let mut along = 0.0f32;
+    for pair in path.windows(2) {
+        let [(xa, ya), (xb, yb)] = pair else { continue };
+        let (dx, dy) = (xb - xa, yb - ya);
+        let len = dx.hypot(dy);
+        let steps = dx.abs().max(dy.abs()).ceil().clamp(1.0, MAX_SAMPLES as f32);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped above
+        let n = steps as usize;
+        for i in 1..=n {
+            if out.len() >= MAX_SAMPLES {
+                return out;
+            }
+            let f = i as f32 / steps;
+            out.push(sample(along + len * f, xa + dx * f, ya + dy * f));
+        }
+        along += len;
+    }
+    out
+}
+
+/// How many samples [`profile`] would take along `path` without the cap (saturating); a path needing more than
+/// [`MAX_SAMPLES`] is sampled only from its start.
+pub fn samples_needed(path: &[(f32, f32)]) -> usize {
+    path.windows(2).fold(1usize, |n, w| {
+        let steps = match w {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to the cap's range first
+            [(xa, ya), (xb, yb)] => (xb - xa).abs().max((yb - ya).abs()).ceil().clamp(1.0, MAX_SAMPLES as f32) as usize,
+            _ => 1,
+        };
+        n.saturating_add(steps)
+    })
+}
+
+/// Whether [`profile`] samples all of `path` (its samples stop short at [`MAX_SAMPLES`]).
+pub fn profile_complete(path: &[(f32, f32)]) -> bool {
+    samples_needed(path) <= MAX_SAMPLES
+}
+
+/// The length of `path` along its segments (thermal pixels).
+pub fn path_length(path: &[(f32, f32)]) -> f32 {
+    path.windows(2).map(|w| if let [(xa, ya), (xb, yb)] = w { (xb - xa).hypot(yb - ya) } else { 0.0 }).sum()
 }
 
 impl Shape {
@@ -45,6 +124,26 @@ impl Shape {
             Shape::Area { .. } => "Bx",
             Shape::Ellipse { .. } => "El",
             Shape::Line { .. } => "Li",
+            Shape::Polyline { .. } => "Pl",
+        }
+    }
+
+    /// The path a line or polyline follows (thermal pixels); `None` for other shapes.
+    pub fn path(&self) -> Option<Vec<(f32, f32)>> {
+        match self {
+            Shape::Line { x1, y1, x2, y2 } => Some(vec![(*x1, *y1), (*x2, *y2)]),
+            Shape::Polyline { points } => Some(points.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether every coordinate is a finite number.
+    pub fn is_finite(&self) -> bool {
+        match self {
+            Shape::Spot { x, y } => x.is_finite() && y.is_finite(),
+            Shape::Area { x, y, w, h } => [x, y, w, h].iter().all(|v| v.is_finite()),
+            Shape::Ellipse { x1, y1, x2, y2 } | Shape::Line { x1, y1, x2, y2 } => [x1, y1, x2, y2].iter().all(|v| v.is_finite()),
+            Shape::Polyline { points } => points.iter().all(|(x, y)| x.is_finite() && y.is_finite()),
         }
     }
 }
@@ -71,9 +170,9 @@ impl Measurement {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked non-negative and finite
             (v.is_finite() && v >= 0.0).then(|| v.floor() as usize)
         };
-        match self.shape {
-            Shape::Spot { x, y } => acc.add(t.at(px(x)?, px(y)?)),
-            Shape::Area { x, y, w, h } => {
+        match &self.shape {
+            Shape::Spot { x, y } => acc.add(t.at(px(*x)?, px(*y)?)),
+            &Shape::Area { x, y, w, h } => {
                 let (x0, y0) = (px(x.max(0.0))?, px(y.max(0.0))?);
                 let (x1, y1) = (px((x + w).min(t.width() as f32))?, px((y + h).min(t.height() as f32))?);
                 for yy in y0..y1 {
@@ -82,7 +181,7 @@ impl Measurement {
                     }
                 }
             }
-            Shape::Ellipse { x1, y1, x2, y2 } => {
+            &Shape::Ellipse { x1, y1, x2, y2 } => {
                 let (cx, cy) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0);
                 let (rx, ry) = (((x2 - x1) / 2.0).abs().max(0.5), ((y2 - y1) / 2.0).abs().max(0.5));
                 let (ya, yb) = (px((cy - ry).max(0.0))?, px((cy + ry).min(t.height() as f32))?);
@@ -97,16 +196,9 @@ impl Measurement {
                     }
                 }
             }
-            Shape::Line { x1, y1, x2, y2 } => {
-                let steps = (x2 - x1).abs().max((y2 - y1).abs()).ceil().clamp(1.0, 100_000.0);
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped above
-                let n = steps as usize;
-                for i in 0..=n {
-                    let f = i as f32 / steps;
-                    let (x, y) = (x1 + (x2 - x1) * f, y1 + (y2 - y1) * f);
-                    if let (Some(x), Some(y)) = (px(x), px(y)) {
-                        acc.add(t.at(x, y));
-                    }
+            shape @ (Shape::Line { .. } | Shape::Polyline { .. }) => {
+                for s in profile(t, &shape.path().unwrap_or_default()) {
+                    acc.add(s.celsius);
                 }
             }
         }
@@ -151,7 +243,7 @@ impl Acc {
 /// A label as a file stores it, as planck shows it: bare numbers with the tool's prefix ("1" → "Sp1", also with
 /// control or invisible characters around them), an empty one as the prefix alone; otherwise control and invisible
 /// characters show as `?`, as other metadata does.
-pub fn file_label(label: &str, shape: Shape) -> String {
+pub fn file_label(label: &str, shape: &Shape) -> String {
     let odd = |c: char| c.is_control() || is_hidden(c);
     // Odd characters as spaces for the number check, so "1<tab>2" is not the number 12.
     let spaced: String = label.chars().map(|c| if odd(c) { ' ' } else { c }).collect();
@@ -194,7 +286,7 @@ pub fn check_name(name: &str) -> std::result::Result<String, String> {
 /// Checks `name` as the new name of measurement `index` and returns the label to store: [`check_name`], and it
 /// must not be another measurement's shown name (ignoring case). It shows exactly as given, a bare number too.
 pub fn rename(existing: &[Measurement], index: usize, name: &str) -> std::result::Result<String, String> {
-    let shape = existing.get(index).ok_or("no such measurement")?.shape;
+    let shape = existing.get(index).ok_or("no such measurement")?.shape.clone();
     let label = check_name(name)?;
     let shown = Measurement { label: label.clone(), shape }.display_label();
     let taken = existing.iter().enumerate().any(|(i, m)| i != index && m.display_label().to_lowercase() == shown.to_lowercase());
@@ -241,17 +333,18 @@ pub fn box_between(a: (f32, f32), b: (f32, f32), width: usize, height: usize) ->
 impl Shape {
     /// A box with a negative width or height (a file may store one) as the same box with positive ones; other
     /// shapes unchanged.
-    pub fn normalized(self) -> Shape {
-        match self {
+    pub fn normalized(&self) -> Shape {
+        match *self {
             Shape::Area { x, y, w, h } => Shape::Area { x: x.min(x + w), y: y.min(y + h), w: w.abs(), h: h.abs() },
-            other => other,
+            ref other => other.clone(),
         }
     }
 
-    /// The same shape with its top-left corner (a spot: its centre) at `x, y`. A box snaps to whole pixels and
-    /// stays on the pixels touching `within` (`x0, y0, x1, y1`, end excluded; e.g. `[0, 0, width, height]` for
-    /// the whole image) where it fits; other shapes move freely.
-    pub fn moved_to(self, x: f32, y: f32, within: [f32; 4]) -> Shape {
+    /// The same shape with its top-left corner (a spot: its centre; a line or polyline: its first point) at `x, y`.
+    /// A box snaps to whole pixels and stays on the pixels touching `within` (`x0, y0, x1, y1`, end excluded; e.g.
+    /// `[0, 0, width, height]` for the whole image) where it fits; other shapes move freely (see
+    /// [`Shape::moved_within`] for lines and polylines kept within it).
+    pub fn moved_to(&self, x: f32, y: f32, within: [f32; 4]) -> Shape {
         let [x0, y0, x1, y1] = within;
         let place = |v: f32, size: f32, lo: f32, hi: f32| {
             let lo = if lo.is_finite() { lo.floor() } else { 0.0 };
@@ -262,16 +355,63 @@ impl Shape {
             if v.is_finite() { v.round().clamp(lo, room) } else { lo }
         };
         match self.normalized() {
+            Shape::Polyline { points } => {
+                let (fx, fy) = points.first().copied().unwrap_or((x, y));
+                Shape::Polyline { points: points.iter().map(|(px, py)| (px - fx + x, py - fy + y)).collect() }
+            }
             Shape::Spot { .. } => Shape::Spot { x, y },
             Shape::Area { w, h, .. } => Shape::Area { x: place(x, w, x0, x1), y: place(y, h, y0, y1), w, h },
             Shape::Ellipse { x1, y1, x2, y2 } => Shape::Ellipse { x1: x, y1: y, x2: x + (x2 - x1), y2: y + (y2 - y1) },
             Shape::Line { x1, y1, x2, y2 } => Shape::Line { x1: x, y1: y, x2: x + (x2 - x1), y2: y + (y2 - y1) },
         }
     }
+
+    /// As [`Shape::moved_to`], but a line or polyline keeps its shape and stays within `within` (end excluded) where it
+    /// fits, as a dragged one does; where it doesn't, its top-left stays at its start.
+    pub fn moved_within(&self, x: f32, y: f32, within: [f32; 4]) -> Shape {
+        let Some(path) = self.path() else { return self.moved_to(x, y, within) };
+        let (fx, fy) = path.first().copied().unwrap_or((x, y));
+        path_shape(shift_within(&path, x - fx, y - fy, within)).unwrap_or_else(|_| self.clone())
+    }
 }
 
-/// Reads `X,Y` (a spot) or `X,Y,W,H` (a box) in thermal pixels, as typed on the command line.
+/// `points` moved by `dx, dy`, then back as far as needed to lie within `within` (end excluded: up to 0.01 before
+/// it) where they fit; where they don't, their top-left stays at its start. Non-finite moves or bounds move nothing.
+fn shift_within(points: &[(f32, f32)], dx: f32, dy: f32, within: [f32; 4]) -> Vec<(f32, f32)> {
+    let [x0, y0, x1, y1] = within;
+    let fit = |d: f32, lo_pt: f32, hi_pt: f32, lo: f32, hi: f32| -> f32 {
+        if !(d.is_finite() && lo.is_finite() && hi.is_finite()) {
+            return 0.0;
+        }
+        let hi = hi - 0.01;
+        // Room for the moved points between lo and hi: how far they may go each way.
+        let (min_d, max_d) = (lo - lo_pt, hi - hi_pt);
+        if min_d > max_d { min_d } else { d.clamp(min_d, max_d) }
+    };
+    let (mut lx, mut ly, mut hx, mut hy) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for &(x, y) in points {
+        (lx, ly, hx, hy) = (lx.min(x), ly.min(y), hx.max(x), hy.max(y));
+    }
+    if !(lx.is_finite() && ly.is_finite() && hx.is_finite() && hy.is_finite()) {
+        return points.to_vec();
+    }
+    let (dx, dy) = (fit(dx, lx, hx, x0, x1), fit(dy, ly, hy, y0, y1));
+    points.iter().map(|&(x, y)| (x + dx, y + dy)).collect()
+}
+
+/// Reads `X,Y` (a spot), `X,Y,W,H` (a box), `X,Y;X,Y` (a line) or `X,Y;X,Y;X,Y;…` (a polyline through three or more
+/// points) in thermal pixels, as typed on the command line.
 pub fn parse_shape(s: &str) -> std::result::Result<Shape, String> {
+    if s.contains(';') {
+        let points = s
+            .split(';')
+            .map(|p| match parse_shape(p)? {
+                Shape::Spot { x, y } => Ok((x, y)),
+                _ => Err(format!("{:?} is not a point X,Y", p.trim())),
+            })
+            .collect::<std::result::Result<Vec<_>, String>>()?;
+        return path_shape(points);
+    }
     let n: Vec<f32> = s
         .split(',')
         .map(|v| v.trim().parse::<f32>().ok().filter(|v| v.is_finite()).ok_or(format!("{:?} is not a number", v.trim())))
@@ -281,6 +421,19 @@ pub fn parse_shape(s: &str) -> std::result::Result<Shape, String> {
         [x, y, w, h] if *w > 0.0 && *h > 0.0 => Ok(Shape::Area { x: *x, y: *y, w: *w, h: *h }),
         [_, _, _, _] => Err("a box needs a width and height above 0".to_owned()),
         _ => Err("use X,Y for a spot or X,Y,W,H for a box".to_owned()),
+    }
+}
+
+/// The line (two points) or polyline (three or more, at most [`MAX_POINTS`]) through `points`, all finite.
+pub fn path_shape(points: Vec<(f32, f32)>) -> std::result::Result<Shape, String> {
+    if points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+        return Err("a line's or polyline's points are numbers".to_owned());
+    }
+    match points.as_slice() {
+        [] | [_] => Err("a line needs two points, a polyline three or more".to_owned()),
+        &[(x1, y1), (x2, y2)] => Ok(Shape::Line { x1, y1, x2, y2 }),
+        _ if points.len() > MAX_POINTS => Err(format!("a polyline has at most {MAX_POINTS} points")),
+        _ => Ok(Shape::Polyline { points }),
     }
 }
 
@@ -332,7 +485,7 @@ pub(crate) fn read_record(record: &[u8]) -> Result<Vec<Measurement>> {
             _ => None,
         };
         if shown && let Some(shape) = shape {
-            out.push(Measurement { label: file_label(&label, shape), shape });
+            out.push(Measurement { label: file_label(&label, &shape), shape });
         }
         at = at.saturating_add(len);
     }

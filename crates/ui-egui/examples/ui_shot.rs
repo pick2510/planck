@@ -20,6 +20,7 @@
 //! | `{"type": "text"}` | types text into the focused field |
 //! | `{"hover": [x, y]}` | moves the pointer (points from the window's top left) |
 //! | `{"drag": [x, y], "to": [x, y], "shift": false}` | drags with the primary button |
+//! | `{"clickAt": [x, y], "double": false}` | clicks (or double-clicks) the primary button there |
 //! | `{"scroll": [x, y], "dy": 120}` | scrolls the wheel there |
 //! | `{"shot": "out.png"}` | saves the window as PNG (relative to the current folder) |
 //!
@@ -168,8 +169,8 @@ fn settle(h: &mut Harness<'_, App>) -> Result<(), Failure> {
 }
 
 fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) -> Result<(), Failure> {
-    let actions = ["open", "cmd", "settle", "steps", "click", "key", "type", "hover", "drag", "scroll", "shot"];
-    let options = ["params", "role", "ctrl", "shift", "alt", "to", "dy"];
+    let actions = ["open", "cmd", "settle", "steps", "click", "key", "type", "hover", "drag", "clickAt", "scroll", "shot"];
+    let options = ["params", "role", "ctrl", "shift", "alt", "to", "dy", "double"];
     if let Some(k) = step.keys().find(|k| !actions.contains(&k.as_str()) && !options.contains(&k.as_str())) {
         return Err(Failure::Script(format!("unknown step field {k:?}")));
     }
@@ -233,6 +234,20 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
         h.run_steps(2);
     } else if step.contains_key("hover") {
         h.hover_at(point(step.get("hover"), "hover")?);
+        h.run_steps(2);
+    } else if step.contains_key("clickAt") {
+        let at = point(step.get("clickAt"), "clickAt")?;
+        let m = modifiers(step);
+        let times = if step.get("double").and_then(Value::as_bool).unwrap_or(false) { 2 } else { 1 };
+        h.event(Event::PointerMoved(at));
+        h.step();
+        // All in one frame: the harness moves a quarter second a frame, beyond a double-click's 0.3 s.
+        for _ in 0..times {
+            for pressed in [true, false] {
+                h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: m });
+            }
+        }
+        h.step();
         h.run_steps(2);
     } else if step.contains_key("drag") {
         let (from, to) = (point(step.get("drag"), "drag")?, point(step.get("to"), "to")?);

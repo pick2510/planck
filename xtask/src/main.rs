@@ -208,7 +208,7 @@ fn web_parity() -> Result<(), String> {
     // How the first difference came about, to say so.
     let mut first_difference = None;
     for s in &samples {
-        let jobs: [(String, Vec<String>); 7] = [
+        let jobs: [(String, Vec<String>); 8] = [
             (format!("{s}.json"), vec!["inspect".into(), s.clone(), "--json".into()]),
             (format!("{s}-align.json"), vec!["align".into(), s.clone(), "--json".into()]),
             (format!("{s}-thermal.png"), vec!["render".into(), s.clone(), "-o".into(), "OUT".into()]),
@@ -219,6 +219,8 @@ fn web_parity() -> Result<(), String> {
             ),
             (format!("{s}.tiff"), vec!["export".into(), s.clone(), "-o".into(), "OUT".into()]),
             (format!("{s}-ck.png"), vec!["export".into(), s.clone(), "-o".into(), "OUT".into()]),
+            // A polyline's samples, within the smallest sample image.
+            (format!("{s}-profile.json"), vec!["profile".into(), s.clone(), "--path".into(), "1,1;30,20;50,5".into(), "--json".into()]),
         ];
         for (name, args) in jobs {
             let mut outputs = Vec::new();

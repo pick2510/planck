@@ -140,7 +140,7 @@ fn new_measurement_names_skip_the_ones_in_use() {
     assert_eq!(measure::next_label(&[spot("1")], "Sp"), "Sp1");
     // A file's bare number shows with the prefix, so it does.
     let from_file =
-        |label: &str| Measurement { label: measure::file_label(label, Shape::Spot { x: 0.0, y: 0.0 }), shape: Shape::Spot { x: 0.0, y: 0.0 } };
+        |label: &str| Measurement { label: measure::file_label(label, &Shape::Spot { x: 0.0, y: 0.0 }), shape: Shape::Spot { x: 0.0, y: 0.0 } };
     assert_eq!(measure::next_label(&[from_file("1")], "Sp"), "Sp2");
     assert_eq!(from_file(" 7 ").display_label(), "Sp7");
     assert_eq!(from_file("").display_label(), "Sp");
@@ -269,7 +269,7 @@ fn measurements_outside_the_image_read_nothing_instead_of_failing() {
         Shape::Area { x: 20.0, y: 20.0, w: 5.0, h: 5.0 },
         Shape::Line { x1: -100.0, y1: -100.0, x2: -50.0, y2: -50.0 },
     ] {
-        assert!(Measurement { label: String::new(), shape }.read(&t).is_none(), "{shape:?}");
+        assert!(Measurement { label: String::new(), shape: shape.clone() }.read(&t).is_none(), "{shape:?}");
     }
 }
 
@@ -968,4 +968,89 @@ fn hostile_input_sweep_never_panics() {
             assert!(result.is_ok(), "panic on a {}-byte input", case.len());
         }
     }
+}
+
+#[test]
+fn a_profile_walks_every_pixel_along_its_path() {
+    // Warming by 1 °C a column and 100 °C a row, so each sample's pixel shows in its value.
+    let t = Thermogram::new(20, 10, (0..200).map(|i| (i % 20) as f32 + 100.0 * (i / 20) as f32).collect(), SourceFormat::Tiff).unwrap();
+    let path = [(0.5, 0.5), (15.5, 5.5), (15.5, 9.5)];
+    let s = measure::profile(&t, &path);
+    // One sample at the start, then one per pixel step of each segment (the larger extent): 15, then 4.
+    assert_eq!(s.len(), 1 + 15 + 4);
+    assert!(s.windows(2).all(|w| w[1].distance > w[0].distance), "distances grow");
+    let end = s.last().unwrap();
+    assert!((end.distance - measure::path_length(&path)).abs() < 1e-3);
+    assert_eq!((end.x, end.y), (15.5, 9.5));
+    for p in &s {
+        assert_eq!(p.celsius, t.at(p.x as usize, p.y as usize), "the pixel under {p:?}");
+    }
+    // Columns step by one along the first segment: no pixel is skipped.
+    assert!(s[..16].windows(2).all(|w| (w[1].x.floor() - w[0].x.floor()) == 1.0));
+    // A line's reading is its profile's.
+    let line = Measurement { label: "L".into(), shape: measure::path_shape(path[..2].to_vec()).unwrap() };
+    let r = line.read(&t).unwrap();
+    let values: Vec<f32> = measure::profile(&t, &path[..2]).iter().filter_map(|p| p.celsius).collect();
+    assert_eq!(r.max, values.iter().copied().fold(f32::MIN, f32::max));
+    assert_eq!(r.min, values.iter().copied().fold(f32::MAX, f32::min));
+    // Off the image there is no temperature; hostile paths give nothing.
+    let off = measure::profile(&t, &[(18.5, 0.5), (25.5, 0.5)]);
+    assert!(off.first().unwrap().celsius.is_some() && off.last().unwrap().celsius.is_none());
+    assert!(measure::profile(&t, &[]).is_empty());
+    assert!(measure::profile(&t, &[(0.0, 0.0), (f32::NAN, 1.0)]).is_empty());
+    assert!(measure::profile(&t, &[(0.0, 0.0), (1e30, 0.0)]).len() <= measure::MAX_SAMPLES);
+}
+
+#[test]
+fn points_make_a_line_or_a_polyline() {
+    assert!(matches!(measure::path_shape(vec![(0.0, 0.0), (1.0, 1.0)]), Ok(Shape::Line { .. })));
+    assert!(matches!(measure::path_shape(vec![(0.0, 0.0), (1.0, 1.0), (2.0, 0.0)]), Ok(Shape::Polyline { .. })));
+    assert!(measure::path_shape(vec![(0.0, 0.0)]).is_err());
+    assert!(measure::path_shape(vec![(0.0, 0.0); measure::MAX_POINTS + 1]).is_err());
+    assert_eq!(measure::parse_shape("1,2;3,4;5,6").unwrap(), Shape::Polyline { points: vec![(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)] });
+    assert_eq!(measure::parse_shape("1,2;3,4").unwrap(), Shape::Line { x1: 1.0, y1: 2.0, x2: 3.0, y2: 4.0 });
+    assert!(measure::parse_shape("1,2;3,4,5,6").is_err());
+}
+
+#[test]
+fn a_moved_polyline_keeps_its_shape_and_stays_on_the_image() {
+    const IMAGE: [f32; 4] = [0.0, 0.0, 8.0, 6.0];
+    let p = Shape::Polyline { points: vec![(1.0, 1.0), (3.0, 2.0), (2.0, 4.0)] };
+    let offsets = |s: &Shape| {
+        let path = s.path().unwrap();
+        let (fx, fy) = path[0];
+        path.iter().map(|(x, y)| (x - fx, y - fy)).collect::<Vec<_>>()
+    };
+    for (x, y) in [(2.0, 1.5), (50.0, -9.0), (-50.0, 50.0), (f32::NAN, 1.0)] {
+        let m = p.moved_within(x, y, IMAGE);
+        assert_eq!(offsets(&m), offsets(&p), "same shape after a move to {x}, {y}");
+        assert!(m.path().unwrap().iter().all(|&(x, y)| (0.0..8.0).contains(&x) && (0.0..6.0).contains(&y)), "{m:?}");
+    }
+    assert_eq!(p.moved_within(2.0, 1.5, IMAGE).path().unwrap()[0], (2.0, 1.5), "moves freely where it fits");
+    let line = Shape::Line { x1: 0.0, y1: 0.0, x2: 4.0, y2: 0.0 };
+    // moved_to keeps going where it's told, as it always has; moved_within stops at the edge.
+    assert_eq!(line.moved_to(6.0, 2.0, IMAGE), Shape::Line { x1: 6.0, y1: 2.0, x2: 10.0, y2: 2.0 });
+    let Shape::Line { x1, x2, .. } = line.moved_within(6.0, 2.0, IMAGE) else { panic!("a line") };
+    assert!(x2 < 8.0 && 8.0 - x2 < 0.02 && (x2 - x1 - 4.0).abs() < 1e-4, "stops at the right edge: {x1}..{x2}");
+}
+
+#[test]
+fn a_profile_says_whether_it_reaches_the_end_of_its_path() {
+    let t = Thermogram::new(2, 1, vec![1.0, 2.0], SourceFormat::Tiff).unwrap();
+    // Steps of exactly one pixel: the count needed is known, around the cap on both sides.
+    let zigzag = |n: usize| (0..n).map(|i| ((i % 2) as f32, 0.0)).collect::<Vec<_>>();
+    for points in [measure::MAX_SAMPLES - 1, measure::MAX_SAMPLES, measure::MAX_SAMPLES + 1] {
+        let path = zigzag(points);
+        let s = measure::profile(&t, &path);
+        assert_eq!(measure::samples_needed(&path), points);
+        assert_eq!(measure::profile_complete(&path), s.len() == points, "{points} points");
+        assert_eq!(measure::profile_complete(&path), points <= measure::MAX_SAMPLES);
+    }
+    // Short of the end by less than half a pixel still counts as short.
+    let mut path = zigzag(measure::MAX_SAMPLES);
+    path.push((1.4, 0.0));
+    let s = measure::profile(&t, &path);
+    assert!(!measure::profile_complete(&path));
+    assert!(measure::path_length(&path) - s.last().unwrap().distance < 0.5);
+    assert!(measure::profile_complete(&[(0.0, 0.0), (1.0, 0.0)]) && measure::profile_complete(&[]));
 }

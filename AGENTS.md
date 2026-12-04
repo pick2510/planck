@@ -80,8 +80,12 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
     file over the size limit is refused before it is read, and a batch reads at most 512 MiB (all of it stays in the
     page's memory while browsing). A newer pick or drop stops an older one still reading. Opening the batch passes
     over ordinary images and stops after as many files that fail to open as a search does.
-  - *Commands with a path* (`file.open`, `export.*`, as `planck-cli run` uses them) refuse in a browser, saying
+  - *Commands with a path* (`file.open`, `export.*`, `measure.saveProfile`, as `planck-cli run` uses them) refuse in a browser, saying
     where files come from and go instead; the ribbon's Open and Export don't use a path there.
+  - *The profile's picture* (Save PNG in the profile window) is the plot as drawn on screen, cut from a picture of
+    the window: its pixels depend on the renderer, the display's scale and the theme, so it is the one save whose
+    bytes may differ from the desktop's (and not an engine command: the engine draws no text). Its samples are saved
+    as CSV, which is the same everywhere.
   - *Settings:* the same JSON, kept in the browser's storage for the page (`SettingsStore`).
   - *Background work* (parallax fit, folder search) runs on the page's thread (no threads to start in a browser):
     the page waits for it (the fit takes about 40 ms natively on `flir_c2.jpg`, a frame of about 100 ms in a
@@ -95,7 +99,7 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   `the_browser_offers_what_the_desktop_does` (headless, both modes: same controls, same reasons, downloads with the
   desktop's bytes) and `cargo xtask web-parity` check this; CI runs both. `web-parity` runs the engine's tests built
   for WebAssembly under WASI (by Node; all but the Unix-only one), then compares `planck-cli` built for WASI and
-  natively on every sample: readings, parallax fit, renders and both exports must be exactly the same bytes (no
+  natively on every sample: readings, a profile, parallax fit, renders and both exports must be exactly the same bytes (no
   tolerance). WASI shares the code and compiler with the browser's build, not its C library. A failing test there
   aborts its program (no unwinding), so the tests after it don't run; the tests run on Unix hosts only (they use
   absolute paths); elsewhere they are compiled, not run. Tests that need a temporary folder take it from `PLANCK_TEST_TMP` when set (WASI has none, nor process ids or threads).

@@ -687,7 +687,7 @@ impl Session {
         if doc.measurements.len().saturating_add(added.len()) > MAX_MEASUREMENTS {
             return Err(format!("at most {MAX_MEASUREMENTS} measurements"));
         }
-        for &(_, shape) in added {
+        for (_, shape) in added {
             check_placed(&doc.t, shape)?;
         }
         // Staged at the end of the list, then put back in the order given; nothing changes on an error.
@@ -697,7 +697,7 @@ impl Session {
         let staged = (|| {
             for (name, shape) in added {
                 if let Some(name) = name {
-                    ms.push(Measurement { label: String::new(), shape: *shape });
+                    ms.push(Measurement { label: String::new(), shape: shape.clone() });
                     let i = ms.len().saturating_sub(1);
                     let label = measure::rename(&ms, i, name).map_err(|e| format!("can't name a measurement {name:?}: {e}"))?;
                     if let Some(m) = ms.last_mut() {
@@ -709,7 +709,7 @@ impl Session {
             for (name, shape) in added {
                 if name.is_none() {
                     let label = measure::next_label(&ms, shape.prefix());
-                    ms.push(Measurement { label, shape: *shape });
+                    ms.push(Measurement { label, shape: shape.clone() });
                 }
             }
             Ok::<(), String>(())
@@ -756,9 +756,9 @@ impl Session {
         self.add_measurements(&[(None, shape)])
     }
 
-    /// Replaces a measurement's shape (moving or resizing it); it stays a spot or a box, inside the image.
+    /// Replaces a measurement's shape (moving or resizing it); it stays the kind it is, inside the image.
     pub fn set_shape(&mut self, index: usize, shape: Shape) -> Result<String, String> {
-        check_placed(&self.doc_mut()?.t, shape)?;
+        check_placed(&self.doc_mut()?.t, &shape)?;
         self.drag_shape(index, shape)
     }
 
@@ -766,18 +766,13 @@ impl Session {
     /// viewer clamps the pointer); there is no placement check, so a camera's box larger than the image still moves
     /// (to the image's edge). Only finite numbers are taken.
     pub fn drag_shape(&mut self, index: usize, shape: Shape) -> Result<String, String> {
-        let finite = match shape {
-            Shape::Spot { x, y } => x.is_finite() && y.is_finite(),
-            Shape::Area { x, y, w, h } => [x, y, w, h].iter().all(|v| v.is_finite()),
-            Shape::Ellipse { x1, y1, x2, y2 } | Shape::Line { x1, y1, x2, y2 } => [x1, y1, x2, y2].iter().all(|v| v.is_finite()),
-        };
-        if !finite {
+        if !shape.is_finite() {
             return Err("a shape needs finite numbers".to_owned());
         }
         let doc = self.doc_mut()?;
         let m = doc.measurements.get_mut(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?;
         if std::mem::discriminant(&m.shape) != std::mem::discriminant(&shape) {
-            return Err(format!("{} is a {}, not a {}", m.display_label(), kind(m.shape), kind(shape)));
+            return Err(format!("{} is a {}, not a {}", m.display_label(), kind(&m.shape), kind(&shape)));
         }
         m.shape = shape;
         Ok(String::new())
@@ -904,6 +899,33 @@ impl Session {
         Ok(format!("Saved {}", path.display()))
     }
 
+    /// The temperatures along measurement `index`, a line or polyline ([`measure::profile`]).
+    pub fn profile(&self, index: usize) -> Result<Vec<measure::Sample>, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let m = doc.measurements.get(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?;
+        let path = m.shape.path().ok_or_else(|| format!("{} is a {}: only lines and polylines have a profile", m.display_label(), kind(&m.shape)))?;
+        Ok(measure::profile(&doc.t, &path))
+    }
+
+    /// [`Session::profile`] as CSV: a header, then one row per sample: distance along the path and x, y (thermal
+    /// pixels), and the temperature in °C (empty where the pixel has none). The bytes a saved profile holds.
+    pub fn profile_csv(&self, index: usize) -> Result<Vec<u8>, String> {
+        let mut out = String::from("distance_px,x,y,celsius\n");
+        for s in self.profile(index)? {
+            let c = s.celsius.map(|c| format!("{c:.3}")).unwrap_or_default();
+            out.push_str(&format!("{:.3},{:.3},{:.3},{c}\n", s.distance, s.x, s.y));
+        }
+        Ok(out.into_bytes())
+    }
+
+    /// Writes [`Session::profile_csv`] to `path`.
+    pub fn export_profile(&self, index: usize, path: &Path) -> Result<String, String> {
+        self.refuse_input(path)?;
+        let bytes = self.profile_csv(index)?;
+        std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(format!("Saved {}", path.display()))
+    }
+
     /// The picture as shown, encoded as `format`: the bytes [`Session::export_render`] writes (for a browser's
     /// download).
     pub fn render_bytes(&mut self, format: palette::RenderFormat) -> Result<Vec<u8>, String> {
@@ -958,25 +980,31 @@ pub enum TemperatureFormat {
     Png16,
 }
 
-/// A spot or box to place: inside the image, and a box covering at least one whole pixel.
-fn check_placed(t: &Thermogram, shape: Shape) -> Result<(), String> {
+/// A shape to place: inside the image (a line's or polyline's every point), and a box covering at least one whole
+/// pixel.
+fn check_placed(t: &Thermogram, shape: &Shape) -> Result<(), String> {
     let (w, h) = (t.width() as f32, t.height() as f32);
-    let inside = match shape {
-        Shape::Spot { x, y } => (0.0..w).contains(&x) && (0.0..h).contains(&y),
+    let on = |x: f32, y: f32| (0.0..w).contains(&x) && (0.0..h).contains(&y);
+    let inside = match *shape {
+        Shape::Spot { x, y } => on(x, y),
+        Shape::Line { x1, y1, x2, y2 } => on(x1, y1) && on(x2, y2),
+        Shape::Polyline { ref points } => points.iter().all(|&(x, y)| on(x, y)),
         // The origin on a pixel too: a tiny width can round `x + bw` back to `w`.
         Shape::Area { x, y, w: bw, h: bh } => (0.0..w).contains(&x) && (0.0..h).contains(&y) && x + bw <= w && y + bh <= h,
         _ => true,
     };
     if !inside {
-        let what = match shape {
+        let what = match *shape {
             Shape::Spot { x, y } => format!("spot {x},{y}"),
             Shape::Area { x, y, w, h } => format!("box {x},{y},{w},{h}"),
+            Shape::Line { x1, y1, x2, y2 } => format!("line {x1},{y1};{x2},{y2}"),
+            Shape::Polyline { .. } => "polyline".to_owned(),
             _ => "measurement".to_owned(),
         };
         return Err(format!("{what} is not inside the {}×{} image", t.width(), t.height()));
     }
     // A box reads the pixels from floor(x) to floor(x + w): one inside a single pixel reads none.
-    if let Shape::Area { x, y, w: bw, h: bh } = shape
+    if let &Shape::Area { x, y, w: bw, h: bh } = shape
         && ((x + bw).floor() <= x.floor() || (y + bh).floor() <= y.floor())
     {
         return Err(format!("box {x},{y},{bw},{bh} covers no whole pixel"));
@@ -1010,12 +1038,13 @@ impl ParamsChange {
     }
 }
 
-fn kind(shape: Shape) -> &'static str {
+fn kind(shape: &Shape) -> &'static str {
     match shape {
         Shape::Spot { .. } => "spot",
         Shape::Area { .. } => "box",
         Shape::Ellipse { .. } => "ellipse",
         Shape::Line { .. } => "line",
+        Shape::Polyline { .. } => "polyline",
     }
 }
 

@@ -31,6 +31,9 @@ pub enum Icon {
     Zoom100,
     Spot,
     Box,
+    Line,
+    Polyline,
+    Profile,
     Rename,
     Remove,
     Extremes,
@@ -58,7 +61,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 39] = [
+    pub const ALL: [Icon; 42] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -75,6 +78,9 @@ impl Icon {
         Icon::Zoom100,
         Icon::Spot,
         Icon::Box,
+        Icon::Line,
+        Icon::Polyline,
+        Icon::Profile,
         Icon::Rename,
         Icon::Remove,
         Icon::Extremes,
@@ -622,6 +628,30 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
                 g.block(x - 1.6, y - 1.6, x + 1.6, y + 1.6, 0.3, p1);
             }
             g.badge_plus();
+        }
+        Icon::Line => {
+            // A straight line measurement with its end handles, and "+".
+            g.line(&[(2.5, 13.5), (13.5, 3.0)], ACTION, c.line);
+            for (x, y) in [(2.5, 13.5), (13.5, 3.0)] {
+                g.block(x - 1.6, y - 1.6, x + 1.6, y + 1.6, 0.3, p1);
+            }
+            g.badge_plus();
+        }
+        Icon::Polyline => {
+            // A polyline through four points, its corners as handles, and "+".
+            let pts = [(1.8, 12.5), (6.0, 4.0), (10.5, 10.0), (15.5, 3.0)];
+            g.line(&pts, ACTION, c.line);
+            for (x, y) in pts {
+                g.block(x - 1.5, y - 1.5, x + 1.5, y + 1.5, 0.3, p1);
+            }
+            g.badge_plus();
+        }
+        Icon::Profile => {
+            // A chart card: axes and a temperature curve rising to a hot peak.
+            g.block(1.5, 2.5, 18.5, 17.5, 1.2, p1);
+            g.line(&[(4.0, 5.0), (4.0, 15.0), (16.5, 15.0)], OUTLINE, c.ink);
+            g.line(&[(4.8, 12.8), (7.5, 11.5), (9.5, 12.2), (12.0, 6.2), (14.0, 9.5), (16.0, 8.8)], ACTION, g.heat(0.7));
+            g.disc(12.0, 6.2, 1.3, g.hot(), false);
         }
         Icon::Rename => {
             // A text field with a cursor.

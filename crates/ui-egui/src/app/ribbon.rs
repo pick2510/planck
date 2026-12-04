@@ -71,6 +71,12 @@ impl App {
             "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" => file,
             "ui.rename" => file.or_else(|| self.session.disabled_reason("measure.remove")).or_else(|| self.selected.is_none().then_some(SELECT)),
             "ui.parameters" => self.session.disabled_reason("params.set"),
+            // Drawn on the thermal image, as spots are added.
+            "ui.drawLine" | "ui.drawPolyline" => self.session.disabled_reason("measure.addSpot"),
+            "ui.profile" => file.or_else(|| {
+                let path = self.selected.and_then(|i| self.session.doc()?.measurements.get(i)).is_some_and(|m| super::profile::is_path(&m.shape));
+                (!path).then_some("Select a line or polyline first: click it on the image or in the inspector")
+            }),
             "measure.remove" => self.session.disabled_reason(id).or_else(|| self.selected.is_none().then_some(SELECT)),
             "params.reset" => self.session.disabled_reason(id).or_else(|| {
                 let doc = self.session.doc()?;
@@ -415,6 +421,13 @@ impl App {
             if this.button(ui, Size::Big, "measure.addBox", Icon::Box, "Box") {
                 this.run("measure.addBox", &Value::Null);
             }
+            let drawing = this.drawing.as_ref().map(|d| d.kind);
+            if this.toggle(ui, Size::Big, "ui.drawLine", Icon::Line, "Line", drawing == Some(super::profile::PathKind::Line)) {
+                this.run_ui("ui.drawLine", &Value::Null);
+            }
+            if this.toggle(ui, Size::Big, "ui.drawPolyline", Icon::Polyline, "Polyline", drawing == Some(super::profile::PathKind::Polyline)) {
+                this.run_ui("ui.drawPolyline", &Value::Null);
+            }
         });
         self.group(ui, "Selected", |this, ui| {
             widgets::stack(ui, |ui| {
@@ -425,6 +438,9 @@ impl App {
                     && let Some(i) = this.selected
                 {
                     this.remove_measurement(i);
+                }
+                if this.button(ui, Size::Small, "ui.profile", Icon::Profile, "Profile") {
+                    this.run_ui("ui.profile", &Value::Null);
                 }
             });
         });

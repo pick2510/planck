@@ -129,6 +129,9 @@ fn hostile_parameters_never_panic() {
         json!([0, 0, -3, 2]),
         json!({"shape": "1,1"}),
         json!([{"shape": [1, 1]}, {"shape": "0,0,999999,2"}, {"name": 5}]),
+        json!([[1, 1], [1e30, 2], [3, "x"]]),
+        json!([{"shape": [[1, 1], [2, 2], [3, null]]}, {"shape": [[0, 0]]}, {"shape": [[-1e38, 1e38], [1, 1]]}]),
+        json!("1,1;2,2;3"),
     ];
     let dir = temp_dir("hostile");
     let file = dir.join("a.tiff");
@@ -693,4 +696,47 @@ fn saving_as_bytes_gives_the_bytes_a_file_gets() {
     let mut b = Session::default();
     b.open_files(vec![("flir_c2.jpg".to_owned(), std::fs::read(flir()).unwrap())]).unwrap();
     assert_eq!(b.temperatures_bytes(TemperatureFormat::Tiff).unwrap(), file("t.tiff"));
+}
+
+#[test]
+fn lines_and_polylines_are_added_and_their_profile_saved() {
+    let dir = temp_dir("profile");
+    let file = dir.join("a.tiff");
+    tiff(&file, 20, 10, 20.0);
+    let mut s = opened(&file);
+    let add = |s: &mut Session, items: Value| s.run("measure.add", &json!({ "items": items }));
+    add(&mut s, json!([{"shape": [[1, 1], [15, 1]]}, {"shape": "1,1;5,8;15,2"}, {"shape": [[1, 1], [2, 5], [3, 1]], "name": "Pipe"}])).unwrap();
+    assert_eq!(labels(&s), ["Li1", "Pl1", "Pipe"]);
+    // Every point on the image; at least two of them.
+    for bad in [json!([[1, 1], [25, 1]]), json!([[1, 1], [2, 2], [3, -1]]), json!([[1, 1]]), json!([[1, 1], [2, "x"]])] {
+        assert!(add(&mut s, json!([{ "shape": bad }])).is_err(), "{bad}");
+    }
+    assert_eq!(labels(&s).len(), 3);
+    // A line stays a line when moved.
+    s.run("measure.setShape", &json!({"name": "li1", "shape": [[2, 2], [10, 2]]})).unwrap();
+    assert!(s.run("measure.setShape", &json!({"name": "li1", "shape": [3, 3]})).is_err());
+
+    // The line warms by 1 °C a pixel from left to right: its profile does too.
+    let samples = s.profile(0).unwrap();
+    assert!(samples.windows(2).all(|w| w[1].distance > w[0].distance && w[1].celsius > w[0].celsius));
+    assert!(s.profile(9).is_err());
+    add(&mut s, json!([{"shape": [3, 3]}])).unwrap();
+    assert!(s.profile(3).unwrap_err().contains("only lines and polylines"));
+
+    // The CSV: a header, then one row per sample, as the samples say.
+    let csv = String::from_utf8(s.profile_csv(1).unwrap()).unwrap();
+    let samples = s.profile(1).unwrap();
+    let mut rows = csv.lines();
+    assert_eq!(rows.next(), Some("distance_px,x,y,celsius"));
+    let rows: Vec<Vec<f32>> = rows.map(|r| r.split(',').map(|v| v.parse().unwrap()).collect()).collect();
+    assert_eq!(rows.len(), samples.len());
+    for (row, p) in rows.iter().zip(&samples) {
+        assert!((row[0] - p.distance).abs() < 1e-3 && (row[3] - p.celsius.unwrap()).abs() < 1e-3);
+    }
+    // Saved by the command: the same bytes, never over the open file.
+    let out = dir.join("p.csv");
+    s.run("measure.saveProfile", &json!({"name": "pl1", "path": out})).unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), s.profile_csv(1).unwrap());
+    assert!(s.run("measure.saveProfile", &json!({"name": "pl1", "path": file})).is_err());
+    assert!(s.run("measure.saveProfile", &json!({"index": 3, "path": dir.join("q.csv")})).is_err(), "a spot has none");
 }
