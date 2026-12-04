@@ -376,30 +376,31 @@ fn run(command: Command) -> Result<String, String> {
             }
             // Given names first, checked against the file's and each other; then numbers for the rest (so an
             // unnamed spot can't take the "Sp1" a later --box Sp1=… asks for).
-            let mut named: Vec<Measurement> = t.measurements.clone();
+            // Staged at the end of the file's list (not a copy of it), then put back in the order given.
+            let file_len = t.measurements.len();
+            let mut n_named = 0;
             for (name, shape) in &added {
                 if let Some(name) = name {
-                    named.push(Measurement { label: String::new(), shape: *shape });
-                    let i = named.len().saturating_sub(1);
-                    let label = measure::rename(&named, i, name).map_err(|e| format!("can't name a measurement {name:?}: {e}"))?;
-                    if let Some(m) = named.last_mut() {
+                    t.measurements.push(Measurement { label: String::new(), shape: *shape });
+                    let i = t.measurements.len().saturating_sub(1);
+                    let label = measure::rename(&t.measurements, i, name).map_err(|e| format!("can't name a measurement {name:?}: {e}"))?;
+                    if let Some(m) = t.measurements.last_mut() {
                         m.label = label;
                     }
+                    n_named += 1;
                 }
             }
-            let mut given = named.split_off(t.measurements.len()).into_iter();
-            let mut all = named;
-            all.extend(given.clone());
-            for (name, shape) in added {
-                let m = match name {
-                    Some(_) => given.next(),
-                    None => {
-                        let m = Measurement { label: measure::next_label(&all, shape.prefix()), shape };
-                        all.push(m.clone());
-                        Some(m)
-                    }
-                };
-                t.measurements.extend(m);
+            for (name, shape) in &added {
+                if name.is_none() {
+                    let label = measure::next_label(&t.measurements, shape.prefix());
+                    t.measurements.push(Measurement { label, shape: *shape });
+                }
+            }
+            let mut tail = t.measurements.split_off(file_len);
+            let mut unnamed = tail.split_off(n_named.min(tail.len())).into_iter();
+            let mut named = tail.into_iter();
+            for (name, _) in &added {
+                t.measurements.extend(if name.is_some() { named.next() } else { unnamed.next() });
             }
             // Then renames, of the file's measurements or added ones, in the order given.
             for (old, new) in renames {

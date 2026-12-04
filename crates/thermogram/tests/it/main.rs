@@ -120,7 +120,7 @@ fn measurements_keep_shown_tools_and_prefix_bare_numbers() {
     };
     let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
     let labels: Vec<String> = t.measurements.iter().map(Measurement::display_label).collect();
-    assert_eq!(labels, ["Sp1", "Box A", "Sp2", "B ox??", "1 2"]);
+    assert_eq!(labels, ["Sp1", "Box A", "Sp2", "B?ox??", "1?2"]);
     let spot = t.measurements[0].read(&t).unwrap();
     assert_eq!(spot.mean, t.at(3, 4).unwrap());
     let area = t.measurements[1].read(&t).unwrap();
@@ -145,9 +145,11 @@ fn new_measurement_names_skip_the_ones_in_use() {
     assert_eq!(from_file(" 7 ").display_label(), "Sp7");
     assert_eq!(from_file("").display_label(), "Sp");
     assert_eq!(from_file("Pipe").display_label(), "Pipe");
-    // Hidden characters from a file don't make a number look like a name.
+    // Hidden characters from a file don't make a number look like a name; in a name they show as `?`.
     assert_eq!(from_file("1\u{200B}").display_label(), "Sp1");
-    assert_eq!(from_file("Pi\u{202E}pe\n").display_label(), "Pipe");
+    assert_eq!(from_file("\t1\r\n").display_label(), "Sp1");
+    assert_eq!(from_file("1\t2").display_label(), "1?2");
+    assert_eq!(from_file("Pi\u{202E}pe\n").display_label(), "Pi?pe?");
 }
 
 #[test]

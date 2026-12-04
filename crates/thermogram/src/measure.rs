@@ -148,12 +148,18 @@ impl Acc {
     }
 }
 
-/// A label as a file stores it, as planck shows it: without control or invisible characters, bare numbers with the
-/// tool's prefix ("1" → "Sp1"), an empty one as the prefix alone.
+/// A label as a file stores it, as planck shows it: bare numbers with the tool's prefix ("1" → "Sp1", also with
+/// control or invisible characters around them), an empty one as the prefix alone; otherwise control and invisible
+/// characters show as `?`, as other metadata does.
 pub fn file_label(label: &str, shape: Shape) -> String {
-    let clean: String = label.chars().filter(|&c| !c.is_control() && !is_hidden(c)).collect();
-    let l = clean.trim();
-    if l.is_empty() || l.chars().all(|c| c.is_ascii_digit()) { format!("{}{l}", shape.prefix()) } else { l.to_owned() }
+    let odd = |c: char| c.is_control() || is_hidden(c);
+    // Odd characters as spaces for the number check, so "1<tab>2" is not the number 12.
+    let spaced: String = label.chars().map(|c| if odd(c) { ' ' } else { c }).collect();
+    let l = spaced.trim();
+    if l.is_empty() || l.chars().all(|c| c.is_ascii_digit()) {
+        return format!("{}{l}", shape.prefix());
+    }
+    label.chars().map(|c| if odd(c) { '?' } else { c }).collect::<String>().trim_matches(' ').to_owned()
 }
 
 /// Longest name a measurement can be given, in characters.
