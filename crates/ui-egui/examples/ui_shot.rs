@@ -122,7 +122,7 @@ fn run_script(script: &Path) -> Result<(), Failure> {
         .with_pixels_per_point(ppp)
         .allow_missing_glyphs()
         .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(SystemFontProvider::new())))
-        .wgpu()
+        // The default renderer is wgpu, made on the first `shot`, inside its guard: a missing GPU fails that step.
         .build_eframe(move |_| App::new(start));
     h.run_steps(2);
     for (line, step) in &steps {
@@ -190,6 +190,10 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
         let params = step.get("params").cloned().unwrap_or(Value::Null);
         h.state_mut().command(id, &params).map_err(|e| Failure::Step(format!("{id}: {e}")))?;
         settle(h)?;
+        // Background work the command started (a folder search) reports its failure in the status line.
+        if let Some(e) = h.state().session().status.strip_prefix("error: ") {
+            return Err(Failure::Step(format!("{id}: {e}")));
+        }
     } else if let Some(v) = step.get("settle") {
         if v != &Value::Bool(true) {
             return Err(Failure::Script("settle takes true".to_owned()));

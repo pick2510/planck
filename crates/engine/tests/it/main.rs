@@ -438,6 +438,34 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(Prefs::load(&real).theme.as_deref(), Some("light"));
     }
+    // A dangling link is followed: its target is created and the link kept.
+    #[cfg(unix)]
+    {
+        let target = dir.join("made.json");
+        let link = dir.join("dangling.json");
+        std::os::unix::fs::symlink("made.json", &link).unwrap();
+        let mut p = Prefs::default();
+        p.theme = Some("dark".to_owned());
+        p.save(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(Prefs::load(&target).theme.as_deref(), Some("dark"));
+        let looped = dir.join("loop.json");
+        std::os::unix::fs::symlink("loop.json", &looped).unwrap();
+        assert!(p.save(&looped).is_err());
+    }
+    // What is saved can be read back: a file just under the limit is written compactly, never past it.
+    let near = dir.join("near.json");
+    std::fs::write(&near, format!(r#"{{"theme":"dark","pad":"{}"}}"#, "x".repeat(65_400))).unwrap();
+    let mut p = Prefs::load(&near);
+    assert_eq!(p.theme.as_deref(), Some("dark"));
+    p.theme = Some("light".to_owned());
+    p.save(&near).unwrap();
+    assert_eq!(Prefs::load(&near).theme.as_deref(), Some("light"));
+    std::fs::write(&near, format!(r#"{{"theme":"dark","pad":"{}"}}"#, "x".repeat(65_510))).unwrap();
+    let mut p = Prefs::load(&near);
+    p.theme = Some("system".to_owned());
+    assert!(p.save(&near).is_err(), "would not fit");
+    assert_eq!(Prefs::load(&near).theme.as_deref(), Some("dark"), "left as it was");
     // Saving creates the folder.
     let fresh = dir.join("new").join("prefs.json");
     let mut p = Prefs::default();

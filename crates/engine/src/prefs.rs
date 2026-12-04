@@ -54,12 +54,18 @@ impl Prefs {
         if self.oversized {
             return Err(format!("{} is larger than {} KiB; not overwritten", path.display(), MAX_BYTES / 1024));
         }
-        let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = &resolve(path)?;
         let mut map = self.other.clone();
         if let Some(t) = &self.theme {
             map.insert("theme".to_owned(), Value::String(t.clone()));
         }
-        let text = serde_json::to_string_pretty(&Value::Object(map)).map_err(|e| e.to_string())?;
+        // Readable when it fits; compact when only that fits; never more than `load` reads back.
+        let map = Value::Object(map);
+        let pretty = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())? + "\n";
+        let text = if pretty.len() as u64 <= MAX_BYTES { pretty } else { serde_json::to_string(&map).map_err(|e| e.to_string())? + "\n" };
+        if text.len() as u64 > MAX_BYTES {
+            return Err(format!("the settings would be larger than {} KiB; {} not changed", MAX_BYTES / 1024, path.display()));
+        }
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
@@ -68,7 +74,7 @@ impl Prefs {
         let mut name = path.file_name().unwrap_or_default().to_os_string();
         name.push(format!(".{}-{n}.tmp", std::process::id()));
         let tmp = path.with_file_name(name);
-        let written = std::fs::write(&tmp, text + "\n")
+        let written = std::fs::write(&tmp, text)
             .map_err(|e| format!("{}: {e}", tmp.display()))
             .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display())));
         if written.is_err() {
@@ -92,4 +98,24 @@ impl Prefs {
         };
         base.map(|b| b.join("planck").join("prefs.json"))
     }
+}
+
+/// The file `path` names: links followed, so saving replaces what a link points to and keeps the link. A link
+/// whose target is missing is followed too (the target is created); a path that doesn't exist yet is itself.
+fn resolve(path: &Path) -> Result<PathBuf, String> {
+    let mut at = path.to_path_buf();
+    // A few links deep at most: a loop is an error, not a hang.
+    for _ in 0..8 {
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_symlink() => {
+                let target = std::fs::read_link(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+                at = match at.parent() {
+                    Some(dir) if target.is_relative() => dir.join(target),
+                    _ => target,
+                };
+            }
+            _ => return Ok(at),
+        }
+    }
+    Err(format!("{}: too many links", path.display()))
 }
