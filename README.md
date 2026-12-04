@@ -15,7 +15,7 @@ Written in Rust with [egui](https://github.com/emilk/egui). Runs on Linux, Windo
 ## Features
 
 - **Temperature under the cursor** in °C, °F or K, and the image's minimum, maximum and mean
-- **Palettes:** the camera's own palette stored in the file, plus hot metal, turbo, inferno, magma, plasma,
+- **Palettes:** the camera's own palette stored in the file, plus hot metal, rainbow, turbo, inferno, magma, plasma,
   viridis, cividis, white hot and black hot
 - **Temperature range** fitted to the image or set by hand, with a colour bar
 - **Measurements:** the camera's spots, boxes, ellipses and lines with their temperatures, plus your own spots,
