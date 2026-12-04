@@ -18,7 +18,8 @@ rules that fit a small, single-purpose viewer. planck is not a Craft app.
 4. **CLI conventions:** `planck-cli` with subcommands; exit 0 success / 1 failure / 2 usage; results on stdout,
    `error: …` on stderr; `--json` means JSON alone on stdout.
 5. **Everything without the GUI:** what the viewer shows can also be produced by `planck-cli` (render modes, edges,
-   alignment, parameters).
+   alignment, parameters). Every action is an engine command (see Architecture), so `planck-cli run --cmd` reaches
+   all of them.
 6. **Clean room.** Format knowledge comes from public documentation and from our own files, never from another
    implementation's source. Do not read Blackbody's or libblackbody's code (EUPL-1.2), or any GPL/LGPL/AGPL
    code. Record where every fact comes from in [`docs/formats.md`](docs/formats.md). Exception, decided by the
@@ -34,9 +35,31 @@ rules that fit a small, single-purpose viewer. planck is not a Craft app.
 11. **Names:** user-visible feature names are our own words; other companies' names appear only to say which files
     planck opens.
 
+## Architecture
+
+The crates are layers; a crate depends only on lower ones, and nothing below the UI layer uses a GUI toolkit or a
+file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
+
+| Layer | Crate | Job |
+|---|---|---|
+| L0 | `crates/thermogram` | reading formats, radiometry, palettes, measurements, alignment, composing the picture |
+| L1 | `crates/engine` | the `Session` (open file, folder browsing, view settings, measurements, parameters, alignment, export) and the command registry; background work on plain threads, driven by `Session::poll` |
+| apps | `apps/planck`, `apps/planck-cli` | the desktop viewer (egui) and the command line |
+
+- **Everything is a command:** a `CommandSpec` in `crates/engine/src/cmd.rs` with a stable id (`view.mode`), a label,
+  where the viewer offers it, its parameters (a JSON object), and why it can't run when it can't. Buttons, menus
+  and keys in the viewer and `planck-cli run --cmd` run commands by id; `planck-cli commands` lists them. A
+  command never opens a dialog: paths and names come in its parameters. A continuous gesture (dragging a
+  measurement) may call a `Session` method made for it (`drag_shape`: the gesture keeps the shape on the image, so
+  it skips the placement check `measure.setShape` makes). Open and Export with a path the user chose in a dialog
+  or dropped on the window call the method the command runs (`open`, `export_*`): a command's parameters are JSON,
+  which can't carry a file name that isn't valid UTF-8.
+- **Ids are stable:** renaming or moving a control never changes its command's id or parameters.
+- The existing `planck-cli` subcommands keep their flags and output; they run on a `Session` too.
+
 ## Deliberately different
 
-- No craft-libs, i18n, MCP, parity tracking or xtask gates until there is a need for them.
+- No craft-libs, i18n, MCP or parity tracking until there is a need for them.
 
 ## Never commit
 
@@ -48,7 +71,8 @@ the maintainer's decision. Tests generate their own synthetic files.
 
 ## Checks before every commit
 
-`cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo deny check licenses`
+`cargo xtask ci`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --workspace`, `cargo xtask layers` and `cargo deny check licenses`.
 
 GUI check without a display:
 `env -u WAYLAND_DISPLAY xvfb-run -a cargo run --release -p planck -- FILE --screenshot out.png --mode overlay --edges 50`.

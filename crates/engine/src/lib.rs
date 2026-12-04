@@ -1,0 +1,921 @@
+//! planck's engine (L1): the [`Session`] holds the open thermogram and everything the viewer and the command line
+//! change about how it is shown and measured; [`cmd`] lists the commands that change it, by id.
+//!
+//! No GUI here: the desktop viewer and `planck-cli` run the same commands, so what one can do the other can too. Background work (the folder search, the parallax fit) runs on plain threads; the
+//! caller drives it with [`Session::poll`].
+
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable, clippy::indexing_slicing)]
+
+pub mod cmd;
+pub mod folder;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+
+use planck_thermogram::align::{self, Fit, Geometry, Plane};
+use planck_thermogram::compose::{self, Composite, Mode};
+use planck_thermogram::measure::{self, Measurement, Shape};
+use planck_thermogram::{Palette, Radiometry, Stats, Thermogram, Unit, palette, plain};
+
+pub use cmd::{CommandSpec, commands};
+
+/// How the open thermogram is shown. Changed through commands; kept when another file opens (except the
+/// alignment shift, which belongs to one file).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    pub palette: Palette,
+    pub unit: Unit,
+    /// The temperature range follows the image's minimum and maximum.
+    pub auto_range: bool,
+    /// Displayed temperature span, °C.
+    pub range: (f32, f32),
+    pub mode: Mode,
+    /// Strength of the photo's edges on the thermal image, 0..1.
+    pub edges: f32,
+    /// Use the automatic parallax correction when it is clearly better.
+    pub auto_align: bool,
+    /// Manual alignment shift, photo pixels.
+    pub shift: (f32, f32),
+    pub mark_extremes: bool,
+    /// Smooth the picture between pixels (off: show the pixels).
+    pub interpolate: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            palette: Palette::default(),
+            unit: Unit::default(),
+            auto_range: true,
+            range: (0.0, 40.0),
+            mode: Mode::Thermal,
+            edges: 0.0,
+            auto_align: true,
+            shift: (0.0, 0.0),
+            mark_extremes: false,
+            interpolate: false,
+        }
+    }
+}
+
+/// State of the automatic parallax correction for the open file.
+enum FitJob {
+    NotNeeded,
+    Running { cancel: Arc<AtomicBool>, rx: mpsc::Receiver<Result<Fit, String>> },
+    Done(Fit),
+    Failed(String),
+}
+
+/// What the parallax correction is doing, for display.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FitStatus {
+    /// Not run: nothing shown uses the photo alignment.
+    NotNeeded,
+    Running,
+    Done(Fit),
+    Failed(String),
+}
+
+/// An open thermogram and what is derived from it.
+pub struct Doc {
+    pub path: PathBuf,
+    pub t: Thermogram,
+    /// Parameters as read from the file, for "Reset".
+    pub file_radiometry: Option<Radiometry>,
+    pub stats: Option<Stats>,
+    /// Pixels of the coldest and hottest temperature.
+    pub extremes: Option<((usize, usize), (usize, usize))>,
+    /// Working copy of the measurements (starts as the file's; never written back).
+    pub measurements: Vec<Measurement>,
+    pub stored_geometry: Option<Geometry>,
+    fit: FitJob,
+    edge_plane: Option<Plane>,
+    composite: Option<Composite>,
+    /// The picture no longer matches the settings.
+    stale: bool,
+}
+
+impl Doc {
+    fn new(path: PathBuf, t: Thermogram) -> Self {
+        let file_radiometry = t.metadata.radiometry;
+        let stored_geometry = Geometry::stored(&t);
+        let measurements = t.measurements.clone();
+        let mut doc = Doc {
+            path,
+            t,
+            file_radiometry,
+            stats: None,
+            extremes: None,
+            measurements,
+            stored_geometry,
+            fit: FitJob::NotNeeded,
+            edge_plane: None,
+            composite: None,
+            stale: true,
+        };
+        doc.refresh_stats();
+        doc
+    }
+
+    fn refresh_stats(&mut self) {
+        self.stats = self.t.stats();
+        let w = self.t.width().max(1);
+        let mut cold: Option<(usize, f32)> = None;
+        let mut hot: Option<(usize, f32)> = None;
+        for (i, &c) in self.t.celsius().iter().enumerate().filter(|(_, c)| c.is_finite()) {
+            if cold.is_none_or(|(_, v)| c < v) {
+                cold = Some((i, c));
+            }
+            if hot.is_none_or(|(_, v)| c > v) {
+                hot = Some((i, c));
+            }
+        }
+        self.extremes = cold.zip(hot).map(|((ci, _), (hi, _))| ((ci % w, ci / w), (hi % w, hi / w)));
+    }
+
+    fn cancel_fit(&mut self) {
+        if let FitJob::Running { cancel, .. } = &self.fit {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The last composed picture (it may be older than the settings until [`Session::update_picture`] runs).
+    pub fn composite(&self) -> Option<&Composite> {
+        self.composite.as_ref()
+    }
+
+    /// The thermal area the picture shows, `x0, y0, x1, y1` in thermal pixels (end excluded).
+    pub fn shown_area(&self) -> Option<[f32; 4]> {
+        self.composite.as_ref().and_then(|c| c.thermal).map(|m| m.area)
+    }
+}
+
+/// A running folder search.
+struct Search {
+    delta: isize,
+    cancel: Arc<AtomicBool>,
+    rx: mpsc::Receiver<folder::Found>,
+}
+
+/// The open thermogram, its folder, and how it is shown and measured.
+pub struct Session {
+    doc: Option<Doc>,
+    /// Siblings of the open file that planck can open, sorted by name.
+    folder: Vec<PathBuf>,
+    /// Where a search that hit its limit stopped, and its direction; the next search that way continues there.
+    resume: Option<(PathBuf, isize)>,
+    search: Option<Search>,
+    view: View,
+    /// Counts the files opened, so a front end can drop state that belonged to the previous one.
+    generation: u64,
+    /// The last thing that happened, for a status bar; `error: …` for failures.
+    pub status: String,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new(View::default())
+    }
+}
+
+impl Session {
+    pub fn new(view: View) -> Self {
+        Self {
+            doc: None,
+            folder: Vec::new(),
+            resume: None,
+            search: None,
+            view: View { edges: view.edges.clamp(0.0, 1.0), ..view },
+            generation: 0,
+            status: String::new(),
+        }
+    }
+
+    pub fn doc(&self) -> Option<&Doc> {
+        self.doc.as_ref()
+    }
+
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
+    /// Changes with every file opened.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The open file's place among the folder's files with thermogram extensions (from 0), and their number.
+    pub fn position(&self) -> Option<(usize, usize)> {
+        let doc = self.doc.as_ref()?;
+        self.folder.iter().position(|p| p == &doc.path).map(|i| (i, self.folder.len()))
+    }
+
+    /// The last folder search stopped at its limit in direction `delta`: another search that way continues it.
+    pub fn search_paused(&self, delta: isize) -> bool {
+        self.resume.as_ref().is_some_and(|(_, d)| *d == delta)
+    }
+
+    /// The direction of a running folder search (-1 or 1).
+    pub fn searching(&self) -> Option<isize> {
+        self.search.as_ref().map(|s| s.delta)
+    }
+
+    pub fn fit_status(&self) -> FitStatus {
+        match self.doc.as_ref().map(|d| &d.fit) {
+            None | Some(FitJob::NotNeeded) => FitStatus::NotNeeded,
+            Some(FitJob::Running { .. }) => FitStatus::Running,
+            Some(FitJob::Done(f)) => FitStatus::Done(*f),
+            Some(FitJob::Failed(e)) => FitStatus::Failed(e.clone()),
+        }
+    }
+
+    /// Runs the command `id`, as the registry describes it; the result is a message for the status bar.
+    pub fn run(&mut self, id: &str, params: &serde_json::Value) -> Result<String, String> {
+        cmd::run(self, id, params)
+    }
+
+    /// Why the command `id` can't run now (`None`: it can, or there is no such command).
+    pub fn disabled_reason(&self, id: &str) -> Option<&'static str> {
+        cmd::find(id).and_then(|c| (c.enabled)(self))
+    }
+
+    /// [`Session::run`], with the outcome put in [`Session::status`] (`error: …` for a failure).
+    pub fn run_reported(&mut self, id: &str, params: &serde_json::Value) -> bool {
+        match self.run(id, params) {
+            Ok(msg) => {
+                if !msg.is_empty() {
+                    self.status = msg;
+                }
+                true
+            }
+            Err(e) => {
+                self.status = format!("error: {e}");
+                false
+            }
+        }
+    }
+
+    // ---- Files ----
+
+    /// Opens a file; on failure the open document stays. `list_folder`: also list its folder for browsing.
+    pub fn open(&mut self, path: &Path, list_folder: bool) -> Result<String, planck_thermogram::Error> {
+        let t = Thermogram::open(path)?;
+        // Absolute, so the folder listing and the open file compare equal (after reading: errors name the path as
+        // given).
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let folder = if list_folder { folder::list_or_self(&path) } else { vec![path.clone()] };
+        Ok(self.install(path, t, folder))
+    }
+
+    /// Shows a loaded thermogram; `folder` is its folder's listing for browsing.
+    fn install(&mut self, path: PathBuf, t: Thermogram, folder: Vec<PathBuf>) -> String {
+        if let Some(old) = self.doc.as_mut() {
+            old.cancel_fit();
+        }
+        // A file opened another way ends a folder search.
+        if let Some(search) = self.search.take() {
+            search.cancel.store(true, Ordering::Relaxed);
+        }
+        let doc = Doc::new(path, t);
+        let msg = match &doc.stats {
+            Some(_) => format!("Opened {}", file_name(&doc.path)),
+            None => format!("Opened {}: no temperatures in this file", file_name(&doc.path)),
+        };
+        self.doc = Some(doc);
+        self.folder = folder;
+        self.resume = None;
+        self.generation = self.generation.wrapping_add(1);
+        // Parallax differs from shot to shot: a manual shift belongs to one file.
+        self.view.shift = (0.0, 0.0);
+        if self.mode_available(self.view.mode).is_err() {
+            self.view.mode = Mode::Thermal;
+        }
+        if self.view.auto_range {
+            self.fit_range();
+        }
+        msg
+    }
+
+    /// Starts a background search for the next (`delta` = 1) or previous (-1) thermogram in the folder; the result
+    /// arrives through [`Session::poll`].
+    pub fn step(&mut self, delta: isize) -> Result<String, String> {
+        let current = self.doc.as_ref().map(|d| d.path.clone()).ok_or("no file is open")?;
+        if let Some(search) = self.search.as_ref() {
+            if search.delta == delta {
+                return Ok(String::new()); // Already searching this way.
+            }
+            search.cancel.store(true, Ordering::Relaxed);
+        }
+        let resume = self.resume.clone().filter(|(_, d)| *d == delta).map(|(p, _)| p);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("browse".to_owned())
+            .spawn(move || {
+                let found = catch_unwind(AssertUnwindSafe(|| folder::search(&current, resume.as_deref(), delta, &flag)))
+                    .unwrap_or_else(|_| folder::Found::Failed("the folder search stopped unexpectedly".to_owned()));
+                let _ = tx.send(found);
+            })
+            .map_err(|e| format!("cannot start the folder search: {e}"))?;
+        self.search = Some(Search { delta, cancel, rx });
+        Ok(String::new())
+    }
+
+    /// Stops a running folder search.
+    pub fn stop_search(&mut self) -> Option<String> {
+        let search = self.search.take()?;
+        search.cancel.store(true, Ordering::Relaxed);
+        Some("Folder search stopped".to_owned())
+    }
+
+    /// Collects finished background work and starts the parallax fit when what is shown needs it. Returns whether
+    /// work is still running (poll again soon).
+    pub fn poll(&mut self) -> bool {
+        self.poll_search();
+        self.poll_fit();
+        self.search.is_some() || matches!(self.doc.as_ref().map(|d| &d.fit), Some(FitJob::Running { .. }))
+    }
+
+    fn poll_search(&mut self) {
+        let Some(search) = self.search.as_ref() else { return };
+        let found = match search.rx.try_recv() {
+            Ok(found) => found,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => folder::Found::Failed("the folder search stopped unexpectedly".to_owned()),
+        };
+        let delta = search.delta;
+        self.search = None;
+        let note = |skipped: usize| {
+            if skipped > 0 { format!(" (skipped {skipped} file{} planck cannot open)", if skipped == 1 { "" } else { "s" }) } else { String::new() }
+        };
+        match found {
+            folder::Found::Opened { path, t, folder, skipped } => {
+                let msg = self.install(path, *t, folder);
+                self.status = format!("{msg}{}", note(skipped));
+            }
+            folder::Found::Limit { last, folder, checked, skipped } => {
+                self.folder = folder;
+                self.resume = Some((last, delta));
+                let way = if delta < 0 { "earlier" } else { "later" };
+                self.status = format!("No {way} thermogram in the next {checked} files{}; press again to search further", note(skipped));
+            }
+            folder::Found::End { folder, skipped } => {
+                self.folder = folder;
+                self.resume = None;
+                let first = delta < 0;
+                self.status = format!("{} thermogram in the folder{}", if first { "First" } else { "Last" }, note(skipped));
+            }
+            // The previous list and any search position stay, so another try can work.
+            folder::Found::Failed(e) => self.status = format!("error: {e}"),
+        }
+    }
+
+    // ---- View ----
+
+    pub fn mode_available(&self, mode: Mode) -> Result<(), &'static str> {
+        let Some(doc) = self.doc.as_ref() else { return if mode == Mode::Thermal { Ok(()) } else { Err("no file is open") } };
+        match mode {
+            Mode::Thermal => Ok(()),
+            Mode::Visible if doc.t.visible.is_none() => Err("This file has no visible-light photo"),
+            Mode::Overlay if doc.stored_geometry.is_none() => Err("This file has no photo alignment"),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) -> Result<String, String> {
+        self.mode_available(mode)?;
+        if mode != self.view.mode {
+            self.view.mode = mode;
+            self.invalidate();
+        }
+        Ok(String::new())
+    }
+
+    pub fn set_palette(&mut self, palette: Palette) {
+        if palette != self.view.palette {
+            self.view.palette = palette;
+            self.invalidate();
+        }
+    }
+
+    pub fn set_unit(&mut self, unit: Unit) {
+        self.view.unit = unit;
+    }
+
+    pub fn set_interpolate(&mut self, on: bool) {
+        if on != self.view.interpolate {
+            self.view.interpolate = on;
+            self.invalidate();
+        }
+    }
+
+    pub fn set_mark_extremes(&mut self, on: bool) {
+        self.view.mark_extremes = on;
+    }
+
+    /// Edge strength, 0..1.
+    pub fn set_edges(&mut self, edges: f32) -> Result<String, String> {
+        if !(0.0..=1.0).contains(&edges) {
+            return Err(format!("edge strength {} % is outside 0..100 %", edges * 100.0));
+        }
+        if edges != self.view.edges {
+            self.view.edges = edges;
+            self.invalidate();
+        }
+        Ok(String::new())
+    }
+
+    /// The range follows the image again.
+    pub fn fit_range(&mut self) {
+        self.view.auto_range = true;
+        if let Some(s) = self.doc.as_ref().and_then(|d| d.stats) {
+            self.view.range = if s.max > s.min { (s.min, s.max) } else { (s.min - 0.5, s.max + 0.5) };
+        }
+        self.invalidate();
+    }
+
+    /// A range set by hand, °C. An inverted range (low above high) is allowed: it reverses the palette, as dragging
+    /// one field past the other does in the viewer. An empty one (low = high) is refused.
+    pub fn set_range(&mut self, lo: f32, hi: f32) -> Result<String, String> {
+        if !(lo.is_finite() && hi.is_finite()) {
+            return Err("the range needs two numbers".to_owned());
+        }
+        // As the palette sees it: a span this small shows one colour.
+        if (hi - lo).abs() <= f32::EPSILON {
+            return Err(format!("range {lo} to {hi} °C is empty"));
+        }
+        self.view.auto_range = false;
+        if (lo, hi) != self.view.range {
+            self.view.range = (lo, hi);
+            self.invalidate();
+        }
+        Ok(String::new())
+    }
+
+    fn invalidate(&mut self) {
+        if let Some(d) = self.doc.as_mut() {
+            d.stale = true;
+        }
+    }
+
+    // ---- Alignment ----
+
+    /// Whether the photo alignment matters for what is shown.
+    pub fn alignment_used(&self) -> bool {
+        self.view.mode == Mode::Overlay || (self.view.edges > 0.0 && self.view.mode == Mode::Thermal)
+    }
+
+    /// The alignment in use: stored, replaced by the fit when clearly better, plus the manual shift.
+    pub fn geometry(&self) -> Option<Geometry> {
+        let doc = self.doc.as_ref()?;
+        let mut g = doc.stored_geometry?;
+        if self.view.auto_align
+            && let FitJob::Done(fit) = &doc.fit
+            && fit.is_improvement()
+        {
+            g = fit.geometry;
+        }
+        Some(g.shifted(self.view.shift.0, self.view.shift.1))
+    }
+
+    pub fn set_auto_align(&mut self, on: bool) {
+        if on != self.view.auto_align {
+            self.view.auto_align = on;
+            self.invalidate();
+        }
+    }
+
+    /// Manual alignment shift, photo pixels.
+    pub fn set_shift(&mut self, x: f32, y: f32) -> Result<String, String> {
+        if !(x.is_finite() && y.is_finite()) {
+            return Err("the shift needs two numbers".to_owned());
+        }
+        if (x, y) != self.view.shift {
+            self.view.shift = (x, y);
+            self.invalidate();
+        }
+        Ok(String::new())
+    }
+
+    /// Runs the parallax fit now, on this thread (for scripts and the command line; the viewer's runs in the
+    /// background through [`Session::poll`]).
+    pub fn fit_now(&mut self) -> Result<Fit, String> {
+        let doc = self.doc.as_mut().ok_or("no file is open")?;
+        let stored = doc.stored_geometry.ok_or("the file has no visible photo with alignment data")?;
+        doc.cancel_fit();
+        let result = align::fit(&doc.t, stored, &AtomicBool::new(false)).map_err(|e| e.to_string());
+        doc.fit = match &result {
+            Ok(fit) => FitJob::Done(*fit),
+            Err(e) => FitJob::Failed(e.clone()),
+        };
+        doc.stale = true;
+        result
+    }
+
+    /// Starts the automatic fit when its result is needed, and collects a finished one.
+    fn poll_fit(&mut self) {
+        let wanted = self.view.auto_align && self.alignment_used();
+        let Some(doc) = self.doc.as_mut() else { return };
+        if let FitJob::Running { rx, .. } = &doc.fit {
+            match rx.try_recv() {
+                Ok(Ok(fit)) => {
+                    let improved = fit.is_improvement();
+                    doc.fit = FitJob::Done(fit);
+                    if improved {
+                        doc.stale = true;
+                    }
+                }
+                Ok(Err(e)) => doc.fit = FitJob::Failed(e),
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => doc.fit = FitJob::Failed("alignment stopped unexpectedly".to_owned()),
+            }
+            return;
+        }
+        if !wanted || !matches!(doc.fit, FitJob::NotNeeded) {
+            return;
+        }
+        let Some(start) = doc.stored_geometry else { return };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let t = doc.t.clone();
+        let flag = Arc::clone(&cancel);
+        let spawned = std::thread::Builder::new().name("align".to_owned()).spawn(move || {
+            let result = catch_unwind(AssertUnwindSafe(|| align::fit(&t, start, &flag)))
+                .map_err(|_| "internal error during alignment".to_owned())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = tx.send(result);
+        });
+        doc.fit = match spawned {
+            Ok(_) => FitJob::Running { cancel, rx },
+            Err(e) => FitJob::Failed(format!("cannot start alignment: {e}")),
+        };
+    }
+
+    // ---- Picture ----
+
+    /// Composes the picture again if the settings changed since the last one. `Ok(true)`: a new picture is ready.
+    /// On failure the view falls back to the plain thermal picture (rebuilt on the next call) and the error is
+    /// returned.
+    pub fn update_picture(&mut self) -> Result<bool, String> {
+        let geometry = self.geometry();
+        let View { mode, edges, palette, range, interpolate, .. } = self.view;
+        let Some(doc) = self.doc.as_mut() else { return Ok(false) };
+        if !doc.stale && doc.composite.is_some() {
+            return Ok(false);
+        }
+        doc.stale = false;
+        if edges > 0.0 && doc.edge_plane.is_none() {
+            doc.edge_plane = doc.t.visible.as_deref().map(align::edges);
+        }
+        let lut = palette.lut_for(&doc.t);
+        let opts = compose::Options {
+            mode,
+            lut: &lut,
+            lo: range.0,
+            hi: range.1,
+            edges: if mode == Mode::Visible { 0.0 } else { edges },
+            geometry,
+            edge_plane: doc.edge_plane.as_ref(),
+            interpolate,
+        };
+        match compose::compose(&doc.t, &opts) {
+            Ok(c) => {
+                doc.composite = Some(c);
+                Ok(true)
+            }
+            Err(e) => {
+                // Fall back once: Thermal without edges cannot fail the same way.
+                if mode != Mode::Thermal || edges > 0.0 {
+                    doc.stale = true;
+                }
+                self.view.mode = Mode::Thermal;
+                if edges > 0.0 && mode == Mode::Thermal {
+                    self.view.edges = 0.0;
+                }
+                Err(e.to_string())
+            }
+        }
+    }
+
+    // ---- Measurements ----
+
+    fn doc_mut(&mut self) -> Result<&mut Doc, String> {
+        self.doc.as_mut().ok_or_else(|| "no file is open".to_owned())
+    }
+
+    /// Adds measurements after the existing ones, in the order given: each inside the image, named as given (names
+    /// checked against the others) or numbered like the viewer numbers them. Named ones get their names before
+    /// unnamed ones are numbered, so an unnamed spot can't take the "Sp1" a later named one asks for.
+    pub fn add_measurements(&mut self, added: &[(Option<String>, Shape)]) -> Result<String, String> {
+        let doc = self.doc_mut()?;
+        if doc.measurements.len().saturating_add(added.len()) > MAX_MEASUREMENTS {
+            return Err(format!("at most {MAX_MEASUREMENTS} measurements"));
+        }
+        for &(_, shape) in added {
+            check_placed(&doc.t, shape)?;
+        }
+        // Staged at the end of the list, then put back in the order given; nothing changes on an error.
+        let file_len = doc.measurements.len();
+        let mut n_named = 0;
+        let mut ms = std::mem::take(&mut doc.measurements);
+        let staged = (|| {
+            for (name, shape) in added {
+                if let Some(name) = name {
+                    ms.push(Measurement { label: String::new(), shape: *shape });
+                    let i = ms.len().saturating_sub(1);
+                    let label = measure::rename(&ms, i, name).map_err(|e| format!("can't name a measurement {name:?}: {e}"))?;
+                    if let Some(m) = ms.last_mut() {
+                        m.label = label;
+                    }
+                    n_named += 1;
+                }
+            }
+            for (name, shape) in added {
+                if name.is_none() {
+                    let label = measure::next_label(&ms, shape.prefix());
+                    ms.push(Measurement { label, shape: *shape });
+                }
+            }
+            Ok::<(), String>(())
+        })();
+        let mut tail = ms.split_off(file_len.min(ms.len()));
+        doc.measurements = ms;
+        staged?;
+        let mut unnamed = tail.split_off(n_named.min(tail.len())).into_iter();
+        let mut named = tail.into_iter();
+        let mut names = Vec::new();
+        for (name, _) in added {
+            let m = if name.is_some() { named.next() } else { unnamed.next() };
+            if let Some(m) = m {
+                names.push(m.display_label());
+                doc.measurements.push(m);
+            }
+        }
+        Ok(if names.is_empty() { String::new() } else { format!("Added {}", names.join(", ")) })
+    }
+
+    /// The shown thermal area, composing the picture first if the settings changed.
+    fn current_shown_area(&mut self) -> Result<[f32; 4], String> {
+        self.update_picture()?;
+        self.doc.as_ref().and_then(Doc::shown_area).ok_or_else(|| NOT_ON_THERMAL.to_owned())
+    }
+
+    /// Adds a spot in the middle of the shown thermal area.
+    pub fn add_spot_in_view(&mut self) -> Result<String, String> {
+        let [x0, y0, x1, y1] = self.current_shown_area()?;
+        self.add_measurements(&[(None, Shape::Spot { x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0 })])
+    }
+
+    /// Adds a box half the shown thermal area's width and height, in its middle.
+    pub fn add_box_in_view(&mut self) -> Result<String, String> {
+        let [x0, y0, x1, y1] = self.current_shown_area()?;
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let shape = measure::box_between(
+            ((3.0 * x0 + x1) / 4.0, (3.0 * y0 + y1) / 4.0),
+            ((x0 + 3.0 * x1) / 4.0 - 1.0, (y0 + 3.0 * y1) / 4.0 - 1.0),
+            doc.t.width(),
+            doc.t.height(),
+        )
+        .ok_or("the shown area is too small for a box")?;
+        self.add_measurements(&[(None, shape)])
+    }
+
+    /// Replaces a measurement's shape (moving or resizing it); it stays a spot or a box, inside the image.
+    pub fn set_shape(&mut self, index: usize, shape: Shape) -> Result<String, String> {
+        check_placed(&self.doc_mut()?.t, shape)?;
+        self.drag_shape(index, shape)
+    }
+
+    /// [`Session::set_shape`] for a drag on the picture. The caller keeps the shape on the shown image (the
+    /// viewer clamps the pointer); there is no placement check, so a camera's box larger than the image still moves
+    /// (to the image's edge). Only finite numbers are taken.
+    pub fn drag_shape(&mut self, index: usize, shape: Shape) -> Result<String, String> {
+        let finite = match shape {
+            Shape::Spot { x, y } => x.is_finite() && y.is_finite(),
+            Shape::Area { x, y, w, h } => [x, y, w, h].iter().all(|v| v.is_finite()),
+            Shape::Ellipse { x1, y1, x2, y2 } | Shape::Line { x1, y1, x2, y2 } => [x1, y1, x2, y2].iter().all(|v| v.is_finite()),
+        };
+        if !finite {
+            return Err("a shape needs finite numbers".to_owned());
+        }
+        let doc = self.doc_mut()?;
+        let m = doc.measurements.get_mut(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?;
+        if std::mem::discriminant(&m.shape) != std::mem::discriminant(&shape) {
+            return Err(format!("{} is a {}, not a {}", m.display_label(), kind(m.shape), kind(shape)));
+        }
+        m.shape = shape;
+        Ok(String::new())
+    }
+
+    pub fn remove_measurement(&mut self, index: usize) -> Result<String, String> {
+        let doc = self.doc_mut()?;
+        if index >= doc.measurements.len() {
+            return Err(format!("no measurement {}", index.saturating_add(1)));
+        }
+        let m = doc.measurements.remove(index);
+        Ok(format!("Removed {}", m.display_label()))
+    }
+
+    /// Renames the measurement at `index`. A name another measurement shows, an empty one, or one with control or
+    /// invisible characters is refused.
+    pub fn rename_measurement(&mut self, index: usize, name: &str) -> Result<String, String> {
+        let doc = self.doc_mut()?;
+        let label = measure::rename(&doc.measurements, index, name)?;
+        let m = doc.measurements.get_mut(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?;
+        let old = m.display_label();
+        m.label = label;
+        Ok(format!("Renamed {old} to {}", m.display_label()))
+    }
+
+    /// The index of the measurement shown as `name` (ignoring case).
+    pub fn find_measurement(&self, name: &str) -> Result<usize, String> {
+        measure::find(&self.doc.as_ref().ok_or("no file is open")?.measurements, name)
+    }
+
+    // ---- Parameters ----
+
+    /// Changes measurement parameters and recomputes the temperatures. Values outside their range are refused;
+    /// parameters a file without an atmosphere model ignores (distance, air, humidity) are refused there.
+    pub fn set_params(&mut self, p: &ParamsChange) -> Result<String, String> {
+        if p.is_empty() {
+            return Ok(String::new());
+        }
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let Some(mut r) = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric()) else {
+            return Err("measurement parameters need a radiometric file (this one holds temperatures already)".to_owned());
+        };
+        if !r.models_atmosphere() && (p.distance.is_some() || p.air.is_some() || p.humidity.is_some()) {
+            return Err("this file has no atmosphere model: distance, air temperature and humidity would change nothing".to_owned());
+        }
+        let check = |ok: bool, what: String| if ok { Ok(()) } else { Err(what) };
+        if let Some(e) = p.emissivity {
+            check((0.01..=1.0).contains(&e), format!("emissivity {e} is outside 0.01..1"))?;
+            r.emissivity = e;
+        }
+        if let Some(d) = p.distance {
+            check(d >= 0.0, format!("distance {d} is negative"))?;
+            r.distance_m = d;
+        }
+        if let Some(v) = p.reflected {
+            check(v > -273.15, format!("{v} °C is not above absolute zero"))?;
+            r.reflected_c = v;
+        }
+        if let Some(v) = p.air {
+            check(v > -273.15, format!("{v} °C is not above absolute zero"))?;
+            r.atmosphere_c = v;
+        }
+        if let Some(h) = p.humidity {
+            check((0.0..=100.0).contains(&h), format!("{h} is outside 0..100 %"))?;
+            r.humidity = h / 100.0;
+        }
+        if let Some(w) = p.window_transmission {
+            check((0.01..=1.0).contains(&w), format!("window transmission {w} is outside 0.01..1"))?;
+            r.window_transmission = w;
+        }
+        Ok(self.apply_radiometry(r))
+    }
+
+    /// Back to the parameters the file holds.
+    pub fn reset_params(&mut self) -> Result<String, String> {
+        let r = self.doc.as_ref().and_then(|d| d.file_radiometry).ok_or("the file holds no measurement parameters")?;
+        Ok(self.apply_radiometry(r))
+    }
+
+    fn apply_radiometry(&mut self, r: Radiometry) -> String {
+        if let Some(doc) = self.doc.as_mut() {
+            doc.t.set_radiometry(r);
+            doc.refresh_stats();
+        }
+        if self.view.auto_range {
+            self.fit_range();
+        }
+        self.invalidate();
+        match r.problem() {
+            None => "Temperatures recomputed".to_owned(),
+            Some(p) => format!("No temperatures: {p}"),
+        }
+    }
+
+    // ---- Export ----
+
+    /// Saves the picture as shown (view, palette, range, edges, alignment) as PNG or JPEG, by extension.
+    pub fn export_render(&mut self, path: &Path) -> Result<String, String> {
+        self.refuse_input(path)?;
+        self.update_picture()?;
+        let c = self.doc.as_ref().and_then(Doc::composite).ok_or("nothing to save")?;
+        palette::save_rgba(c.width, c.height, c.rgba.clone(), path).map_err(|e| e.to_string())?;
+        Ok(format!("Saved {}", path.display()))
+    }
+
+    /// Saves the temperatures in `format`, or by extension when `None`: .tif/.tiff as 32-bit float °C, .png as
+    /// 16-bit centikelvin.
+    pub fn export_temperatures(&mut self, path: &Path, format: Option<TemperatureFormat>) -> Result<String, String> {
+        self.refuse_input(path)?;
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let format = match format {
+            Some(f) => f,
+            None => match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+                Some("png") => TemperatureFormat::Png16,
+                Some("tif" | "tiff") => TemperatureFormat::Tiff,
+                _ => return Err("temperatures are exported as .tif, .tiff or .png".to_owned()),
+            },
+        };
+        match format {
+            TemperatureFormat::Png16 => plain::write_png16(&doc.t, path),
+            TemperatureFormat::Tiff => plain::write_tiff(&doc.t, path),
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(format!("Saved {}", path.display()))
+    }
+
+    /// Never write over the thermogram being viewed.
+    fn refuse_input(&self, path: &Path) -> Result<(), String> {
+        match self.doc.as_ref() {
+            Some(doc) if planck_thermogram::same_file(path, &doc.path) => {
+                Err("refusing to overwrite the open thermogram; choose another name".to_owned())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Most measurements an image holds (each is drawn and read every frame; naming them scans the others).
+pub const MAX_MEASUREMENTS: usize = 500;
+
+/// How temperatures are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemperatureFormat {
+    /// 32-bit float TIFF, °C.
+    Tiff,
+    /// 16-bit grayscale PNG, centikelvin.
+    Png16,
+}
+
+/// A spot or box to place: inside the image, and a box covering at least one whole pixel.
+fn check_placed(t: &Thermogram, shape: Shape) -> Result<(), String> {
+    let (w, h) = (t.width() as f32, t.height() as f32);
+    let inside = match shape {
+        Shape::Spot { x, y } => (0.0..w).contains(&x) && (0.0..h).contains(&y),
+        // The origin on a pixel too: a tiny width can round `x + bw` back to `w`.
+        Shape::Area { x, y, w: bw, h: bh } => (0.0..w).contains(&x) && (0.0..h).contains(&y) && x + bw <= w && y + bh <= h,
+        _ => true,
+    };
+    if !inside {
+        let what = match shape {
+            Shape::Spot { x, y } => format!("spot {x},{y}"),
+            Shape::Area { x, y, w, h } => format!("box {x},{y},{w},{h}"),
+            _ => "measurement".to_owned(),
+        };
+        return Err(format!("{what} is not inside the {}×{} image", t.width(), t.height()));
+    }
+    // A box reads the pixels from floor(x) to floor(x + w): one inside a single pixel reads none.
+    if let Shape::Area { x, y, w: bw, h: bh } = shape
+        && ((x + bw).floor() <= x.floor() || (y + bh).floor() <= y.floor())
+    {
+        return Err(format!("box {x},{y},{bw},{bh} covers no whole pixel"));
+    }
+    Ok(())
+}
+
+/// Why measurements can't be added: they go on the thermal image.
+pub const NOT_ON_THERMAL: &str = "Measurements are placed on the thermal image: switch to Thermal or Overlay";
+
+/// Measurement parameters to change; `None` keeps the current value.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ParamsChange {
+    /// Object emissivity, 0.01..1.
+    pub emissivity: Option<f64>,
+    /// Object distance, metres.
+    pub distance: Option<f64>,
+    /// Reflected apparent temperature, °C.
+    pub reflected: Option<f64>,
+    /// Air temperature, °C.
+    pub air: Option<f64>,
+    /// Relative humidity, percent.
+    pub humidity: Option<f64>,
+    /// IR window transmission, 0.01..1.
+    pub window_transmission: Option<f64>,
+}
+
+impl ParamsChange {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+fn kind(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Spot { .. } => "spot",
+        Shape::Area { .. } => "box",
+        Shape::Ellipse { .. } => "ellipse",
+        Shape::Line { .. } => "line",
+    }
+}
+
+pub fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+}

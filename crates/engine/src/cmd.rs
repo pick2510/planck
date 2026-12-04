@@ -1,0 +1,386 @@
+//! Every action on a [`Session`] is a command with an id: the viewer's ribbon, its shortcuts and the command line
+//! (`planck-cli run --cmd`) all run them by id, with parameters as a JSON object.
+//!
+//! A command never opens a dialog: a path, a name or a number comes in its parameters.
+
+use std::path::PathBuf;
+
+use planck_thermogram::compose::Mode;
+use planck_thermogram::measure::{self, Shape};
+use planck_thermogram::{Palette, Unit};
+use serde_json::{Map, Value};
+
+use crate::{NOT_ON_THERMAL, ParamsChange, Session, TemperatureFormat};
+
+/// A command: what it is called, where the viewer offers it, and what it does.
+pub struct CommandSpec {
+    /// Stable id, e.g. `view.mode`; never translated, never changed once released.
+    pub id: &'static str,
+    /// What the command does, as a button or menu says it.
+    pub label: &'static str,
+    /// Where the viewer offers it, e.g. `Home › View`.
+    pub location: &'static str,
+    /// Its default shortcut (`Mod` is Ctrl, or Cmd on macOS), if it has one.
+    pub shortcut: Option<&'static str>,
+    /// The parameters it takes, for people and scripts: `key: type`, `?` marks optional ones.
+    pub params: &'static str,
+    /// Parameter names it accepts; any other is refused.
+    pub keys: &'static [&'static str],
+    /// `None` when it can run now, else why not.
+    pub enabled: fn(&Session) -> Option<&'static str>,
+    run: fn(&mut Session, &Map<String, Value>) -> Result<String, String>,
+}
+
+/// All commands, in the order the viewer presents them.
+pub fn commands() -> &'static [CommandSpec] {
+    COMMANDS
+}
+
+/// The command with this id.
+pub fn find(id: &str) -> Option<&'static CommandSpec> {
+    COMMANDS.iter().find(|c| c.id == id)
+}
+
+pub(crate) fn run(s: &mut Session, id: &str, params: &Value) -> Result<String, String> {
+    let spec = find(id).ok_or_else(|| format!("unknown command {id:?}"))?;
+    let empty = Map::new();
+    let p = match params {
+        Value::Null => &empty,
+        Value::Object(m) => m,
+        _ => return Err(format!("{id}: parameters are a JSON object")),
+    };
+    if let Some(k) = p.keys().find(|k| !spec.keys.contains(&k.as_str())) {
+        return Err(format!("{id}: unknown parameter {k:?} (takes {})", if spec.params.is_empty() { "none" } else { spec.params }));
+    }
+    if let Some(why) = (spec.enabled)(s) {
+        return Err(why.to_owned());
+    }
+    (spec.run)(s, p)
+}
+
+// ---- Availability ----
+
+fn always(_: &Session) -> Option<&'static str> {
+    None
+}
+
+fn need_file(s: &Session) -> Option<&'static str> {
+    s.doc().is_none().then_some("Open a thermogram first")
+}
+
+fn need_thermal(s: &Session) -> Option<&'static str> {
+    need_file(s).or_else(|| (s.view().mode == Mode::Visible).then_some(NOT_ON_THERMAL))
+}
+
+fn need_measurement(s: &Session) -> Option<&'static str> {
+    need_file(s).or_else(|| s.doc().is_some_and(|d| d.measurements.is_empty()).then_some("There are no measurements"))
+}
+
+fn need_radiometric(s: &Session) -> Option<&'static str> {
+    need_file(s).or_else(|| {
+        s.doc().is_some_and(|d| !d.t.is_radiometric()).then_some("This file holds temperatures, not raw sensor values: its parameters can't change")
+    })
+}
+
+fn need_photo(s: &Session) -> Option<&'static str> {
+    need_file(s).or_else(|| s.doc().is_some_and(|d| d.stored_geometry.is_none()).then_some("This file has no photo alignment"))
+}
+
+fn need_search(s: &Session) -> Option<&'static str> {
+    s.searching().is_none().then_some("No folder search is running")
+}
+
+// ---- Parameter reading ----
+
+fn number(p: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().filter(|v| v.is_finite()).map(Some).ok_or_else(|| format!("{key}: a number, not {v}")),
+    }
+}
+
+fn required(p: &Map<String, Value>, key: &str) -> Result<f64, String> {
+    number(p, key)?.ok_or_else(|| format!("{key} is required"))
+}
+
+#[allow(clippy::cast_possible_truncation)] // view settings are f32; out of range becomes infinite and is refused
+fn number32(p: &Map<String, Value>, key: &str) -> Result<Option<f32>, String> {
+    Ok(number(p, key)?.map(|v| v as f32))
+}
+
+fn text<'a>(p: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(v) => Err(format!("{key}: a string, not {v}")),
+    }
+}
+
+fn flag(p: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(v) => Err(format!("{key}: true or false, not {v}")),
+    }
+}
+
+fn path(p: &Map<String, Value>) -> Result<PathBuf, String> {
+    text(p, "path")?.filter(|s| !s.is_empty()).map(PathBuf::from).ok_or_else(|| "path is required".to_owned())
+}
+
+/// A shape as `"X,Y"` / `"X,Y,W,H"` or `[x, y]` / `[x, y, w, h]` (thermal pixels).
+fn shape(v: &Value) -> Result<Shape, String> {
+    match v {
+        Value::String(s) => measure::parse_shape(s),
+        Value::Array(a) => {
+            let n: Vec<String> = a
+                .iter()
+                .map(|v| v.as_f64().filter(|v| v.is_finite()).map(|v| v.to_string()).ok_or_else(|| format!("{v} is not a number")))
+                .collect::<Result<_, _>>()?;
+            measure::parse_shape(&n.join(","))
+        }
+        _ => Err("a shape is \"X,Y\" (spot) or \"X,Y,W,H\" (box)".to_owned()),
+    }
+}
+
+/// The measurement meant: `index` (from 0) or `name` (as shown, ignoring case).
+fn target(s: &Session, p: &Map<String, Value>) -> Result<usize, String> {
+    match (p.get("index"), text(p, "name")?) {
+        (Some(v), None) => v
+            .as_u64()
+            .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && (0.0..1e15).contains(f)).map(|f| f as u64))
+            .and_then(|i| usize::try_from(i).ok())
+            .ok_or_else(|| format!("index: a whole number from 0, not {v}")),
+        (None, Some(name)) => s.find_measurement(name),
+        _ => Err("give the measurement's index or its name".to_owned()),
+    }
+}
+
+fn toggle(p: &Map<String, Value>, current: bool) -> Result<bool, String> {
+    Ok(flag(p, "on")?.unwrap_or(!current))
+}
+
+// ---- The commands ----
+
+const fn spec(
+    id: &'static str,
+    label: &'static str,
+    location: &'static str,
+    params: &'static str,
+    keys: &'static [&'static str],
+    enabled: fn(&Session) -> Option<&'static str>,
+    run: fn(&mut Session, &Map<String, Value>) -> Result<String, String>,
+) -> CommandSpec {
+    CommandSpec { id, label, location, shortcut: None, params, keys, enabled, run }
+}
+
+const fn key(mut c: CommandSpec, shortcut: &'static str) -> CommandSpec {
+    c.shortcut = Some(shortcut);
+    c
+}
+
+static COMMANDS: &[CommandSpec] = &[
+    key(
+        spec(
+            "file.open",
+            "Open…",
+            "Home › File",
+            "path: string, folder?: bool (list the folder for browsing; default true)",
+            &["path", "folder"],
+            always,
+            |s, p| {
+                let path = path(p)?;
+                let list = flag(p, "folder")?.unwrap_or(true);
+                s.open(&path, list).map_err(|e| format!("{}: {e}", crate::file_name(&path)))
+            },
+        ),
+        "Mod+O",
+    ),
+    key(spec("file.previous", "Previous", "Home › File", "", &[], need_file, |s, _| s.step(-1)), "ArrowLeft"),
+    key(spec("file.next", "Next", "Home › File", "", &[], need_file, |s, _| s.step(1)), "ArrowRight"),
+    key(spec("file.stopSearch", "Stop searching", "Home › File", "", &[], need_search, |s, _| Ok(s.stop_search().unwrap_or_default())), "Escape"),
+    spec("view.mode", "Show", "Home › View", "mode: \"thermal\" | \"overlay\" | \"visible\"", &["mode"], always, |s, p| {
+        let m = text(p, "mode")?.ok_or("mode is required")?;
+        let mode = Mode::parse(m).ok_or_else(|| format!("unknown mode {m:?} (use thermal, overlay or visible)"))?;
+        s.set_mode(mode)
+    }),
+    spec("view.palette", "Palette", "Home › Palette", "palette: string (camera, hot-metal, turbo, inferno, …)", &["palette"], always, |s, p| {
+        let name = text(p, "palette")?.ok_or("palette is required")?;
+        s.set_palette(Palette::parse(name).ok_or_else(|| format!("unknown palette {name:?}"))?);
+        Ok(String::new())
+    }),
+    spec("view.unit", "Unit", "Home › Palette", "unit: \"c\" | \"f\" | \"k\"", &["unit"], always, |s, p| {
+        let u = text(p, "unit")?.ok_or("unit is required")?;
+        s.set_unit(Unit::parse(u).ok_or_else(|| format!("unknown unit {u:?} (use c, f or k)"))?);
+        Ok(String::new())
+    }),
+    key(
+        spec("view.smooth", "Smooth pixels", "View › Picture", "on?: bool (default: toggle)", &["on"], always, |s, p| {
+            let on = toggle(p, s.view().interpolate)?;
+            s.set_interpolate(on);
+            Ok(String::new())
+        }),
+        "I",
+    ),
+    spec("view.markExtremes", "Mark hottest and coldest", "Measure › Show", "on?: bool (default: toggle)", &["on"], always, |s, p| {
+        let on = toggle(p, s.view().mark_extremes)?;
+        s.set_mark_extremes(on);
+        Ok(String::new())
+    }),
+    spec("view.edges", "Edges", "Photo › Edges", "percent: number (0–100)", &["percent"], always, |s, p| {
+        let pct = number32(p, "percent")?.ok_or("percent is required")?;
+        s.set_edges(pct / 100.0)
+    }),
+    spec("range.fit", "Fit to image", "Home › Range", "", &[], always, |s, _| {
+        s.fit_range();
+        Ok(String::new())
+    }),
+    spec("range.set", "Set range", "Home › Range", "low: number, high: number (°C)", &["low", "high"], always, |s, p| {
+        #[allow(clippy::cast_possible_truncation)] // temperatures fit f32
+        let (lo, hi) = (required(p, "low")? as f32, required(p, "high")? as f32);
+        s.set_range(lo, hi)
+    }),
+    spec(
+        "measure.add",
+        "Add measurements",
+        "Measure › Add",
+        "items: [{shape: \"X,Y\" | \"X,Y,W,H\" | [x, y] | [x, y, w, h], name?: string}]",
+        &["items"],
+        need_file,
+        |s, p| {
+            let items = p.get("items").and_then(Value::as_array).ok_or("items is required: a list")?;
+            let added = items
+                .iter()
+                .map(|it| {
+                    let it = it.as_object().ok_or("each item is an object: {shape, name?}")?;
+                    if let Some(k) = it.keys().find(|k| !matches!(k.as_str(), "shape" | "name")) {
+                        return Err(format!("unknown item key {k:?} (an item takes shape and name)"));
+                    }
+                    let shape = shape(it.get("shape").ok_or("each item needs a shape")?)?;
+                    if !matches!(shape, Shape::Spot { .. } | Shape::Area { .. }) {
+                        return Err("only spots and boxes can be added".to_owned());
+                    }
+                    let name = match it.get("name") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(n)) => Some(measure::check_name(n)?),
+                        Some(v) => return Err(format!("name: a string, not {v}")),
+                    };
+                    Ok((name, shape))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            s.add_measurements(&added)
+        },
+    ),
+    spec("measure.addSpot", "Spot", "Measure › Add", "", &[], need_thermal, |s, _| s.add_spot_in_view()),
+    spec("measure.addBox", "Box", "Measure › Add", "", &[], need_thermal, |s, _| s.add_box_in_view()),
+    spec(
+        "measure.setShape",
+        "Move or resize",
+        "Measure › Edit",
+        "index?: number | name?: string, shape: \"X,Y\" | \"X,Y,W,H\" | [x, y] | [x, y, w, h]",
+        &["index", "name", "shape"],
+        need_measurement,
+        |s, p| {
+            let i = target(s, p)?;
+            s.set_shape(i, shape(p.get("shape").ok_or("shape is required")?)?)
+        },
+    ),
+    spec(
+        "measure.rename",
+        "Rename",
+        "Measure › Edit",
+        "index?: number | name?: string, to: string",
+        &["index", "name", "to"],
+        need_measurement,
+        |s, p| {
+            let i = target(s, p)?;
+            s.rename_measurement(i, text(p, "to")?.ok_or("to is required")?)
+        },
+    ),
+    spec("measure.remove", "Remove", "Measure › Edit", "index?: number | name?: string", &["index", "name"], need_measurement, |s, p| {
+        let i = target(s, p)?;
+        s.remove_measurement(i)
+    }),
+    spec(
+        "params.set",
+        "Measurement parameters",
+        "Measure › Parameters",
+        "emissivity?, distance? (m), reflected? (°C), air? (°C), humidity? (%), window? (transmission): numbers",
+        &["emissivity", "distance", "reflected", "air", "humidity", "window"],
+        need_radiometric,
+        |s, p| {
+            let change = ParamsChange {
+                emissivity: number(p, "emissivity")?,
+                distance: number(p, "distance")?,
+                reflected: number(p, "reflected")?,
+                air: number(p, "air")?,
+                humidity: number(p, "humidity")?,
+                window_transmission: number(p, "window")?,
+            };
+            s.set_params(&change)
+        },
+    ),
+    spec("params.reset", "Reset to the file's values", "Measure › Parameters", "", &[], need_radiometric, |s, _| s.reset_params()),
+    spec("align.auto", "Correct parallax automatically", "Photo › Alignment", "on?: bool (default: toggle)", &["on"], need_photo, |s, p| {
+        let on = toggle(p, s.view().auto_align)?;
+        s.set_auto_align(on);
+        Ok(String::new())
+    }),
+    spec("align.shift", "Shift", "Photo › Alignment", "x: number, y: number (photo pixels)", &["x", "y"], need_photo, |s, p| {
+        #[allow(clippy::cast_possible_truncation)] // photo pixels fit f32
+        let (x, y) = (required(p, "x")? as f32, required(p, "y")? as f32);
+        s.set_shift(x, y)
+    }),
+    spec("align.resetShift", "Reset shift", "Photo › Alignment", "", &[], need_photo, |s, _| s.set_shift(0.0, 0.0)),
+    spec("align.check", "Check alignment now", "Photo › Alignment", "", &[], need_photo, |s, _| {
+        let fit = s.fit_now()?;
+        Ok(if fit.is_improvement() {
+            format!("Corrected for parallax (edge agreement {:.2} → {:.2})", fit.stored_score, fit.score)
+        } else {
+            "Camera alignment kept (no clearly better fit)".to_owned()
+        })
+    }),
+    spec("export.render", "Save render…", "Export › Picture", "path: string (.png, .jpg or .jpeg)", &["path"], need_file, |s, p| {
+        s.export_render(&path(p)?)
+    }),
+    spec(
+        "export.temperatures",
+        "Save temperatures…",
+        "Export › Temperatures",
+        "path: string, format?: \"tiff\" (32-bit float °C) | \"png16\" (16-bit centikelvin) (default: by extension)",
+        &["path", "format"],
+        need_file,
+        |s, p| {
+            let format = match text(p, "format")? {
+                None => None,
+                Some("tiff") => Some(TemperatureFormat::Tiff),
+                Some("png16") => Some(TemperatureFormat::Png16),
+                Some(f) => return Err(format!("unknown format {f:?} (use tiff or png16)")),
+            };
+            s.export_temperatures(&path(p)?, format)
+        },
+    ),
+];
+
+/// A palette's id in commands (`hot-metal`).
+pub fn palette_id(p: Palette) -> String {
+    p.label().to_lowercase().replace(' ', "-")
+}
+
+/// A view mode's id in commands.
+pub fn mode_id(m: Mode) -> &'static str {
+    match m {
+        Mode::Thermal => "thermal",
+        Mode::Overlay => "overlay",
+        Mode::Visible => "visible",
+    }
+}
+
+/// A unit's id in commands.
+pub fn unit_id(u: Unit) -> &'static str {
+    match u {
+        Unit::Celsius => "c",
+        Unit::Fahrenheit => "f",
+        Unit::Kelvin => "k",
+    }
+}

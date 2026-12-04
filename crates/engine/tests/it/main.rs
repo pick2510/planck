@@ -1,0 +1,375 @@
+//! The engine: the command registry and what the commands do to a session.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use planck_engine::{FitStatus, ParamsChange, Session, commands};
+use planck_thermogram::compose::Mode;
+use planck_thermogram::measure::Shape;
+use planck_thermogram::{SourceFormat, Thermogram, plain};
+use serde_json::{Value, json};
+
+/// A folder of its own per test.
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("planck-engine-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A plain °C TIFF, warming from left to right.
+fn tiff(path: &Path, w: usize, h: usize, base: f32) {
+    let celsius = (0..w * h).map(|i| base + (i % w) as f32).collect();
+    plain::write_tiff(&Thermogram::new(w, h, celsius, SourceFormat::Tiff).unwrap(), path).unwrap();
+}
+
+/// One of the published sample files: radiometric, with a photo and its alignment.
+fn flir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testfiles/flir_c2.jpg")
+}
+
+fn opened(path: &Path) -> Session {
+    let mut s = Session::default();
+    s.open(path, true).unwrap();
+    s
+}
+
+fn labels(s: &Session) -> Vec<String> {
+    s.doc().unwrap().measurements.iter().map(|m| m.display_label()).collect()
+}
+
+/// Polls until background work ends.
+fn settle(s: &mut Session) {
+    let start = Instant::now();
+    while s.poll() {
+        assert!(start.elapsed() < Duration::from_secs(60), "background work did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn every_command_is_described_and_takes_what_it_says() {
+    let all = commands();
+    for (i, c) in all.iter().enumerate() {
+        assert!(!all.iter().skip(i + 1).any(|o| o.id == c.id), "{} twice", c.id);
+        assert!(c.id.contains('.') && !c.label.is_empty() && c.location.contains(" › "), "{}", c.id);
+        for k in c.keys {
+            assert!(c.params.contains(k), "{}: {k} is not described in {:?}", c.id, c.params);
+        }
+        assert_eq!(c.keys.is_empty(), c.params.is_empty(), "{}", c.id);
+    }
+}
+
+#[test]
+fn without_a_file_commands_refuse_with_a_reason_and_change_nothing() {
+    let mut s = Session::default();
+    for c in commands() {
+        let r = s.run(c.id, &Value::Null);
+        if let Some(why) = (c.enabled)(&s) {
+            assert_eq!(r, Err(why.to_owned()), "{}", c.id);
+            assert!(!why.is_empty());
+        }
+    }
+    assert!(s.doc().is_none());
+    assert_eq!(s.run("no.such", &Value::Null), Err("unknown command \"no.such\"".to_owned()));
+}
+
+#[test]
+fn hostile_parameters_never_panic() {
+    let values = [
+        json!(null),
+        json!(true),
+        json!(-1),
+        json!(1e308),
+        json!(-1e308),
+        json!(18446744073709551615u64),
+        json!(""),
+        json!("\u{202e}x\n"),
+        json!("1,2,3"),
+        json!("-5,-5,1e30,1e30"),
+        json!([]),
+        json!([1e38, 1e38]),
+        json!([0, 0, -3, 2]),
+        json!({"shape": "1,1"}),
+        json!([{"shape": [1, 1]}, {"shape": "0,0,999999,2"}, {"name": 5}]),
+    ];
+    let dir = temp_dir("hostile");
+    let file = dir.join("a.tiff");
+    tiff(&file, 8, 6, 20.0);
+    for open in [file, flir()] {
+        let mut s = opened(&open);
+        let _ = s.update_picture();
+        for c in commands() {
+            let mut params = vec![json!(null), json!([1]), json!("x")];
+            for &k in c.keys {
+                params.extend(values.iter().map(|v| json!({ k: v })));
+            }
+            params.push(Value::Object(c.keys.iter().map(|k| ((*k).to_owned(), json!(0))).collect()));
+            for p in params {
+                // Never write next to the inputs: paths go to the test folder.
+                let p = match p.get("path").and_then(Value::as_str) {
+                    Some(path) if !path.is_empty() => json!({ "path": dir.join("out").join(path.replace(['/', '\\'], "_")) }),
+                    _ => p,
+                };
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.run(c.id, &p)));
+                assert!(r.is_ok(), "{} panicked on {p}", c.id);
+            }
+            let _ = s.update_picture();
+        }
+        settle(&mut s);
+    }
+}
+
+#[test]
+fn unknown_and_mistyped_parameters_are_refused() {
+    let dir = temp_dir("params");
+    let file = dir.join("a.tiff");
+    tiff(&file, 8, 6, 20.0);
+    let mut s = opened(&file);
+    assert!(s.run("view.mode", &json!({"mode": "thermal", "colour": 1})).unwrap_err().contains("unknown parameter \"colour\""));
+    assert!(s.run("view.mode", &json!({"mode": 3})).is_err());
+    assert!(s.run("view.mode", &json!([1])).is_err());
+    assert!(s.run("view.edges", &json!({"percent": 150})).is_err());
+    assert_eq!(s.view().edges, 0.0);
+}
+
+#[test]
+fn modes_need_what_they_show() {
+    let dir = temp_dir("modes");
+    let file = dir.join("a.tiff");
+    tiff(&file, 8, 6, 20.0);
+    let mut s = opened(&file);
+    for mode in ["overlay", "visible"] {
+        assert!(s.run("view.mode", &json!({ "mode": mode })).is_err(), "{mode} without a photo");
+        assert_eq!(s.view().mode, Mode::Thermal);
+    }
+    let mut s = opened(&flir());
+    for mode in Mode::ALL {
+        s.set_mode(mode).unwrap();
+        assert_eq!(s.view().mode, mode);
+        assert_eq!(s.update_picture(), Ok(true), "{mode:?} composes");
+        assert_eq!(s.update_picture(), Ok(false), "and stays until something changes");
+    }
+    // A file without a photo brings the view back to Thermal.
+    s.open(&file, false).unwrap();
+    assert_eq!(s.view().mode, Mode::Thermal);
+}
+
+#[test]
+fn the_range_follows_the_image_until_set_by_hand() {
+    let dir = temp_dir("range");
+    let (a, b) = (dir.join("a.tiff"), dir.join("b.tiff"));
+    tiff(&a, 8, 6, 20.0);
+    tiff(&b, 8, 6, 50.0);
+    let mut s = opened(&a);
+    assert_eq!(s.view().range, (20.0, 27.0));
+    assert!(s.run("range.set", &json!({"low": 5, "high": 5})).is_err(), "empty");
+    s.run("range.set", &json!({"low": 30, "high": 10})).unwrap();
+    assert_eq!(s.view().range, (30.0, 10.0), "inverted is allowed");
+    s.run("range.set", &json!({"low": 0, "high": 100})).unwrap();
+    s.open(&b, false).unwrap();
+    assert_eq!(s.view().range, (0.0, 100.0), "kept when set by hand");
+    s.run("range.fit", &Value::Null).unwrap();
+    assert_eq!(s.view().range, (50.0, 57.0));
+    s.open(&a, false).unwrap();
+    assert_eq!(s.view().range, (20.0, 27.0), "follows each file again");
+}
+
+#[test]
+fn measurements_are_added_named_renamed_moved_and_removed() {
+    let dir = temp_dir("measure");
+    let file = dir.join("a.tiff");
+    tiff(&file, 20, 10, 20.0);
+    let mut s = opened(&file);
+    let add = |s: &mut Session, items: Value| s.run("measure.add", &json!({ "items": items }));
+    // Named ones get their names before unnamed ones are numbered, whatever the order given.
+    add(&mut s, json!([{"shape": "1,1"}, {"shape": [2, 2], "name": "Sp1"}, {"shape": "0,0,4,4"}])).unwrap();
+    assert_eq!(labels(&s), ["Sp2", "Sp1", "Bx1"]);
+    // A name in use, ignoring case, refuses the whole list.
+    assert!(add(&mut s, json!([{"shape": "3,3"}, {"shape": "4,4", "name": "sp2"}])).is_err());
+    assert_eq!(labels(&s).len(), 3);
+    // Outside the image or less than a pixel: refused.
+    assert!(add(&mut s, json!([{"shape": "20,1"}])).is_err());
+    assert!(add(&mut s, json!([{"shape": "1,1,0.5,0.5"}])).is_err());
+
+    s.run("measure.rename", &json!({"name": "SP2", "to": "Pipe"})).unwrap();
+    assert!(s.run("measure.rename", &json!({"index": 0, "to": "bx1"})).is_err(), "another's name");
+    assert!(s.run("measure.rename", &json!({"index": 9, "to": "X"})).is_err());
+    assert_eq!(labels(&s), ["Pipe", "Sp1", "Bx1"]);
+
+    s.run("measure.setShape", &json!({"name": "bx1", "shape": [5, 5, 3, 2]})).unwrap();
+    assert_eq!(s.doc().unwrap().measurements[2].shape, Shape::Area { x: 5.0, y: 5.0, w: 3.0, h: 2.0 });
+    assert!(s.run("measure.setShape", &json!({"index": 0, "shape": "1,1,2,2"})).is_err(), "a spot stays a spot");
+
+    s.run("measure.remove", &json!({"name": "pipe"})).unwrap();
+    assert_eq!(labels(&s), ["Sp1", "Bx1"]);
+    // A file's measurements are a working copy: opening it again brings back the file's own.
+    s.open(&file, false).unwrap();
+    assert!(labels(&s).is_empty());
+}
+
+#[test]
+fn buttons_add_measurements_in_the_middle_of_what_is_shown() {
+    let dir = temp_dir("buttons");
+    let file = dir.join("a.tiff");
+    tiff(&file, 20, 10, 20.0);
+    let mut s = opened(&file);
+    // Nothing composed yet: the picture is made first, as a script never draws it.
+    s.run("measure.addSpot", &Value::Null).unwrap();
+    s.run("measure.addBox", &Value::Null).unwrap();
+    let ms = &s.doc().unwrap().measurements;
+    assert_eq!(ms[0].shape, Shape::Spot { x: 10.0, y: 5.0 });
+    let Shape::Area { x, y, w, h } = ms[1].shape else { panic!("a box") };
+    assert!((x + w / 2.0 - 10.0).abs() <= 1.0 && (y + h / 2.0 - 5.0).abs() <= 1.0, "centred");
+    assert!((9.0..=11.0).contains(&w) && (4.0..=6.0).contains(&h), "half the size");
+    // Not on the photo alone.
+    let mut s = opened(&flir());
+    s.run("view.mode", &json!({"mode": "visible"})).unwrap();
+    assert!(s.run("measure.addSpot", &Value::Null).is_err());
+    s.run("view.mode", &json!({"mode": "overlay"})).unwrap();
+    s.run("measure.addSpot", &Value::Null).unwrap();
+}
+
+#[test]
+fn measurements_stay_on_the_image_and_their_number_is_bounded() {
+    let dir = temp_dir("bounded");
+    let file = dir.join("a.tiff");
+    tiff(&file, 20, 10, 20.0);
+    let mut s = opened(&file);
+    s.run("measure.add", &json!({"items": [{"shape": "1,1"}, {"shape": "0,0,4,4"}]})).unwrap();
+    for shape in [json!([1e30, -1e30]), json!([25, 1])] {
+        assert!(s.run("measure.setShape", &json!({"index": 0, "shape": shape})).is_err(), "{shape}");
+    }
+    for shape in [json!([0, 0, 1e30, 1e30]), json!([0, 0, 0.5, 0.5])] {
+        assert!(s.run("measure.setShape", &json!({"index": 1, "shape": shape})).is_err(), "{shape}");
+    }
+    assert!(s.run("measure.setShape", &json!({"index": 1.0, "shape": [2, 2, 3, 3]})).is_ok(), "a whole float is an index");
+    assert!(s.run("measure.add", &json!({"items": [{"shape": "1,1", "nmae": "x"}]})).is_err(), "unknown item key");
+    // A bounded number: a long list is refused at once, not numbered for minutes.
+    let many: Vec<Value> = (0..planck_engine::MAX_MEASUREMENTS).map(|_| json!({"shape": [1, 1]})).collect();
+    let start = Instant::now();
+    assert!(s.run("measure.add", &json!({ "items": many })).is_err());
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(labels(&s).len(), 2);
+}
+
+#[test]
+fn ids_round_trip_through_the_commands() {
+    use planck_engine::cmd::{mode_id, palette_id, unit_id};
+    use planck_thermogram::{Palette, Unit};
+    let mut s = opened(&flir());
+    for p in Palette::ALL {
+        s.run("view.palette", &json!({ "palette": palette_id(p) })).unwrap();
+        assert_eq!(s.view().palette, p);
+    }
+    for u in Unit::ALL {
+        s.run("view.unit", &json!({ "unit": unit_id(u) })).unwrap();
+        assert_eq!(s.view().unit, u);
+    }
+    for m in Mode::ALL {
+        s.run("view.mode", &json!({ "mode": mode_id(m) })).unwrap();
+        assert_eq!(s.view().mode, m);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn browsing_reads_regular_files_only() {
+    let dir = temp_dir("fifo");
+    tiff(&dir.join("a.tiff"), 8, 6, 20.0);
+    // A pipe named like a thermogram would block a reader forever.
+    assert!(std::process::Command::new("mkfifo").arg(dir.join("b.jpg")).status().unwrap().success());
+    let mut s = opened(&dir.join("a.tiff"));
+    assert_eq!(s.position(), Some((0, 1)));
+    s.run("file.next", &Value::Null).unwrap();
+    settle(&mut s);
+    assert!(s.status.starts_with("Last thermogram"), "{}", s.status);
+}
+
+#[test]
+fn parameters_recompute_and_reset() {
+    let mut s = opened(&flir());
+    let before = s.doc().unwrap().stats.unwrap();
+    s.run("params.set", &json!({"emissivity": 0.5})).unwrap();
+    let lower = s.doc().unwrap().stats.unwrap();
+    assert!(lower.max > before.max, "lower emissivity reads warm objects warmer");
+    assert_eq!(s.view().range, (lower.min, lower.max), "the range follows");
+    assert!(s.run("params.set", &json!({"emissivity": 0})).is_err());
+    assert!(s.run("params.set", &json!({"window": 2})).is_err());
+    s.run("params.reset", &Value::Null).unwrap();
+    assert_eq!(s.doc().unwrap().stats.unwrap(), before);
+    assert_eq!(s.set_params(&ParamsChange::default()), Ok(String::new()), "nothing to change");
+    // Not for files that hold temperatures.
+    let dir = temp_dir("params-plain");
+    let file = dir.join("a.tiff");
+    tiff(&file, 8, 6, 20.0);
+    s.open(&file, false).unwrap();
+    assert!(s.run("params.set", &json!({"emissivity": 0.5})).is_err());
+}
+
+#[test]
+fn exports_write_new_files_and_never_the_open_one() {
+    let dir = temp_dir("export");
+    let file = dir.join("a.tiff");
+    tiff(&file, 8, 6, 20.0);
+    let original = std::fs::read(&file).unwrap();
+    let mut s = opened(&file);
+    for (id, out) in [("export.render", "r.png"), ("export.render", "r.jpg"), ("export.temperatures", "t.tiff"), ("export.temperatures", "t.png")] {
+        let path = dir.join(out);
+        s.run(id, &json!({ "path": path })).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > 0, "{out}");
+    }
+    let back = Thermogram::open(&dir.join("t.tiff")).unwrap();
+    assert_eq!(back.celsius(), s.doc().unwrap().t.celsius());
+    for id in ["export.render", "export.temperatures"] {
+        assert!(s.run(id, &json!({ "path": file })).unwrap_err().contains("overwrite"), "{id}");
+    }
+    assert!(s.run("export.temperatures", &json!({"path": dir.join("t.bmp")})).is_err());
+    // A chosen format wins over the name.
+    s.run("export.temperatures", &json!({"path": dir.join("named"), "format": "tiff"})).unwrap();
+    s.run("export.temperatures", &json!({"path": dir.join("x.tiff"), "format": "png16"})).unwrap();
+    assert_eq!(Thermogram::open(&dir.join("named")).unwrap().celsius(), back.celsius());
+    assert_eq!(Thermogram::open(&dir.join("x.tiff")).unwrap().format, SourceFormat::Png16);
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+}
+
+#[test]
+fn browsing_skips_ordinary_files_and_stops_at_the_ends() {
+    let dir = temp_dir("browse");
+    tiff(&dir.join("a.tiff"), 8, 6, 20.0);
+    std::fs::write(dir.join("b.png"), b"not an image").unwrap();
+    tiff(&dir.join("c.tiff"), 8, 6, 30.0);
+    let mut s = opened(&dir.join("a.tiff"));
+    assert_eq!(s.position(), Some((0, 3)));
+    let first = s.generation();
+    s.run("file.next", &Value::Null).unwrap();
+    settle(&mut s);
+    assert!(s.doc().unwrap().path.ends_with("c.tiff"), "{}", s.status);
+    assert_eq!(s.status, "Opened c.tiff", "an ordinary file is passed over quietly");
+    assert_ne!(s.generation(), first);
+    s.run("file.next", &Value::Null).unwrap();
+    settle(&mut s);
+    assert!(s.status.starts_with("Last thermogram"), "{}", s.status);
+    assert!(s.doc().unwrap().path.ends_with("c.tiff"));
+    s.run("file.previous", &Value::Null).unwrap();
+    settle(&mut s);
+    assert!(s.doc().unwrap().path.ends_with("a.tiff"));
+}
+
+#[test]
+fn the_parallax_fit_runs_when_the_photo_is_used() {
+    let mut s = opened(&flir());
+    assert!(!s.poll(), "nothing to do in Thermal without edges");
+    assert_eq!(s.fit_status(), FitStatus::NotNeeded);
+    s.run("view.mode", &json!({"mode": "overlay"})).unwrap();
+    s.poll();
+    settle(&mut s);
+    assert!(matches!(s.fit_status(), FitStatus::Done(_)), "{:?}", s.fit_status());
+    // The shift moves the alignment in use and belongs to one file.
+    let g = s.geometry().unwrap();
+    s.run("align.shift", &json!({"x": 4, "y": -2})).unwrap();
+    let moved = s.geometry().unwrap();
+    assert_eq!((moved.offset_x - g.offset_x, moved.offset_y - g.offset_y), (4.0, -2.0));
+    s.open(&flir(), false).unwrap();
+    assert_eq!(s.view().shift, (0.0, 0.0));
+}
