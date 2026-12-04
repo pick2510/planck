@@ -14,7 +14,7 @@ reviews:
         When you flag one, start the comment with "Changes a default:", say what a user sees before and after, whether a setting keeps the old behaviour, and whether the description's `Changes a default:` section mentions it (missing, incomplete, or says no).
   pre_merge_checks:
     custom_checks:
-      - name: "Existing defaults unchanged"
+      - name: "Existing defaults unchanged or declared"
         mode: "warning"
         instructions: |
           A default is something a user already relies on: a default setting or preference value, what a command or tool does when used the usual way, the UI's default layout or behaviour, a shortcut, or the result an existing saved design rebuilds to.
