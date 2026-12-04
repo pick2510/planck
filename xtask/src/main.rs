@@ -155,13 +155,12 @@ fn ci() -> Result<(), String> {
 /// run by Node) and natively reads, fits the parallax, renders and exports every published sample; the results
 /// must be the same bytes, and each kind of result must come out for at least one sample. This is WASI, not the
 /// browser's target: the same code and compiler, but its own C library underneath; the browser's downloads are
-/// checked against the desktop's in the viewer's tests. Needs `rustup target add wasm32-wasip1` and Node.
+/// checked against the desktop's in the viewer's tests. The engine's tests run under WASI first. Needs `rustup
+/// target add wasm32-wasip1` and Node.
 fn web_parity() -> Result<(), String> {
     let cargo = cargo();
     run(&cargo, &["build", "--release", "-p", "planck-cli"])?;
     run(&cargo, &["build", "--release", "-p", "planck-cli", "--target", "wasm32-wasip1"])?;
-    // The engine's tests compile for WebAssembly too (running them needs threads and temporary folders WASI lacks).
-    run(&cargo, &["test", "-p", "planck-engine", "--target", "wasm32-wasip1", "--no-run"])?;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     // Cargo reads a relative `CARGO_TARGET_DIR` from where it runs; the programs below run elsewhere.
     let here = std::env::current_dir().map_err(|e| format!("current folder: {e}"))?;
@@ -172,9 +171,10 @@ fn web_parity() -> Result<(), String> {
     // WASI sees only the folder it is given: the samples are copied into it.
     let work = root.join("target/web-parity");
     let _ = std::fs::remove_dir_all(&work);
-    for d in ["native", "wasm"] {
+    for d in ["native", "wasm", "tmp"] {
         std::fs::create_dir_all(work.join(d)).map_err(|e| format!("{}: {e}", work.display()))?;
     }
+    wasi_tests(&cargo, &runner, &work.join("tmp"))?;
     let mut samples: Vec<String> = std::fs::read_dir(root.join("testfiles"))
         .map_err(|e| format!("testfiles: {e}"))?
         .filter_map(Result::ok)
@@ -256,6 +256,41 @@ fn target_installed(target: &str) -> bool {
         .args(["target", "list", "--installed"])
         .output()
         .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim() == target))
+}
+
+/// The engine's tests, built for WASI and run by Node, one at a time (WASI has no threads); `tmp` is their
+/// temporary folder (WASI has none of its own).
+fn wasi_tests(cargo: &str, runner: &std::path::Path, tmp: &std::path::Path) -> Result<(), String> {
+    let args = ["test", "-p", "planck-engine", "--target", "wasm32-wasip1", "--no-run", "--message-format=json"];
+    println!("$ cargo {}", args.join(" "));
+    let out = Command::new(cargo).args(args).output().map_err(|e| format!("cargo test: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("building the engine's tests for WASI failed: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    let programs: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|m| m.get("executable").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    if programs.is_empty() {
+        return Err("no engine test program was built for WASI".to_owned());
+    }
+    for program in &programs {
+        println!("$ node {} --tests {program}", runner.display());
+        let status = Command::new("node")
+            .arg("--no-warnings")
+            .arg(runner)
+            .arg("--tests")
+            .arg(program)
+            .arg("--test-threads=1")
+            .env("PLANCK_TEST_TMP", tmp)
+            .status()
+            .map_err(|e| format!("node: {e}"))?;
+        if !status.success() {
+            return Err(format!("the engine's tests failed under WASI: {program}"));
+        }
+    }
+    Ok(())
 }
 
 fn run(program: &str, args: &[&str]) -> Result<(), String> {
