@@ -3,7 +3,7 @@ name: build
 on:
   push:
     branches: [main]
-    tags: ["release-*"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -176,12 +176,18 @@ jobs:
 
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/release-')
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [linux, windows, macos, web]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      # The tag names the version the files carry: v0.1.0 for version = "0.1.0" in Cargo.toml.
+      - name: Check the tag against Cargo.toml
+        run: |
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          test "${GITHUB_REF_NAME}" = "v${version}" || { echo "tag ${GITHUB_REF_NAME} is not v${version} (Cargo.toml)"; exit 1; }
       - uses: actions/download-artifact@v4
         with:
           path: dist
