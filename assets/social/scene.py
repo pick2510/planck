@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-# Writes the made-up scene for the preview picture: python3 scene.py house.png, then run social.jsonl with ui_shot
-# (cargo run -p planck-ui-egui --example ui_shot -- assets/social/social.jsonl, from the workspace).
-import zlib, struct, math, random, sys
+# Writes the made-up scene for the preview picture to scene/house.png next to this script. Then, in this folder:
+#   cargo run --manifest-path ../../Cargo.toml -p planck-ui-egui --example ui_shot -- social.jsonl
+# which writes planck-social.png here.
+import zlib, struct, math, random, os
 W, H = 320, 240
 random.seed(7)
 def temp(x, y):
@@ -29,4 +30,6 @@ def temp(x, y):
 rows = b"".join(b"\x00" + b"".join(struct.pack(">H", max(0, min(65535, round((temp(x, y) + 273.15) * 100)))) for x in range(W)) for y in range(H))
 def chunk(k, d): return struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d) & 0xffffffff)
 png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 16, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
-open(sys.argv[1], "wb").write(png)
+out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scene")
+os.makedirs(out, exist_ok=True)
+open(os.path.join(out, "house.png"), "wb").write(png)

@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://pick2510.github.io/planck/sitemap.xml

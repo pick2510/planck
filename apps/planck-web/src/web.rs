@@ -50,6 +50,11 @@ pub fn start() {
                 if let Some(e) = document.get_element_by_id("planck_loading") {
                     e.remove();
                 }
+                // The page's text about planck goes behind the app, out of reach of the pointer, Tab and screen readers.
+                if let Some(e) = document.get_element_by_id("planck_about") {
+                    let _ = e.set_attribute("inert", "");
+                    let _ = e.set_attribute("aria-hidden", "true");
+                }
             }
             Err(e) => note("planck_loading", Some(&format!("planck could not start in this browser: {e:?}"))),
         }

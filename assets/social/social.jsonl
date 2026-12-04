@@ -1,7 +1,7 @@
-# The preview picture: the made-up house (scene.py writes house.png here) with a spot, a box and a line's profile.
+# The preview picture: the made-up house (scene.py writes scene/house.png) with a spot, a box and a line's profile.
 {"width": 1280, "height": 640, "pixelsPerPoint": 1, "theme": "dark"}
 {"cmd": "ui.inspector", "params": {"on": false}}
-{"open": "house.png"}
+{"open": "scene/house.png"}
 {"cmd": "measure.add", "params": {"items": [{"shape": [100, 150], "name": "Slab"}, {"shape": [65, 90, 70, 55], "name": "Window"}, {"shape": [[20, 197], [300, 197]], "name": "Floor"}]}}
 {"settle": true}
 {"cmd": "range.set", "params": {"low": 0, "high": 22}}
