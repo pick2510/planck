@@ -158,6 +158,7 @@ impl App {
         let Some(m) = self.session.doc().and_then(|d| d.measurements.get(i)).cloned() else { return };
         let samples = self.session.profile(i).unwrap_or_default();
         let corners = corner_distances(&m.shape);
+        let full_length = m.shape.path().map_or(0.0, |p| planck_thermogram::measure::path_length(&p));
         let unit = self.session.view().unit;
         let name = m.display_label();
         // While a picture of the plot is taken, it is drawn without the pointer's readout and mark.
@@ -181,7 +182,7 @@ impl App {
                 let size = vec2(ui.available_width().max(200.0), (ui.available_height() - 34.0).max(140.0));
                 let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, format!("Temperature along {name}")));
-                plot_mark = plot(ui, rect, (!clean).then_some(&response), &name, &samples, &corners, unit, image_mark);
+                plot_mark = plot(ui, rect, (!clean).then_some(&response), &name, &samples, &corners, full_length, unit, image_mark);
                 plot_rect = Some(rect);
                 ui.horizontal(|ui| {
                     save_csv = ui.button("Save CSV…").on_hover_text("The samples: distance, x, y (thermal pixels) and °C").clicked();
@@ -391,6 +392,7 @@ fn plot(
     name: &str,
     samples: &[Sample],
     corners: &[f32],
+    full_length: f32,
     unit: Unit,
     mark: Option<f32>,
 ) -> Option<f32> {
@@ -408,6 +410,10 @@ fn plot(
     let mean = (!values.is_empty()).then(|| (mean / values.len() as f64) as f32);
     let sym = unit.symbol();
     let header = match mean {
+        // Past the most samples taken, only the start is sampled: the statistics are of that part.
+        Some(mean) if length + 0.5 < full_length => format!(
+            "{name}   max {hi:.1} {sym}   min {lo:.1} {sym}   mean {mean:.1} {sym}   length {full_length:.1} px, only the first {length:.1} px sampled"
+        ),
         Some(mean) => format!("{name}   max {hi:.1} {sym}   min {lo:.1} {sym}   mean {mean:.1} {sym}   length {length:.1} px"),
         None => format!("{name}   no temperatures along it"),
     };

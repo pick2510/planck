@@ -32,4 +32,7 @@ First version: see [README.md](README.md) for the feature list.
   of `[x, y]`); `measure.saveProfile` writes the CSV; `planck-cli profile` prints it (or `--json`), and
   `planck-cli inspect` takes `--line` and `--polyline`. Readings and profiles take one sample per pixel step along
   the path. Lines and polylines can be dragged (whole, or by a point).
+  Changed defaults: `measure.add` accepts lines and polylines (before: spots and boxes only); clicking a line, on
+  the image or its name in the inspector, also opens its profile (before: it only selected it); a drag that starts
+  on a line, the camera's too, moves it (before: it panned the picture, as the camera's boxes already moved).
 - `cargo xtask layers` checks the crate layering; `cargo xtask ci` runs every check before a commit.
