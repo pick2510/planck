@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A Rainbow palette for every file (`--palette rainbow`, Home › Palette): navy through blue, green, yellow, orange
+  and red to pale cream, the look thermal cameras call rainbow, with planck's own colours. Before, that look was
+  shown only for files whose camera stored such a palette.
+
 ## 0.1.0 (2026-12-04)
 
 First version: see [README.md](README.md) for the feature list.

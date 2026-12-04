@@ -13,6 +13,8 @@ pub enum Palette {
     #[default]
     Camera,
     HotMetal,
+    /// Navy through blue, green, yellow, orange and red to pale cream: the rainbow look thermal cameras use.
+    Rainbow,
     Turbo,
     Inferno,
     Magma,
@@ -24,9 +26,10 @@ pub enum Palette {
 }
 
 impl Palette {
-    pub const ALL: [Palette; 10] = [
+    pub const ALL: [Palette; 11] = [
         Palette::Camera,
         Palette::HotMetal,
+        Palette::Rainbow,
         Palette::Turbo,
         Palette::Inferno,
         Palette::Magma,
@@ -41,6 +44,7 @@ impl Palette {
         match self {
             Palette::Camera => "Camera",
             Palette::HotMetal => "Hot metal",
+            Palette::Rainbow => "Rainbow",
             Palette::Turbo => "Turbo",
             Palette::Inferno => "Inferno",
             Palette::Magma => "Magma",
@@ -68,6 +72,7 @@ impl Palette {
         };
         match self {
             Palette::Camera | Palette::HotMetal => hot_metal(t),
+            Palette::Rainbow => rainbow(t),
             Palette::Turbo => g(colorous::TURBO),
             Palette::Inferno => g(colorous::INFERNO),
             Palette::Magma => g(colorous::MAGMA),
@@ -147,15 +152,42 @@ fn gray(t: f32) -> [u8; 3] {
 
 /// Black → deep blue-violet → magenta-red → orange → yellow → white (our own stops).
 fn hot_metal(t: f32) -> [u8; 3] {
-    const STOPS: [(f32, [f32; 3]); 6] = [
-        (0.00, [0.00, 0.00, 0.00]),
-        (0.18, [0.16, 0.02, 0.45]),
-        (0.40, [0.70, 0.05, 0.55]),
-        (0.62, [0.95, 0.35, 0.10]),
-        (0.85, [1.00, 0.80, 0.10]),
-        (1.00, [1.00, 1.00, 0.95]),
-    ];
-    for (lower, upper) in STOPS.iter().zip(STOPS.iter().skip(1)) {
+    blend(
+        t,
+        &[
+            (0.00, [0.00, 0.00, 0.00]),
+            (0.18, [0.16, 0.02, 0.45]),
+            (0.40, [0.70, 0.05, 0.55]),
+            (0.62, [0.95, 0.35, 0.10]),
+            (0.85, [1.00, 0.80, 0.10]),
+            (1.00, [1.00, 1.00, 0.95]),
+        ],
+    )
+}
+
+/// planck's own rainbow (its stops chosen here, not taken from any camera): navy, blue, teal, green, yellow, orange,
+/// red, pink, pale cream.
+fn rainbow(t: f32) -> [u8; 3] {
+    blend(
+        t,
+        &[
+            (0.00, [0.06, 0.06, 0.30]),
+            (0.22, [0.05, 0.40, 0.80]),
+            (0.32, [0.08, 0.55, 0.70]),
+            (0.40, [0.25, 0.64, 0.30]),
+            (0.48, [0.58, 0.74, 0.10]),
+            (0.56, [0.88, 0.79, 0.10]),
+            (0.68, [0.93, 0.50, 0.15]),
+            (0.77, [0.92, 0.20, 0.26]),
+            (0.88, [0.92, 0.45, 0.47]),
+            (1.00, [0.97, 0.91, 0.80]),
+        ],
+    )
+}
+
+/// The colour at `t` between colour stops (position 0..=1, RGB 0..=1), blended linearly; past the last stop, the last.
+fn blend(t: f32, stops: &[(f32, [f32; 3])]) -> [u8; 3] {
+    for (lower, upper) in stops.iter().zip(stops.iter().skip(1)) {
         if t <= upper.0 {
             let span = upper.0 - lower.0;
             let f = if span > 0.0 { ((t - lower.0) / span).clamp(0.0, 1.0) } else { 0.0 };
@@ -164,7 +196,7 @@ fn hot_metal(t: f32) -> [u8; 3] {
             return [to_u8(mix(r0, r1)), to_u8(mix(g0, g1)), to_u8(mix(b0, b1))];
         }
     }
-    [255, 255, 242]
+    stops.last().map_or([0, 0, 0], |(_, [r, g, b])| [to_u8(*r), to_u8(*g), to_u8(*b)])
 }
 
 /// Colour for pixels without a temperature.

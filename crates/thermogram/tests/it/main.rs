@@ -1054,3 +1054,24 @@ fn a_profile_says_whether_it_reaches_the_end_of_its_path() {
     assert!(measure::path_length(&path) - s.last().unwrap().distance < 0.5);
     assert!(measure::profile_complete(&[(0.0, 0.0), (1.0, 0.0)]) && measure::profile_complete(&[]));
 }
+
+#[test]
+fn the_rainbow_runs_from_dark_blue_through_green_yellow_and_red_to_pale() {
+    let p = Palette::Rainbow;
+    assert_eq!(Palette::parse("rainbow"), Some(p));
+    let c = |t: f32| p.color(t).map(f32::from);
+    let light = |t: f32| c(t).iter().sum::<f32>() / 3.0;
+    // Cold: dark and blue; hot: pale.
+    let [r, g, b] = c(0.0);
+    assert!(b > r && b > g && light(0.0) < 80.0, "{:?}", c(0.0));
+    assert!(c(1.0).iter().all(|v| *v > 190.0), "{:?}", c(1.0));
+    // Where each hue is strongest, in order from cold to hot.
+    let first = |pick: &dyn Fn([f32; 3]) -> bool| (0..=100).map(|i| i as f32 / 100.0).find(|t| pick(c(*t))).unwrap();
+    let green = first(&|[r, g, b]| g > r + 20.0 && g > b + 20.0);
+    let yellow = first(&|[r, g, b]| r > 180.0 && g > 180.0 && b < 80.0);
+    let red = first(&|[r, g, _]| r > 200.0 && g < 90.0);
+    assert!(green < yellow && yellow < red && red < 0.9, "{green} {yellow} {red}");
+    // Smooth: no jump between neighbouring colours of the table.
+    let lut = p.lut();
+    assert!(lut.windows(2).all(|w| w[0].iter().zip(&w[1]).all(|(a, b)| a.abs_diff(*b) <= 12)));
+}
