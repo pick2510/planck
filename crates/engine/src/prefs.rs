@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use planck_thermogram::{Palette, Unit};
 use serde_json::{Map, Value};
 
 /// The viewer's saved settings.
@@ -14,6 +15,12 @@ pub struct Prefs {
     pub ribbon_minimized: Option<bool>,
     /// The inspector pane is shown; `None` until chosen.
     pub inspector: Option<bool>,
+    /// The last palette chosen (an id `view.palette` takes); `None` until chosen.
+    pub palette: Option<String>,
+    /// The last unit chosen (`c`, `f` or `k`); `None` until chosen.
+    pub unit: Option<String>,
+    /// The inspector's cards hidden from the View tab, by name; `None` until chosen.
+    pub hidden_cards: Option<Vec<String>>,
     /// Everything else in the file, written back as read.
     other: Map<String, Value>,
     /// Why the file could not be read (too large, no permission): saving would lose what it holds, so it is
@@ -23,6 +30,9 @@ pub struct Prefs {
 
 const RIBBON_MINIMIZED: &str = "ribbonMinimized";
 const INSPECTOR: &str = "inspector";
+const PALETTE: &str = "palette";
+const UNIT: &str = "unit";
+const HIDDEN_CARDS: &str = "hiddenCards";
 
 /// Largest settings file read; anything bigger is ignored as broken.
 const MAX_BYTES: u64 = 64 * 1024;
@@ -68,7 +78,21 @@ impl Prefs {
         };
         let ribbon_minimized = flag(RIBBON_MINIMIZED);
         let inspector = flag(INSPECTOR);
-        Self { theme, ribbon_minimized, inspector, other, unread: None }
+        // A value this planck doesn't understand is kept as it was.
+        let mut take = |key: &str, ok: &dyn Fn(&Value) -> bool| match other.remove(key) {
+            Some(v) if ok(&v) => Some(v),
+            Some(v) => {
+                other.insert(key.to_owned(), v);
+                None
+            }
+            None => None,
+        };
+        let as_text = |v: Value| v.as_str().map(str::to_owned);
+        let palette = take(PALETTE, &|v| v.as_str().and_then(Palette::parse).is_some()).and_then(as_text);
+        let unit = take(UNIT, &|v| v.as_str().and_then(Unit::parse).is_some()).and_then(as_text);
+        let hidden_cards = take(HIDDEN_CARDS, &|v| v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
+            .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()));
+        Self { theme, ribbon_minimized, inspector, palette, unit, hidden_cards, other, unread: None }
     }
 
     /// Writes the settings to `path` (through a temporary file of its own, so a crash or another planck saving at
@@ -87,6 +111,14 @@ impl Prefs {
             if let Some(v) = value {
                 map.insert(key.to_owned(), Value::Bool(v));
             }
+        }
+        for (key, value) in [(PALETTE, &self.palette), (UNIT, &self.unit)] {
+            if let Some(v) = value {
+                map.insert(key.to_owned(), Value::String(v.clone()));
+            }
+        }
+        if let Some(cards) = &self.hidden_cards {
+            map.insert(HIDDEN_CARDS.to_owned(), Value::Array(cards.iter().cloned().map(Value::String).collect()));
         }
         // Readable when it fits; compact when only that fits; never more than `load` reads back.
         let map = Value::Object(map);

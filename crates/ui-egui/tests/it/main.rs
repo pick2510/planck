@@ -579,3 +579,104 @@ fn a_removal_by_a_whole_float_index_keeps_the_selection_on_its_measurement() {
     let sel = h.state().selected().unwrap();
     assert_eq!(h.state().session().doc().unwrap().measurements[sel].display_label(), names[2]);
 }
+
+#[test]
+fn palette_unit_and_hidden_cards_are_kept_for_the_next_start() {
+    let dir = temp_dir("keep");
+    let prefs = dir.join("prefs.json");
+    png16(&dir.join("a.png"), 20.0);
+    let start = || Start { file: Some(dir.join("a.png")), prefs: Some(prefs.clone()), ..Start::default() };
+    let mut h = harness(start());
+    settle(&mut h);
+    assert_eq!(h.state().session().view().palette, planck_thermogram::Palette::Camera);
+    h.state_mut().command("view.palette", &json!({"palette": "turbo"})).unwrap();
+    h.state_mut().command("view.unit", &json!({"unit": "f"})).unwrap();
+    h.state_mut().command("ui.card", &json!({"card": "image", "on": false})).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("Image").is_none(), "the Image card is hidden");
+    let mut h = harness(start());
+    settle(&mut h);
+    let view = *h.state().session().view();
+    assert_eq!((view.palette, view.unit), (planck_thermogram::Palette::Turbo, planck_thermogram::Unit::Fahrenheit));
+    assert!(h.query_by_label("Image").is_none());
+    assert!(h.query_by_label("Measurements").is_some());
+    // Hiding is a toggle too.
+    h.state_mut().command("ui.card", &json!({"card": "measurements"})).unwrap();
+    h.state_mut().command("measure.addSpot", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("Measurements").is_none());
+    // A palette given for the run wins, and isn't saved.
+    let mut h = harness(Start { palette: Some(planck_thermogram::Palette::Inferno), ..start() });
+    settle(&mut h);
+    assert_eq!(h.state().session().view().palette, planck_thermogram::Palette::Inferno);
+    assert!(std::fs::read_to_string(&prefs).unwrap().contains("turbo"));
+}
+
+#[test]
+fn a_peek_opens_over_the_picture() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("ui.ribbon", &json!({"on": true})).unwrap();
+    h.run_steps(2);
+    let before = h.get_by_label("Image").rect();
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Spot").is_some(), "the ribbon shows");
+    assert_eq!(h.get_by_label("Image").rect(), before, "nothing below it moved");
+    h.get_by_role_and_label(Role::Button, "Spot").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Spot").is_none(), "an action ends the peek");
+}
+
+#[test]
+fn the_zoom_shown_counts_the_image_pixels_whatever_the_edges() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let zoom = |h: &Harness<'_, App>| -> f32 {
+        let t: String =
+            h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect();
+        t.trim_end_matches(" %").parse().unwrap()
+    };
+    let plain = zoom(&h);
+    h.state_mut().command("view.edges", &json!({"percent": 50})).unwrap();
+    settle(&mut h);
+    assert!((zoom(&h) - plain).abs() <= 1.0, "{} vs {plain}", zoom(&h));
+    h.state_mut().command("ui.zoom100", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert_eq!(zoom(&h), 100.0);
+}
+
+#[test]
+fn a_disabled_ribbon_button_takes_the_keyboard() {
+    let mut h = harness(Start::default());
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    let mut reached = false;
+    for _ in 0..60 {
+        h.key_press(Key::Tab);
+        h.run_steps(1);
+        if h.get_by_role_and_label(Role::Button, "Spot").is_focused() {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab never reached the disabled Spot button");
+    // Its reason is there for a screen reader.
+    assert_eq!(h.get_by_role_and_label(Role::Button, "Spot").accesskit_node().description().as_deref(), Some("Open a thermogram first"));
+}
+
+#[test]
+fn a_click_counts_on_an_outline_not_inside_or_beside_it() {
+    use planck_ui_egui::hit;
+    let r = egui::Rect::from_center_size(egui::Pos2::ZERO, egui::vec2(400.0, 20.0));
+    assert!(hit::ellipse_distance(egui::pos2(200.0, 0.0), r) < 1.0);
+    assert!(hit::ellipse_distance(egui::pos2(0.0, 10.0), r) < 1.0);
+    // Far beside a long, flat ellipse: far, whatever its proportions.
+    assert!((hit::ellipse_distance(egui::pos2(300.0, 0.0), r) - 100.0).abs() < 1.0);
+    // Its middle is 10 points from the outline.
+    assert!((hit::ellipse_distance(egui::Pos2::ZERO, r) - 10.0).abs() < 0.5);
+    let (a, b) = (egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0));
+    assert_eq!(hit::segment_distance(egui::pos2(50.0, 7.0), a, b), 7.0);
+    assert_eq!(hit::segment_distance(egui::pos2(103.0, 4.0), a, b), 5.0);
+}

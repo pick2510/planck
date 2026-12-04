@@ -6,18 +6,24 @@ use planck_thermogram::Radiometry;
 use planck_thermogram::measure::{self, Measurement, Shape};
 use serde_json::{Value, json};
 
-use super::{App, NAME_WIDTH, colorbar, named, params_change, row, temperature_field};
+use super::{App, Card, NAME_WIDTH, colorbar, named, params_change, row, temperature_field};
 use crate::theme;
 
-/// A card: a collapsible section, open at first; `open` opens it (something in it was asked for).
-fn card<R>(ui: &mut egui::Ui, title: &str, open: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::CollapsingResponse<R> {
+/// A card: a collapsible section, open at first; `open` opens it (something in it was asked for). A card hidden
+/// on the View tab is left out, unless something in it was asked for.
+fn card<R>(ui: &mut egui::Ui, title: &str, hidden: &[Card], open: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<egui::CollapsingResponse<R>> {
+    if !open && hidden.iter().any(|c| c.label() == title) {
+        return None;
+    }
     let t = theme::tokens(ui.ctx());
     ui.add_space(4.0);
-    egui::CollapsingHeader::new(egui::RichText::new(title).strong().color(t.accent))
-        .id_salt(title)
-        .default_open(true)
-        .open(open.then_some(true))
-        .show(ui, add)
+    Some(
+        egui::CollapsingHeader::new(egui::RichText::new(title).strong().color(t.accent))
+            .id_salt(title)
+            .default_open(true)
+            .open(open.then_some(true))
+            .show(ui, add),
+    )
 }
 
 impl App {
@@ -28,10 +34,12 @@ impl App {
         let can_add = self.session.disabled_reason("measure.addSpot").is_none();
         let selected = self.selected;
         let focus_params = std::mem::take(&mut self.focus_params);
+        let hidden = self.hidden_cards.clone();
+        let hidden = hidden.as_slice();
         let Some(doc) = self.session.doc() else { return };
         let t = &doc.t;
 
-        card(ui, "Image", false, |ui| {
+        card(ui, "Image", hidden, false, |ui| {
             egui::Grid::new("image").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                 row(ui, "Format", t.format.label());
                 row(ui, "Size", &format!("{} × {} px", t.width(), t.height()));
@@ -54,7 +62,7 @@ impl App {
         let mut add_box = false;
         let renaming = &mut self.renaming;
         let typing = renaming.is_some();
-        card(ui, "Measurements", typing, |ui| {
+        card(ui, "Measurements", hidden, typing, |ui| {
             // One row per measurement at the pane's width: long values are cut (whole on hover) rather than
             // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
             for (i, m) in doc.measurements.iter().enumerate() {
@@ -165,7 +173,7 @@ impl App {
         let mut edited: Option<Radiometry> = None;
         let mut reset = false;
         if let Some(r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) {
-            let shown = card(ui, "Parameters", focus_params, |ui| {
+            let shown = card(ui, "Parameters", hidden, focus_params, |ui| {
                 let mut e = r;
                 egui::Grid::new("params").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                     let l = ui.label("Emissivity");
@@ -227,7 +235,7 @@ impl App {
                 }
             });
             // Asked for from the ribbon: brought into view.
-            if focus_params {
+            if let Some(shown) = shown.filter(|_| focus_params) {
                 shown.header_response.scroll_to_me(Some(egui::Align::TOP));
             }
         }
@@ -250,7 +258,7 @@ impl App {
         .filter_map(|(k, v)| v.map(|v| (k, v)))
         .collect();
         if !fields.is_empty() || m.gps.is_some() {
-            card(ui, "Camera", false, |ui| {
+            card(ui, "Camera", hidden, false, |ui| {
                 egui::Grid::new("camera").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                     for (k, v) in &fields {
                         row(ui, k, v);
@@ -270,7 +278,7 @@ impl App {
             });
         }
         if !m.notes.is_empty() {
-            card(ui, "Notes", false, |ui| {
+            card(ui, "Notes", hidden, false, |ui| {
                 for n in &m.notes {
                     ui.label(egui::RichText::new(n).color(tk.warn));
                 }

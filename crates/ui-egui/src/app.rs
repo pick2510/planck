@@ -18,7 +18,7 @@ use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::{EXTENSIONS, Palette, Radiometry, Unit, palette};
 use serde_json::{Value, json};
 
-use crate::theme;
+use crate::{hit, theme};
 
 /// Colours drawn on the image itself, the same in both themes: light text on dark label backgrounds, the accent for
 /// the measurement being edited, red and blue for the hottest and coldest pixel.
@@ -157,6 +157,39 @@ pub struct App {
     cursor_reading: Option<String>,
     /// Quit was chosen: the window closes.
     quit: bool,
+    /// The inspector's cards hidden on the View tab.
+    hidden_cards: Vec<Card>,
+    /// Picture pixels per pixel of what is shown (edges enlarge the thermal image): the zoom shown and 1:1 count
+    /// the image's own pixels.
+    detail: f32,
+}
+
+/// A card of the inspector that can be hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Card {
+    Image,
+    Measurements,
+    Parameters,
+    Camera,
+    Notes,
+}
+
+impl Card {
+    const ALL: [Card; 5] = [Card::Image, Card::Measurements, Card::Parameters, Card::Camera, Card::Notes];
+
+    fn label(self) -> &'static str {
+        match self {
+            Card::Image => "Image",
+            Card::Measurements => "Measurements",
+            Card::Parameters => "Parameters",
+            Card::Camera => "Camera",
+            Card::Notes => "Notes",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Card> {
+        Card::ALL.into_iter().find(|c| c.label().eq_ignore_ascii_case(s))
+    }
 }
 
 /// One of the viewer's own commands (about the window rather than the file).
@@ -180,6 +213,12 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.theme", "Theme", None, "mode: \"system\" | \"light\" | \"dark\" (saved for the next start)"),
     ui_cmd("ui.ribbon", "Minimise the ribbon", Some("Mod+F1"), "on?: bool (default: toggle; saved for the next start)"),
     ui_cmd("ui.inspector", "Show the inspector", None, "on?: bool (default: toggle; saved for the next start)"),
+    ui_cmd(
+        "ui.card",
+        "Show a card of the inspector",
+        None,
+        "card: \"image\" | \"measurements\" | \"parameters\" | \"camera\" | \"notes\", on?: bool (default: toggle; saved)",
+    ),
     ui_cmd("ui.fit", "Fit the picture to the window", Some("F"), ""),
     ui_cmd("ui.zoomIn", "Zoom in", Some("Plus"), ""),
     ui_cmd("ui.zoomOut", "Zoom out", Some("Minus"), ""),
@@ -197,7 +236,8 @@ pub struct Start {
     pub screenshot: Option<PathBuf>,
     pub mode: Mode,
     pub edges: f32,
-    pub palette: Palette,
+    /// A palette for this run; otherwise the last one chosen, or the camera's.
+    pub palette: Option<Palette>,
     pub interpolate: bool,
     /// A theme for this run only; otherwise the saved one, or the system's.
     pub theme: Option<ThemePreference>,
@@ -207,14 +247,16 @@ pub struct Start {
 
 impl Default for Start {
     fn default() -> Self {
-        Self { file: None, screenshot: None, mode: Mode::Thermal, edges: 0.0, palette: Palette::Camera, interpolate: false, theme: None, prefs: None }
+        Self { file: None, screenshot: None, mode: Mode::Thermal, edges: 0.0, palette: None, interpolate: false, theme: None, prefs: None }
     }
 }
 
 impl App {
     pub fn new(start: Start) -> Self {
         let prefs = start.prefs.as_deref().map(Prefs::load).unwrap_or_default();
-        let view = View { mode: start.mode, edges: start.edges, palette: start.palette, interpolate: start.interpolate, ..View::default() };
+        let palette = start.palette.or_else(|| prefs.palette.as_deref().and_then(Palette::parse)).unwrap_or(Palette::Camera);
+        let unit = prefs.unit.as_deref().and_then(Unit::parse).unwrap_or(View::default().unit);
+        let view = View { mode: start.mode, edges: start.edges, palette, unit, interpolate: start.interpolate, ..View::default() };
         let mut session = Session::new(view);
         session.status = "Open a thermogram (Ctrl+O) or drop one on the window".to_owned();
         let mut app = Self {
@@ -247,6 +289,8 @@ impl App {
             logo: None,
             cursor_reading: None,
             quit: false,
+            hidden_cards: prefs.hidden_cards.clone().unwrap_or_default().into_iter().filter_map(|c| Card::parse(&c)).collect(),
+            detail: 1.0,
         };
         if let Some(file) = start.file {
             app.open(&file);
@@ -288,6 +332,7 @@ impl App {
         let allowed: &[&str] = match id {
             "ui.theme" => &["mode"],
             "ui.ribbon" | "ui.inspector" => &["on"],
+            "ui.card" => &["card", "on"],
             _ => &[],
         };
         if let Some(k) = p.keys().find(|k| !allowed.contains(&k.as_str())) {
@@ -321,6 +366,18 @@ impl App {
                 self.inspector = on(self.inspector)?;
                 let v = self.inspector;
                 self.save_pref(|p| p.inspector = Some(v))
+            }
+            "ui.card" => {
+                let name = p.get("card").and_then(Value::as_str).ok_or("card: image, measurements, parameters, camera or notes")?;
+                let card = Card::parse(name).ok_or_else(|| format!("unknown card {name:?} (image, measurements, parameters, camera or notes)"))?;
+                let shown = !self.hidden_cards.contains(&card);
+                if on(shown)? {
+                    self.hidden_cards.retain(|c| *c != card);
+                } else if shown {
+                    self.hidden_cards.push(card);
+                }
+                let hidden: Vec<String> = self.hidden_cards.iter().map(|c| c.label().to_owned()).collect();
+                self.save_pref(|p| p.hidden_cards = Some(hidden))
             }
             "ui.fit" => {
                 // The last request wins over a zoom not yet done.
@@ -410,6 +467,18 @@ impl App {
         let r = self.session.run(id, params);
         if let Some(i) = removing.filter(|_| r.is_ok()) {
             self.removed(i);
+        }
+        // The palette and unit chosen are kept for the next start.
+        if r.is_ok() {
+            let view = *self.session.view();
+            let saved = match id {
+                "view.palette" => self.save_pref(|p| p.palette = Some(planck_engine::cmd::palette_id(view.palette))),
+                "view.unit" => self.save_pref(|p| p.unit = Some(planck_engine::cmd::unit_id(view.unit).to_owned())),
+                _ => Ok(String::new()),
+            };
+            if let Err(e) = saved {
+                self.session.status = format!("error: {e}");
+            }
         }
         r
     }
@@ -573,6 +642,11 @@ impl App {
             self.zoom *= old as f32 / c.width as f32;
         }
         self.previous_width = Some(c.width);
+        // Only the thermal view is enlarged for edges; its map's scale says by how much.
+        self.detail = match (self.view().mode, c.thermal) {
+            (Mode::Thermal, Some(m)) if m.scale >= 1.0 => m.scale,
+            _ => 1.0,
+        };
         // The GPU limits texture sides (often 8192): show larger pictures reduced. The picture itself, its thermal
         // map and "Save render" keep full resolution.
         let max_side = ctx.input(|i| i.max_texture_side).max(1);
@@ -783,7 +857,8 @@ impl App {
                     if self.session.doc().is_some() {
                         ui.separator();
                         let ppp = ui.ctx().pixels_per_point();
-                        ui.label(muted(format!("{:.0} %", self.zoom * ppp * 100.0))).on_hover_text("Zoom: screen pixels per picture pixel");
+                        ui.label(muted(format!("{:.0} %", self.zoom * ppp * self.detail * 100.0)))
+                            .on_hover_text("Zoom: screen pixels per pixel of the image");
                         let fit = match self.session.fit_status() {
                             FitStatus::NotNeeded => None,
                             FitStatus::Running => Some("Checking alignment…".to_owned()),
@@ -870,7 +945,7 @@ impl App {
             let new_zoom = match by {
                 ZoomBy::Factor(f) => stepped_zoom(self.zoom, f, fit_zoom),
                 // 1:1 is 1:1, even below the smallest zoom a step reaches.
-                ZoomBy::Actual => 1.0 / ui.ctx().pixels_per_point(),
+                ZoomBy::Actual => 1.0 / (ui.ctx().pixels_per_point() * self.detail),
             };
             self.pan *= new_zoom / self.zoom;
             self.zoom = new_zoom;
@@ -1013,15 +1088,9 @@ impl App {
                 doc.measurements.iter().enumerate().rev().find_map(|(i, m)| {
                     let near = match m.shape {
                         Shape::Ellipse { x1, y1, x2, y2 } => {
-                            // The outline as short segments, the distance in screen points.
-                            let r = Rect::from_two_pos(to_screen(x1, y1)?, to_screen(x2, y2)?);
-                            let at = |k: usize| {
-                                let a = k as f32 / OUTLINE_STEPS as f32 * std::f32::consts::TAU;
-                                r.center() + vec2(a.cos() * r.width() / 2.0, a.sin() * r.height() / 2.0)
-                            };
-                            (0..OUTLINE_STEPS).any(|k| segment_distance(p, at(k), at(k + 1)) <= GRAB_RADIUS)
+                            hit::ellipse_distance(p, Rect::from_two_pos(to_screen(x1, y1)?, to_screen(x2, y2)?)) <= GRAB_RADIUS
                         }
-                        Shape::Line { x1, y1, x2, y2 } => segment_distance(p, to_screen(x1, y1)?, to_screen(x2, y2)?) <= GRAB_RADIUS,
+                        Shape::Line { x1, y1, x2, y2 } => hit::segment_distance(p, to_screen(x1, y1)?, to_screen(x2, y2)?) <= GRAB_RADIUS,
                         _ => false,
                     };
                     near.then_some(i)
@@ -1136,16 +1205,6 @@ impl App {
         }
         ctx.request_repaint();
     }
-}
-
-/// Segments an ellipse's outline is checked in for a click.
-const OUTLINE_STEPS: usize = 72;
-
-/// Screen distance from `p` to the segment `a`–`b`.
-fn segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.length_sq().max(f32::EPSILON)).clamp(0.0, 1.0);
-    (a + ab * t).distance(p)
 }
 
 /// A zoom step by `factor` from `zoom` within the bounds relative to fitting (`fit`). A step never goes the other

@@ -8,7 +8,7 @@ use planck_thermogram::compose::Mode;
 use planck_thermogram::{Palette, Unit};
 use serde_json::{Value, json};
 
-use super::{App, Export, MAX_SHIFT, Tab, UI_COMMANDS, named};
+use super::{App, Card, Export, MAX_SHIFT, Tab, UI_COMMANDS, named};
 use crate::icons::{self, Icon, IconColors};
 use crate::theme;
 use crate::widgets::{self, Look};
@@ -129,24 +129,39 @@ impl App {
             .response
             .rect;
         let mut covered = tabs;
-        if !self.ribbon_minimized || self.peek {
-            let body = egui::Panel::top("ribbon")
-                .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin { left: 8, right: 8, top: 6, bottom: 2 }))
-                .show(root, |ui| {
-                    // Too narrow a window: the groups scroll sideways (the wheel does it too), with a bar that
-                    // always shows there is more.
-                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                    ui.style_mut().always_scroll_the_only_direction = true;
-                    egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
-                            self.ribbon_body(ui);
-                        });
+        let frame = egui::Frame::new().fill(t.panel).inner_margin(egui::Margin { left: 8, right: 8, top: 6, bottom: 2 });
+        // Too narrow a window: the groups scroll sideways (the wheel does it too), with a bar that always shows
+        // there is more.
+        let body = |this: &mut Self, ui: &mut egui::Ui| {
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+            ui.style_mut().always_scroll_the_only_direction = true;
+            egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+                    this.ribbon_body(ui);
+                });
+            });
+        };
+        if !self.ribbon_minimized {
+            let rect = egui::Panel::top("ribbon").frame(frame).show(root, |ui| body(self, ui)).response.rect;
+            covered = covered.union(rect);
+        } else if self.peek {
+            // A peek opens over the picture, which stays where it is.
+            let rect = egui::Area::new(egui::Id::unique("ribbon-peek"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(tabs.left_bottom())
+                .show(root.ctx(), |ui| {
+                    ui.set_width(tabs.width());
+                    frame.shadow(root.visuals().popup_shadow).show(ui, |ui| {
+                        ui.set_width(tabs.width() - 16.0);
+                        body(self, ui);
                     });
                 })
                 .response
                 .rect;
-            covered = covered.union(body);
+            covered = covered.union(rect);
+        }
+        if !self.ribbon_minimized || self.peek {
             // A peek closes when the pointer goes down anywhere else.
             let elsewhere = root.ctx().input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !covered.contains(p)));
             if self.peek && elsewhere && !egui::Popup::is_any_open(root.ctx()) {
@@ -552,6 +567,28 @@ impl App {
             }
             if this.toggle(ui, Size::Big, "ui.ribbon", Icon::RibbonCollapse, "Minimise ribbon", this.ribbon_minimized) {
                 this.run_ui("ui.ribbon", &Value::Null);
+            }
+        });
+        self.group(ui, "Inspector cards", |this, ui| {
+            this.record("ui.card");
+            // Two columns of checkboxes, three to a column.
+            let mut toggled = None;
+            ui.add_enabled_ui(this.inspector, |ui| {
+                for column in Card::ALL.chunks(3) {
+                    widgets::stack(ui, |ui| {
+                        for &card in column {
+                            let mut shown = !this.hidden_cards.contains(&card);
+                            if ui.checkbox(&mut shown, card.label()).changed() {
+                                toggled = Some((card, shown));
+                            }
+                        }
+                    });
+                }
+            })
+            .response
+            .on_disabled_hover_text("The inspector is hidden: show it first");
+            if let Some((card, on)) = toggled {
+                this.run_ui("ui.card", &json!({ "card": card.label(), "on": on }));
             }
         });
     }
