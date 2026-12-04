@@ -8,8 +8,9 @@ use planck_thermogram::{EXTENSIONS, Thermogram};
 
 /// Files checked at most per search, so a folder full of other images ends a search in bounded time.
 pub const MAX_CHECKS: usize = 1000;
-/// Files that look like thermograms but fail to open, at most per search (each costs a full read).
-pub const MAX_FAILED_OPENS: usize = 20;
+/// Files that look like thermograms but fail to open, at most per search (each costs a full read). Fewer in a
+/// browser, where the search holds up the page.
+pub const MAX_FAILED_OPENS: usize = if cfg!(target_arch = "wasm32") { 3 } else { 20 };
 
 /// Outcome of a folder search.
 pub(crate) enum Found {

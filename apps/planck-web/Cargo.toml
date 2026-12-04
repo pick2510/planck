@@ -17,7 +17,7 @@ planck-ui-egui.workspace = true
 eframe = "0.37"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlAnchorElement", "HtmlInputElement", "File", "FileList", "Storage", "Blob", "Url", "Node"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlAnchorElement", "HtmlInputElement", "File", "FileList", "Storage", "Blob", "Url", "Node", "EventTarget"] }
 
 [lints]
 workspace = true

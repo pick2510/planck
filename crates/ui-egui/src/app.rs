@@ -988,10 +988,11 @@ impl App {
             ]
         });
         let [open, prev, next, fit, thermal, overlay, visible, smooth, escape] = keys;
-        // Esc closes the shortcuts or About window first, then stops a search.
-        if escape && (self.show_shortcuts || self.show_about) {
+        // Esc closes the shortcuts, About or format window first, then stops a search.
+        if escape && (self.show_shortcuts || self.show_about || self.export_choice.is_some()) {
             self.show_shortcuts = false;
             self.show_about = false;
+            self.export_choice = None;
         } else if escape && !self.keyboard_busy && self.session.searching().is_some() {
             self.run("file.stopSearch", &Value::Null);
         }
@@ -1094,7 +1095,8 @@ impl App {
         };
         match bytes {
             Ok(bytes) => {
-                self.session.status = format!("Saved {name}");
+                // Handed to the browser, which saves it (or asks first).
+                self.session.status = format!("Downloading {name}");
                 self.downloads.push(Download { name, bytes });
             }
             Err(e) => self.session.status = format!("error: {e}"),

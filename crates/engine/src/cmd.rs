@@ -125,6 +125,10 @@ fn flag(p: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
 }
 
 fn path(p: &Map<String, Value>) -> Result<PathBuf, String> {
+    // A browser's page has no files to name: it opens what the picker gives and saves by download.
+    if cfg!(target_arch = "wasm32") {
+        return Err("in a browser, files are opened with Open… or dropped on the page, and saved with Export".to_owned());
+    }
     text(p, "path")?.filter(|s| !s.is_empty()).map(PathBuf::from).ok_or_else(|| "path is required".to_owned())
 }
 

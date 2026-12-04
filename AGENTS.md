@@ -77,11 +77,15 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
     chosen in a small window (a browser has no save dialog to read an extension from); the bytes are those the
     desktop writes.
   - *Files given:* only names with an extension planck opens are kept, as in a folder; a file over the size limit
-    is refused before it is read.
+    is refused before it is read, and a batch reads at most 1 GiB (all of it stays in the page's memory while
+    browsing).
+  - *Commands with a path* (`file.open`, `export.*`, as `planck-cli run` uses them) refuse in a browser, saying
+    where files come from and go instead; the ribbon's Open and Export don't use a path there.
   - *Settings:* the same JSON, kept in the browser's storage for the page (`SettingsStore`).
   - *Background work* (parallax fit, folder search) runs on the page's thread (no threads to start in a browser):
     the page waits for it (the fit takes about 40 ms natively on `flir_c2.jpg`, a frame of about 100 ms in a
-    browser), so its Stop control never shows.
+    browser), so its Stop control never shows. A search gives up after 3 files that fail to open (20 on the
+    desktop) and says so; pressing again goes on.
   - *A panic* can't be caught there (the browser's build aborts): the page shows a notice instead of the
     last-resort message in the status bar.
   - *Quit* is disabled: the browser closes the tab. No command-line flags, no `planck-cli`.

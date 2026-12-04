@@ -14,6 +14,8 @@ use planck_ui_egui::{App, SettingsStore, Start};
 const CANVAS: &str = "planck_canvas";
 /// Where the settings are kept in the browser's storage.
 const SETTINGS_KEY: &str = "planck.settings";
+/// Most bytes read from one batch of files given (each is kept while browsing; a browser's memory is limited).
+const MAX_BATCH: f64 = 1024.0 * 1024.0 * 1024.0;
 /// How long a download's data stays available to the browser (it starts the download in its own time).
 const DOWNLOAD_KEEP_MS: f64 = 60_000.0;
 
@@ -80,16 +82,18 @@ struct WebApp {
 impl eframe::App for WebApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Dropped files are read by the browser, asynchronously; too large ones not at all.
-        let dropped = ui.ctx().input(|i| i.raw.dropped_files.clone());
+        // Read once, also when egui runs this pass again.
+        let dropped = if ui.ctx().current_pass_index() == 0 { ui.ctx().input(|i| i.raw.dropped_files.clone()) } else { Vec::new() };
         if !dropped.is_empty() {
             let (inbox, ctx) = (Rc::clone(&self.inbox), self.ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 let mut files = Vec::new();
                 let mut problems = Vec::new();
+                let mut budget = Budget::default();
                 for f in &dropped {
                     let name = f.path().to_string_lossy().into_owned();
-                    if f.web_file().is_some_and(|w| w.size() > MAX_FILE_LEN as f64) {
-                        problems.push(too_large(&name));
+                    if let Some(problem) = f.web_file().and_then(|w| budget.take(&name, w.size())) {
+                        problems.push(problem);
                         continue;
                     }
                     match f.bytes_async().await {
@@ -134,8 +138,25 @@ impl eframe::App for WebApp {
     }
 }
 
-fn too_large(name: &str) -> String {
-    format!("{name} is larger than {} MB", MAX_FILE_LEN / (1024 * 1024))
+/// What a batch of files may still read.
+#[derive(Default)]
+struct Budget {
+    used: f64,
+}
+
+impl Budget {
+    /// Takes `size` bytes for file `name`; why not, if it is too large alone or with the files before it.
+    fn take(&mut self, name: &str, size: f64) -> Option<String> {
+        const MB: f64 = 1024.0 * 1024.0;
+        if size > MAX_FILE_LEN as f64 {
+            return Some(format!("{name} is larger than {:.0} MB", MAX_FILE_LEN as f64 / MB));
+        }
+        if self.used + size > MAX_BATCH {
+            return Some(format!("{name} not read: the files given together may hold at most {:.0} MB", MAX_BATCH / MB));
+        }
+        self.used += size;
+        None
+    }
 }
 
 fn deliver(inbox: &RefCell<Inbox>, files: Vec<(String, Vec<u8>)>, problems: Vec<String>) {
@@ -162,12 +183,15 @@ impl WebApp {
         let on_change = Closure::once_into_js(move || {
             wasm_bindgen_futures::spawn_local(async move {
                 let (mut files, mut problems) = (Vec::new(), Vec::new());
+                let mut budget = Budget::default();
+                // Out of the page again (it was there so the browser keeps it while the picker is open).
+                chosen.remove();
                 let list = chosen.files();
                 for i in 0..list.as_ref().map_or(0, web_sys::FileList::length) {
                     let Some(f) = list.as_ref().and_then(|l| l.get(i)) else { continue };
                     let name = f.name();
-                    if f.size() > MAX_FILE_LEN as f64 {
-                        problems.push(too_large(&name));
+                    if let Some(problem) = budget.take(&name, f.size()) {
+                        problems.push(problem);
                         continue;
                     }
                     match wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await {
@@ -180,6 +204,13 @@ impl WebApp {
             });
         });
         input.set_onchange(Some(on_change.unchecked_ref()));
+        // Hidden in the page until a choice is made (some browsers drop a detached input's choice); cancelling
+        // removes it too.
+        let cancelled = input.clone();
+        let on_cancel = Closure::once_into_js(move || cancelled.remove());
+        let _ = input.add_event_listener_with_callback("cancel", on_cancel.unchecked_ref());
+        input.set_hidden(true);
+        document.body().ok_or("no page body")?.append_child(&input).map_err(js)?;
         input.click();
         Ok(())
     }
