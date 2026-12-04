@@ -1,0 +1,6 @@
+asset:        planck-social.png
+title:        planck preview picture (social media, link previews)
+author:       planck contributors
+source:       original work: a screenshot of planck (ui_shot, social.jsonl) showing a made-up scene that scene.py
+              generates; no real thermogram
+license:      MIT OR Apache-2.0

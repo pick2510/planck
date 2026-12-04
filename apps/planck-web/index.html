@@ -3,12 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>planck</title>
-  <meta name="description" content="planck: a thermogram viewer. Files are read in your browser and never uploaded.">
+  <title>planck – thermal image viewer for FLIR, testo and InfraTec files</title>
+  <meta name="description" content="Free viewer for thermal images (thermograms) from FLIR, testo and InfraTec cameras: temperatures under the pointer, spots, boxes and line profiles, editable emissivity and other parameters (FLIR, InfraTec), photo overlay with parallax correction. Runs in your browser; files are never uploaded.">
+  <link rel="canonical" href="https://pick2510.github.io/planck/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="planck">
+  <meta property="og:title" content="planck – thermal image viewer">
+  <meta property="og:description" content="Open thermal images from FLIR, testo and InfraTec cameras in your browser: temperatures, measurements, line profiles, photo overlay. Files are never uploaded.">
+  <meta property="og:url" content="https://pick2510.github.io/planck/">
+  <meta property="og:image" content="https://pick2510.github.io/planck/planck-social.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="planck showing a thermal image of a house front with a spot, a box and the temperature profile along a line">
+  <meta name="twitter:card" content="summary_large_image">
+  <noscript><style>#planck_canvas, #planck_loading { display: none; }</style></noscript>
   <link data-trunk rel="icon" href="../../assets/icon/planck-256.png">
   <link data-trunk rel="copy-file" href="../../LICENSE-MIT">
   <link data-trunk rel="copy-file" href="../../LICENSE-APACHE">
   <link data-trunk rel="copy-file" href="../../ATTRIBUTION.md">
+  <link data-trunk rel="copy-file" href="../../assets/social/planck-social.png">
+  <link data-trunk rel="copy-file" href="../../assets/icon/planck-256.png">
+  <link data-trunk rel="copy-file" href="static/sitemap.xml">
   <link data-trunk rel="rust" data-bin="planck-web" data-cargo-profile="web" data-wasm-opt="z">
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #141210; }
@@ -20,11 +35,38 @@
     #planck_crash { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); padding: 10px 16px;
       border-radius: 8px; background: #E5484D; color: #fff; font: 14px system-ui, sans-serif; }
     #planck_local code { padding: 6px 10px; border-radius: 6px; background: #262320; }
+    /* While the app loads (or without JavaScript), the page says what planck is; the running app covers it. */
+    #planck_loading { inset: 0 0 auto 0; }
+    #planck_loading img { width: 96px; height: 96px; animation: planck_spin 6s linear infinite; }
+    @keyframes planck_spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { #planck_loading img { animation: none; } }
+    /* Above the canvas while loading (links and scrolling work); behind it once the app runs (web.rs makes it inert). */
+    #planck_about { position: relative; z-index: 1; box-sizing: border-box; height: 100%; overflow: auto; padding: 176px 24px 24px; color: #A39A90;
+      font: 14px/1.5 system-ui, sans-serif; text-align: center; }
+    #planck_about[inert] { z-index: auto; }
+    #planck_about h1 { margin: 0 0 8px; color: #ECE7E1; font-size: 22px; font-weight: 600; }
+    #planck_about p { max-width: 640px; margin: 0 auto 10px; }
+    #planck_about a { color: #FF9A3C; }
   </style>
 </head>
 <body>
+  <main id="planck_about">
+    <h1>planck: a viewer for thermal images</h1>
+    <p>Open thermograms from FLIR cameras (radiometric JPEG, FFF), testo cameras (BMT) and InfraTec VarioSCAN cameras (IRB), or
+      temperatures saved as TIFF or 16-bit PNG. See the temperature under the pointer in °C, °F or K; measure with
+      spots, boxes, lines and polylines, and plot the temperature along a line. Change emissivity, distance,
+      reflected and air temperature, humidity and window transmission, and the temperatures are recomputed (FLIR and
+      InfraTec files). Lay the
+      camera's visible-light photo over the thermal image, with the parallax between both cameras corrected. Export
+      the picture as shown, or the temperatures as data.</p>
+    <p>Your files are read here in the browser and never uploaded. planck is free and open source (MIT or Apache-2.0)
+      and also runs on Linux, Windows and macOS.</p>
+    <p><a href="https://github.com/pick2510/planck">Source code</a> ·
+      <a href="https://github.com/pick2510/planck/releases">Downloads</a></p>
+    <noscript><p><strong>planck needs JavaScript and WebAssembly to run in the browser.</strong></p></noscript>
+  </main>
   <canvas id="planck_canvas"></canvas>
-  <div id="planck_loading">Loading planck&hellip;</div>
+  <div id="planck_loading"><img src="planck-256.png" alt=""><div>Loading planck&hellip;</div></div>
   <div id="planck_crash" role="alert" hidden>planck stopped after an internal error. Reload the page, and please report it with the file that caused it.</div>
   <div id="planck_local" role="alert" hidden>
     <strong>planck needs a web server</strong>
@@ -36,6 +78,7 @@
     // A page opened as file:// can't load the app: say so instead of loading forever.
     if (location.protocol === "file:") {
       document.getElementById("planck_loading").remove();
+      document.getElementById("planck_about").hidden = true;
       document.getElementById("planck_local").hidden = false;
     }
   </script>

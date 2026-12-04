@@ -1,0 +1,16 @@
+# The preview picture: the made-up house (scene.py writes scene/house.png) with a spot, a box and a line's profile.
+{"width": 1280, "height": 640, "pixelsPerPoint": 1, "theme": "dark"}
+{"cmd": "ui.inspector", "params": {"on": false}}
+{"open": "scene/house.png"}
+{"cmd": "measure.add", "params": {"items": [{"shape": [100, 150], "name": "Slab"}, {"shape": [65, 90, 70, 55], "name": "Window"}, {"shape": [[20, 197], [300, 197]], "name": "Floor"}]}}
+{"settle": true}
+{"cmd": "range.set", "params": {"low": 0, "high": 22}}
+{"drag": [1100, 250], "to": [770, 250]}
+{"steps": 2}
+{"clickAt": [450, 518]}
+{"steps": 4}
+{"drag": [200, 301], "to": [880, 241]}
+{"steps": 3}
+{"hover": [880, 400]}
+{"steps": 2}
+{"shot": "planck-social.png"}
