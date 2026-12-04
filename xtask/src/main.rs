@@ -174,6 +174,11 @@ fn web_parity() -> Result<(), String> {
     for d in ["native", "wasm", "tmp"] {
         std::fs::create_dir_all(work.join(d)).map_err(|e| format!("{}: {e}", work.display()))?;
     }
+    // Which Node runs the WASI programs (its WASI support differs between versions).
+    match Command::new("node").arg("--version").output() {
+        Ok(o) => println!("node {}", String::from_utf8_lossy(&o.stdout).trim()),
+        Err(e) => return Err(format!("node is needed to run WASI programs: {e}")),
+    }
     // The tests reach their files by absolute path, which WASI maps only where paths start at `/`.
     if cfg!(unix) {
         wasi_tests(&cargo, &runner, &work.join("tmp"))?;
@@ -198,6 +203,8 @@ fn web_parity() -> Result<(), String> {
     // Per kind of result (its name after the sample's): whether any sample produced it.
     let mut kinds: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::new();
     let mut differ = Vec::new();
+    // How the first difference came about, to say so.
+    let mut first_difference = None;
     for s in &samples {
         let jobs: [(String, Vec<String>); 7] = [
             (format!("{s}.json"), vec!["inspect".into(), s.clone(), "--json".into()]),
@@ -213,6 +220,7 @@ fn web_parity() -> Result<(), String> {
         ];
         for (name, args) in jobs {
             let mut outputs = Vec::new();
+            let mut errors = Vec::new();
             for side in ["native", "wasm"] {
                 let out = format!("{side}/{name}");
                 let args: Vec<String> = args.iter().map(|a| if a == "OUT" { out.clone() } else { a.clone() }).collect();
@@ -227,6 +235,7 @@ fn web_parity() -> Result<(), String> {
                 // `inspect` prints; the others write their file (or fail alike, as for an overlay without a photo).
                 let written = std::fs::read(work.join(&out)).ok();
                 outputs.push((result.status.code(), result.stdout, written));
+                errors.push(String::from_utf8_lossy(&result.stderr).into_owned());
             }
             compared += 1;
             let made = outputs.first().is_some_and(|(code, stdout, written)| *code == Some(0) && (written.is_some() || !stdout.is_empty()));
@@ -236,6 +245,21 @@ fn web_parity() -> Result<(), String> {
             let kind = name.strip_prefix(s.as_str()).unwrap_or(&name).to_owned();
             *kinds.entry(kind).or_default() |= made;
             if outputs.first() != outputs.get(1) {
+                if first_difference.is_none() {
+                    let side = |i: usize, label: &str| {
+                        let (code, stdout, written) = match outputs.get(i) {
+                            Some(o) => o,
+                            None => return format!("{label}: nothing"),
+                        };
+                        let err = errors.get(i).map(|e| e.trim().chars().take(600).collect::<String>()).unwrap_or_default();
+                        format!(
+                            "{label}: exit {code:?}, {} bytes printed, file {:?} bytes; stderr: {err}",
+                            stdout.len(),
+                            written.as_ref().map(Vec::len)
+                        )
+                    };
+                    first_difference = Some(format!("{name}\n  {}\n  {}", side(0, "native"), side(1, "wasm")));
+                }
                 differ.push(name);
             }
         }
@@ -251,7 +275,7 @@ fn web_parity() -> Result<(), String> {
         );
         Ok(())
     } else {
-        Err(format!("the WebAssembly build differs from the native one: {}", differ.join(", ")))
+        Err(format!("the WebAssembly build differs from the native one: {}\nfirst: {}", differ.join(", "), first_difference.unwrap_or_default()))
     }
 }
 
