@@ -24,21 +24,41 @@ enum Size {
 /// `Mod+O` → `Ctrl+O`, `ArrowLeft` → `←`.
 pub(super) fn key_label(shortcut: &str) -> String {
     let mod_key = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
-    shortcut.replace("Mod", mod_key).replace("ArrowLeft", "←").replace("ArrowRight", "→").replace("Escape", "Esc")
+    shortcut
+        .replace("Mod", mod_key)
+        .replace("ArrowLeft", "←")
+        .replace("ArrowRight", "→")
+        .replace("Escape", "Esc")
+        .replace("Plus", "+")
+        .replace("Minus", "−")
 }
 
 impl App {
-    /// The command's name and shortcut, for hover text.
+    /// A control's hover text: its label (a big button's two lines joined) and its command's shortcut.
     fn hint(id: &str, label: &str) -> String {
-        let (name, shortcut) = match (cmd::find(id), UI_COMMANDS.iter().find(|c| c.id == id)) {
-            (Some(c), _) => (c.label, c.shortcut),
-            (None, Some(c)) => (c.label, c.shortcut),
-            (None, None) => (label, None),
+        let shortcut = match (id, label) {
+            // One command, three keys.
+            ("view.mode", "Thermal") => Some("T"),
+            ("view.mode", "Overlay") => Some("O"),
+            ("view.mode", "Visible photo") => Some("V"),
+            _ => cmd::find(id).map(|c| c.shortcut).or_else(|| UI_COMMANDS.iter().find(|c| c.id == id).map(|c| c.shortcut)).flatten(),
         };
+        let name = label.replace('\n', " ");
         match shortcut {
             Some(s) => format!("{name} ({})", key_label(s)),
-            None => name.to_owned(),
+            None => name,
         }
+    }
+
+    /// Notes that a control for command `id` is shown where the ribbon is drawing now.
+    fn record(&mut self, id: &'static str) {
+        self.ribbon_ids.push((self.place.clone(), id));
+    }
+
+    /// A captioned group of the current tab; its controls are recorded as "Tab › Caption".
+    fn group(&mut self, ui: &mut egui::Ui, caption: &str, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
+        self.place = format!("{} › {caption}", self.tab.label());
+        widgets::group(ui, caption, |ui| add(self, ui));
     }
 
     /// Why a command can't run now, if it can't.
@@ -65,7 +85,7 @@ impl App {
     /// command exists.
     #[allow(clippy::too_many_arguments)] // what a control shows, each plainly named at the call
     fn control(&mut self, ui: &mut egui::Ui, size: Size, id: &'static str, icon: Icon, label: &str, selected: bool, disabled: Option<&str>) -> bool {
-        self.ribbon_ids.push(id);
+        self.record(id);
         let look = Look { icon, label, hint: Self::hint(id, label), disabled: disabled.or_else(|| self.reason(id)), selected };
         let clicked = match size {
             Size::Big => widgets::big(ui, look),
@@ -98,6 +118,7 @@ impl App {
     /// Shows the header, the tabs and (unless minimised) the ribbon.
     pub(super) fn top(&mut self, root: &mut egui::Ui) {
         self.ribbon_ids.clear();
+        self.place = "Header".to_owned();
         let t = theme::tokens(root.ctx());
         egui::Panel::top("header")
             .frame(egui::Frame::new().fill(t.bar).inner_margin(egui::Margin { left: 10, right: 8, top: 4, bottom: 2 }))
@@ -202,27 +223,30 @@ impl App {
     }
 
     fn file_menu(&mut self, ui: &mut egui::Ui) {
-        ui.set_min_width(200.0);
-        let has_doc = self.session.doc().is_some();
-        if ui.button("Open…").clicked() {
+        self.place = "File".to_owned();
+        ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
+        if self.button(ui, Size::Small, "file.open", Icon::Open, "Open…") {
+            ui.close();
             self.open_dialog();
         }
-        if ui.add_enabled(has_doc, egui::Button::new("Previous file")).clicked() {
+        if self.button(ui, Size::Small, "file.previous", Icon::Previous, "Previous file") {
             self.run("file.previous", &Value::Null);
         }
-        if ui.add_enabled(has_doc, egui::Button::new("Next file")).clicked() {
+        if self.button(ui, Size::Small, "file.next", Icon::Next, "Next file") {
             self.run("file.next", &Value::Null);
         }
         ui.separator();
-        if ui.add_enabled(has_doc, egui::Button::new("Export picture…")).clicked() {
+        if self.button(ui, Size::Small, "export.render", Icon::ExportPicture, "Export picture…") {
+            ui.close();
             self.export_dialog(Export::Picture);
         }
-        if ui.add_enabled(has_doc, egui::Button::new("Export temperatures…")).clicked() {
+        if self.button(ui, Size::Small, "export.temperatures", Icon::ExportTemperatures, "Export temperatures…") {
+            ui.close();
             self.export_dialog(Export::Temperatures);
         }
         ui.separator();
-        if ui.button("Quit").clicked() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        if self.button(ui, Size::Small, "ui.quit", Icon::Quit, "Quit") {
+            self.run_ui("ui.quit", &Value::Null);
         }
     }
 
@@ -238,58 +262,63 @@ impl App {
     }
 
     fn home(&mut self, ui: &mut egui::Ui) {
-        widgets::group(ui, "File", |ui| {
-            if self.button(ui, Size::Big, "file.open", Icon::Open, "Open…") {
-                self.open_dialog();
+        self.group(ui, "File", |this, ui| {
+            if this.button(ui, Size::Big, "file.open", Icon::Open, "Open…") {
+                this.open_dialog();
             }
             widgets::stack(ui, |ui| {
-                if self.button(ui, Size::Small, "file.previous", Icon::Previous, "Previous") {
-                    self.run("file.previous", &Value::Null);
+                if this.button(ui, Size::Small, "file.previous", Icon::Previous, "Previous") {
+                    this.run("file.previous", &Value::Null);
                 }
-                if self.button(ui, Size::Small, "file.next", Icon::Next, "Next") {
-                    self.run("file.next", &Value::Null);
+                if this.button(ui, Size::Small, "file.next", Icon::Next, "Next") {
+                    this.run("file.next", &Value::Null);
                 }
-                if self.button(ui, Size::Small, "file.stopSearch", Icon::StopSearch, "Stop search") {
-                    self.run("file.stopSearch", &Value::Null);
+                if this.button(ui, Size::Small, "file.stopSearch", Icon::StopSearch, "Stop search") {
+                    this.run("file.stopSearch", &Value::Null);
                 }
             });
         });
-        widgets::group(ui, "View", |ui| {
+        self.group(ui, "View", |this, ui| {
             for (mode, icon) in [(Mode::Thermal, Icon::ViewThermal), (Mode::Overlay, Icon::ViewOverlay), (Mode::Visible, Icon::ViewVisible)] {
-                let why = self.session.doc().is_none().then_some("Open a thermogram first").or(self.session.mode_available(mode).err());
-                let on = self.session.doc().is_some() && self.view().mode == mode;
-                if self.control(ui, Size::Big, "view.mode", icon, mode.label(), on, why) {
-                    self.set_mode(mode);
+                let why = this.session.doc().is_none().then_some("Open a thermogram first").or(this.session.mode_available(mode).err());
+                let on = this.session.doc().is_some() && this.view().mode == mode;
+                if this.control(ui, Size::Big, "view.mode", icon, mode.label(), on, why) {
+                    this.set_mode(mode);
                 }
             }
         });
-        widgets::group(ui, "Colours", |ui| {
+        self.group(ui, "Colours", |this, ui| {
             widgets::stack(ui, |ui| {
                 ui.horizontal(|ui| {
                     Self::field_icon(ui, Icon::Palette, true);
-                    self.palette_choice(ui);
+                    this.palette_choice(ui);
                 });
                 ui.horizontal(|ui| {
                     Self::field_icon(ui, Icon::Unit, true);
-                    let mut unit = self.view().unit;
+                    let mut unit = this.view().unit;
                     let r = egui::ComboBox::from_id_salt("unit").selected_text(unit.symbol()).width(64.0).show_ui(ui, |ui| {
                         for u in Unit::ALL {
                             ui.selectable_value(&mut unit, u, u.symbol());
                         }
                     });
                     named(r.response, "Unit");
-                    if unit != self.view().unit {
-                        self.run("view.unit", &json!({ "unit": unit_id(unit) }));
+                    if unit != this.view().unit {
+                        this.run("view.unit", &json!({ "unit": unit_id(unit) }));
                     }
                 });
             });
         });
-        widgets::group(ui, "Range", |ui| {
-            let view = self.view();
-            if self.toggle(ui, Size::Big, "range.fit", Icon::RangeFit, "Fit to image", view.auto_range) && !view.auto_range {
-                self.run("range.fit", &Value::Null);
+        self.group(ui, "Range", |this, ui| {
+            let view = this.view();
+            // On: fitted to each image. Off again: the range stays where it is.
+            if this.toggle(ui, Size::Big, "range.fit", Icon::RangeFit, "Fit to image", view.auto_range) {
+                if view.auto_range {
+                    this.run("range.set", &json!({ "low": view.range.0, "high": view.range.1 }));
+                } else {
+                    this.run("range.fit", &Value::Null);
+                }
             }
-            self.ribbon_ids.push("range.set");
+            this.record("range.set");
             let unit = view.unit;
             let (mut lo, mut hi) = (unit.from_celsius(view.range.0), unit.from_celsius(view.range.1));
             let suffix = format!(" {}", unit.symbol());
@@ -297,8 +326,9 @@ impl App {
                 ui.add_space(4.0);
                 let field = |ui: &mut egui::Ui, name: &str, v: &mut f32| {
                     ui.horizontal(|ui| {
-                        let l = ui.add_sized(vec2(34.0, 20.0), egui::Label::new(name));
-                        ui.add(egui::DragValue::new(v).speed(0.1).fixed_decimals(1).suffix(suffix.clone())).labelled_by(l.id).changed()
+                        ui.add_sized(vec2(34.0, 20.0), egui::Label::new(name));
+                        let field = ui.add(egui::DragValue::new(v).speed(0.1).fixed_decimals(1).suffix(suffix.clone()));
+                        named(field, &format!("Range {}", name.to_lowercase())).changed()
                     })
                     .inner
                 };
@@ -308,19 +338,19 @@ impl App {
             });
             // An empty range (one field dragged onto the other) is passed over; the drag goes on past it.
             if changed && (hi - lo).abs() > f32::EPSILON {
-                self.run("range.set", &json!({ "low": unit.to_celsius(lo), "high": unit.to_celsius(hi) }));
+                this.run("range.set", &json!({ "low": unit.to_celsius(lo), "high": unit.to_celsius(hi) }));
             }
         });
-        widgets::group(ui, "Zoom", |ui| {
-            if self.button(ui, Size::Big, "ui.fit", Icon::ZoomFit, "Fit") {
-                self.run_ui("ui.fit", &Value::Null);
+        self.group(ui, "Zoom", |this, ui| {
+            if this.button(ui, Size::Big, "ui.fit", Icon::ZoomFit, "Fit") {
+                this.run_ui("ui.fit", &Value::Null);
             }
             widgets::stack(ui, |ui| {
                 for (id, icon, label) in
                     [("ui.zoomIn", Icon::ZoomIn, "Zoom in"), ("ui.zoomOut", Icon::ZoomOut, "Zoom out"), ("ui.zoom100", Icon::Zoom100, "1:1")]
                 {
-                    if self.button(ui, Size::Small, id, icon, label) {
-                        self.run_ui(id, &Value::Null);
+                    if this.button(ui, Size::Small, id, icon, label) {
+                        this.run_ui(id, &Value::Null);
                     }
                 }
             });
@@ -354,39 +384,39 @@ impl App {
     }
 
     fn measure(&mut self, ui: &mut egui::Ui) {
-        widgets::group(ui, "Add", |ui| {
-            if self.button(ui, Size::Big, "measure.addSpot", Icon::Spot, "Spot") {
-                self.run("measure.addSpot", &Value::Null);
+        self.group(ui, "Add", |this, ui| {
+            if this.button(ui, Size::Big, "measure.addSpot", Icon::Spot, "Spot") {
+                this.run("measure.addSpot", &Value::Null);
             }
-            if self.button(ui, Size::Big, "measure.addBox", Icon::Box, "Box") {
-                self.run("measure.addBox", &Value::Null);
+            if this.button(ui, Size::Big, "measure.addBox", Icon::Box, "Box") {
+                this.run("measure.addBox", &Value::Null);
             }
         });
-        widgets::group(ui, "Selected", |ui| {
+        self.group(ui, "Selected", |this, ui| {
             widgets::stack(ui, |ui| {
-                if self.button(ui, Size::Small, "ui.rename", Icon::Rename, "Rename") {
-                    self.run_ui("ui.rename", &Value::Null);
+                if this.button(ui, Size::Small, "ui.rename", Icon::Rename, "Rename") {
+                    this.run_ui("ui.rename", &Value::Null);
                 }
-                if self.button(ui, Size::Small, "measure.remove", Icon::Remove, "Remove")
-                    && let Some(i) = self.selected
+                if this.button(ui, Size::Small, "measure.remove", Icon::Remove, "Remove")
+                    && let Some(i) = this.selected
                 {
-                    self.remove_measurement(i);
+                    this.remove_measurement(i);
                 }
             });
         });
-        widgets::group(ui, "Show", |ui| {
-            let on = self.view().mark_extremes;
-            if self.toggle(ui, Size::Big, "view.markExtremes", Icon::Extremes, "Hottest and\ncoldest", on) {
-                self.run("view.markExtremes", &json!({ "on": !on }));
+        self.group(ui, "Show", |this, ui| {
+            let on = this.view().mark_extremes;
+            if this.toggle(ui, Size::Big, "view.markExtremes", Icon::Extremes, "Hottest and\ncoldest", on) {
+                this.run("view.markExtremes", &json!({ "on": !on }));
             }
         });
-        widgets::group(ui, "Parameters", |ui| {
-            if self.button(ui, Size::Big, "ui.parameters", Icon::Params, "Parameters") {
-                self.run_ui("ui.parameters", &Value::Null);
+        self.group(ui, "Parameters", |this, ui| {
+            if this.button(ui, Size::Big, "ui.parameters", Icon::Params, "Parameters") {
+                this.run_ui("ui.parameters", &Value::Null);
             }
             widgets::stack(ui, |ui| {
-                if self.button(ui, Size::Small, "params.reset", Icon::ParamsReset, "Reset to the file's") {
-                    self.run("params.reset", &Value::Null);
+                if this.button(ui, Size::Small, "params.reset", Icon::ParamsReset, "Reset to the file's") {
+                    this.run("params.reset", &Value::Null);
                 }
             });
         });
@@ -395,8 +425,8 @@ impl App {
     fn photo(&mut self, ui: &mut egui::Ui) {
         let view = self.view();
         let no_photo = self.session.disabled_reason("align.auto");
-        widgets::group(ui, "Edges", |ui| {
-            self.ribbon_ids.push("view.edges");
+        self.group(ui, "Edges", |this, ui| {
+            this.record("view.edges");
             let why = no_photo.or((view.mode == Mode::Visible).then_some("Edges are drawn on the thermal image: switch to Thermal or Overlay"));
             widgets::stack(ui, |ui| {
                 ui.add_space(6.0);
@@ -417,20 +447,20 @@ impl App {
                     r.response.on_disabled_hover_text(why);
                 }
                 if r.inner {
-                    self.run("view.edges", &json!({ "percent": pct }));
+                    this.run("view.edges", &json!({ "percent": pct }));
                 }
             });
         });
-        widgets::group(ui, "Alignment", |ui| {
-            if self.toggle(ui, Size::Big, "align.auto", Icon::Parallax, "Auto parallax", view.auto_align) {
-                self.run("align.auto", &json!({ "on": !view.auto_align }));
+        self.group(ui, "Alignment", |this, ui| {
+            if this.toggle(ui, Size::Big, "align.auto", Icon::Parallax, "Auto parallax", view.auto_align) {
+                this.run("align.auto", &json!({ "on": !view.auto_align }));
             }
-            if self.button(ui, Size::Big, "align.check", Icon::AlignCheck, "Check now") {
-                self.run("align.check", &Value::Null);
+            if this.button(ui, Size::Big, "align.check", Icon::AlignCheck, "Check now") {
+                this.run("align.check", &Value::Null);
             }
         });
-        widgets::group(ui, "Shift", |ui| {
-            self.ribbon_ids.push("align.shift");
+        self.group(ui, "Shift", |this, ui| {
+            this.record("align.shift");
             let mut shift = view.shift;
             let changed = widgets::stack(ui, |ui| {
                 let r = ui.add_enabled_ui(no_photo.is_none(), |ui| {
@@ -459,65 +489,65 @@ impl App {
                 if let Some(why) = no_photo {
                     r.response.on_disabled_hover_text(why);
                 }
-                let reset = self.button(ui, Size::Small, "align.resetShift", Icon::ShiftReset, "Reset shift");
+                let reset = this.button(ui, Size::Small, "align.resetShift", Icon::ShiftReset, "Reset shift");
                 (r.inner, reset)
             });
             if changed.1 {
-                self.run("align.resetShift", &Value::Null);
+                this.run("align.resetShift", &Value::Null);
             } else if changed.0 {
-                self.run("align.shift", &json!({ "x": shift.0, "y": shift.1 }));
+                this.run("align.shift", &json!({ "x": shift.0, "y": shift.1 }));
             }
         });
     }
 
     fn export_tab(&mut self, ui: &mut egui::Ui) {
-        widgets::group(ui, "Picture", |ui| {
-            if self.button(ui, Size::Big, "export.render", Icon::ExportPicture, "Picture…") {
-                self.export_dialog(Export::Picture);
+        self.group(ui, "Picture", |this, ui| {
+            if this.button(ui, Size::Big, "export.render", Icon::ExportPicture, "Picture…") {
+                this.export_dialog(Export::Picture);
             }
         });
-        widgets::group(ui, "Temperatures", |ui| {
-            if self.button(ui, Size::Big, "export.temperatures", Icon::ExportTemperatures, "Temperatures…") {
-                self.export_dialog(Export::Temperatures);
+        self.group(ui, "Temperatures", |this, ui| {
+            if this.button(ui, Size::Big, "export.temperatures", Icon::ExportTemperatures, "Temperatures…") {
+                this.export_dialog(Export::Temperatures);
             }
         });
     }
 
     fn view_tab(&mut self, ui: &mut egui::Ui) {
-        widgets::group(ui, "Theme", |ui| {
+        self.group(ui, "Theme", |this, ui| {
             for (choice, icon, label) in [
                 (ThemePreference::Light, Icon::ThemeLight, "Light"),
                 (ThemePreference::Dark, Icon::ThemeDark, "Dark"),
                 (ThemePreference::System, Icon::ThemeSystem, "Follow system"),
             ] {
-                if self.toggle(ui, Size::Big, "ui.theme", icon, label, self.theme == choice) {
-                    self.run_ui("ui.theme", &json!({ "mode": theme::choice_id(choice) }));
+                if this.toggle(ui, Size::Big, "ui.theme", icon, label, this.theme == choice) {
+                    this.run_ui("ui.theme", &json!({ "mode": theme::choice_id(choice) }));
                 }
             }
         });
-        widgets::group(ui, "Picture", |ui| {
-            let on = self.view().interpolate;
-            if self.toggle(ui, Size::Big, "view.smooth", Icon::Smooth, "Smooth pixels", on) {
-                self.run("view.smooth", &json!({ "on": !on }));
+        self.group(ui, "Picture", |this, ui| {
+            let on = this.view().interpolate;
+            if this.toggle(ui, Size::Big, "view.smooth", Icon::Smooth, "Smooth pixels", on) {
+                this.run("view.smooth", &json!({ "on": !on }));
             }
         });
-        widgets::group(ui, "Window", |ui| {
-            if self.toggle(ui, Size::Big, "ui.inspector", Icon::Inspector, "Inspector", self.inspector) {
-                self.run_ui("ui.inspector", &Value::Null);
+        self.group(ui, "Window", |this, ui| {
+            if this.toggle(ui, Size::Big, "ui.inspector", Icon::Inspector, "Inspector", this.inspector) {
+                this.run_ui("ui.inspector", &Value::Null);
             }
-            if self.toggle(ui, Size::Big, "ui.ribbon", Icon::RibbonCollapse, "Minimise ribbon", self.ribbon_minimized) {
-                self.run_ui("ui.ribbon", &Value::Null);
+            if this.toggle(ui, Size::Big, "ui.ribbon", Icon::RibbonCollapse, "Minimise ribbon", this.ribbon_minimized) {
+                this.run_ui("ui.ribbon", &Value::Null);
             }
         });
     }
 
     fn help(&mut self, ui: &mut egui::Ui) {
-        widgets::group(ui, "Help", |ui| {
-            if self.button(ui, Size::Big, "ui.shortcuts", Icon::Keyboard, "Shortcuts") {
-                self.run_ui("ui.shortcuts", &Value::Null);
+        self.group(ui, "Help", |this, ui| {
+            if this.button(ui, Size::Big, "ui.shortcuts", Icon::Keyboard, "Shortcuts") {
+                this.run_ui("ui.shortcuts", &Value::Null);
             }
-            if self.button(ui, Size::Big, "ui.about", Icon::About, "About") {
-                self.run_ui("ui.about", &Value::Null);
+            if this.button(ui, Size::Big, "ui.about", Icon::About, "About") {
+                this.run_ui("ui.about", &Value::Null);
             }
         });
     }
@@ -545,7 +575,8 @@ impl App {
                 }
                 for (key, what) in [
                     ("T / O / V", "Thermal, Overlay, Visible photo"),
-                    ("F", "Fit the picture to the window"),
+                    ("PgUp / PgDn", "Previous or next file"),
+                    ("=", "Zoom in"),
                     ("Scroll", "Zoom about the pointer"),
                     ("Drag", "Pan, or move a measurement"),
                     ("Shift+drag", "Draw a box"),
@@ -563,12 +594,7 @@ impl App {
             ui.label("A viewer for thermograms.");
             ui.add_space(6.0);
             ui.label(egui::RichText::new("MIT OR Apache-2.0").color(t.muted));
-            ui.label(
-                egui::RichText::new(
-                    "Feature set after Blackbody; ribbon layout after RustGIS; icon approach after SolidCraft. No code from them is used.",
-                )
-                .color(t.muted),
-            );
+            ui.label(egui::RichText::new("Credits and licences of everything used: ATTRIBUTION.md").color(t.muted));
             ui.hyperlink_to("github.com/pick2510/planck", "https://github.com/pick2510/planck");
         });
         self.show_about = open;

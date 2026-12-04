@@ -55,7 +55,11 @@ fn background(ui: &Ui, t: &Tokens, rect: Rect, r: &Response, selected: bool, ena
 /// Hover text, and the reason when disabled.
 fn hover(r: Response, look: &Look<'_>) -> Response {
     match look.disabled {
-        Some(why) => r.on_hover_text(format!("{}\n{why}", look.hint)),
+        Some(why) => {
+            // Screen readers say why too.
+            r.ctx.accesskit_node_builder(r.id, |node| node.set_description(why));
+            r.on_hover_text(format!("{}\n{why}", look.hint))
+        }
         None => r.on_hover_text(&look.hint),
     }
 }

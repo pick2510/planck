@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, ThemePreference, Vec2, pos2, vec2};
 use planck_engine::cmd::mode_id;
-use planck_engine::{FitStatus, Prefs, Session, TemperatureFormat, View};
+use planck_engine::{FitStatus, Prefs, Session, View};
 use planck_thermogram::compose::{Composite, Mode};
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::{EXTENSIONS, Palette, Radiometry, Unit, palette};
@@ -147,11 +147,16 @@ pub struct App {
     show_shortcuts: bool,
     show_about: bool,
     zoom_by: Option<ZoomBy>,
-    /// The command ids of the ribbon's controls in the last frame (for tests).
-    ribbon_ids: Vec<&'static str>,
+    /// Where each of the header's, File menu's and ribbon's controls was in the last frame ("Home › Zoom"), with
+    /// its command id (for tests).
+    ribbon_ids: Vec<(String, &'static str)>,
+    /// Where the ribbon is drawing now.
+    place: String,
     logo: Option<TextureHandle>,
     /// The temperature under the pointer and where, for the status bar.
     cursor_reading: Option<String>,
+    /// Quit was chosen: the window closes.
+    quit: bool,
 }
 
 /// One of the viewer's own commands (about the window rather than the file).
@@ -183,6 +188,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.parameters", "Show the measurement parameters", None, ""),
     ui_cmd("ui.shortcuts", "Keyboard shortcuts", Some("F1"), ""),
     ui_cmd("ui.about", "About planck", None, ""),
+    ui_cmd("ui.quit", "Quit", None, ""),
 ];
 
 /// Options for the window from the command line.
@@ -237,8 +243,10 @@ impl App {
             show_about: false,
             zoom_by: None,
             ribbon_ids: Vec::new(),
+            place: String::new(),
             logo: None,
             cursor_reading: None,
+            quit: false,
         };
         if let Some(file) = start.file {
             app.open(&file);
@@ -258,7 +266,7 @@ impl App {
             }
             return r;
         }
-        let r = self.session.run(id, params);
+        let r = self.run_engine(id, params);
         self.session.status = match &r {
             Ok(m) if m.is_empty() => std::mem::take(&mut self.session.status),
             Ok(m) => m.clone(),
@@ -329,13 +337,15 @@ impl App {
             "ui.rename" => {
                 let i = self.selected.ok_or("no measurement is selected")?;
                 let name = self.session.doc().and_then(|d| d.measurements.get(i)).map(Measurement::display_label).ok_or("no such measurement")?;
-                self.inspector = true;
                 self.renaming = Some((i, name));
-                Ok(String::new())
+                self.show_inspector()
             }
             "ui.parameters" => {
-                self.inspector = true;
                 self.focus_params = true;
+                self.show_inspector()
+            }
+            "ui.quit" => {
+                self.quit = true;
                 Ok(String::new())
             }
             "ui.shortcuts" => {
@@ -350,6 +360,15 @@ impl App {
         }
     }
 
+    /// Opens the inspector (and keeps it open next time) when something in it is asked for.
+    fn show_inspector(&mut self) -> Result<String, String> {
+        if self.inspector {
+            return Ok(String::new());
+        }
+        self.inspector = true;
+        self.save_pref(|p| p.inspector = Some(true))
+    }
+
     /// Changes one setting in the settings file (read again first, so another planck's choices are kept).
     fn save_pref(&self, change: impl FnOnce(&mut Prefs)) -> Result<String, String> {
         if let Some(path) = &self.prefs_path {
@@ -360,19 +379,45 @@ impl App {
         Ok(String::new())
     }
 
-    /// Removes a measurement, keeping the selection on the same one (or none).
+    /// Removes a measurement.
     fn remove_measurement(&mut self, i: usize) {
-        if self.run("measure.remove", &json!({ "index": i })) {
-            self.renaming = None;
-            self.selected = match self.selected {
-                Some(s) if s == i => None,
-                Some(s) if s > i => Some(s - 1),
-                s => s,
-            };
-            if matches!(self.gesture, Gesture::Edit(..)) {
-                self.gesture = Gesture::Stale;
-            }
+        self.run("measure.remove", &json!({ "index": i }));
+    }
+
+    /// The measurement `measure.remove` with these parameters would remove, as the engine finds it.
+    fn to_remove(&self, params: &Value) -> Option<usize> {
+        let doc = self.session.doc()?;
+        if let Some(i) = params.get("index").and_then(Value::as_u64) {
+            return usize::try_from(i).ok();
         }
+        let name = params.get("name").and_then(Value::as_str)?;
+        measure::find(&doc.measurements, name).ok()
+    }
+
+    /// After measurement `i` is removed: the selection, a name being typed and a drag stay on the measurements they
+    /// were on (or end with the removed one).
+    fn removed(&mut self, i: usize) {
+        let shift = |s: usize| match s.cmp(&i) {
+            std::cmp::Ordering::Less => Some(s),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(s - 1),
+        };
+        self.selected = self.selected.and_then(shift);
+        self.renaming = self.renaming.take().and_then(|(r, text)| shift(r).map(|r| (r, text)));
+        if matches!(self.gesture, Gesture::Edit(..)) {
+            self.gesture = Gesture::Stale;
+        }
+    }
+
+    /// Runs an engine command, keeping the window's hold on measurements right when one is removed.
+    fn run_engine(&mut self, id: &str, params: &Value) -> Result<String, String> {
+        let removing = (id == "measure.remove").then(|| self.to_remove(params)).flatten();
+        let count = self.session.doc().map_or(0, |d| d.measurements.len());
+        let r = self.session.run(id, params);
+        if let Some(i) = removing.filter(|_| r.is_ok() && self.session.doc().is_some_and(|d| d.measurements.len() < count)) {
+            self.removed(i);
+        }
+        r
     }
 
     /// planck's icon for the header, loaded once.
@@ -386,8 +431,9 @@ impl App {
         self.logo.clone()
     }
 
-    /// The command ids of the ribbon's controls as last drawn.
-    pub fn ribbon_commands(&self) -> &[&'static str] {
+    /// The controls of the header, the File menu (when open) and the ribbon as last drawn: where each is
+    /// ("Header", "File", "Home › Zoom") and its command id.
+    pub fn ribbon_controls(&self) -> &[(String, &'static str)] {
         &self.ribbon_ids
     }
 
@@ -457,7 +503,18 @@ impl App {
 
     /// Runs a command by id; its outcome goes to the status bar.
     fn run(&mut self, id: &str, params: &Value) -> bool {
-        let ok = self.session.run_reported(id, params);
+        let ok = match self.run_engine(id, params) {
+            Ok(m) => {
+                if !m.is_empty() {
+                    self.session.status = m;
+                }
+                true
+            }
+            Err(e) => {
+                self.session.status = format!("error: {e}");
+                false
+            }
+        };
         self.follow_session();
         ok
     }
@@ -471,11 +528,12 @@ impl App {
         self.follow_session();
     }
 
-    /// Saves the picture or the temperatures (`format`), with the outcome in the status bar.
-    fn export(&mut self, path: &Path, temperatures: Option<TemperatureFormat>) {
-        let r = match temperatures {
-            None => self.session.export_render(path),
-            Some(f) => self.session.export_temperatures(path, Some(f)),
+    /// Saves the picture or the temperatures (in the format of the name's extension), with the outcome in the
+    /// status bar.
+    fn export(&mut self, path: &Path, what: Export) {
+        let r = match what {
+            Export::Picture => self.session.export_render(path),
+            Export::Temperatures => self.session.export_temperatures(path, None),
         };
         self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
     }
@@ -566,6 +624,9 @@ impl App {
                 });
         }
         self.windows(&ctx);
+        if std::mem::take(&mut self.quit) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas)).show(root, |ui| self.canvas(ui));
         // egui drops focus when Esc is pressed before the next frame's input handling sees it; remember whether a
         // field or popup had the keyboard, so that Esc only leaves the field and does not also stop a search.
@@ -628,7 +689,11 @@ impl App {
             ]
         });
         let [open, prev, next, fit, thermal, overlay, visible, smooth, escape] = keys;
-        if escape && !self.keyboard_busy && self.session.searching().is_some() {
+        // Esc closes the shortcuts or About window first, then stops a search.
+        if escape && (self.show_shortcuts || self.show_about) {
+            self.show_shortcuts = false;
+            self.show_about = false;
+        } else if escape && !self.keyboard_busy && self.session.searching().is_some() {
             self.run("file.stopSearch", &Value::Null);
         }
         if smooth {
@@ -682,8 +747,9 @@ impl App {
         }
     }
 
-    /// Asks where to save the picture or the temperatures; the format follows the type chosen in the dialog (or
-    /// the name's extension).
+    /// Asks where to save the picture or the temperatures. The format follows the name's extension (the dialog
+    /// can't say which type was chosen): .png or .jpg for the picture; .tif/.tiff (°C) or .png (centikelvin) for
+    /// the temperatures. Any other extension is refused with a message, nothing is written.
     fn export_dialog(&mut self, what: Export) {
         let Some(doc) = self.session.doc() else { return };
         let stem = doc.path.file_stem().and_then(|s| s.to_str()).unwrap_or("thermogram").to_owned();
@@ -701,16 +767,8 @@ impl App {
                 .add_filter("PNG, centikelvin (16-bit)", &["png"]),
         };
         let Some(path) = d.save_file() else { return };
-        let format = match what {
-            Export::Picture => None,
-            // The engine picks the format from the extension; anything else is TIFF.
-            Export::Temperatures => Some(match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
-                Some("png") => TemperatureFormat::Png16,
-                _ => TemperatureFormat::Tiff,
-            }),
-        };
-        // The engine refuses to write over the thermogram being viewed.
-        self.export(&path, format);
+        // The engine refuses to write over the thermogram being viewed, and names it doesn't know the format of.
+        self.export(&path, what);
     }
 
     fn status_bar(&mut self, root: &mut egui::Ui) {

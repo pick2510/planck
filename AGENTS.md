@@ -62,7 +62,8 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   carry a caption; a big button (32 px icon over the label) for a group's main action, small ones (18 px, up to
   three stacked) for the rest. New controls go where their command's `location` says. What belongs to the open
   file and isn't a view setting goes in the inspector (`inspector.rs`).
-- **Icons** (`icons.rs`) are drawn in code from the theme's icon colours: one object in warm neutral faces with an
+- **Icons** (`icons.rs`) are drawn in code from their own colour set per theme (`IconColors`, the one place besides
+  `theme.rs` and colours drawn on the image that holds colour values): one object in warm neutral faces with an
   ink outline, plus at most one accent cue (an arrow, a badge); thermal pictures in the rainbow heat colours; slightly
   rounded corners. Every icon is in `Icon::ALL` and on the contact sheet
   (`cargo run -p planck-ui-egui --example icon_gallery -- OUT.png`).

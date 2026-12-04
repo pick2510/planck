@@ -204,12 +204,12 @@ static COMMANDS: &[CommandSpec] = &[
         let mode = Mode::parse(m).ok_or_else(|| format!("unknown mode {m:?} (use thermal, overlay or visible)"))?;
         s.set_mode(mode)
     }),
-    spec("view.palette", "Palette", "Home › Palette", "palette: string (camera, hot-metal, turbo, inferno, …)", &["palette"], always, |s, p| {
+    spec("view.palette", "Palette", "Home › Colours", "palette: string (camera, hot-metal, turbo, inferno, …)", &["palette"], always, |s, p| {
         let name = text(p, "palette")?.ok_or("palette is required")?;
         s.set_palette(Palette::parse(name).ok_or_else(|| format!("unknown palette {name:?}"))?);
         Ok(String::new())
     }),
-    spec("view.unit", "Unit", "Home › Palette", "unit: \"c\" | \"f\" | \"k\"", &["unit"], always, |s, p| {
+    spec("view.unit", "Unit", "Home › Colours", "unit: \"c\" | \"f\" | \"k\"", &["unit"], always, |s, p| {
         let u = text(p, "unit")?.ok_or("unit is required")?;
         s.set_unit(Unit::parse(u).ok_or_else(|| format!("unknown unit {u:?} (use c, f or k)"))?);
         Ok(String::new())
@@ -276,7 +276,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "measure.setShape",
         "Move or resize",
-        "Measure › Edit",
+        "Measure › Selected",
         "index?: number | name?: string, shape: \"X,Y\" | \"X,Y,W,H\" | [x, y] | [x, y, w, h]",
         &["index", "name", "shape"],
         need_measurement,
@@ -288,7 +288,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "measure.rename",
         "Rename",
-        "Measure › Edit",
+        "Measure › Selected",
         "index?: number | name?: string, to: string",
         &["index", "name", "to"],
         need_measurement,
@@ -297,7 +297,7 @@ static COMMANDS: &[CommandSpec] = &[
             s.rename_measurement(i, text(p, "to")?.ok_or("to is required")?)
         },
     ),
-    spec("measure.remove", "Remove", "Measure › Edit", "index?: number | name?: string", &["index", "name"], need_measurement, |s, p| {
+    spec("measure.remove", "Remove", "Measure › Selected", "index?: number | name?: string", &["index", "name"], need_measurement, |s, p| {
         let i = target(s, p)?;
         s.remove_measurement(i)
     }),
@@ -326,12 +326,12 @@ static COMMANDS: &[CommandSpec] = &[
         s.set_auto_align(on);
         Ok(String::new())
     }),
-    spec("align.shift", "Shift", "Photo › Alignment", "x: number, y: number (photo pixels)", &["x", "y"], need_photo, |s, p| {
+    spec("align.shift", "Shift", "Photo › Shift", "x: number, y: number (photo pixels)", &["x", "y"], need_photo, |s, p| {
         #[allow(clippy::cast_possible_truncation)] // photo pixels fit f32
         let (x, y) = (required(p, "x")? as f32, required(p, "y")? as f32);
         s.set_shift(x, y)
     }),
-    spec("align.resetShift", "Reset shift", "Photo › Alignment", "", &[], need_photo, |s, _| s.set_shift(0.0, 0.0)),
+    spec("align.resetShift", "Reset shift", "Photo › Shift", "", &[], need_photo, |s, _| s.set_shift(0.0, 0.0)),
     spec("align.check", "Check alignment now", "Photo › Alignment", "", &[], need_photo, |s, _| {
         let fit = s.fit_now()?;
         Ok(if fit.is_improvement() {

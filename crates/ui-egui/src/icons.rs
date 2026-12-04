@@ -53,11 +53,12 @@ pub enum Icon {
     Keyboard,
     About,
     MapPin,
+    Quit,
 }
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 38] = [
+    pub const ALL: [Icon; 39] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -96,6 +97,7 @@ impl Icon {
         Icon::Keyboard,
         Icon::About,
         Icon::MapPin,
+        Icon::Quit,
     ];
 }
 
@@ -764,6 +766,13 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.ring(10.0, 10.0, 8.0, ACTION, c.line);
             g.line(&[(10.0, 9.0), (10.0, 14.5)], NAV, c.line);
             g.disc(10.0, 5.8, 1.2, c.line, false);
+        }
+        Icon::Quit => {
+            // A door ajar, the way out to the right.
+            g.block(2.5, 2.5, 12.0, 17.5, 0.6, p2);
+            g.face(&[(2.5, 2.5), (8.5, 4.5), (8.5, 18.8), (2.5, 17.5)], p1);
+            g.disc(7.0, 11.0, 0.7, c.ink, false);
+            g.arrow((10.5, 10.0), (18.5, 10.0));
         }
         Icon::MapPin => {
             let mut pts = Grid::arc_points(10.0, 8.0, 6.0, PI * 0.8, PI * 2.2);

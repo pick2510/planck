@@ -66,6 +66,7 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::RibbonExpand, "Expand ribbon"),
         ],
     ),
+    ("File menu", &[(Icon::Quit, "Quit")]),
     ("Help", &[(Icon::Keyboard, "Shortcuts"), (Icon::About, "About")]),
     ("Inspector", &[(Icon::MapPin, "Map")]),
 ];

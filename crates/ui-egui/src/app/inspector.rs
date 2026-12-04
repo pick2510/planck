@@ -6,14 +6,18 @@ use planck_thermogram::Radiometry;
 use planck_thermogram::measure::{self, Measurement, Shape};
 use serde_json::{Value, json};
 
-use super::{App, NAME_WIDTH, colorbar, params_change, row, temperature_field};
+use super::{App, NAME_WIDTH, colorbar, named, params_change, row, temperature_field};
 use crate::theme;
 
-/// A card: a collapsible section, open at first.
-fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::CollapsingResponse<R> {
+/// A card: a collapsible section, open at first; `open` opens it (something in it was asked for).
+fn card<R>(ui: &mut egui::Ui, title: &str, open: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::CollapsingResponse<R> {
     let t = theme::tokens(ui.ctx());
     ui.add_space(4.0);
-    egui::CollapsingHeader::new(egui::RichText::new(title).strong().color(t.accent)).id_salt(title).default_open(true).show(ui, add)
+    egui::CollapsingHeader::new(egui::RichText::new(title).strong().color(t.accent))
+        .id_salt(title)
+        .default_open(true)
+        .open(open.then_some(true))
+        .show(ui, add)
 }
 
 impl App {
@@ -27,7 +31,7 @@ impl App {
         let Some(doc) = self.session.doc() else { return };
         let t = &doc.t;
 
-        card(ui, "Image", |ui| {
+        card(ui, "Image", false, |ui| {
             egui::Grid::new("image").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                 row(ui, "Format", t.format.label());
                 row(ui, "Size", &format!("{} × {} px", t.width(), t.height()));
@@ -49,7 +53,8 @@ impl App {
         let mut add_spot = false;
         let mut add_box = false;
         let renaming = &mut self.renaming;
-        card(ui, "Measurements", |ui| {
+        let typing = renaming.is_some();
+        card(ui, "Measurements", typing, |ui| {
             // One row per measurement at the pane's width: long values are cut (whole on hover) rather than
             // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
             for (i, m) in doc.measurements.iter().enumerate() {
@@ -115,7 +120,7 @@ impl App {
                         ui.add_space((NAME_WIDTH - used).max(0.0));
                         // ✕ at the right edge, a spot's value in what is left.
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("✕").on_hover_text("Remove").clicked() {
+                            if named(ui.small_button("✕"), &format!("Remove {name}")).on_hover_text("Remove").clicked() {
                                 remove = Some(i);
                             }
                             if one_value {
@@ -160,7 +165,7 @@ impl App {
         let mut edited: Option<Radiometry> = None;
         let mut reset = false;
         if let Some(r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) {
-            let shown = card(ui, "Parameters", |ui| {
+            let shown = card(ui, "Parameters", focus_params, |ui| {
                 let mut e = r;
                 egui::Grid::new("params").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                     let l = ui.label("Emissivity");
@@ -245,7 +250,7 @@ impl App {
         .filter_map(|(k, v)| v.map(|v| (k, v)))
         .collect();
         if !fields.is_empty() || m.gps.is_some() {
-            card(ui, "Camera", |ui| {
+            card(ui, "Camera", false, |ui| {
                 egui::Grid::new("camera").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                     for (k, v) in &fields {
                         row(ui, k, v);
@@ -265,7 +270,7 @@ impl App {
             });
         }
         if !m.notes.is_empty() {
-            card(ui, "Notes", |ui| {
+            card(ui, "Notes", false, |ui| {
                 for n in &m.notes {
                     ui.label(egui::RichText::new(n).color(tk.warn));
                 }
