@@ -12,10 +12,10 @@
 //! | Step | Does |
 //! |---|---|
 //! | `{"open": "path"}` | opens a file as the Open dialog does (relative to the script's folder) |
-//! | `{"cmd": "id", "params": {…}}` | runs a command by id: the engine's (`planck-cli commands`) or `ui.theme` |
+//! | `{"cmd": "id", "params": {…}}` | runs a command by id: the engine's (`planck-cli commands`) or the window's (`ui.*`) |
 //! | `{"settle": true}` | draws frames until the folder search and the parallax fit are done |
 //! | `{"steps": n}` | draws `n` frames |
-//! | `{"click": "label", "role": "button"}` | clicks the control with that accessible label (role optional) |
+//! | `{"click": "label", "role": "button"}` | clicks the control with that accessible label (role optional: `button` or `tab`) |
 //! | `{"key": "ArrowRight", "ctrl": false, "shift": false}` | presses a key (egui's key names) |
 //! | `{"type": "text"}` | types text into the focused field |
 //! | `{"hover": [x, y]}` | moves the pointer (points from the window's top left) |
@@ -210,7 +210,8 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
         let nodes: Vec<_> = match text("role") {
             None => h.query_all_by_label(label).collect(),
             Some("button") => h.query_all_by_role_and_label(egui::accesskit::Role::Button, label).collect(),
-            Some(r) => return Err(Failure::Script(format!("unknown role {r:?} (button)"))),
+            Some("tab") => h.query_all_by_role_and_label(egui::accesskit::Role::Tab, label).collect(),
+            Some(r) => return Err(Failure::Script(format!("unknown role {r:?} (button or tab)"))),
         };
         match nodes.as_slice() {
             [node] => node.click(),

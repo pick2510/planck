@@ -1,0 +1,312 @@
+//! The inspector: a pane of cards about the open file (image and colour bar, measurements, parameters, camera,
+//! notes). The ribbon holds the controls for the view; the inspector what belongs to the file.
+
+use eframe::egui::{self, Sense, vec2};
+use planck_thermogram::Radiometry;
+use planck_thermogram::measure::{self, Measurement, Shape};
+use serde_json::{Value, json};
+
+use super::{App, NAME_WIDTH, colorbar, params_change, row, temperature_field};
+use crate::theme;
+
+/// A card: a collapsible section, open at first.
+fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::CollapsingResponse<R> {
+    let t = theme::tokens(ui.ctx());
+    ui.add_space(4.0);
+    egui::CollapsingHeader::new(egui::RichText::new(title).strong().color(t.accent)).id_salt(title).default_open(true).show(ui, add)
+}
+
+impl App {
+    pub(super) fn inspector(&mut self, ui: &mut egui::Ui) {
+        let tk = theme::tokens(ui.ctx());
+        let view = *self.session.view();
+        let unit = view.unit;
+        let can_add = self.session.disabled_reason("measure.addSpot").is_none();
+        let selected = self.selected;
+        let focus_params = std::mem::take(&mut self.focus_params);
+        let Some(doc) = self.session.doc() else { return };
+        let t = &doc.t;
+
+        card(ui, "Image", |ui| {
+            egui::Grid::new("image").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                row(ui, "Format", t.format.label());
+                row(ui, "Size", &format!("{} × {} px", t.width(), t.height()));
+                if let Some(s) = doc.stats {
+                    row(ui, "Minimum", &unit.format(Some(s.min)));
+                    row(ui, "Maximum", &unit.format(Some(s.max)));
+                    row(ui, "Mean", &unit.format(Some(s.mean)));
+                }
+            });
+            colorbar(ui, &view.palette.lut_for(t), unit.format(Some(view.range.0)), unit.format(Some(view.range.1)));
+        });
+
+        // Measurements (working copy).
+        let mut remove: Option<usize> = None;
+        // A name typed and confirmed (Enter or clicking elsewhere), or `None` text for Esc (keep the name).
+        let mut renamed: Option<(usize, Option<String>)> = None;
+        let mut start_rename: Option<(usize, String)> = None;
+        let mut select: Option<usize> = None;
+        let mut add_spot = false;
+        let mut add_box = false;
+        let renaming = &mut self.renaming;
+        card(ui, "Measurements", |ui| {
+            // One row per measurement at the pane's width: long values are cut (whole on hover) rather than
+            // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
+            for (i, m) in doc.measurements.iter().enumerate() {
+                let reading = m.read(t);
+                let (short, full) = match (m.shape, reading) {
+                    (_, None) => ("–".to_owned(), "no temperature".to_owned()),
+                    (Shape::Spot { .. }, Some(r)) => (unit.format(Some(r.mean)), unit.format(Some(r.mean))),
+                    (shape, Some(r)) => {
+                        let bare = |c: f32| unit.format(Some(c)).trim_end_matches(unit.symbol()).trim_end().to_owned();
+                        let short = format!("max {}  min {}  mean {} {}", bare(r.max), bare(r.min), bare(r.mean), unit.symbol());
+                        let full = format!("max {}  min {}  mean {}", unit.format(Some(r.max)), unit.format(Some(r.min)), unit.format(Some(r.mean)));
+                        let full = match shape {
+                            Shape::Area { w, h, .. } => format!("{full}\n{w} × {h} px"),
+                            _ => full,
+                        };
+                        (short, full)
+                    }
+                };
+                let one_value = matches!(m.shape, Shape::Spot { .. }) || reading.is_none();
+                let editing = renaming.as_mut().filter(|(r, _)| *r == i);
+                let is_selected = selected == Some(i);
+                let rows = ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let name = m.display_label();
+                        if let Some((_, text)) = editing {
+                            // The name field takes the row; the value waits until it is done.
+                            let mut out = egui::TextEdit::singleline(text)
+                                .char_limit(measure::MAX_LABEL)
+                                .desired_width((ui.available_width() - 8.0).max(NAME_WIDTH))
+                                .hint_text(name.as_str())
+                                .id_salt(("rename", i))
+                                .show(ui);
+                            let field = out.response;
+                            // Just opened: take the keyboard with the whole name selected, so typing replaces it.
+                            if !field.has_focus() && !field.lost_focus() {
+                                field.request_focus();
+                                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+                                out.state.cursor.set_char_range(Some(all));
+                                out.state.store(ui.ctx(), field.id);
+                            }
+                            if field.lost_focus() {
+                                let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                renamed = Some((i, (!escaped).then(|| text.clone())));
+                            }
+                            return;
+                        }
+                        let used = ui
+                            .allocate_ui_with_layout(vec2(NAME_WIDTH, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let label = ui
+                                    .add(egui::Label::new(egui::RichText::new(&name).strong()).truncate().sense(Sense::click()))
+                                    .on_hover_text(format!("{name}\nClick to rename"));
+                                if label.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                                }
+                                if label.clicked() {
+                                    select = Some(i);
+                                    start_rename = Some((i, name.clone()));
+                                }
+                            })
+                            .response
+                            .rect
+                            .width();
+                        ui.add_space((NAME_WIDTH - used).max(0.0));
+                        // ✕ at the right edge, a spot's value in what is left.
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("✕").on_hover_text("Remove").clicked() {
+                                remove = Some(i);
+                            }
+                            if one_value {
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.add(egui::Label::new(&short).truncate()).on_hover_text(&full);
+                                });
+                            }
+                        });
+                    });
+                    // Statistics get the pane's whole width on a line of their own.
+                    if !one_value {
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            ui.add(egui::Label::new(egui::RichText::new(&short).size(13.0)).truncate()).on_hover_text(&full);
+                        });
+                    }
+                });
+                if is_selected {
+                    let r = rows.response.rect.expand2(vec2(4.0, 1.0));
+                    ui.painter().rect_stroke(r, 4.0, egui::Stroke::new(1.0, tk.accent), egui::StrokeKind::Inside);
+                }
+            }
+            if doc.measurements.is_empty() {
+                ui.label(egui::RichText::new("No measurements").color(tk.muted));
+            }
+            ui.horizontal(|ui| {
+                let off = planck_engine::NOT_ON_THERMAL;
+                add_spot = ui
+                    .add_enabled(can_add, egui::Button::new("+ Spot"))
+                    .on_hover_text("Add a spot in the middle (or double-click the image)")
+                    .on_disabled_hover_text(off)
+                    .clicked();
+                add_box = ui
+                    .add_enabled(can_add, egui::Button::new("+ Box"))
+                    .on_hover_text("Add a box in the middle (or Shift+drag on the image); drag its border to move it, a corner to resize it")
+                    .on_disabled_hover_text(off)
+                    .clicked();
+            });
+        });
+
+        // Measurement parameters.
+        let mut edited: Option<Radiometry> = None;
+        let mut reset = false;
+        if let Some(r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) {
+            let shown = card(ui, "Parameters", |ui| {
+                let mut e = r;
+                egui::Grid::new("params").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                    let l = ui.label("Emissivity");
+                    ui.add(egui::DragValue::new(&mut e.emissivity).speed(0.005).range(0.01..=1.0).clamp_existing_to_range(false).fixed_decimals(3))
+                        .labelled_by(l.id);
+                    ui.end_row();
+                    // Distance, air and humidity only matter where the file describes the atmosphere.
+                    let atmosphere = r.models_atmosphere();
+                    if atmosphere {
+                        let l = ui.label("Distance");
+                        ui.add(
+                            egui::DragValue::new(&mut e.distance_m)
+                                .speed(0.05)
+                                .range(0.0..=10_000.0)
+                                .clamp_existing_to_range(false)
+                                .fixed_decimals(2)
+                                .suffix(" m"),
+                        )
+                        .labelled_by(l.id);
+                        ui.end_row();
+                    }
+                    temperature_field(ui, "Reflected temperature", &mut e.reflected_c, unit);
+                    if atmosphere {
+                        temperature_field(ui, "Air temperature", &mut e.atmosphere_c, unit);
+                        let l = ui.label("Relative humidity");
+                        let mut rh = e.humidity * 100.0;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut rh)
+                                    .speed(0.5)
+                                    .range(0.0..=100.0)
+                                    .clamp_existing_to_range(false)
+                                    .fixed_decimals(0)
+                                    .suffix(" %"),
+                            )
+                            .labelled_by(l.id)
+                            .changed()
+                        {
+                            e.humidity = rh / 100.0;
+                        }
+                        ui.end_row();
+                    }
+                    let l = ui.label("Window transmission");
+                    ui.add(
+                        egui::DragValue::new(&mut e.window_transmission)
+                            .speed(0.005)
+                            .range(0.01..=1.0)
+                            .clamp_existing_to_range(false)
+                            .fixed_decimals(3),
+                    )
+                    .labelled_by(l.id);
+                    ui.end_row();
+                });
+                if e != r {
+                    edited = Some(e);
+                }
+                if doc.file_radiometry.is_some_and(|f| f != r) && ui.button("Reset to the file's values").clicked() {
+                    reset = true;
+                }
+            });
+            // Asked for from the ribbon: brought into view.
+            if focus_params {
+                shown.header_response.scroll_to_me(Some(egui::Align::TOP));
+            }
+        }
+
+        // Camera and file.
+        let m = &t.metadata;
+        let fields: Vec<(&str, String)> = [
+            ("Camera", m.camera_model.clone()),
+            ("Serial number", m.camera_serial.clone()),
+            ("Part number", m.camera_part_number.clone()),
+            ("Software", m.camera_software.clone()),
+            ("Lens", m.lens_model.clone()),
+            ("Field of view", m.field_of_view_deg.map(|v| format!("{v:.1}°"))),
+            ("Captured", m.captured.map(|d| d.format("%Y-%m-%d %H:%M:%S %:z").to_string())),
+            ("Camera range", m.camera_range_celsius.map(|(lo, hi)| format!("{} to {}", unit.format(Some(lo)), unit.format(Some(hi))))),
+            ("Visible photo", t.visible.as_ref().map(|p| format!("{} × {} px", p.width(), p.height()))),
+            ("Camera palette", m.camera_palette.as_ref().map(|p| p.name.clone().unwrap_or_else(|| "unnamed".to_owned()))),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|v| (k, v)))
+        .collect();
+        if !fields.is_empty() || m.gps.is_some() {
+            card(ui, "Camera", |ui| {
+                egui::Grid::new("camera").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for (k, v) in &fields {
+                        row(ui, k, v);
+                    }
+                    if let Some(g) = m.gps {
+                        ui.label(egui::RichText::new("Location").color(tk.muted));
+                        ui.vertical(|ui| {
+                            ui.label(format!("{:.5}°, {:.5}°", g.latitude, g.longitude));
+                            if let Some(a) = g.altitude_m {
+                                ui.label(format!("{a:.0} m above sea level"));
+                            }
+                            ui.hyperlink_to("Open in map", g.map_url());
+                        });
+                        ui.end_row();
+                    }
+                });
+            });
+        }
+        if !m.notes.is_empty() {
+            card(ui, "Notes", |ui| {
+                for n in &m.notes {
+                    ui.label(egui::RichText::new(n).color(tk.warn));
+                }
+            });
+        }
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(doc.path.display().to_string()).color(tk.muted).size(11.0));
+
+        // Apply changes after drawing (the pane borrowed the document), as commands.
+        // Before a removal, while the index still points at the renamed measurement.
+        if let Some((i, text)) = renamed {
+            self.renaming = None;
+            let old = self.session.doc().and_then(|d| d.measurements.get(i)).map(Measurement::display_label).unwrap_or_default();
+            // Esc, an emptied field (its hint shows the old name) or the name as it was changes nothing (a file's
+            // names needn't pass the checks).
+            if let Some(text) = text.filter(|t| !t.trim().is_empty() && t.trim() != old) {
+                self.session.status = match self.session.run("measure.rename", &json!({ "index": i, "to": text })) {
+                    Ok(msg) => msg,
+                    Err(e) => format!("Not renamed: {e}"),
+                };
+            }
+        }
+        if let Some(i) = select {
+            self.selected = Some(i);
+        }
+        if let Some(start) = start_rename {
+            self.renaming = Some(start);
+        }
+        if let Some(i) = remove {
+            self.remove_measurement(i);
+        }
+        if add_spot {
+            self.run("measure.addSpot", &Value::Null);
+        }
+        if add_box {
+            self.run("measure.addBox", &Value::Null);
+        }
+        if reset {
+            self.run("params.reset", &Value::Null);
+        } else if let (Some(new), Some(old)) = (edited, self.session.doc().and_then(|d| d.t.metadata.radiometry)) {
+            self.run("params.set", &params_change(&old, &new));
+        }
+    }
+}

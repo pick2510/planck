@@ -7,7 +7,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Key, Theme, ThemePreference};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_system_font_provider::SystemFontProvider;
 use planck_thermogram::compose::Mode;
 use planck_ui_egui::theme::{self, DARK, LIGHT, contrast};
@@ -87,12 +87,12 @@ fn theme_follows_the_system_else_dark_and_a_choice_is_kept() {
 }
 
 #[test]
-fn the_theme_menu_switches_the_theme() {
+fn the_view_tab_switches_the_theme() {
     let mut h = harness(Start::default());
     h.run_steps(2);
-    h.get_by_label("Theme").click();
+    h.get_by_role_and_label(Role::Tab, "View").click();
     h.run_steps(2);
-    h.get_by_label("Light").click();
+    h.get_by_role_and_label(Role::Button, "Light").click();
     h.run_steps(2);
     assert_eq!(h.state().theme(), ThemePreference::Light);
     assert_eq!(h.ctx.theme(), Theme::Light);
@@ -101,12 +101,17 @@ fn the_theme_menu_switches_the_theme() {
 #[test]
 fn ui_commands_check_their_parameters() {
     let mut h = harness(Start::default());
-    // Every listed command is one the window runs (it checks its parameters rather than not knowing it).
-    for (id, params) in UI_COMMANDS {
-        assert!(!params.is_empty());
-        let e = h.state_mut().command(id, &json!({})).unwrap_err();
-        assert!(!e.starts_with("unknown command"), "{id}: {e}");
+    // Every listed command is one the window runs, and refuses parameters it doesn't take.
+    for c in UI_COMMANDS {
+        assert!(!c.label.is_empty() && c.id.starts_with("ui."));
+        if let Err(e) = h.state_mut().command(c.id, &json!({})) {
+            assert!(!e.starts_with("unknown command"), "{}: {e}", c.id);
+        }
+        let e = h.state_mut().command(c.id, &json!({"nonsense": 1})).unwrap_err();
+        assert!(e.contains("nonsense") || e.contains("first"), "{}: {e}", c.id);
     }
+    h.state_mut().command("ui.ribbon", &json!({"on": false})).unwrap();
+    assert!(h.state_mut().command("ui.ribbon", &json!({"on": "yes"})).is_err());
     // Success keeps the status line; an error replaces it.
     let before = h.state().session().status.clone();
     h.state_mut().command("ui.theme", &json!({"mode": "dark"})).unwrap();
@@ -193,8 +198,147 @@ fn every_control_has_a_name() {
         h.state_mut().command("view.markExtremes", &json!({"on": true})).unwrap();
         settle(&mut h);
         h.check_accessibility();
-        h.get_by_label("Theme").click();
+        // Every tab of the ribbon, in both themes.
+        for theme in ["dark", "light"] {
+            h.state_mut().command("ui.theme", &json!({ "mode": theme })).unwrap();
+            for tab in ["Home", "Measure", "Photo", "Export", "View", "Help"] {
+                h.get_by_role_and_label(Role::Tab, tab).click();
+                h.run_steps(2);
+                h.check_accessibility();
+            }
+        }
+    }
+}
+
+/// Every tab's controls, with a file open and without.
+fn every_tab(h: &mut Harness<'_, App>, mut each: impl FnMut(&mut Harness<'_, App>, &str)) {
+    for tab in ["Home", "Measure", "Photo", "Export", "View", "Help"] {
+        h.get_by_role_and_label(Role::Tab, tab).click();
         h.run_steps(2);
-        h.check_accessibility();
+        each(h, tab);
+    }
+}
+
+#[test]
+fn every_ribbon_control_runs_a_known_command() {
+    for start in [Start::default(), Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() }] {
+        let mut h = harness(start);
+        settle(&mut h);
+        let mut seen = 0;
+        every_tab(&mut h, |h, tab| {
+            let ids = h.state().ribbon_commands().to_vec();
+            assert!(ids.len() > 5, "{tab}: {ids:?}");
+            for id in ids {
+                let known = planck_engine::cmd::find(id).is_some() || UI_COMMANDS.iter().any(|c| c.id == id);
+                assert!(known, "{tab}: {id} is not a command");
+            }
+            seen += 1;
+        });
+        assert_eq!(seen, 6);
+    }
+}
+
+#[test]
+fn a_disabled_control_says_why() {
+    let mut h = harness_with(Start::default(), |ctx| ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    let spot = h.get_by_role_and_label(Role::Button, "Spot");
+    assert!(spot.accesskit_node().is_disabled());
+    spot.hover();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Open a thermogram first").is_some());
+}
+
+#[test]
+fn the_ribbon_minimises_and_its_choice_is_kept() {
+    let dir = temp_dir("ribbon");
+    let prefs = dir.join("prefs.json");
+    let mut h = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Open…").count(), 2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::F1);
+    h.run_steps(2);
+    assert!(h.state().ribbon_minimized());
+    // Only the header's Open is left; a tab shows its ribbon for a moment.
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Open…").count(), 1);
+    h.get_by_role_and_label(Role::Tab, "Home").click();
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Open…").count(), 2);
+    assert!(std::fs::read_to_string(&prefs).unwrap().contains("\"ribbonMinimized\": true"));
+    let mut h = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+    h.run_steps(2);
+    assert!(h.state().ribbon_minimized());
+    // F1 shows the shortcuts.
+    h.key_press(Key::F1);
+    h.run_steps(2);
+    assert!(h.state().shortcuts_shown());
+    assert!(h.query_all_by_label("Keyboard shortcuts").count() > 0);
+}
+
+#[test]
+fn a_clicked_measurement_is_selected_for_the_ribbon() {
+    let dir = temp_dir("select");
+    png16(&dir.join("a.png"), 20.0);
+    let mut h = harness(Start { file: Some(dir.join("a.png")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("measure.addSpot", &json!(null)).unwrap();
+    h.state_mut().command("measure.addSpot", &json!(null)).unwrap();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Remove").accesskit_node().is_disabled());
+    // Clicking a name in the inspector selects it (and starts renaming it); Esc keeps the name.
+    let names: Vec<String> = h.state().session().doc().unwrap().measurements.iter().map(|m| m.display_label()).collect();
+    h.get_by_label(&names[1]).click();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().selected(), Some(1));
+    h.get_by_role_and_label(Role::Button, "Remove").click();
+    h.run_steps(2);
+    let doc = h.state().session().doc().unwrap();
+    assert_eq!(doc.measurements.iter().map(|m| m.display_label()).collect::<Vec<_>>(), names[..1]);
+    assert_eq!(h.state().selected(), None);
+}
+
+#[test]
+fn zoom_commands_change_the_zoom() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), mode: Mode::Overlay, ..Start::default() });
+    settle(&mut h);
+    // The zoom in the status bar, in per cent.
+    let zoom = |h: &Harness<'_, App>| -> f32 {
+        let texts: Vec<String> =
+            h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect();
+        let [one] = texts.as_slice() else { panic!("{texts:?}") };
+        one.trim_end_matches(" %").parse().unwrap()
+    };
+    let fit = zoom(&h);
+    h.state_mut().command("ui.zoomIn", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert!((zoom(&h) - fit * 1.25).abs() <= 1.0, "{} after {fit}", zoom(&h));
+    h.state_mut().command("ui.zoom100", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert_eq!(zoom(&h), 100.0);
+    h.state_mut().command("ui.fit", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert_eq!(zoom(&h), fit);
+}
+
+#[test]
+fn every_icon_draws_something_in_both_themes() {
+    use planck_ui_egui::icons::{self, Icon, IconColors};
+    let ctx = egui::Context::default();
+    for icon in Icon::ALL {
+        for colors in [IconColors::of(Theme::Dark), IconColors::of(Theme::Light), IconColors::of(Theme::Light).disabled()] {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(32.0, 32.0));
+                icons::paint(ui.painter(), rect, icon, colors);
+            });
+            let shapes = out.shapes.iter().filter(|s| !matches!(s.shape, egui::Shape::Noop)).count();
+            assert!(shapes >= 1, "{icon:?} draws nothing");
+            out.textures_delta.clear();
+        }
     }
 }

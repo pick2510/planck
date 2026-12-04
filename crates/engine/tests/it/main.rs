@@ -430,6 +430,14 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
     let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(back, json!({"theme": "light", "ribbon": {"minimised": true}}));
     assert!(!path.with_extension("json.tmp").exists());
+    // The ribbon and inspector choices: kept, and a value of the wrong kind is left as it was.
+    std::fs::write(&path, r#"{"ribbonMinimized": true, "inspector": "wide"}"#).unwrap();
+    let mut p = Prefs::load(&path);
+    assert_eq!((p.ribbon_minimized, p.inspector), (Some(true), None));
+    p.inspector = Some(false);
+    p.save(&path).unwrap();
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(back, json!({"ribbonMinimized": true, "inspector": false}));
     // A file too large to read is not overwritten (it may hold a newer planck's settings).
     std::fs::write(&path, format!(r#"{{"theme": "dark", "pad": "{}"}}"#, "x".repeat(100_000))).unwrap();
     let mut big = Prefs::load(&path);

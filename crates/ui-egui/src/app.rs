@@ -1,5 +1,9 @@
-//! The viewer window. What it shows and changes lives in the engine's [`Session`]; buttons, keys and menus run
-//! its commands by id. This file holds only what is about the screen: zoom, pan, gestures, the texture.
+//! The viewer window. What it shows and changes lives in the engine's [`Session`]; the ribbon, keys and menus run
+//! its commands by id. This file holds what is about the screen: zoom, pan, gestures, the texture, the status bar;
+//! the ribbon and the inspector pane are in their own files.
+
+mod inspector;
+mod ribbon;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -7,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, ThemePreference, Vec2, pos2, vec2};
-use planck_engine::cmd::{mode_id, palette_id, unit_id};
+use planck_engine::cmd::mode_id;
 use planck_engine::{FitStatus, Prefs, Session, TemperatureFormat, View};
 use planck_thermogram::compose::{Composite, Mode};
 use planck_thermogram::measure::{self, Measurement, Shape};
@@ -36,6 +40,51 @@ const LABEL_DISTANCE: f32 = 16.0;
 const LABEL_ANGLE: f32 = std::f32::consts::PI / 8.0;
 /// Largest manual alignment shift offered by the fields, photo pixels.
 const MAX_SHIFT: f32 = 400.0;
+/// Zoom in or out by this factor.
+const ZOOM_STEP: f32 = 1.25;
+
+/// The ribbon's tabs (File is a menu, not a tab of its own).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Home,
+    Measure,
+    Photo,
+    Export,
+    View,
+    Help,
+}
+
+impl Tab {
+    const ALL: [Tab; 6] = [Tab::Home, Tab::Measure, Tab::Photo, Tab::Export, Tab::View, Tab::Help];
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Home => "Home",
+            Tab::Measure => "Measure",
+            Tab::Photo => "Photo",
+            Tab::Export => "Export",
+            Tab::View => "View",
+            Tab::Help => "Help",
+        }
+    }
+}
+
+/// What an export saves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Export {
+    /// The picture as shown (PNG or JPEG).
+    Picture,
+    /// The temperatures (TIFF in °C or 16-bit PNG in centikelvin).
+    Temperatures,
+}
+
+/// A zoom asked for from the ribbon, done by the canvas (which knows the window's size).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ZoomBy {
+    Factor(f32),
+    /// One picture pixel per screen pixel.
+    Actual,
+}
 
 /// What a drag does to a measurement.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,11 +130,58 @@ pub struct App {
     themed: bool,
     /// Where the settings are kept; `None` keeps nothing (tests, screenshots).
     prefs_path: Option<PathBuf>,
+    /// The ribbon's tab shown.
+    tab: Tab,
+    /// The ribbon shows only its tabs.
+    ribbon_minimized: bool,
+    /// Minimised, a tab was clicked: its ribbon shows until the next action.
+    peek: bool,
+    /// The inspector pane is shown (when a file is open).
+    inspector: bool,
+    /// The measurement chosen on the image or in the inspector, for the ribbon's Rename and Remove.
+    selected: Option<usize>,
+    /// The inspector is to bring its parameters into view.
+    focus_params: bool,
+    show_shortcuts: bool,
+    show_about: bool,
+    zoom_by: Option<ZoomBy>,
+    /// The command ids of the ribbon's controls in the last frame (for tests).
+    ribbon_ids: Vec<&'static str>,
+    logo: Option<TextureHandle>,
+    /// The temperature under the pointer and where, for the status bar.
+    cursor_reading: Option<String>,
+}
+
+/// One of the viewer's own commands (about the window rather than the file).
+#[derive(Debug, Clone, Copy)]
+pub struct UiCommand {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Its shortcut (`Mod` is Ctrl, or Cmd on macOS), if it has one.
+    pub shortcut: Option<&'static str>,
+    /// What it takes; empty for nothing.
+    pub params: &'static str,
+}
+
+const fn ui_cmd(id: &'static str, label: &'static str, shortcut: Option<&'static str>, params: &'static str) -> UiCommand {
+    UiCommand { id, label, shortcut, params }
 }
 
 /// The viewer's own commands, about the window rather than the file (the engine's are in
-/// [`planck_engine::commands`]): id and parameters.
-pub const UI_COMMANDS: &[(&str, &str)] = &[("ui.theme", "mode: \"system\" | \"light\" | \"dark\" (saved for the next start)")];
+/// [`planck_engine::commands`]).
+pub const UI_COMMANDS: &[UiCommand] = &[
+    ui_cmd("ui.theme", "Theme", None, "mode: \"system\" | \"light\" | \"dark\" (saved for the next start)"),
+    ui_cmd("ui.ribbon", "Minimise the ribbon", Some("Mod+F1"), "on?: bool (default: toggle; saved for the next start)"),
+    ui_cmd("ui.inspector", "Show the inspector", None, "on?: bool (default: toggle; saved for the next start)"),
+    ui_cmd("ui.fit", "Fit the picture to the window", Some("F"), ""),
+    ui_cmd("ui.zoomIn", "Zoom in", Some("Plus"), ""),
+    ui_cmd("ui.zoomOut", "Zoom out", Some("Minus"), ""),
+    ui_cmd("ui.zoom100", "Actual size (1:1)", Some("1"), ""),
+    ui_cmd("ui.rename", "Rename the selected measurement", Some("F2"), ""),
+    ui_cmd("ui.parameters", "Show the measurement parameters", None, ""),
+    ui_cmd("ui.shortcuts", "Keyboard shortcuts", Some("F1"), ""),
+    ui_cmd("ui.about", "About planck", None, ""),
+];
 
 /// Options for the window from the command line.
 pub struct Start {
@@ -109,6 +205,7 @@ impl Default for Start {
 
 impl App {
     pub fn new(start: Start) -> Self {
+        let prefs = start.prefs.as_deref().map(Prefs::load).unwrap_or_default();
         let view = View { mode: start.mode, edges: start.edges, palette: start.palette, interpolate: start.interpolate, ..View::default() };
         let mut session = Session::new(view);
         session.status = "Open a thermogram (Ctrl+O) or drop one on the window".to_owned();
@@ -125,12 +222,21 @@ impl App {
             previous_width: None,
             screenshot: start.screenshot.map(|p| (p, 0)),
             shot_done: Arc::new(AtomicBool::new(false)),
-            theme: start
-                .theme
-                .or_else(|| start.prefs.as_deref().and_then(|p| Prefs::load(p).theme).and_then(|t| theme::parse_choice(&t)))
-                .unwrap_or(ThemePreference::System),
+            theme: start.theme.or_else(|| prefs.theme.as_deref().and_then(theme::parse_choice)).unwrap_or(ThemePreference::System),
             themed: false,
             prefs_path: start.prefs,
+            tab: Tab::Home,
+            ribbon_minimized: prefs.ribbon_minimized.unwrap_or(false),
+            peek: false,
+            inspector: prefs.inspector.unwrap_or(true),
+            selected: None,
+            focus_params: false,
+            show_shortcuts: false,
+            show_about: false,
+            zoom_by: None,
+            ribbon_ids: Vec::new(),
+            logo: None,
+            cursor_reading: None,
         };
         if let Some(file) = start.file {
             app.open(&file);
@@ -166,29 +272,154 @@ impl App {
             Value::Object(m) => m.clone(),
             _ => return Err("parameters are a JSON object".to_owned()),
         };
+        if !UI_COMMANDS.iter().any(|c| c.id == id) {
+            return Err(format!("unknown command {id:?}"));
+        }
+        let allowed: &[&str] = match id {
+            "ui.theme" => &["mode"],
+            "ui.ribbon" | "ui.inspector" => &["on"],
+            _ => &[],
+        };
+        if let Some(k) = p.keys().find(|k| !allowed.contains(&k.as_str())) {
+            return Err(match allowed {
+                [] => format!("unknown parameter {k:?} ({id} takes none)"),
+                _ => format!("unknown parameter {k:?} ({id} takes {})", allowed.join(", ")),
+            });
+        }
+        // `on`: a bool, or the opposite of now when left out.
+        let on = |now: bool| match p.get("on") {
+            None => Ok(!now),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => Err("on: true or false".to_owned()),
+        };
+        if let Some(why) = self.reason(id) {
+            return Err(why.to_owned());
+        }
         match id {
             "ui.theme" => {
-                if let Some(k) = p.keys().find(|k| k.as_str() != "mode") {
-                    return Err(format!("unknown parameter {k:?} (ui.theme takes mode)"));
-                }
                 let mode = p.get("mode").and_then(Value::as_str).ok_or("mode: system, light or dark")?;
                 let choice = theme::parse_choice(mode).ok_or_else(|| format!("unknown theme {mode:?} (use system, light or dark)"))?;
                 self.set_theme(choice)
             }
+            "ui.ribbon" => {
+                self.ribbon_minimized = on(self.ribbon_minimized)?;
+                self.peek = false;
+                let v = self.ribbon_minimized;
+                self.save_pref(|p| p.ribbon_minimized = Some(v))
+            }
+            "ui.inspector" => {
+                self.inspector = on(self.inspector)?;
+                let v = self.inspector;
+                self.save_pref(|p| p.inspector = Some(v))
+            }
+            "ui.fit" => {
+                self.fit_view = true;
+                Ok(String::new())
+            }
+            "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" => {
+                self.zoom_by = Some(match id {
+                    "ui.zoomIn" => ZoomBy::Factor(ZOOM_STEP),
+                    "ui.zoomOut" => ZoomBy::Factor(1.0 / ZOOM_STEP),
+                    _ => ZoomBy::Actual,
+                });
+                Ok(String::new())
+            }
+            "ui.rename" => {
+                let i = self.selected.ok_or("no measurement is selected")?;
+                let name = self.session.doc().and_then(|d| d.measurements.get(i)).map(Measurement::display_label).ok_or("no such measurement")?;
+                self.inspector = true;
+                self.renaming = Some((i, name));
+                Ok(String::new())
+            }
+            "ui.parameters" => {
+                self.inspector = true;
+                self.focus_params = true;
+                Ok(String::new())
+            }
+            "ui.shortcuts" => {
+                self.show_shortcuts = !self.show_shortcuts;
+                Ok(String::new())
+            }
+            "ui.about" => {
+                self.show_about = true;
+                Ok(String::new())
+            }
             _ => Err(format!("unknown command {id:?}")),
         }
+    }
+
+    /// Changes one setting in the settings file (read again first, so another planck's choices are kept).
+    fn save_pref(&self, change: impl FnOnce(&mut Prefs)) -> Result<String, String> {
+        if let Some(path) = &self.prefs_path {
+            let mut prefs = Prefs::load(path);
+            change(&mut prefs);
+            prefs.save(path).map_err(|e| format!("setting not saved: {e}"))?;
+        }
+        Ok(String::new())
+    }
+
+    /// Removes a measurement, keeping the selection on the same one (or none).
+    fn remove_measurement(&mut self, i: usize) {
+        if self.run("measure.remove", &json!({ "index": i })) {
+            self.renaming = None;
+            self.selected = match self.selected {
+                Some(s) if s == i => None,
+                Some(s) if s > i => Some(s - 1),
+                s => s,
+            };
+            if matches!(self.gesture, Gesture::Edit(..)) {
+                self.gesture = Gesture::Stale;
+            }
+        }
+    }
+
+    /// planck's icon for the header, loaded once.
+    fn logo(&mut self, ctx: &egui::Context) -> Option<TextureHandle> {
+        if self.logo.is_none() {
+            let img = image::load_from_memory(include_bytes!("../../../assets/icon/planck-256.png")).ok()?.into_rgba8();
+            let size = [img.width() as usize, img.height() as usize];
+            let image = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+            self.logo = Some(ctx.load_texture("planck-logo", image, egui::TextureOptions::LINEAR));
+        }
+        self.logo.clone()
+    }
+
+    /// The command ids of the ribbon's controls as last drawn.
+    pub fn ribbon_commands(&self) -> &[&'static str] {
+        &self.ribbon_ids
+    }
+
+    /// Opens a ribbon tab by its label (for scripts and tests); false if there is none.
+    pub fn show_tab(&mut self, label: &str) -> bool {
+        match Tab::ALL.into_iter().find(|t| t.label().eq_ignore_ascii_case(label)) {
+            Some(t) => {
+                self.tab = t;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The measurement selected for the ribbon's Rename and Remove.
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// The ribbon is minimised to its tabs.
+    pub fn ribbon_minimized(&self) -> bool {
+        self.ribbon_minimized
+    }
+
+    /// The keyboard shortcuts window is open.
+    pub fn shortcuts_shown(&self) -> bool {
+        self.show_shortcuts
     }
 
     /// Shows and saves a theme choice.
     fn set_theme(&mut self, choice: ThemePreference) -> Result<String, String> {
         self.theme = choice;
         self.themed = false;
-        if let Some(path) = &self.prefs_path {
-            let mut prefs = Prefs::load(path);
-            prefs.theme = Some(theme::choice_id(choice).to_owned());
-            prefs.save(path).map_err(|e| format!("theme not saved: {e}"))?;
-        }
-        Ok(String::new())
+        self.save_pref(|p| p.theme = Some(theme::choice_id(choice).to_owned())).map_err(|e| e.replace("setting", "theme"))
     }
 
     /// Opens a file as the Open dialog does (the folder is listed for ← and →).
@@ -252,6 +483,7 @@ impl App {
         if self.session.generation() != self.generation {
             self.generation = self.session.generation();
             self.renaming = None;
+            self.selected = None;
             self.gesture = match self.gesture {
                 Gesture::Edit(..) => Gesture::Stale,
                 g => g,
@@ -312,18 +544,22 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         self.follow_session();
+        // A measurement removed some other way (a script) takes the selection with it.
+        let count = self.session.doc().map_or(0, |d| d.measurements.len());
+        self.selected = self.selected.filter(|&i| i < count);
         self.ensure_picture(&ctx);
-        self.top_bar(root);
+        self.top(root);
         self.status_bar(root);
-        if self.session.doc().is_some() {
-            egui::Panel::right("side")
+        if self.session.doc().is_some() && self.inspector {
+            egui::Panel::right("inspector")
                 .resizable(true)
                 .default_size(320.0)
-                .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::symmetric(12, 10)))
+                .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::symmetric(12, 8)))
                 .show(root, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
+                    egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
                 });
         }
+        self.windows(&ctx);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas)).show(root, |ui| self.canvas(ui));
         // egui drops focus when Esc is pressed before the next frame's input handling sees it; remember whether a
         // field or popup had the keyboard, so that Esc only leaves the field and does not also stop a search.
@@ -340,8 +576,36 @@ impl App {
         if let Some(path) = dropped {
             self.open(&path);
         }
+        // Ctrl+F1 and F1 work wherever the keyboard is.
+        let (ribbon, shortcuts) =
+            ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::F1), !i.modifiers.command && i.key_pressed(egui::Key::F1)));
+        if ribbon {
+            self.run_ui("ui.ribbon", &Value::Null);
+        }
+        if shortcuts {
+            self.run_ui("ui.shortcuts", &Value::Null);
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
+        }
+        let zoom = ctx.input(|i| {
+            let k = |key| i.key_pressed(key) && !i.modifiers.command;
+            if k(egui::Key::Plus) || k(egui::Key::Equals) {
+                Some("ui.zoomIn")
+            } else if k(egui::Key::Minus) {
+                Some("ui.zoomOut")
+            } else if k(egui::Key::Num1) {
+                Some("ui.zoom100")
+            } else if k(egui::Key::F2) {
+                Some("ui.rename")
+            } else {
+                None
+            }
+        });
+        if let Some(id) = zoom
+            && self.reason(id).is_none()
+        {
+            self.run_ui(id, &Value::Null);
         }
         let keys = ctx.input(|i| {
             let k = |key| i.key_pressed(key);
@@ -412,144 +676,69 @@ impl App {
         }
     }
 
-    fn top_bar(&mut self, root: &mut egui::Ui) {
-        let t = theme::tokens(root.ctx());
-        egui::Panel::top("top").frame(egui::Frame::new().fill(t.bar).inner_margin(egui::Margin::symmetric(12, 8))).show(root, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("planck").strong().size(16.0).color(t.accent));
-                ui.add_space(10.0);
-                if ui.button("Open…").on_hover_text("Ctrl+O").clicked() {
-                    self.open_dialog();
-                }
-                // Always enabled with a file open: the press lists the folder again, so new files are found.
-                let has_doc = self.session.doc().is_some();
-                if ui.add_enabled(has_doc, egui::Button::new("◀")).on_hover_text("Previous file (←)").clicked() {
-                    self.run("file.previous", &Value::Null);
-                }
-                if ui.add_enabled(has_doc, egui::Button::new("▶")).on_hover_text("Next file (→)").clicked() {
-                    self.run("file.next", &Value::Null);
-                }
-                if let (Some(doc), Some((i, count))) = (self.session.doc(), self.session.position()) {
-                    ui.label(egui::RichText::new(planck_engine::file_name(&doc.path)).strong());
-                    ui.label(egui::RichText::new(format!("{} / {count}", i.saturating_add(1))).color(t.muted))
-                        .on_hover_text("Position among the folder's files with thermogram extensions; ←/→ skip ordinary images");
-                }
-                ui.separator();
-
-                for (mode, key) in [(Mode::Thermal, "T"), (Mode::Overlay, "O"), (Mode::Visible, "V")] {
-                    let available = self.session.mode_available(mode);
-                    let r = ui
-                        .add_enabled(available.is_ok(), egui::Button::selectable(self.view().mode == mode, mode.label()))
-                        .on_hover_text(key)
-                        .on_disabled_hover_text(available.err().unwrap_or_default());
-                    if r.clicked() {
-                        self.set_mode(mode);
-                    }
-                }
-                ui.separator();
-
-                let mut chosen = self.view().palette;
-                let camera_name = self.session.doc().and_then(|d| d.t.metadata.camera_palette.as_ref().and_then(|p| p.name.clone()));
-                let label = |p: Palette| match (p, &camera_name) {
-                    (Palette::Camera, Some(n)) => format!("Camera ({n})"),
-                    _ => p.label().to_owned(),
-                };
-                let r = egui::ComboBox::from_id_salt("palette").selected_text(label(chosen)).width(130.0).show_ui(ui, |ui| {
-                    for p in Palette::ALL {
-                        ui.selectable_value(&mut chosen, p, label(p));
-                    }
-                });
-                named(r.response, "Palette");
-                if chosen != self.view().palette {
-                    self.run("view.palette", &json!({ "palette": palette_id(chosen) }));
-                }
-                let mut unit = self.view().unit;
-                let r = egui::ComboBox::from_id_salt("unit").selected_text(unit.symbol()).width(52.0).show_ui(ui, |ui| {
-                    for u in Unit::ALL {
-                        ui.selectable_value(&mut unit, u, u.symbol());
-                    }
-                });
-                named(r.response, "Unit");
-                if unit != self.view().unit {
-                    self.run("view.unit", &json!({ "unit": unit_id(unit) }));
-                }
-                ui.separator();
-                if ui.button("Fit").on_hover_text("Fit the image to the window (F)").clicked() {
-                    self.fit_view = true;
-                }
-                ui.add_enabled_ui(self.session.doc().is_some(), |ui| {
-                    ui.menu_button("Export", |ui| self.export_menu(ui));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let mut choice = self.theme;
-                    let name = |p: ThemePreference| match p {
-                        ThemePreference::System => "System theme",
-                        ThemePreference::Light => "Light",
-                        ThemePreference::Dark => "Dark",
-                    };
-                    let r = egui::ComboBox::from_id_salt("theme").selected_text(name(choice)).width(110.0).show_ui(ui, |ui| {
-                        for p in [ThemePreference::System, ThemePreference::Light, ThemePreference::Dark] {
-                            ui.selectable_value(&mut choice, p, name(p));
-                        }
-                    });
-                    named(r.response, "Theme");
-                    if choice != self.theme {
-                        self.run_ui("ui.theme", &json!({ "mode": theme::choice_id(choice) }));
-                    }
-                });
-            });
-        });
-    }
-
-    fn export_menu(&mut self, ui: &mut egui::Ui) {
+    /// Asks where to save the picture or the temperatures; the format follows the type chosen in the dialog (or
+    /// the name's extension).
+    fn export_dialog(&mut self, what: Export) {
         let Some(doc) = self.session.doc() else { return };
         let stem = doc.path.file_stem().and_then(|s| s.to_str()).unwrap_or("thermogram").to_owned();
-        let dir = doc.path.parent().map(Path::to_path_buf);
-        let ask = |name: String, label: &str, ext: &[&str]| {
-            let mut d = rfd::FileDialog::new().set_file_name(name).add_filter(label, ext);
-            if let Some(dir) = &dir {
-                d = d.set_directory(dir);
+        let mut d = rfd::FileDialog::new();
+        if let Some(dir) = doc.path.parent() {
+            d = d.set_directory(dir);
+        }
+        let d = match what {
+            Export::Picture => {
+                d.set_file_name(format!("{stem}-render.png")).add_filter("PNG image", &["png"]).add_filter("JPEG image", &["jpg", "jpeg"])
             }
-            d.save_file()
+            Export::Temperatures => d
+                .set_file_name(format!("{stem}.tiff"))
+                .add_filter("TIFF, °C (32-bit float)", &["tiff", "tif"])
+                .add_filter("PNG, centikelvin (16-bit)", &["png"]),
         };
-        let mut chosen: Option<(Option<TemperatureFormat>, PathBuf)> = None;
-        let shown = doc.composite().is_some();
-        for (label, ext, kind) in [("Save render as PNG…", "png", "PNG image"), ("Save render as JPEG…", "jpg", "JPEG image")] {
-            if ui.add_enabled(shown, egui::Button::new(label)).on_hover_text("Saves what the view shows").clicked() {
-                ui.close();
-                chosen = ask(format!("{stem}-render.{ext}"), kind, &[ext]).map(|p| (None, p));
-            }
-        }
-        ui.separator();
-        if ui.button("Temperatures as TIFF (°C)…").clicked() {
-            ui.close();
-            chosen = ask(format!("{stem}.tiff"), "TIFF image", &["tif", "tiff"]).map(|p| (Some(TemperatureFormat::Tiff), p));
-        }
-        if ui.button("Temperatures as 16-bit PNG (centikelvin)…").clicked() {
-            ui.close();
-            chosen = ask(format!("{stem}-ck.png"), "PNG image", &["png"]).map(|p| (Some(TemperatureFormat::Png16), p));
-        }
-        // The engine refuses to write over the thermogram being viewed. The format is the menu item's, whatever
-        // the name typed.
-        if let Some((format, path)) = chosen {
-            self.export(&path, format);
-        }
+        let Some(path) = d.save_file() else { return };
+        let format = match what {
+            Export::Picture => None,
+            // The engine picks the format from the extension; anything else is TIFF.
+            Export::Temperatures => Some(match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+                Some("png") => TemperatureFormat::Png16,
+                _ => TemperatureFormat::Tiff,
+            }),
+        };
+        // The engine refuses to write over the thermogram being viewed.
+        self.export(&path, format);
     }
 
     fn status_bar(&mut self, root: &mut egui::Ui) {
         let t = theme::tokens(root.ctx());
+        let muted = |text: String| egui::RichText::new(text).color(t.muted).size(12.0);
         egui::Panel::bottom("status").frame(egui::Frame::new().fill(t.bar).inner_margin(egui::Margin::symmetric(12, 4))).show(root, |ui| {
             ui.horizontal(|ui| {
-                // Key hints first, from the right, so the status (cut off if long) never runs under them.
+                // The fixed parts first, from the right, so the status (cut off if long) never runs under them.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(
-                            "Scroll: zoom · Drag: pan or move · Shift+drag: draw a box · Double-click: add spot · F: fit · ←/→: files · I: smooth",
-                        )
-                        .color(t.muted)
-                        .size(12.0),
-                    );
-                    ui.add_space(16.0);
+                    ui.label(muted("F1: shortcuts".to_owned()));
+                    if self.session.doc().is_some() {
+                        ui.separator();
+                        let ppp = ui.ctx().pixels_per_point();
+                        ui.label(muted(format!("{:.0} %", self.zoom * ppp * 100.0))).on_hover_text("Zoom: screen pixels per picture pixel");
+                        let fit = match self.session.fit_status() {
+                            FitStatus::NotNeeded => None,
+                            FitStatus::Running => Some("Checking alignment…".to_owned()),
+                            FitStatus::Done(f) if f.is_improvement() => Some(format!("Parallax corrected ({:.2} → {:.2})", f.stored_score, f.score)),
+                            FitStatus::Done(_) => Some("Camera alignment kept".to_owned()),
+                            FitStatus::Failed(e) => Some(format!("Alignment check failed: {e}")),
+                        };
+                        if let Some(fit) = fit {
+                            ui.separator();
+                            if self.session.fit_status() == FitStatus::Running {
+                                ui.spinner();
+                            }
+                            ui.label(muted(fit)).on_hover_text("Edge agreement between the thermal image and the photo, before → after");
+                        }
+                        if let Some(reading) = &self.cursor_reading {
+                            ui.separator();
+                            ui.label(egui::RichText::new(reading).color(t.text).size(12.0)).on_hover_text("Under the pointer");
+                        }
+                    }
+                    ui.add_space(8.0);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         if self.session.searching().is_some() {
                             ui.spinner();
@@ -564,11 +753,22 @@ impl App {
             });
         });
     }
+
     fn canvas(&mut self, ui: &mut egui::Ui) {
         let area = ui.max_rect();
         let response = ui.allocate_rect(area, Sense::click_and_drag());
         let painter = ui.painter_at(area);
         let view = *self.session.view();
+        // The status bar was drawn before the canvas: a change shows on the next frame, asked for here.
+        let before = self.cursor_reading.take();
+        let zoom_before = self.zoom;
+        self.canvas_inner(ui, &response, &painter, area, view);
+        if self.cursor_reading != before || self.zoom != zoom_before {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn canvas_inner(&mut self, ui: &mut egui::Ui, response: &egui::Response, painter: &egui::Painter, area: Rect, view: View) {
         let unit = view.unit;
         // Before any early return, so a drag that ends while no picture is shown does not stay active.
         if response.drag_stopped() {
@@ -596,6 +796,17 @@ impl App {
         if self.fit_view {
             self.zoom = fit_zoom;
             self.pan = Vec2::ZERO;
+        }
+        // From the ribbon or the keys: about the middle of the window.
+        if let Some(by) = self.zoom_by.take() {
+            let new_zoom = match by {
+                ZoomBy::Factor(f) => self.zoom * f,
+                ZoomBy::Actual => 1.0 / ui.ctx().pixels_per_point(),
+            }
+            .clamp(fit_zoom * MIN_ZOOM_OF_FIT, MAX_ZOOM.max(fit_zoom));
+            self.pan *= new_zoom / self.zoom;
+            self.zoom = new_zoom;
+            self.fit_view = false;
         }
 
         // Zoom about the cursor.
@@ -674,7 +885,7 @@ impl App {
                     }
                     let on_border = r.expand(GRAB_RADIUS / 2.0).contains(p) && !r.shrink(GRAB_RADIUS / 2.0).contains(p);
                     let on_label =
-                        box_label_rect(&painter, r, &m.display_label(), &box_value(readings.get(i).copied().flatten(), unit), area).contains(p);
+                        box_label_rect(painter, r, &m.display_label(), &box_value(readings.get(i).copied().flatten(), unit), area).contains(p);
                     (on_border || on_label).then_some((i, Handle::Move { dx: x - tx, dy: y - ty }))
                 }
                 _ => None,
@@ -725,6 +936,16 @@ impl App {
                 Gesture::None | Gesture::Stale => {}
             }
         }
+        // A click selects the measurement under it, or none.
+        let mut select: Option<Option<usize>> = None;
+        if response.clicked() {
+            select = Some(response.interact_pointer_pos().and_then(grab_at).map(|(i, _)| i));
+        }
+        if let Gesture::Edit(i, _) = self.gesture
+            && response.drag_started()
+        {
+            select = Some(Some(i));
+        }
         let mut added: Option<(f32, f32)> = None;
         if response.double_clicked()
             && let Some(p) = response.interact_pointer_pos().and_then(to_thermal)
@@ -743,7 +964,8 @@ impl App {
         let t = &doc.t;
         for (i, m) in doc.measurements.iter().enumerate() {
             let reading = readings.get(i).copied().flatten();
-            draw_measurement(&painter, m, reading, unit, &to_screen, &shown, area, active.is_some_and(|(a, _)| a == i));
+            let lit = active.is_some_and(|(a, _)| a == i) || self.selected == Some(i);
+            draw_measurement(painter, m, reading, unit, &to_screen, &shown, area, lit);
         }
         if view.mark_extremes
             && let Some((cold, hot)) = doc.extremes
@@ -754,7 +976,7 @@ impl App {
                     && let Some(s) = to_screen(fx, fy)
                 {
                     painter.circle(s, 5.0, Color32::TRANSPARENT, Stroke::new(2.0, color));
-                    tag(&painter, s + vec2(9.0, -9.0), &unit.format(t.at(x, y)), color, area);
+                    tag(painter, s + vec2(9.0, -9.0), &unit.format(t.at(x, y)), color, area);
                 }
             }
         }
@@ -774,8 +996,10 @@ impl App {
                 ui.ctx().set_cursor_icon(icon);
             } else if let Some((x, y)) = to_thermal(pos) {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // inside the thermal area
-                let label = unit.format(t.at(x as usize, y as usize));
-                tag(&painter, pos + vec2(16.0, -12.0), &label, ON_IMAGE_TEXT, area);
+                let (px, py) = (x as usize, y as usize);
+                let label = unit.format(t.at(px, py));
+                tag(painter, pos + vec2(16.0, -12.0), &label, ON_IMAGE_TEXT, area);
+                self.cursor_reading = Some(format!("{label} at {px}, {py}"));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
         }
@@ -784,6 +1008,9 @@ impl App {
         // command.
         if let Some((i, shape)) = edited {
             let _ = self.session.drag_shape(i, shape);
+        }
+        if let Some(sel) = select {
+            self.selected = sel;
         }
         if let Some((x, y)) = added {
             self.run("measure.add", &json!({ "items": [{ "shape": [x, y] }] }));
@@ -796,373 +1023,6 @@ impl App {
             let anchor = (p.0.floor() + 0.5, p.1.floor() + 0.5);
             let last = self.session.doc().map_or(0, |d| d.measurements.len().saturating_sub(1));
             self.gesture = Gesture::Edit(last, Handle::Corner { anchor, dx: 0.0, dy: 0.0 });
-        }
-    }
-
-    fn side_panel(&mut self, ui: &mut egui::Ui) {
-        let tk = theme::tokens(ui.ctx());
-        let view = *self.session.view();
-        let unit = view.unit;
-        let fit_status = self.session.fit_status();
-        let can_add = self.session.disabled_reason("measure.addSpot").is_none();
-        let Some(doc) = self.session.doc() else { return };
-        let t = &doc.t;
-
-        section(ui, "Image");
-        egui::Grid::new("image").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
-            row(ui, "Format", t.format.label());
-            row(ui, "Size", &format!("{} × {} px", t.width(), t.height()));
-            if let Some(s) = doc.stats {
-                row(ui, "Minimum", &unit.format(Some(s.min)));
-                row(ui, "Maximum", &unit.format(Some(s.max)));
-                row(ui, "Mean", &unit.format(Some(s.mean)));
-            }
-        });
-        let mut mark = view.mark_extremes;
-        ui.checkbox(&mut mark, "Mark hottest and coldest pixel");
-        let mut smooth = view.interpolate;
-        ui.checkbox(&mut smooth, "Smooth between pixels").on_hover_text("Off: every thermal pixel shows as a block (I)");
-
-        section(ui, "Temperature range");
-        let mut auto = view.auto_range;
-        let mut range = view.range;
-        ui.checkbox(&mut auto, "Fit to image");
-        ui.horizontal(|ui| {
-            let mut lo = unit.from_celsius(range.0);
-            let mut hi = unit.from_celsius(range.1);
-            let suffix = format!(" {}", unit.symbol());
-            let a = named(ui.add(egui::DragValue::new(&mut lo).speed(0.1).fixed_decimals(1).suffix(suffix.clone())), "Range low");
-            ui.label("to");
-            let b = named(ui.add(egui::DragValue::new(&mut hi).speed(0.1).fixed_decimals(1).suffix(suffix)), "Range high");
-            if a.changed() || b.changed() {
-                range = (unit.to_celsius(lo), unit.to_celsius(hi));
-                auto = false;
-            }
-        });
-        colorbar(ui, &view.palette.lut_for(t), unit.format(Some(range.0)), unit.format(Some(range.1)));
-
-        // Measurements (working copy).
-        section(ui, "Measurements");
-        let mut remove: Option<usize> = None;
-        // A name typed and confirmed (Enter or clicking elsewhere), or `None` text for Esc (keep the name).
-        let mut renamed: Option<(usize, Option<String>)> = None;
-        let mut start_rename: Option<(usize, String)> = None;
-        let mut add_spot = false;
-        let mut add_box = false;
-        // One row per measurement at the panel's width: long values are cut (whole on hover) rather than
-        // widening the panel, which would re-fit the picture under the pointer while a box is dragged.
-        for (i, m) in doc.measurements.iter().enumerate() {
-            let reading = m.read(t);
-            let (short, full) = match (m.shape, reading) {
-                (_, None) => ("–".to_owned(), "no temperature".to_owned()),
-                (Shape::Spot { .. }, Some(r)) => (unit.format(Some(r.mean)), unit.format(Some(r.mean))),
-                (shape, Some(r)) => {
-                    let bare = |c: f32| unit.format(Some(c)).trim_end_matches(unit.symbol()).trim_end().to_owned();
-                    let short = format!("max {}  min {}  mean {} {}", bare(r.max), bare(r.min), bare(r.mean), unit.symbol());
-                    let full = format!("max {}  min {}  mean {}", unit.format(Some(r.max)), unit.format(Some(r.min)), unit.format(Some(r.mean)));
-                    let full = match shape {
-                        Shape::Area { w, h, .. } => format!("{full}\n{w} × {h} px"),
-                        _ => full,
-                    };
-                    (short, full)
-                }
-            };
-            let one_value = matches!(m.shape, Shape::Spot { .. }) || reading.is_none();
-            let editing = self.renaming.as_mut().filter(|(r, _)| *r == i);
-            ui.horizontal(|ui| {
-                let name = m.display_label();
-                if let Some((_, text)) = editing {
-                    // The name field takes the row; the value waits until it is done.
-                    let mut out = egui::TextEdit::singleline(text)
-                        .char_limit(measure::MAX_LABEL)
-                        .desired_width((ui.available_width() - 8.0).max(NAME_WIDTH))
-                        .hint_text(name.as_str())
-                        .id_salt(("rename", i))
-                        .show(ui);
-                    let field = out.response;
-                    // Just opened: take the keyboard with the whole name selected, so typing replaces it.
-                    if !field.has_focus() && !field.lost_focus() {
-                        field.request_focus();
-                        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
-                        out.state.cursor.set_char_range(Some(all));
-                        out.state.store(ui.ctx(), field.id);
-                    }
-                    if field.lost_focus() {
-                        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                        renamed = Some((i, (!escaped).then(|| text.clone())));
-                    }
-                    return;
-                }
-                let used = ui
-                    .allocate_ui_with_layout(vec2(NAME_WIDTH, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let label = ui
-                            .add(egui::Label::new(egui::RichText::new(&name).strong()).truncate().sense(Sense::click()))
-                            .on_hover_text(format!("{name}\nClick to rename"));
-                        if label.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-                        }
-                        if label.clicked() {
-                            start_rename = Some((i, name.clone()));
-                        }
-                    })
-                    .response
-                    .rect
-                    .width();
-                ui.add_space((NAME_WIDTH - used).max(0.0));
-                // ✕ at the right edge, a spot's value in what is left.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("✕").on_hover_text("Remove").clicked() {
-                        remove = Some(i);
-                    }
-                    if one_value {
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(&short).truncate()).on_hover_text(&full);
-                        });
-                    }
-                });
-            });
-            // Statistics get the panel's whole width on a line of their own.
-            if !one_value {
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    ui.add(egui::Label::new(egui::RichText::new(&short).size(13.0)).truncate()).on_hover_text(&full);
-                });
-            }
-        }
-        if doc.measurements.is_empty() {
-            ui.label(egui::RichText::new("No measurements").color(tk.muted));
-        }
-        ui.horizontal(|ui| {
-            let off = planck_engine::NOT_ON_THERMAL;
-            add_spot = ui
-                .add_enabled(can_add, egui::Button::new("+ Spot"))
-                .on_hover_text("Add a spot in the middle (or double-click the image)")
-                .on_disabled_hover_text(off)
-                .clicked();
-            add_box = ui
-                .add_enabled(can_add, egui::Button::new("+ Box"))
-                .on_hover_text("Add a box in the middle (or Shift+drag on the image); drag its border to move it, a corner to resize it")
-                .on_disabled_hover_text(off)
-                .clicked();
-        });
-
-        // Photo: edges and alignment.
-        let mut edges = view.edges;
-        let mut auto_align = view.auto_align;
-        let mut shift = view.shift;
-        if doc.stored_geometry.is_some() {
-            section(ui, "Photo");
-            ui.add_enabled_ui(view.mode != Mode::Visible, |ui| {
-                ui.horizontal(|ui| {
-                    let l = ui.label("Edges");
-                    let mut pct = edges * 100.0;
-                    // The value field beside the slider is its own, so that it can be named too.
-                    let a = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).show_value(false)).labelled_by(l.id);
-                    let b = named(ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).suffix(" %").fixed_decimals(0)), "Edges %");
-                    if a.changed() || b.changed() {
-                        edges = pct / 100.0;
-                    }
-                });
-            });
-            ui.checkbox(&mut auto_align, "Correct parallax automatically");
-            let status = match &fit_status {
-                FitStatus::NotNeeded => "Alignment is checked when Overlay or edges are used".to_owned(),
-                FitStatus::Running => "Checking alignment…".to_owned(),
-                FitStatus::Done(f) if f.is_improvement() => {
-                    format!("Corrected for parallax (edge agreement {:.2} → {:.2})", f.stored_score, f.score)
-                }
-                FitStatus::Done(_) => "Camera alignment kept (no clearly better fit)".to_owned(),
-                FitStatus::Failed(e) => format!("Alignment check failed: {e}"),
-            };
-            ui.label(egui::RichText::new(status).color(tk.muted).size(12.0));
-            ui.horizontal(|ui| {
-                ui.label("Shift");
-                named(
-                    ui.add(
-                        egui::DragValue::new(&mut shift.0)
-                            .speed(0.5)
-                            .range(-MAX_SHIFT..=MAX_SHIFT)
-                            .clamp_existing_to_range(false)
-                            .prefix("X ")
-                            .suffix(" px"),
-                    ),
-                    "Shift X",
-                );
-                named(
-                    ui.add(
-                        egui::DragValue::new(&mut shift.1)
-                            .speed(0.5)
-                            .range(-MAX_SHIFT..=MAX_SHIFT)
-                            .clamp_existing_to_range(false)
-                            .prefix("Y ")
-                            .suffix(" px"),
-                    ),
-                    "Shift Y",
-                );
-                if ui.add_enabled(shift != (0.0, 0.0), egui::Button::new("Reset")).clicked() {
-                    shift = (0.0, 0.0);
-                }
-            });
-        }
-
-        // Measurement parameters.
-        let mut edited: Option<Radiometry> = None;
-        let mut reset = false;
-        if let Some(r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) {
-            section(ui, "Measurement parameters");
-            let mut e = r;
-            egui::Grid::new("params").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
-                let l = ui.label("Emissivity");
-                ui.add(egui::DragValue::new(&mut e.emissivity).speed(0.005).range(0.01..=1.0).clamp_existing_to_range(false).fixed_decimals(3))
-                    .labelled_by(l.id);
-                ui.end_row();
-                // Distance, air and humidity only matter where the file describes the atmosphere.
-                let atmosphere = r.models_atmosphere();
-                if atmosphere {
-                    let l = ui.label("Distance");
-                    ui.add(
-                        egui::DragValue::new(&mut e.distance_m)
-                            .speed(0.05)
-                            .range(0.0..=10_000.0)
-                            .clamp_existing_to_range(false)
-                            .fixed_decimals(2)
-                            .suffix(" m"),
-                    )
-                    .labelled_by(l.id);
-                    ui.end_row();
-                }
-                temperature_field(ui, "Reflected temperature", &mut e.reflected_c, unit);
-                if atmosphere {
-                    temperature_field(ui, "Air temperature", &mut e.atmosphere_c, unit);
-                    let l = ui.label("Relative humidity");
-                    let mut rh = e.humidity * 100.0;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut rh).speed(0.5).range(0.0..=100.0).clamp_existing_to_range(false).fixed_decimals(0).suffix(" %"),
-                        )
-                        .labelled_by(l.id)
-                        .changed()
-                    {
-                        e.humidity = rh / 100.0;
-                    }
-                    ui.end_row();
-                }
-                let l = ui.label("Window transmission");
-                ui.add(
-                    egui::DragValue::new(&mut e.window_transmission).speed(0.005).range(0.01..=1.0).clamp_existing_to_range(false).fixed_decimals(3),
-                )
-                .labelled_by(l.id);
-                ui.end_row();
-            });
-            if e != r {
-                edited = Some(e);
-            }
-            if doc.file_radiometry.is_some_and(|f| f != r) && ui.button("Reset to the file's values").clicked() {
-                reset = true;
-            }
-        }
-
-        // Camera and file.
-        let m = &t.metadata;
-        let fields: Vec<(&str, String)> = [
-            ("Camera", m.camera_model.clone()),
-            ("Serial number", m.camera_serial.clone()),
-            ("Part number", m.camera_part_number.clone()),
-            ("Software", m.camera_software.clone()),
-            ("Lens", m.lens_model.clone()),
-            ("Field of view", m.field_of_view_deg.map(|v| format!("{v:.1}°"))),
-            ("Captured", m.captured.map(|d| d.format("%Y-%m-%d %H:%M:%S %:z").to_string())),
-            ("Camera range", m.camera_range_celsius.map(|(lo, hi)| format!("{} to {}", unit.format(Some(lo)), unit.format(Some(hi))))),
-            ("Visible photo", t.visible.as_ref().map(|p| format!("{} × {} px", p.width(), p.height()))),
-            ("Camera palette", m.camera_palette.as_ref().map(|p| p.name.clone().unwrap_or_else(|| "unnamed".to_owned()))),
-        ]
-        .into_iter()
-        .filter_map(|(k, v)| v.map(|v| (k, v)))
-        .collect();
-        if !fields.is_empty() || m.gps.is_some() {
-            section(ui, "Camera");
-            egui::Grid::new("camera").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
-                for (k, v) in &fields {
-                    row(ui, k, v);
-                }
-                if let Some(g) = m.gps {
-                    ui.label(egui::RichText::new("Location").color(tk.muted));
-                    ui.vertical(|ui| {
-                        ui.label(format!("{:.5}°, {:.5}°", g.latitude, g.longitude));
-                        if let Some(a) = g.altitude_m {
-                            ui.label(format!("{a:.0} m above sea level"));
-                        }
-                        ui.hyperlink_to("Open in map", g.map_url());
-                    });
-                    ui.end_row();
-                }
-            });
-        }
-        if !m.notes.is_empty() {
-            section(ui, "Notes");
-            for n in &m.notes {
-                ui.label(egui::RichText::new(n).color(tk.warn));
-            }
-        }
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new(doc.path.display().to_string()).color(tk.muted).size(11.0));
-
-        // Apply changes after drawing (the panel borrowed the document), as commands.
-        // Before a removal, while the index still points at the renamed measurement.
-        if let Some((i, text)) = renamed {
-            self.renaming = None;
-            let old = self.session.doc().and_then(|d| d.measurements.get(i)).map(Measurement::display_label).unwrap_or_default();
-            // Esc, an emptied field (its hint shows the old name) or the name as it was changes nothing (a file's
-            // names needn't pass the checks).
-            if let Some(text) = text.filter(|t| !t.trim().is_empty() && t.trim() != old) {
-                self.session.status = match self.session.run("measure.rename", &json!({ "index": i, "to": text })) {
-                    Ok(msg) => msg,
-                    Err(e) => format!("Not renamed: {e}"),
-                };
-            }
-        }
-        if let Some(start) = start_rename {
-            self.renaming = Some(start);
-        }
-        if let Some(i) = remove
-            && self.run("measure.remove", &json!({ "index": i }))
-        {
-            self.renaming = None;
-            if matches!(self.gesture, Gesture::Edit(..)) {
-                self.gesture = Gesture::Stale;
-            }
-        }
-        if add_spot {
-            self.run("measure.addSpot", &Value::Null);
-        }
-        if add_box {
-            self.run("measure.addBox", &Value::Null);
-        }
-        if reset {
-            self.run("params.reset", &Value::Null);
-        } else if let (Some(new), Some(old)) = (edited, self.session.doc().and_then(|d| d.t.metadata.radiometry)) {
-            self.run("params.set", &params_change(&old, &new));
-        }
-        if mark != view.mark_extremes {
-            self.run("view.markExtremes", &json!({ "on": mark }));
-        }
-        if smooth != view.interpolate {
-            self.run("view.smooth", &json!({ "on": smooth }));
-        }
-        if auto && !view.auto_range {
-            self.run("range.fit", &Value::Null);
-        } else if (range != view.range || (!auto && view.auto_range)) && (range.1 - range.0).abs() > f32::EPSILON {
-            // An empty range (one field dragged onto the other) is passed over; the drag goes on past it.
-            self.run("range.set", &json!({ "low": range.0, "high": range.1 }));
-        }
-        if edges != view.edges {
-            self.run("view.edges", &json!({ "percent": edges * 100.0 }));
-        }
-        if auto_align != view.auto_align {
-            self.run("align.auto", &json!({ "on": auto_align }));
-        }
-        if shift != view.shift {
-            self.run("align.shift", &json!({ "x": shift.0, "y": shift.1 }));
         }
     }
 
@@ -1342,10 +1202,17 @@ fn two_line_label(painter: &egui::Painter, min: Pos2, name: &str, value: &str) {
     painter.galley(min + vec2(5.0, 3.0 + h1), g2, ON_IMAGE_TEXT);
 }
 
-fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(10.0);
-    ui.label(egui::RichText::new(title).strong().color(theme::tokens(ui.ctx()).accent));
-    ui.add_space(2.0);
+/// A palette's colours in a strip of `size`, outlined so a pale end stays visible.
+fn strip(ui: &mut egui::Ui, lut: &palette::Lut, size: Vec2) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let steps = 64usize;
+    for i in 0..steps {
+        let [r, g, b] = lut.get(i * 256 / steps).copied().unwrap_or([0, 0, 0]);
+        let x0 = rect.left() + rect.width() * i as f32 / steps as f32;
+        let x1 = rect.left() + rect.width() * (i + 1) as f32 / steps as f32 + 0.5;
+        ui.painter().rect_filled(Rect::from_x_y_ranges(x0..=x1.min(rect.right()), rect.y_range()), 0.0, Color32::from_rgb(r, g, b));
+    }
+    ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, theme::tokens(ui.ctx()).border), egui::StrokeKind::Outside);
 }
 
 fn row(ui: &mut egui::Ui, key: &str, value: &str) {

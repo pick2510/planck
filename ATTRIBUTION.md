@@ -8,5 +8,13 @@ Every asset in this repository, with its origin and licence.
 | `crates/thermogram/src/palette.rs` (`HotMetal`, `WhiteHot`, `BlackHot`) | Colour palettes | planck contributors | original work | MIT OR Apache-2.0 | Colour stops chosen by us |
 | `testfiles/` (the 12 files listed by name in `.gitignore`) | Sample thermograms: Testo 883 with IRSoft-saved copies, InfraTec VarioScan HR (camera and IRBIS-saved, with bitmap exports), FLIR C2 | planck maintainer | provided and published by the maintainer (2026-12-03) | MIT ([`LICENSE-MIT`](LICENSE-MIT)), granted by the maintainer | For checks by hand; the automated tests generate their own files. The FLIR and Testo files hold camera serial numbers; none hold GPS positions |
 
+Design inspiration (ideas only; no code, artwork or icons were copied):
+
+- The ribbon's layout (header, tab strip, captioned groups of big and small buttons) follows the idea of
+  [RustGIS](https://github.com/pick2510/RustGIS)'s ribbon (Apache-2.0); planck's tabs, look and code are its own.
+- The icons (`crates/ui-egui/src/icons.rs`, drawn in code by planck contributors, MIT OR Apache-2.0) follow the
+  approach of SolidCraft's icon specification as it stood while SolidCraft was MIT OR Apache-2.0 (commit
+  `a347568301`): one object with an accent-coloured action cue, warm neutral faces, an ink outline.
+
 Palettes taken from dependencies (not stored in this repository): turbo, inferno, magma, plasma, viridis and
 cividis come from the [`colorous`](https://crates.io/crates/colorous) crate (MIT OR Apache-2.0).
