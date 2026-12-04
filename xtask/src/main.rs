@@ -163,7 +163,9 @@ fn web_parity() -> Result<(), String> {
     // The engine's tests compile for WebAssembly too (running them needs threads and temporary folders WASI lacks).
     run(&cargo, &["test", "-p", "planck-engine", "--target", "wasm32-wasip1", "--no-run"])?;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let target = std::env::var_os("CARGO_TARGET_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| root.join("target"));
+    // Cargo reads a relative `CARGO_TARGET_DIR` from where it runs; the programs below run elsewhere.
+    let here = std::env::current_dir().map_err(|e| format!("current folder: {e}"))?;
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(|t| here.join(t)).unwrap_or_else(|| root.join("target"));
     let native = target.join("release").join(format!("planck-cli{}", std::env::consts::EXE_SUFFIX));
     let wasm = target.join("wasm32-wasip1/release/planck-cli.wasm");
     let runner = root.join("xtask/wasi-run.mjs");
