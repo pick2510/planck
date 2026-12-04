@@ -12,10 +12,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, ThemePreference, Vec2, pos2, vec2};
 use planck_engine::cmd::mode_id;
-use planck_engine::{FitStatus, Prefs, Session, View};
+use planck_engine::{FitStatus, Prefs, Session, TemperatureFormat, View};
 use planck_thermogram::compose::{Composite, Mode};
 use planck_thermogram::measure::{self, Measurement, Shape};
-use planck_thermogram::{EXTENSIONS, Palette, Radiometry, Unit, palette};
+use planck_thermogram::palette::RenderFormat;
+use planck_thermogram::{Palette, Radiometry, Unit, palette};
 use serde_json::{Value, json};
 
 use crate::{hit, theme};
@@ -131,7 +132,15 @@ pub struct App {
     /// The themes' styles are set up (on the first frame, when there is a context).
     themed: bool,
     /// Where the settings are kept; `None` keeps nothing (tests, screenshots).
-    prefs_path: Option<PathBuf>,
+    store: Option<std::rc::Rc<dyn SettingsStore>>,
+    /// Running in a browser: files come as bytes and leave as downloads, and the browser closes the tab.
+    browser: bool,
+    /// In a browser: Open was asked for; the page shows its file picker.
+    open_requested: bool,
+    /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
+    downloads: Vec<Download>,
+    /// In a browser: the export whose format is being chosen, and the file it was asked for (another file closes it).
+    export_choice: Option<(Export, u64)>,
     /// The ribbon's tab shown.
     tab: Tab,
     /// The ribbon shows only its tabs.
@@ -176,6 +185,24 @@ enum Pref {
     Palette,
     Unit,
     Card(Card),
+}
+
+/// A format to save in, chosen in a browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExportFormat {
+    Render(RenderFormat),
+    Temperatures(TemperatureFormat),
+}
+
+/// The formats offered for an export, with their labels (the desktop dialog's choices).
+fn export_formats(what: Export) -> &'static [(ExportFormat, &'static str)] {
+    match what {
+        Export::Picture => &[(ExportFormat::Render(RenderFormat::Png), "PNG image"), (ExportFormat::Render(RenderFormat::Jpeg), "JPEG image")],
+        Export::Temperatures => &[
+            (ExportFormat::Temperatures(TemperatureFormat::Tiff), "TIFF, °C (32-bit float)"),
+            (ExportFormat::Temperatures(TemperatureFormat::Png16), "PNG, centikelvin (16-bit)"),
+        ],
+    }
 }
 
 /// A card of the inspector that can be hidden.
@@ -257,17 +284,60 @@ pub struct Start {
     pub theme: Option<ThemePreference>,
     /// The settings file; `None` reads and writes none.
     pub prefs: Option<PathBuf>,
+    /// Where the settings are kept when not in a file (a browser's storage); wins over `prefs`.
+    pub store: Option<Box<dyn SettingsStore>>,
+    /// Running in a browser: files come as bytes ([`App::open_files`]), saved files leave as downloads
+    /// ([`App::take_downloads`]), and there is no Quit.
+    pub browser: bool,
+}
+
+/// Where the viewer keeps its settings: a file on the desktop, the browser's storage on the web.
+pub trait SettingsStore {
+    /// The settings kept; the defaults when there are none.
+    fn load(&self) -> Prefs;
+    /// Keeps the settings.
+    fn save(&self, prefs: &Prefs) -> Result<(), String>;
+}
+
+impl SettingsStore for PathBuf {
+    fn load(&self) -> Prefs {
+        Prefs::load(self)
+    }
+
+    fn save(&self, prefs: &Prefs) -> Result<(), String> {
+        prefs.save(self)
+    }
+}
+
+/// A file saved in a browser, to be handed to it as a download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Download {
+    pub name: String,
+    pub bytes: Vec<u8>,
 }
 
 impl Default for Start {
     fn default() -> Self {
-        Self { file: None, screenshot: None, mode: Mode::Thermal, edges: 0.0, palette: None, interpolate: false, theme: None, prefs: None }
+        Self {
+            file: None,
+            screenshot: None,
+            mode: Mode::Thermal,
+            edges: 0.0,
+            palette: None,
+            interpolate: false,
+            theme: None,
+            prefs: None,
+            store: None,
+            browser: cfg!(target_arch = "wasm32"),
+        }
     }
 }
 
 impl App {
     pub fn new(start: Start) -> Self {
-        let prefs = start.prefs.as_deref().map(Prefs::load).unwrap_or_default();
+        let store: Option<std::rc::Rc<dyn SettingsStore>> =
+            start.store.map(std::rc::Rc::from).or_else(|| start.prefs.clone().map(|p| std::rc::Rc::new(p) as std::rc::Rc<dyn SettingsStore>));
+        let prefs = store.as_ref().map(|s| s.load()).unwrap_or_default();
         let palette = start.palette.or_else(|| prefs.palette.as_deref().and_then(Palette::parse)).unwrap_or(Palette::Camera);
         let unit = prefs.unit.as_deref().and_then(Unit::parse).unwrap_or(View::default().unit);
         let view = View { mode: start.mode, edges: start.edges, palette, unit, interpolate: start.interpolate, ..View::default() };
@@ -288,7 +358,11 @@ impl App {
             shot_done: Arc::new(AtomicBool::new(false)),
             theme: start.theme.or_else(|| prefs.theme.as_deref().and_then(theme::parse_choice)).unwrap_or(ThemePreference::System),
             themed: false,
-            prefs_path: start.prefs,
+            store,
+            browser: start.browser,
+            open_requested: false,
+            downloads: Vec::new(),
+            export_choice: None,
             tab: Tab::Home,
             ribbon_minimized: prefs.ribbon_minimized.unwrap_or(false),
             peek: false,
@@ -442,8 +516,8 @@ impl App {
     /// Only what this window had hidden is saved, so a choice another window saved stays when both are shown here.
     fn show_card(&mut self, card: Card) -> Result<String, String> {
         // A failed choice another window has since replaced doesn't make this one save over it.
-        if let Some(path) = &self.prefs_path {
-            let now = Prefs::load(path);
+        if let Some(store) = &self.store {
+            let now = store.load();
             self.drop_superseded(&now, &[]);
         }
         let mut save = Vec::new();
@@ -473,11 +547,16 @@ impl App {
     /// holding the choice. A choice that failed to save goes with the next write, unless another window has saved
     /// that setting since; if the two together can't be saved, the new choice is tried alone.
     fn save_prefs(&mut self, what: &[Pref]) -> Result<String, String> {
-        let Some(path) = self.prefs_path.clone() else { return Ok(String::new()) };
+        // Shared, not taken out: a panic caught mid-save leaves the store in place.
+        let Some(store) = self.store.clone() else { return Ok(String::new()) };
+        self.save_prefs_in(store.as_ref(), what)
+    }
+
+    fn save_prefs_in(&mut self, store: &dyn SettingsStore, what: &[Pref]) -> Result<String, String> {
         if what.is_empty() && self.unsaved.is_empty() {
             return Ok(String::new());
         }
-        let before = Prefs::load(&path);
+        let before = store.load();
         self.drop_superseded(&before, what);
         let pending: Vec<Pref> = self.unsaved.iter().map(|(p, _)| *p).collect();
         let write = |this: &Self, prefs: &[Pref]| -> Result<(), String> {
@@ -486,7 +565,7 @@ impl App {
                 this.write_pref(&mut p, pref);
             }
             if p != before || before.unread().is_some() {
-                p.save(&path).map_err(|e| format!("setting not saved: {e}"))?;
+                store.save(&p).map_err(|e| format!("setting not saved: {e}"))?;
             }
             Ok(())
         };
@@ -654,6 +733,31 @@ impl App {
         self.open(path);
     }
 
+    /// Opens files given as bytes with their names (a browser's picked or dropped files): the first by name that
+    /// reads is shown; ← and → go through the others.
+    pub fn open_files(&mut self, files: Vec<(String, Vec<u8>)>) {
+        match self.session.open_files(files) {
+            Ok(msg) => self.session.status = msg,
+            Err(e) => self.session.status = format!("error: {e}"),
+        }
+        self.follow_session();
+    }
+
+    /// In a browser: Open was asked for since the last call (the page then shows its file picker).
+    pub fn take_open_request(&mut self) -> bool {
+        std::mem::take(&mut self.open_requested)
+    }
+
+    /// Shows a message in the status bar (the browser's page reports a file it couldn't read or save).
+    pub fn report(&mut self, message: impl Into<String>) {
+        self.session.status = message.into();
+    }
+
+    /// In a browser: the files saved since the last call, to hand to the browser as downloads.
+    pub fn take_downloads(&mut self) -> Vec<Download> {
+        std::mem::take(&mut self.downloads)
+    }
+
     /// The session behind the window.
     pub fn session(&self) -> &Session {
         &self.session
@@ -709,6 +813,7 @@ impl App {
 
     /// Saves the picture or the temperatures (in the format of the name's extension), with the outcome in the
     /// status bar.
+    #[cfg(not(target_arch = "wasm32"))]
     fn export(&mut self, path: &Path, what: Export) {
         let r = match what {
             Export::Picture => self.session.export_render(path),
@@ -819,13 +924,15 @@ impl App {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
+        // A file dropped on the desktop is a path (its folder is listed). In a browser it is only a name, read by
+        // the page and handed over through `open_files`.
         let dropped = ctx.input(|i| {
             i.raw.dropped_files.iter().find_map(|f| {
                 let p = f.path();
                 (!p.as_os_str().is_empty()).then(|| p.to_path_buf())
             })
         });
-        if let Some(path) = dropped {
+        if let Some(path) = dropped.filter(|_| !self.browser) {
             self.open(&path);
         }
         // Ctrl+F1 and F1 work wherever the keyboard is.
@@ -881,10 +988,11 @@ impl App {
             ]
         });
         let [open, prev, next, fit, thermal, overlay, visible, smooth, escape] = keys;
-        // Esc closes the shortcuts or About window first, then stops a search.
-        if escape && (self.show_shortcuts || self.show_about) {
+        // Esc closes the shortcuts, About or format window first, then stops a search.
+        if escape && (self.show_shortcuts || self.show_about || self.export_choice.is_some()) {
             self.show_shortcuts = false;
             self.show_about = false;
+            self.export_choice = None;
         } else if escape && !self.keyboard_busy && self.session.searching().is_some() {
             self.run("file.stopSearch", &Value::Null);
         }
@@ -915,6 +1023,18 @@ impl App {
     }
 
     fn open_dialog(&mut self) {
+        // In a browser the page shows its picker; the files come back through `open_files`.
+        if self.browser {
+            self.open_requested = true;
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.open_dialog_native();
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_dialog_native(&mut self) {
+        use planck_thermogram::EXTENSIONS;
         // File-chooser filters can be case-sensitive (the Linux portal is): offer `jpg` and `JPG` alike.
         let extensions: Vec<String> = EXTENSIONS
             .iter()
@@ -943,6 +1063,48 @@ impl App {
     /// can't say which type was chosen): .png or .jpg for the picture; .tif/.tiff (°C) or .png (centikelvin) for
     /// the temperatures. Any other extension is refused with a message, nothing is written.
     fn export_dialog(&mut self, what: Export) {
+        if self.browser {
+            if self.session.doc().is_some() {
+                self.export_choice = Some((what, self.session.generation()));
+            }
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.export_dialog_native(what);
+        }
+    }
+
+    /// Saves as a browser download: the same bytes the desktop writes, under the name its dialog suggests.
+    fn download(&mut self, format: ExportFormat) {
+        let Some(doc) = self.session.doc() else { return };
+        let stem = doc.path.file_stem().and_then(|s| s.to_str()).unwrap_or("thermogram").to_owned();
+        let (name, bytes) = match format {
+            ExportFormat::Render(f) => {
+                let ext = match f {
+                    RenderFormat::Png => "png",
+                    RenderFormat::Jpeg => "jpg",
+                };
+                (format!("{stem}-render.{ext}"), self.session.render_bytes(f))
+            }
+            ExportFormat::Temperatures(f) => {
+                let ext = match f {
+                    TemperatureFormat::Tiff => "tiff",
+                    TemperatureFormat::Png16 => "png",
+                };
+                (format!("{stem}.{ext}"), self.session.temperatures_bytes(f))
+            }
+        };
+        match bytes {
+            Ok(bytes) => {
+                // Handed to the browser, which saves it (or asks first).
+                self.session.status = format!("Downloading {name}");
+                self.downloads.push(Download { name, bytes });
+            }
+            Err(e) => self.session.status = format!("error: {e}"),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn export_dialog_native(&mut self, what: Export) {
         let Some(doc) = self.session.doc() else { return };
         let stem = doc.path.file_stem().and_then(|s| s.to_str()).unwrap_or("thermogram").to_owned();
         let mut d = rfd::FileDialog::new();

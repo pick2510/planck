@@ -1,14 +1,16 @@
 //! The open file's folder: listing it, and the background search for the next or previous thermogram.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use planck_thermogram::{EXTENSIONS, Thermogram};
 
 /// Files checked at most per search, so a folder full of other images ends a search in bounded time.
 pub const MAX_CHECKS: usize = 1000;
-/// Files that look like thermograms but fail to open, at most per search (each costs a full read).
-pub const MAX_FAILED_OPENS: usize = 20;
+/// Files that look like thermograms but fail to open, at most per search (each costs a full read). Fewer in a
+/// browser, where the search holds up the page.
+pub const MAX_FAILED_OPENS: usize = if cfg!(all(target_arch = "wasm32", target_os = "unknown")) { 3 } else { 20 };
 
 /// Outcome of a folder search.
 pub(crate) enum Found {
@@ -22,10 +24,51 @@ pub(crate) enum Found {
     Failed(String),
 }
 
+/// Where files are browsed: a folder on disk, or files held in memory (picked or dropped together in a browser).
+#[derive(Clone)]
+pub(crate) enum Files {
+    Disk,
+    /// Sorted by name.
+    Memory(Arc<Vec<(PathBuf, Arc<Vec<u8>>)>>),
+}
+
+impl Files {
+    fn list(&self, current: &Path) -> std::io::Result<Vec<PathBuf>> {
+        match self {
+            Files::Disk => list(current),
+            Files::Memory(files) => Ok(files.iter().map(|(p, _)| p.clone()).collect()),
+        }
+    }
+
+    /// The bytes of the file given as `path` (found by name in the sorted list).
+    fn given(files: &[(PathBuf, Arc<Vec<u8>>)], path: &Path) -> Option<Arc<Vec<u8>>> {
+        files.binary_search_by(|(p, _)| p.as_path().cmp(path)).ok().and_then(|i| files.get(i)).map(|(_, data)| Arc::clone(data))
+    }
+
+    pub(crate) fn probe(&self, path: &Path) -> bool {
+        match self {
+            Files::Disk => planck_thermogram::probe(path),
+            Files::Memory(files) => Self::given(files, path).is_some_and(|data| planck_thermogram::probe_bytes(&path.to_string_lossy(), &data)),
+        }
+    }
+
+    pub(crate) fn open(&self, path: &Path) -> planck_thermogram::Result<Thermogram> {
+        match self {
+            Files::Disk => Thermogram::open(path),
+            Files::Memory(files) => match Self::given(files, path) {
+                // The limit a file on disk has.
+                Some(data) if data.len() as u64 > planck_thermogram::MAX_FILE_LEN => Err(planck_thermogram::Error::TooLarge),
+                Some(data) => Thermogram::from_bytes(&data),
+                None => Err(planck_thermogram::Error::Unsupported(format!("{} is not among the files given", path.display()))),
+            },
+        }
+    }
+}
+
 /// Lists the folder of `current` and looks for the next thermogram in direction `delta`, continuing after `resume`
 /// (the last file a limited search checked) if given. Runs off the UI thread.
-pub(crate) fn search(current: &Path, resume: Option<&Path>, delta: isize, cancel: &AtomicBool) -> Found {
-    let folder = match list(current) {
+pub(crate) fn search(files: &Files, current: &Path, resume: Option<&Path>, delta: isize, cancel: &AtomicBool) -> Found {
+    let folder = match files.list(current) {
         Ok(f) => f,
         Err(e) => return Found::Failed(format!("cannot read the folder: {e}")),
     };
@@ -53,8 +96,8 @@ pub(crate) fn search(current: &Path, resume: Option<&Path>, delta: isize, cancel
             return Found::Failed("folder search cancelled".to_owned());
         }
         // Ordinary images (and files gone since listing) are passed over quietly.
-        if planck_thermogram::probe(&path) {
-            match Thermogram::open(&path) {
+        if files.probe(&path) {
+            match files.open(&path) {
                 Ok(t) => return Found::Opened { path, t: Box::new(t), folder, skipped },
                 Err(_) => skipped += 1,
             }

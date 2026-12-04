@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>planck</title>
+  <meta name="description" content="planck: a thermogram viewer. Files are read in your browser and never uploaded.">
+  <link data-trunk rel="icon" href="../../assets/icon/planck-256.png">
+  <link data-trunk rel="copy-file" href="../../LICENSE-MIT">
+  <link data-trunk rel="copy-file" href="../../LICENSE-APACHE">
+  <link data-trunk rel="copy-file" href="../../ATTRIBUTION.md">
+  <link data-trunk rel="rust" data-bin="planck-web" data-cargo-profile="web" data-wasm-opt="z">
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #141210; }
+    #planck_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #planck_loading, #planck_local { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+      justify-content: center; gap: 10px; padding: 24px; box-sizing: border-box; color: #ECE7E1; font: 14px/1.5 system-ui, sans-serif;
+      text-align: center; pointer-events: none; }
+    #planck_local[hidden], #planck_crash[hidden] { display: none; }
+    #planck_crash { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); padding: 10px 16px;
+      border-radius: 8px; background: #E5484D; color: #fff; font: 14px system-ui, sans-serif; }
+    #planck_local code { padding: 6px 10px; border-radius: 6px; background: #262320; }
+  </style>
+</head>
+<body>
+  <canvas id="planck_canvas"></canvas>
+  <div id="planck_loading">Loading planck&hellip;</div>
+  <div id="planck_crash" role="alert" hidden>planck stopped after an internal error. Reload the page, and please report it with the file that caused it.</div>
+  <div id="planck_local" role="alert" hidden>
+    <strong>planck needs a web server</strong>
+    <span>Browsers don't start an app from a page opened as a local file. In this folder, run</span>
+    <code>python3 -m http.server 8080</code>
+    <span>and open http://localhost:8080/</span>
+  </div>
+  <script>
+    // A page opened as file:// can't load the app: say so instead of loading forever.
+    if (location.protocol === "file:") {
+      document.getElementById("planck_loading").remove();
+      document.getElementById("planck_local").hidden = false;
+    }
+  </script>
+</body>
+</html>

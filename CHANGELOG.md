@@ -21,4 +21,9 @@ First version: see [README.md](README.md) for the feature list.
   the View tab chooses which of the inspector's cards show. A minimised ribbon opens over the picture rather than
   pushing it down; disabled ribbon buttons can be reached with Tab; the zoom shown counts the image's own pixels,
   also with edges.
+- planck runs in the browser (`apps/planck-web`, published at https://pick2510.github.io/planck/ from `main`): the
+  same viewer, with files picked or dropped (Previous and Next go through them), saving as downloads and settings
+  in the browser's storage. The reading crate writes exports to bytes as well as files, and the engine opens files
+  given as bytes. `cargo xtask web-parity` checks that planck-cli built for WebAssembly (WASI) gives the same bytes as
+  the native one for every result on every sample.
 - `cargo xtask layers` checks the crate layering; `cargo xtask ci` runs every check before a commit.

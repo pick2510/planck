@@ -1,7 +1,8 @@
 # planck
 
 A viewer for thermograms (thermal images), written in Rust with [egui](https://github.com/emilk/egui). Runs on
-Linux, Windows and macOS.
+Linux, Windows and macOS, and in the browser at <https://pick2510.github.io/planck/> (files are read in the browser
+and never uploaded).
 
 <img src="assets/icon/planck-256.png" width="96" alt="planck icon">
 
@@ -67,6 +68,12 @@ first time). Or build it:
 ```sh
 cargo run --release -p planck -- path/to/thermogram.jpg
 ```
+
+**In the browser:** <https://pick2510.github.io/planck/>, the same viewer. Open files with the picker or drop them
+on the page (Previous and Next go through the files given together); saving downloads the file; settings stay in
+the browser. Releases also carry `planck-VERSION-web.zip` to host it yourself: any static web server will do
+(`python3 -m http.server` in the unpacked folder). To build it: `rustup target add wasm32-unknown-unknown`, then
+`trunk build --release` in `apps/planck-web` (the site goes to `dist/web`).
 
 ## Command line
 

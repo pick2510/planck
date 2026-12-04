@@ -111,10 +111,67 @@ jobs:
           name: macos
           path: planck-*-macos-arm64.zip
 
+  web:
+    name: Web app (WebAssembly)
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p planck-web -p planck-ui-egui --target wasm32-unknown-unknown -- -D warnings
+      # planck-cli built for WebAssembly and natively gives the same bytes on every published sample.
+      - run: cargo xtask web-parity
+      - name: Build the site
+        run: |
+          set -euo pipefail
+          # Trunk at a pinned release, its download checked.
+          curl -sSfL -o "$RUNNER_TEMP/trunk.tar.gz" https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz
+          echo "f2b4680cd239693a646a2795e4633c625328d7b2a044fbe749fa3a2fe9e7036b  $RUNNER_TEMP/trunk.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin" && tar xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$RUNNER_TEMP/bin" trunk
+          (cd apps/planck-web && "$RUNNER_TEMP/bin/trunk" build --release --locked)
+          test -f dist/web/index.html
+          ls dist/web/*_bg.wasm
+          echo "Site: $(du -sh dist/web | cut -f1)"
+      - name: Zip for self-hosting
+        run: |
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          (cd dist/web && zip -qr "../../planck-${version}-web.zip" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: planck-*-web.zip
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/web
+
+  pages:
+    name: Publish to GitHub Pages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: web
+    runs-on: ubuntu-latest
+    # One deployment at a time; a newer push waits rather than racing an older one.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/release-')
-    needs: [linux, windows, macos]
+    needs: [linux, windows, macos, web]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -168,6 +168,8 @@ pub struct Session {
     doc: Option<Doc>,
     /// Siblings of the open file that planck can open, sorted by name.
     folder: Vec<PathBuf>,
+    /// Where `folder` lies: on disk, or in memory.
+    files: folder::Files,
     /// Where a search that hit its limit stopped, and its direction; the next search that way continues there.
     resume: Option<(PathBuf, isize)>,
     search: Option<Search>,
@@ -189,6 +191,7 @@ impl Session {
         Self {
             doc: None,
             folder: Vec::new(),
+            files: folder::Files::Disk,
             resume: None,
             search: None,
             view: View { edges: view.edges.clamp(0.0, 1.0), ..view },
@@ -270,7 +273,74 @@ impl Session {
         // given).
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let folder = if list_folder { folder::list_or_self(&path) } else { vec![path.clone()] };
+        self.files = folder::Files::Disk;
         Ok(self.install(path, t, folder))
+    }
+
+    /// Opens files given as bytes with their names (a browser's picked or dropped files): the first by name that
+    /// reads is shown, and Previous and Next go through the others as through a folder.
+    /// As in a folder, only names with an extension planck opens are kept; a name given twice gets a number.
+    pub fn open_files(&mut self, files: Vec<(String, Vec<u8>)>) -> Result<String, String> {
+        let opens = |path: &Path| {
+            let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+            planck_thermogram::EXTENSIONS.contains(&ext.as_str())
+        };
+        let files: Vec<(PathBuf, Vec<u8>)> =
+            files.into_iter().map(|(name, data)| (PathBuf::from(name), data)).filter(|(path, _)| opens(path)).collect();
+        let mut kept: Vec<(PathBuf, Arc<Vec<u8>>)> = Vec::new();
+        // Every name given is reserved for its first file, so a number given to a repeat never takes one.
+        let mut taken: std::collections::HashSet<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
+        let mut first: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        // The next number to try for each name given more than once.
+        let mut next: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
+        for (path, data) in files {
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut unique = path.clone();
+            if !first.insert(path.clone()) {
+                let n = next.entry(path).or_insert(2);
+                loop {
+                    unique = PathBuf::from(format!("{stem} ({n}).{ext}"));
+                    *n += 1;
+                    if !taken.contains(&unique) {
+                        break;
+                    }
+                }
+            }
+            taken.insert(unique.clone());
+            kept.push((unique, Arc::new(data)));
+        }
+        let mut files = kept;
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let source = folder::Files::Memory(Arc::new(files));
+        let folder::Files::Memory(list) = &source else { return Err("no files given".to_owned()) };
+        // As a folder search: ordinary images are passed over by their first bytes, and only so many files that
+        // fail to open are read in full (in a browser this holds up the page).
+        let mut first_error = None;
+        let mut failed = 0;
+        for (path, data) in list.iter() {
+            if !planck_thermogram::probe_bytes(&path.to_string_lossy(), data) {
+                first_error.get_or_insert_with(|| format!("{}: not a thermogram planck reads", path.display()));
+                continue;
+            }
+            if failed == folder::MAX_FAILED_OPENS {
+                let tried = first_error.unwrap_or_default();
+                return Err(format!("{tried}; stopped after {failed} files that could not be opened"));
+            }
+            match source.open(path) {
+                Ok(t) => {
+                    let folder = list.iter().map(|(p, _)| p.clone()).collect();
+                    let path = path.clone();
+                    self.files = source.clone();
+                    return Ok(self.install(path, t, folder));
+                }
+                Err(e) => {
+                    failed += 1;
+                    first_error.get_or_insert_with(|| format!("{}: {e}", path.display()));
+                }
+            }
+        }
+        Err(first_error.unwrap_or_else(|| "no thermogram among the files given".to_owned()))
     }
 
     /// Shows a loaded thermogram; `folder` is its folder's listing for browsing.
@@ -316,14 +386,13 @@ impl Session {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("browse".to_owned())
-            .spawn(move || {
-                let found = catch_unwind(AssertUnwindSafe(|| folder::search(&current, resume.as_deref(), delta, &flag)))
-                    .unwrap_or_else(|_| folder::Found::Failed("the folder search stopped unexpectedly".to_owned()));
-                let _ = tx.send(found);
-            })
-            .map_err(|e| format!("cannot start the folder search: {e}"))?;
+        let files = self.files.clone();
+        background("browse", move || {
+            let found = catch_unwind(AssertUnwindSafe(|| folder::search(&files, &current, resume.as_deref(), delta, &flag)))
+                .unwrap_or_else(|_| folder::Found::Failed("the folder search stopped unexpectedly".to_owned()));
+            let _ = tx.send(found);
+        })
+        .map_err(|e| format!("cannot start the folder search: {e}"))?;
         self.search = Some(Search { delta, cancel, rx });
         Ok(String::new())
     }
@@ -546,7 +615,7 @@ impl Session {
         let (tx, rx) = mpsc::channel();
         let t = doc.t.clone();
         let flag = Arc::clone(&cancel);
-        let spawned = std::thread::Builder::new().name("align".to_owned()).spawn(move || {
+        let spawned = background("align", move || {
             let result = catch_unwind(AssertUnwindSafe(|| align::fit(&t, start, &flag)))
                 .map_err(|_| "internal error during alignment".to_owned())
                 .and_then(|r| r.map_err(|e| e.to_string()));
@@ -835,6 +904,24 @@ impl Session {
         Ok(format!("Saved {}", path.display()))
     }
 
+    /// The picture as shown, encoded as `format`: the bytes [`Session::export_render`] writes (for a browser's
+    /// download).
+    pub fn render_bytes(&mut self, format: palette::RenderFormat) -> Result<Vec<u8>, String> {
+        self.update_picture()?;
+        let c = self.doc.as_ref().and_then(Doc::composite).ok_or("nothing to save")?;
+        palette::encode_rgba(c.width, c.height, c.rgba.clone(), format).map_err(|e| e.to_string())
+    }
+
+    /// The temperatures encoded as `format`: the bytes [`Session::export_temperatures`] writes.
+    pub fn temperatures_bytes(&self, format: TemperatureFormat) -> Result<Vec<u8>, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        match format {
+            TemperatureFormat::Png16 => plain::png16_bytes(&doc.t),
+            TemperatureFormat::Tiff => plain::tiff_bytes(&doc.t),
+        }
+        .map_err(|e| e.to_string())
+    }
+
     /// Never write over the thermogram being viewed.
     fn refuse_input(&self, path: &Path) -> Result<(), String> {
         match self.doc.as_ref() {
@@ -844,6 +931,19 @@ impl Session {
             _ => Ok(()),
         }
     }
+}
+
+/// Runs `job` on a thread of its own; in a browser, which has none to start, right away on this one (its result
+/// arrives through the same channel).
+fn background(name: &str, job: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = name;
+        job();
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::Builder::new().name(name.to_owned()).spawn(job).map(|_| ())
 }
 
 /// Most measurements an image holds (each is drawn and read every frame; naming them scans the others).

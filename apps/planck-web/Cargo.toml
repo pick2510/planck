@@ -1,0 +1,23 @@
+[package]
+name = "planck-web"
+description = "planck in the browser: the same viewer, with files picked or dropped and saved as downloads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+planck-thermogram.workspace = true
+planck-engine.workspace = true
+planck-ui-egui.workspace = true
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+eframe = "0.37"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlAnchorElement", "HtmlInputElement", "File", "FileList", "Storage", "Blob", "Url", "Node", "EventTarget", "Event"] }
+
+[lints]
+workspace = true

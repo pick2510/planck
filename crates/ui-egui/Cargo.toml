@@ -13,6 +13,9 @@ planck-engine.workspace = true
 serde_json.workspace = true
 image.workspace = true
 eframe = "0.37"
+
+# File dialogs on the desktop; a browser has its own picker and downloads (the web app's shell).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rfd = "0.18"
 
 [dev-dependencies]
