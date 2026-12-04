@@ -497,6 +497,33 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
             assert_eq!(Prefs::load(&locked).theme.as_deref(), Some("dark"));
         }
     }
+    // A private file stays private; a folder that can't be looked into is not written over.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let private = dir.join("private.json");
+        std::fs::write(&private, r#"{"theme": "dark"}"#).unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut p = Prefs::load(&private);
+        p.theme = Some("light".to_owned());
+        p.save(&private).unwrap();
+        assert_eq!(std::fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o600);
+        let shut = dir.join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::write(shut.join("prefs.json"), r#"{"theme": "dark"}"#).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o200)).unwrap();
+        // Root may look into any folder: then there is nothing to check.
+        if std::fs::metadata(shut.join("prefs.json")).is_err() {
+            let mut p = Prefs::load(&shut.join("prefs.json"));
+            p.theme = Some("light".to_owned());
+            let refused = p.save(&shut.join("prefs.json"));
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(refused.unwrap_err().contains("not overwritten"));
+            assert_eq!(Prefs::load(&shut.join("prefs.json")).theme.as_deref(), Some("dark"));
+        } else {
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
     // Saving creates the folder.
     let fresh = dir.join("new").join("prefs.json");
     let mut p = Prefs::default();

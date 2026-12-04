@@ -24,7 +24,12 @@ impl Prefs {
     /// The settings in `path`; the defaults if it is missing, too large or not a JSON object.
     pub fn load(path: &Path) -> Self {
         use std::io::Read;
-        let Ok(meta) = std::fs::metadata(path) else { return Self::default() };
+        // Missing: the defaults, and a save creates it. Anything else that stops reading it: not overwritten.
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(e) => return Self { unread: Some(format!("could not be read ({e})")), ..Self::default() },
+        };
         if !meta.is_file() {
             return Self::default();
         }
@@ -75,7 +80,13 @@ impl Prefs {
         let mut name = path.file_name().unwrap_or_default().to_os_string();
         name.push(format!(".{}-{n}.tmp", std::process::id()));
         let tmp = path.with_file_name(name);
+        // The new file keeps the old one's permissions (a private file stays private).
+        let keep = |tmp: &Path| match std::fs::metadata(path) {
+            Ok(m) => std::fs::set_permissions(tmp, m.permissions()),
+            Err(_) => Ok(()),
+        };
         let written = std::fs::write(&tmp, text)
+            .and_then(|()| keep(&tmp))
             .map_err(|e| format!("{}: {e}", tmp.display()))
             .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display())));
         if written.is_err() {
