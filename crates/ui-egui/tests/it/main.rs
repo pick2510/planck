@@ -614,7 +614,9 @@ fn palette_unit_and_hidden_cards_are_kept_for_the_next_start() {
 
 #[test]
 fn a_peek_opens_over_the_picture() {
-    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    let dir = temp_dir("peek");
+    png16(&dir.join("a.png"), 20.0);
+    let mut h = harness(Start { file: Some(dir.join("a.png")), ..Start::default() });
     settle(&mut h);
     h.state_mut().command("ui.ribbon", &json!({"on": true})).unwrap();
     h.run_steps(2);
@@ -624,7 +626,7 @@ fn a_peek_opens_over_the_picture() {
     assert!(h.query_by_role_and_label(Role::Button, "Spot").is_some(), "the ribbon shows");
     assert_eq!(h.get_by_label("Image").rect(), before, "nothing below it moved");
     // A click on the peek's empty part, over the picture, reaches neither the picture nor closes it.
-    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [40, 30] }] })).unwrap();
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [4, 3] }] })).unwrap();
     h.run_steps(2);
     let spot = h.get_by_role_and_label(Role::Button, "Spot").rect();
     click_at(&mut h, egui::pos2(700.0, spot.center().y));
@@ -704,14 +706,17 @@ fn a_click_counts_on_an_outline_not_inside_or_beside_it() {
 
 #[test]
 fn ribbon_labels_keep_to_one_line() {
-    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
-    settle(&mut h);
+    let mut h = harness(Start::default());
+    h.run_steps(2);
     h.get_by_role_and_label(Role::Tab, "View").click();
     h.run_steps(2);
-    // A checkbox's label in a group is not wrapped into a column of letters.
+    // A checkbox's label in a group is not wrapped into a column of letters: the checkboxes stay within the height
+    // of the big button in the group beside them, and are wider than tall.
+    let big = h.get_by_role_and_label(Role::Button, "Inspector").rect();
     for card in ["Image", "Measurements", "Parameters", "Camera", "Notes"] {
         let r = h.get_by_role_and_label(Role::CheckBox, card).rect();
-        assert!(r.height() <= 24.0 && r.width() > r.height(), "{card}: {r:?}");
+        assert!(r.top() >= big.top() - 1.0 && r.bottom() <= big.bottom() + 1.0, "{card}: {r:?} beside {big:?}");
+        assert!(r.width() > r.height(), "{card}: {r:?}");
     }
 }
 
@@ -736,7 +741,62 @@ fn a_card_asked_for_shows_and_cards_this_planck_does_not_know_are_kept() {
 fn starting_writes_no_settings() {
     let dir = temp_dir("nowrite");
     let prefs = dir.join("prefs.json");
-    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), prefs: Some(prefs.clone()), ..Start::default() });
+    png16(&dir.join("a.png"), 20.0);
+    let mut h = harness(Start { file: Some(dir.join("a.png")), prefs: Some(prefs.clone()), ..Start::default() });
     settle(&mut h);
     assert!(!prefs.exists(), "the camera palette and °C are defaults, not choices");
+}
+
+#[test]
+fn card_choices_save_one_card_at_a_time_and_retry_after_a_failed_save() {
+    let dir = temp_dir("cardsave");
+    let prefs = dir.join("prefs.json");
+    let start = || Start { prefs: Some(prefs.clone()), ..Start::default() };
+    // Two windows: each one's choice is kept.
+    let mut a = harness(start());
+    let mut b = harness(start());
+    a.state_mut().command("ui.card", &json!({"card": "image", "on": false})).unwrap();
+    b.state_mut().command("ui.card", &json!({"card": "camera", "on": false})).unwrap();
+    let saved = || -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&prefs).unwrap()).unwrap()["hiddenCards"].clone()
+    };
+    assert_eq!(saved(), json!(["Image", "Camera"]));
+    // The file can't be written (a folder in its place): the choice holds for this run and is saved when asked
+    // again once it can be.
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(a.state_mut().command("ui.card", &json!({"card": "notes", "on": false})).is_err());
+    a.get_by_role_and_label(Role::Tab, "View").click();
+    a.run_steps(2);
+    assert_eq!(a.get_by_role_and_label(Role::CheckBox, "Notes").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+    std::fs::remove_dir(&prefs).unwrap();
+    a.state_mut().command("ui.card", &json!({"card": "notes", "on": false})).unwrap();
+    assert_eq!(saved(), json!(["Notes"]));
+}
+
+#[test]
+fn a_card_asked_for_shows_even_when_the_choice_cannot_be_saved() {
+    let dir = temp_dir("cardfail");
+    let prefs = dir.join("prefs.json");
+    std::fs::write(&prefs, r#"{"hiddenCards": ["Parameters"], "inspector": false}"#).unwrap();
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), prefs: Some(prefs.clone()), ..Start::default() });
+    settle(&mut h);
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(h.state_mut().command("ui.parameters", &json!(null)).is_err(), "the failed save is reported");
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_label("Parameters").count(), 1, "the inspector and its Parameters card show");
+}
+
+#[test]
+fn a_card_checkbox_ends_a_peek() {
+    let mut h = harness(Start::default());
+    h.run_steps(2);
+    h.state_mut().command("ui.ribbon", &json!({"on": true})).unwrap();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Tab, "View").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "Camera").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Camera").is_none(), "the peek closed");
 }

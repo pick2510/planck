@@ -577,6 +577,8 @@ impl App {
             let hint = Self::hint("ui.card", "Show this card in the inspector");
             for column in Card::ALL.chunks(3) {
                 widgets::stack(ui, |ui| {
+                    // Rows as high as the ribbon's small buttons, so three fit in a group.
+                    ui.spacing_mut().interact_size.y = widgets::SMALL_HEIGHT;
                     for &card in column {
                         let mut shown = !this.hidden_cards.contains(&card);
                         if ui.checkbox(&mut shown, card.label()).on_hover_text(&hint).changed() {
@@ -586,6 +588,7 @@ impl App {
                 });
             }
             if let Some((card, on)) = toggled {
+                this.peek = false;
                 this.run_ui("ui.card", &json!({ "card": card.label(), "on": on }));
             }
         });
