@@ -98,8 +98,7 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   natively on every sample: readings, parallax fit, renders and both exports must be exactly the same bytes (no
   tolerance). WASI shares the code and compiler with the browser's build, not its C library. A failing test there
   aborts its program (no unwinding), so the tests after it don't run; the tests run on Unix hosts only (they use
-  absolute paths). Tests that need a
-  temporary folder take it from `PLANCK_TEST_TMP` when set (WASI has none, nor process ids or threads).
+  absolute paths); elsewhere they are compiled, not run. Tests that need a temporary folder take it from `PLANCK_TEST_TMP` when set (WASI has none, nor process ids or threads).
 - **Every control has a name** for screen readers: a label, `labelled_by` its row's label, or `named(…)`. The
   headless tests fail on a control without one.
 

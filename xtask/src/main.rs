@@ -183,7 +183,9 @@ fn web_parity() -> Result<(), String> {
     if cfg!(unix) {
         wasi_tests(&cargo, &runner, &work.join("tmp"))?;
     } else {
-        println!("skipped the engine's tests under WASI: they need a Unix host (absolute paths starting at /)");
+        // Compiled still, as before; running them needs a Unix host (absolute paths starting at /).
+        run(&cargo, &["test", "-p", "planck-engine", "--target", "wasm32-wasip1", "--no-run"])?;
+        println!("compiled, not run, the engine's tests for WASI: running them needs a Unix host");
     }
     let mut samples: Vec<String> = std::fs::read_dir(root.join("testfiles"))
         .map_err(|e| format!("testfiles: {e}"))?
@@ -290,9 +292,9 @@ fn target_installed(target: &str) -> bool {
 /// The engine's tests, built for WASI and run by Node, one at a time (WASI has no threads); `tmp` is their
 /// temporary folder (WASI has none of its own).
 fn wasi_tests(cargo: &str, runner: &std::path::Path, tmp: &std::path::Path) -> Result<(), String> {
-    let args = ["test", "-p", "planck-engine", "--target", "wasm32-wasip1", "--no-run", "--message-format=json"];
+    // Compiler messages are shown as usual (rendered to stderr); only the artefact records (stdout) are read.
+    let args = ["test", "-p", "planck-engine", "--target", "wasm32-wasip1", "--no-run", "--message-format=json-render-diagnostics"];
     println!("$ cargo {}", args.join(" "));
-    // Cargo's progress and warnings show as it builds; only its messages (stdout) are read.
     let out = Command::new(cargo).args(args).stderr(std::process::Stdio::inherit()).output().map_err(|e| format!("cargo test: {e}"))?;
     if !out.status.success() {
         return Err("building the engine's tests for WASI failed".to_owned());
