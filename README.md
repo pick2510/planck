@@ -1,8 +1,14 @@
 # planck
 
-A viewer for thermograms (thermal images), written in Rust with [egui](https://github.com/emilk/egui). Runs on
-Linux, Windows and macOS, and in the browser at <https://pick2510.github.io/planck/> (files are read in the browser
-and never uploaded).
+A viewer for thermograms (thermal images) from FLIR, testo and InfraTec cameras. It shows the temperatures under the
+pointer, measures them with spots, boxes, lines and polylines (a line's profile plots the temperature along it),
+recomputes them when you change emissivity, distance and the other measurement parameters, and lays the camera's
+visible-light photo over the thermal image with the parallax between both cameras corrected. Exports give the picture
+as shown or the temperatures as data, and `planck-cli` does all of it from scripts. planck never modifies your files.
+
+Written in Rust with [egui](https://github.com/emilk/egui). Runs on Linux, Windows and macOS, and in the browser at
+<https://pick2510.github.io/planck/> (files are read in the browser and never uploaded). Downloads:
+[releases](https://github.com/pick2510/planck/releases).
 
 <img src="assets/icon/planck-256.png" width="96" alt="planck icon">
 
@@ -12,21 +18,20 @@ and never uploaded).
 - **Palettes:** the camera's own palette stored in the file, plus hot metal, turbo, inferno, magma, plasma,
   viridis, cividis, white hot and black hot
 - **Temperature range** fitted to the image or set by hand, with a colour bar
-- **Measurements:** the camera's spots, boxes, ellipses and lines with their temperatures, plus your own spots and
-  boxes. Double-click the image (or **+ Spot**) to add a spot; Shift+drag on the image (or **+ Box**) to draw a box,
-  which shows its maximum, minimum and mean. Drag a spot, or a box's border or label, to move it; drag a box's corner
-  to resize it. This works for the camera's boxes too, in the Thermal and Overlay views, for every file planck
-  opens. Click a measurement on the image or its name in the inspector to select it (Measure tab: Rename, Remove); click
-  its name in the inspector to rename it (Enter or clicking elsewhere applies the
-  new name, Esc cancels); a name shows exactly as typed. Bare numbers stored by some cameras get their type prefix
+- **Measurements:** the camera's spots, boxes, ellipses and lines with their temperatures, plus your own spots,
+  boxes, lines and polylines. Double-click the image (or Measure › **Spot**) to add a spot; Shift+drag on the image
+  (or Measure › **Box**) to draw a box, which shows its maximum, minimum and mean. Drag a spot, or a box's border or
+  label, to move it; drag a box's corner to resize it. This works for the camera's boxes too, in the Thermal and
+  Overlay views, for every file planck opens. Click a measurement on the image or its name in the inspector to select
+  it (Measure tab: Rename, Remove); click its name in the inspector to rename it (Enter or clicking elsewhere applies
+  the new name, Esc cancels); a name shows exactly as typed. Bare numbers stored by some cameras get their type prefix
   (`1` → `Sp1`). Changes stay on screen; the file is never modified.
 - **Profiles:** draw a straight line (Measure › **Line**: click its start and end) or a polyline (Measure ›
   **Polyline**: click its points; a double-click or Enter ends it, Backspace takes back a point, Esc or the button
-  again cancels). Clicking one, on the image or
-  in the inspector, opens its profile: the temperature along it against the distance (thermal pixels), with its
-  maximum, minimum, mean and length. Hover the plot to mark the point on the image, or the line on the image to mark
-  the plot. Save the samples as CSV, or the plot as drawn as PNG. Drag a line or polyline to move it, or one of its points to
-  move that point.
+  again cancels). Clicking one, on the image or in the inspector, opens its profile: the temperature along it against
+  the distance (thermal pixels), with its maximum, minimum, mean and length. Hover the plot to mark the point on the
+  image, or the line on the image to mark the plot. Save the samples as CSV, or the plot as drawn as PNG. Drag a line
+  or polyline to move it, or one of its points to move that point.
 - **Three views:** *Thermal*, *Overlay* (the visible-light photo with the thermal image inset where the camera
   places it) and *Visible photo*. Measurements and the cursor readout work on the thermal part of the overlay too.
 - **Edges:** fine detail from the visible-light photo blended onto the thermal image (Thermal and Overlay view),
@@ -35,21 +40,23 @@ and never uploaded).
   checks it in the background by matching edge directions in both images and uses its own fit when that agrees
   clearly better (≥ 30 %). Fine-tune by hand with the X/Y shift.
 - **Measurement parameters:** change emissivity, distance, reflected and air temperature, humidity and IR window
-  transmission, and the temperatures are recomputed from the raw sensor values
+  transmission, and the temperatures are recomputed from the raw sensor values (FLIR and InfraTec files; testo files
+  store finished temperatures, so theirs stay as the camera computed them)
 - **Camera information:** model, serial number, lens, capture time, camera range, GPS position with a link to
   the map
 - **Browse a folder** with ← / →, zoom with the scroll wheel, pan by dragging
 - **Ribbon:** the controls in tabs (Home, Measure, Photo, Export, View, Help) with planck's own icons; hover a
-  ribbon button for its shortcut, or why it can't be used now. Ctrl+F1 (Cmd+F1 on macOS) or a double-click on a tab minimises the ribbon; F1
-  lists every shortcut. The inspector pane on the right holds the file's details, measurements and parameters; the
-  View tab chooses which of its cards show. When minimised, a click on a tab opens the ribbon over the picture.
+  ribbon button for its shortcut, or why it can't be used now. Ctrl+F1 (Cmd+F1 on macOS) or a double-click on a tab
+  minimises the ribbon; F1 lists every shortcut. The inspector pane on the right holds the file's details,
+  measurements and parameters; the View tab chooses which of its cards show. When minimised, a click on a tab opens
+  the ribbon over the picture.
 - **Light and dark theme:** follows the system (dark where it reports none), or chosen on the View tab; kept for the
   next start like the ribbon and inspector choices, the palette and the unit (`planck --palette` picks one for a
   run)
 - **Export:** the current view as PNG or JPEG (exactly what is shown: view, palette, range, edges, alignment), and
   the temperatures as 32-bit float TIFF (°C) or 16-bit PNG (centikelvin)
-- **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, check alignment, and run any of
-  the viewer's actions by id
+- **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, check alignment, profiles along
+  lines, and run any of the viewer's actions by id
 
 ## File formats
 
@@ -110,9 +117,9 @@ Exit status: 0 success, 1 failure, 2 usage error. With `--json`, stdout holds on
 
 ## Acknowledgements
 
-planck's feature set follows [Blackbody](https://github.com/anieuwland/blackbody) by Arthur Nieuwland, a GTK
-thermogram viewer. planck is an independent implementation: no Blackbody code was used, and planck does not share
-Blackbody's licence (EUPL-1.2).
+planck took the feature set of [Blackbody](https://github.com/anieuwland/blackbody) by Arthur Nieuwland, a GTK
+thermogram viewer, as its starting point, and has since developed in its own direction. planck is an independent
+implementation: no Blackbody code was used, and planck does not share Blackbody's licence (EUPL-1.2).
 
 The headless screenshots (`ui_shot`: egui_kittest with an offscreen wgpu renderer, driven by a JSON-lines script)
 follow the approach of [RustGIS](https://github.com/opengeos/RustGIS) (Apache-2.0); no RustGIS code was used.
