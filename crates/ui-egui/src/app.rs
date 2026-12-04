@@ -323,7 +323,9 @@ impl App {
                 self.save_pref(|p| p.inspector = Some(v))
             }
             "ui.fit" => {
+                // The last request wins over a zoom not yet done.
                 self.fit_view = true;
+                self.zoom_by = None;
                 Ok(String::new())
             }
             "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" => {
@@ -384,16 +386,6 @@ impl App {
         self.run("measure.remove", &json!({ "index": i }));
     }
 
-    /// The measurement `measure.remove` with these parameters would remove, as the engine finds it.
-    fn to_remove(&self, params: &Value) -> Option<usize> {
-        let doc = self.session.doc()?;
-        if let Some(i) = params.get("index").and_then(Value::as_u64) {
-            return usize::try_from(i).ok();
-        }
-        let name = params.get("name").and_then(Value::as_str)?;
-        measure::find(&doc.measurements, name).ok()
-    }
-
     /// After measurement `i` is removed: the selection, a name being typed and a drag stay on the measurements they
     /// were on (or end with the removed one).
     fn removed(&mut self, i: usize) {
@@ -404,17 +396,22 @@ impl App {
         };
         self.selected = self.selected.and_then(shift);
         self.renaming = self.renaming.take().and_then(|(r, text)| shift(r).map(|r| (r, text)));
-        if matches!(self.gesture, Gesture::Edit(..)) {
-            self.gesture = Gesture::Stale;
-        }
+        // A drag on another measurement goes on; one on the removed measurement ends.
+        self.gesture = match self.gesture {
+            Gesture::Edit(e, handle) => shift(e).map_or(Gesture::Stale, |e| Gesture::Edit(e, handle)),
+            g => g,
+        };
     }
 
     /// Runs an engine command, keeping the window's hold on measurements right when one is removed.
     fn run_engine(&mut self, id: &str, params: &Value) -> Result<String, String> {
-        let removing = (id == "measure.remove").then(|| self.to_remove(params)).flatten();
-        let count = self.session.doc().map_or(0, |d| d.measurements.len());
+        // Which one went is read from the lists before and after, as the engine resolved it.
+        let before = (id == "measure.remove").then(|| self.session.doc().map(|d| d.measurements.clone())).flatten();
         let r = self.session.run(id, params);
-        if let Some(i) = removing.filter(|_| r.is_ok() && self.session.doc().is_some_and(|d| d.measurements.len() < count)) {
+        if let (Some(before), Some(after), true) = (before, self.session.doc().map(|d| &d.measurements), r.is_ok())
+            && after.len() + 1 == before.len()
+        {
+            let i = (0..before.len()).find(|&k| before.get(k) != after.get(k)).unwrap_or(after.len());
             self.removed(i);
         }
         r
@@ -644,8 +641,15 @@ impl App {
             self.open(&path);
         }
         // Ctrl+F1 and F1 work wherever the keyboard is.
-        let (ribbon, shortcuts) =
-            ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::F1), !i.modifiers.command && i.key_pressed(egui::Key::F1)));
+        // A held key repeats: these toggle once per press.
+        let (ribbon, shortcuts) = ctx.input(|i| {
+            let f1 = |command: bool| {
+                i.events.iter().any(|e| {
+                    matches!(e, egui::Event::Key { key: egui::Key::F1, pressed: true, repeat: false, modifiers, .. } if modifiers.command == command)
+                })
+            };
+            (f1(true), f1(false))
+        });
         if ribbon {
             self.run_ui("ui.ribbon", &Value::Null);
         }
@@ -867,10 +871,10 @@ impl App {
         // From the ribbon or the keys: about the middle of the window.
         if let Some(by) = self.zoom_by.take() {
             let new_zoom = match by {
-                ZoomBy::Factor(f) => self.zoom * f,
+                ZoomBy::Factor(f) => (self.zoom * f).clamp(fit_zoom * MIN_ZOOM_OF_FIT, MAX_ZOOM.max(fit_zoom)),
+                // 1:1 is 1:1, even below the smallest zoom a step reaches.
                 ZoomBy::Actual => 1.0 / ui.ctx().pixels_per_point(),
-            }
-            .clamp(fit_zoom * MIN_ZOOM_OF_FIT, MAX_ZOOM.max(fit_zoom));
+            };
             self.pan *= new_zoom / self.zoom;
             self.zoom = new_zoom;
             self.fit_view = false;
@@ -1006,7 +1010,31 @@ impl App {
         // A click selects the measurement under it, or none.
         let mut select: Option<Option<usize>> = None;
         if response.clicked() {
-            select = Some(response.interact_pointer_pos().and_then(grab_at).map(|(i, _)| i));
+            // Spots and boxes where they are grabbed; the camera's ellipses and lines by their outline (they
+            // can't be dragged, but can be renamed and removed).
+            let outline_at = |p: Pos2| -> Option<usize> {
+                doc.measurements.iter().enumerate().rev().find_map(|(i, m)| {
+                    let near = match m.shape {
+                        Shape::Ellipse { x1, y1, x2, y2 } => {
+                            let r = Rect::from_two_pos(to_screen(x1, y1)?, to_screen(x2, y2)?);
+                            let (rx, ry) = (r.width() / 2.0, r.height() / 2.0);
+                            let d = p - r.center();
+                            // How far out from the centre along this direction, 1 on the outline.
+                            let along = ((d.x / rx.max(1.0)).powi(2) + (d.y / ry.max(1.0)).powi(2)).sqrt();
+                            ((along - 1.0) * rx.min(ry).max(1.0)).abs() <= GRAB_RADIUS
+                        }
+                        Shape::Line { x1, y1, x2, y2 } => {
+                            let (a, b) = (to_screen(x1, y1)?, to_screen(x2, y2)?);
+                            let ab = b - a;
+                            let t = ((p - a).dot(ab) / ab.length_sq().max(f32::EPSILON)).clamp(0.0, 1.0);
+                            (a + ab * t).distance(p) <= GRAB_RADIUS
+                        }
+                        _ => false,
+                    };
+                    near.then_some(i)
+                })
+            };
+            select = Some(response.interact_pointer_pos().and_then(|p| grab_at(p).map(|(i, _)| i).or_else(|| outline_at(p))));
         }
         if let Gesture::Edit(i, _) = self.gesture
             && response.drag_started()

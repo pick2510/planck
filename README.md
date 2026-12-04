@@ -32,7 +32,7 @@ Linux, Windows and macOS.
   the map
 - **Browse a folder** with ← / →, zoom with the scroll wheel, pan by dragging
 - **Ribbon:** the controls in tabs (Home, Measure, Photo, Export, View, Help) with planck's own icons; hover a
-  ribbon button for its shortcut, or why it can't be used now. Ctrl+F1 or a double-click on a tab minimises the ribbon; F1
+  ribbon button for its shortcut, or why it can't be used now. Ctrl+F1 (Cmd+F1 on macOS) or a double-click on a tab minimises the ribbon; F1
   lists every shortcut. The inspector pane on the right holds the file's details, measurements and parameters.
 - **Light and dark theme:** follows the system (dark where it reports none), or chosen on the View tab; kept for the
   next start like the ribbon and inspector choices

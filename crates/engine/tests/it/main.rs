@@ -434,6 +434,9 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
     std::fs::write(&path, r#"{"ribbonMinimized": true, "inspector": "wide"}"#).unwrap();
     let mut p = Prefs::load(&path);
     assert_eq!((p.ribbon_minimized, p.inspector), (Some(true), None));
+    p.save(&path).unwrap();
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(back, json!({"ribbonMinimized": true, "inspector": "wide"}), "an unrelated save keeps it");
     p.inspector = Some(false);
     p.save(&path).unwrap();
     let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();

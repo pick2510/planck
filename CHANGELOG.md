@@ -14,7 +14,7 @@ First version: see [README.md](README.md) for the feature list.
 - The viewer's controls are in a ribbon: a header with quick access (open, previous, next, export, theme), tabs
   for Home, Measure, Photo, Export, View and Help, and an inspector pane of cards for the file. Icons are planck's
   own, drawn in code for both themes. New: a selected measurement (Rename, Remove on the Measure tab), zoom in, out
-  and 1:1 (`+`, `-`, `1`), F2 renames, F1 lists the shortcuts, Ctrl+F1 minimises the ribbon, an About window, and
+  and 1:1 (`+`, `-`, `1`), F2 renames, F1 lists the shortcuts, Ctrl+F1 (Cmd+F1 on macOS) minimises the ribbon, an About window, and
   the status bar shows the temperature under the pointer, the zoom and the alignment. The ribbon's and the
   inspector's state are kept for the next start.
 - `cargo xtask layers` checks the crate layering; `cargo xtask ci` runs every check before a commit.

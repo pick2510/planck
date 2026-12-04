@@ -526,3 +526,52 @@ fn a_narrow_window_keeps_the_picture_and_scrolls_the_ribbon() {
     h.run_steps(3);
     assert!(zoom_in(&h).right() <= 1600.0);
 }
+
+#[test]
+fn one_to_one_fit_and_held_keys_do_what_they_say() {
+    // An 8 × 6 picture fits at far more than 1:1, below the smallest zoom a step reaches.
+    let dir = temp_dir("one");
+    png16(&dir.join("a.png"), 20.0);
+    let mut h = harness(Start { file: Some(dir.join("a.png")), ..Start::default() });
+    settle(&mut h);
+    let zoom = |h: &Harness<'_, App>| -> String {
+        h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect()
+    };
+    let fit = zoom(&h);
+    h.state_mut().command("ui.zoom100", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert_eq!(zoom(&h), "100 %");
+    // Zoom in then Fit before a frame is drawn: Fit wins.
+    h.state_mut().command("ui.zoomIn", &json!(null)).unwrap();
+    h.state_mut().command("ui.fit", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert_eq!(zoom(&h), fit);
+    // A held Ctrl+F1 toggles once.
+    let press = |repeat: bool| egui::Event::Key { key: Key::F1, physical_key: None, pressed: true, repeat, modifiers: egui::Modifiers::COMMAND };
+    h.event(press(false));
+    h.event(press(true));
+    h.event(press(true));
+    h.run_steps(2);
+    assert!(h.state().ribbon_minimized());
+}
+
+#[test]
+fn a_removal_by_a_whole_float_index_keeps_the_selection_on_its_measurement() {
+    let dir = temp_dir("float");
+    png16(&dir.join("a.png"), 20.0);
+    let mut h = harness(Start { file: Some(dir.join("a.png")), ..Start::default() });
+    settle(&mut h);
+    for _ in 0..3 {
+        h.state_mut().command("measure.addSpot", &json!(null)).unwrap();
+    }
+    h.run_steps(2);
+    let names: Vec<String> = h.state().session().doc().unwrap().measurements.iter().map(|m| m.display_label()).collect();
+    h.get_by_label(&names[2]).click();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    h.state_mut().command("measure.remove", &json!({ "index": 0.0 })).unwrap();
+    h.run_steps(2);
+    let sel = h.state().selected().unwrap();
+    assert_eq!(h.state().session().doc().unwrap().measurements[sel].display_label(), names[2]);
+}

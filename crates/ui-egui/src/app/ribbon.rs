@@ -291,10 +291,12 @@ impl App {
             widgets::stack(ui, |ui| {
                 ui.horizontal(|ui| {
                     Self::field_icon(ui, Icon::Palette, true);
+                    this.record("view.palette");
                     this.palette_choice(ui);
                 });
                 ui.horizontal(|ui| {
                     Self::field_icon(ui, Icon::Unit, true);
+                    this.record("view.unit");
                     let mut unit = this.view().unit;
                     let r = egui::ComboBox::from_id_salt("unit").selected_text(unit.symbol()).width(64.0).show_ui(ui, |ui| {
                         for u in Unit::ALL {
@@ -303,6 +305,8 @@ impl App {
                     });
                     named(r.response, "Unit");
                     if unit != this.view().unit {
+                        // A choice made from a peeked ribbon ends the peek, as a button does.
+                        this.peek = false;
                         this.run("view.unit", &json!({ "unit": unit_id(unit) }));
                     }
                 });
@@ -310,15 +314,18 @@ impl App {
         });
         self.group(ui, "Range", |this, ui| {
             let view = this.view();
-            // On: fitted to each image. Off again: the range stays where it is.
-            if this.toggle(ui, Size::Big, "range.fit", Icon::RangeFit, "Fit to image", view.auto_range) {
+            // On: fitted to each image (range.fit). Off again: the range stays where it is (range.set).
+            let id = if view.auto_range { "range.set" } else { "range.fit" };
+            if this.toggle(ui, Size::Big, id, Icon::RangeFit, "Fit to image", view.auto_range) {
                 if view.auto_range {
-                    this.run("range.set", &json!({ "low": view.range.0, "high": view.range.1 }));
+                    this.run(id, &json!({ "low": view.range.0, "high": view.range.1 }));
                 } else {
-                    this.run("range.fit", &Value::Null);
+                    this.run(id, &Value::Null);
                 }
             }
-            this.record("range.set");
+            if view.auto_range {
+                this.record("range.set");
+            }
             let unit = view.unit;
             let (mut lo, mut hi) = (unit.from_celsius(view.range.0), unit.from_celsius(view.range.1));
             let suffix = format!(" {}", unit.symbol());
@@ -379,6 +386,7 @@ impl App {
         });
         named(r.response, "Palette");
         if chosen != self.view().palette {
+            self.peek = false;
             self.run("view.palette", &json!({ "palette": palette_id(chosen) }));
         }
     }
@@ -424,10 +432,17 @@ impl App {
 
     fn photo(&mut self, ui: &mut egui::Ui) {
         let view = self.view();
-        let no_photo = self.session.disabled_reason("align.auto");
+        // Each field's reason from its own command, then what the field itself needs.
+        let no_shift = self.session.disabled_reason("align.shift");
+        let edges_why = self
+            .session
+            .disabled_reason("view.edges")
+            // Edges come from the photo where the camera placed it, as the overlay does.
+            .or_else(|| self.session.mode_available(Mode::Overlay).err())
+            .or((view.mode == Mode::Visible).then_some("Edges are drawn on the thermal image: switch to Thermal or Overlay"));
         self.group(ui, "Edges", |this, ui| {
             this.record("view.edges");
-            let why = no_photo.or((view.mode == Mode::Visible).then_some("Edges are drawn on the thermal image: switch to Thermal or Overlay"));
+            let why = edges_why;
             widgets::stack(ui, |ui| {
                 ui.add_space(6.0);
                 let mut pct = view.edges * 100.0;
@@ -463,10 +478,10 @@ impl App {
             this.record("align.shift");
             let mut shift = view.shift;
             let changed = widgets::stack(ui, |ui| {
-                let r = ui.add_enabled_ui(no_photo.is_none(), |ui| {
+                let r = ui.add_enabled_ui(no_shift.is_none(), |ui| {
                     let field = |ui: &mut egui::Ui, axis: &str, v: &mut f32| {
                         ui.horizontal(|ui| {
-                            Self::field_icon(ui, Icon::Shift, no_photo.is_none());
+                            Self::field_icon(ui, Icon::Shift, no_shift.is_none());
                             named(
                                 ui.add(
                                     egui::DragValue::new(v)
@@ -486,7 +501,7 @@ impl App {
                     let b = field(ui, "Y", &mut shift.1);
                     a || b
                 });
-                if let Some(why) = no_photo {
+                if let Some(why) = no_shift {
                     r.response.on_disabled_hover_text(why);
                 }
                 let reset = this.button(ui, Size::Small, "align.resetShift", Icon::ShiftReset, "Reset shift");
