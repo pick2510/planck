@@ -37,7 +37,9 @@ pub fn start() {
             .start(
                 canvas,
                 eframe::WebOptions::default(),
-                Box::new(|cc| Ok(Box::new(WebApp { app: App::new(start), inbox: Rc::default(), ctx: cc.egui_ctx.clone(), revoke: Vec::new() }))),
+                Box::new(|cc| {
+                    Ok(Box::new(WebApp { app: App::new(start), inbox: Rc::default(), ctx: cc.egui_ctx.clone(), revoke: Vec::new(), picker: None }))
+                }),
             )
             .await;
         // Started: the loading note goes; failed: it says why.
@@ -64,8 +66,10 @@ fn note(id: &str, text: Option<&str>) {
 /// What the browser has read for the viewer, waiting for the next frame.
 #[derive(Default)]
 struct Inbox {
-    /// Files given together (the last batch wins when several arrive before a frame).
+    /// Files given together, from the newest pick or drop.
     files: Option<Vec<(String, Vec<u8>)>>,
+    /// The newest pick or drop: an older one still reading stops, and what it read is dropped.
+    latest: u64,
     /// Files that couldn't be read, and why.
     problems: Vec<String>,
 }
@@ -77,7 +81,12 @@ struct WebApp {
     ctx: egui::Context,
     /// Download links to free, with when they were made.
     revoke: Vec<(String, f64)>,
+    /// The file picker's input while it is open, and its handler (freed with the next pick).
+    picker: Option<(web_sys::HtmlInputElement, Handler)>,
 }
+
+/// A page event's handler.
+type Handler = Closure<dyn FnMut(web_sys::Event)>;
 
 impl eframe::App for WebApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -86,12 +95,19 @@ impl eframe::App for WebApp {
         let dropped = if ui.ctx().current_pass_index() == 0 { ui.ctx().input(|i| i.raw.dropped_files.clone()) } else { Vec::new() };
         if !dropped.is_empty() {
             let (inbox, ctx) = (Rc::clone(&self.inbox), self.ctx.clone());
+            let ticket = begin(&inbox);
             wasm_bindgen_futures::spawn_local(async move {
                 let mut files = Vec::new();
                 let mut problems = Vec::new();
                 let mut budget = Budget::default();
                 for f in &dropped {
                     let name = f.path().to_string_lossy().into_owned();
+                    if !opens(&name) {
+                        continue;
+                    }
+                    if !current(&inbox, ticket) {
+                        return;
+                    }
                     if let Some(problem) = f.web_file().and_then(|w| budget.take(&name, w.size())) {
                         problems.push(problem);
                         continue;
@@ -101,11 +117,14 @@ impl eframe::App for WebApp {
                         Err(e) => problems.push(format!("{name}: could not be read ({e})")),
                     }
                 }
-                deliver(&inbox, files, problems);
+                deliver(&inbox, ticket, files, problems);
                 ctx.request_repaint();
             });
         }
-        let Inbox { files, problems } = std::mem::take(&mut *self.inbox.borrow_mut());
+        let (files, problems) = {
+            let mut inbox = self.inbox.borrow_mut();
+            (inbox.files.take(), std::mem::take(&mut inbox.problems))
+        };
         if let Some(files) = files {
             self.app.open_files(files);
         }
@@ -159,9 +178,31 @@ impl Budget {
     }
 }
 
-fn deliver(inbox: &RefCell<Inbox>, files: Vec<(String, Vec<u8>)>, problems: Vec<String>) {
+/// Whether planck opens a file of this name (only those are read, as only those are listed in a folder).
+fn opens(name: &str) -> bool {
+    std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Starts a pick or drop: it is the newest now.
+fn begin(inbox: &RefCell<Inbox>) -> u64 {
     let mut inbox = inbox.borrow_mut();
-    if !files.is_empty() {
+    inbox.latest += 1;
+    inbox.latest
+}
+
+/// Whether the pick or drop `ticket` is still the newest.
+fn current(inbox: &RefCell<Inbox>, ticket: u64) -> bool {
+    inbox.borrow().latest == ticket
+}
+
+/// Hands what a pick or drop read to the viewer, unless a newer one has started. Files with no thermogram among
+/// them still go, so the viewer says so.
+fn deliver(inbox: &RefCell<Inbox>, ticket: u64, files: Vec<(String, Vec<u8>)>, problems: Vec<String>) {
+    let mut inbox = inbox.borrow_mut();
+    if inbox.latest != ticket {
+        return;
+    }
+    if !files.is_empty() || problems.is_empty() {
         inbox.files = Some(files);
     }
     inbox.problems.extend(problems);
@@ -173,23 +214,37 @@ fn js(e: JsValue) -> String {
 
 impl WebApp {
     /// Shows the browser's file picker; the files chosen open together.
-    fn pick(&self) -> Result<(), String> {
+    fn pick(&mut self) -> Result<(), String> {
         let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
+        if let Some((old, _)) = self.picker.take() {
+            old.remove();
+        }
         let input: web_sys::HtmlInputElement = document.create_element("input").map_err(js)?.dyn_into().map_err(|_| "not an input".to_owned())?;
         input.set_type("file");
         input.set_multiple(true);
         input.set_accept(&EXTENSIONS.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(","));
-        let (inbox, ctx, chosen) = (Rc::clone(&self.inbox), self.ctx.clone(), input.clone());
-        let on_change = Closure::once_into_js(move || {
+        let (inbox, ctx, input_) = (Rc::clone(&self.inbox), self.ctx.clone(), input.clone());
+        // One handler for a choice and for cancelling; it is freed with the next pick.
+        let handler = Handler::new(move |event: web_sys::Event| {
+            // Out of the page again (it was there so the browser keeps it while the picker is open).
+            input_.remove();
+            if event.type_() != "change" {
+                return;
+            }
+            let (inbox, ctx, list) = (Rc::clone(&inbox), ctx.clone(), input_.files());
+            let ticket = begin(&inbox);
             wasm_bindgen_futures::spawn_local(async move {
                 let (mut files, mut problems) = (Vec::new(), Vec::new());
                 let mut budget = Budget::default();
-                // Out of the page again (it was there so the browser keeps it while the picker is open).
-                chosen.remove();
-                let list = chosen.files();
                 for i in 0..list.as_ref().map_or(0, web_sys::FileList::length) {
                     let Some(f) = list.as_ref().and_then(|l| l.get(i)) else { continue };
                     let name = f.name();
+                    if !opens(&name) {
+                        continue;
+                    }
+                    if !current(&inbox, ticket) {
+                        return;
+                    }
                     if let Some(problem) = budget.take(&name, f.size()) {
                         problems.push(problem);
                         continue;
@@ -199,19 +254,17 @@ impl WebApp {
                         Err(e) => problems.push(format!("{name}: could not be read ({})", js(e))),
                     }
                 }
-                deliver(&inbox, files, problems);
+                deliver(&inbox, ticket, files, problems);
                 ctx.request_repaint();
             });
         });
-        input.set_onchange(Some(on_change.unchecked_ref()));
-        // Hidden in the page until a choice is made (some browsers drop a detached input's choice); cancelling
-        // removes it too.
-        let cancelled = input.clone();
-        let on_cancel = Closure::once_into_js(move || cancelled.remove());
-        let _ = input.add_event_listener_with_callback("cancel", on_cancel.unchecked_ref());
+        input.add_event_listener_with_callback("change", handler.as_ref().unchecked_ref()).map_err(js)?;
+        input.add_event_listener_with_callback("cancel", handler.as_ref().unchecked_ref()).map_err(js)?;
+        // Hidden in the page until a choice is made (some browsers drop a detached input's choice).
         input.set_hidden(true);
         document.body().ok_or("no page body")?.append_child(&input).map_err(js)?;
         input.click();
+        self.picker = Some((input, handler));
         Ok(())
     }
 }

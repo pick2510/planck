@@ -140,8 +140,13 @@ fn ci() -> Result<(), String> {
     for args in steps {
         run(cargo, args)?;
     }
-    // The browser's code too (it needs `rustup target add wasm32-unknown-unknown`).
-    run(cargo, &["clippy", "-p", "planck-web", "-p", "planck-ui-egui", "--target", "wasm32-unknown-unknown", "--", "-D", "warnings"])?;
+    // The browser's code too, where its target is installed (`rustup target add wasm32-unknown-unknown`; CI's web
+    // job always checks it).
+    if target_installed("wasm32-unknown-unknown") {
+        run(cargo, &["clippy", "-p", "planck-web", "-p", "planck-ui-egui", "--target", "wasm32-unknown-unknown", "--", "-D", "warnings"])?;
+    } else {
+        println!("skipped clippy for the browser: rustup target add wasm32-unknown-unknown to check it");
+    }
     layers()?;
     run(cargo, &["deny", "check", "licenses"])
 }
@@ -155,6 +160,8 @@ fn web_parity() -> Result<(), String> {
     let cargo = cargo();
     run(&cargo, &["build", "--release", "-p", "planck-cli"])?;
     run(&cargo, &["build", "--release", "-p", "planck-cli", "--target", "wasm32-wasip1"])?;
+    // The engine's tests compile for WebAssembly too (running them needs threads and temporary folders WASI lacks).
+    run(&cargo, &["test", "-p", "planck-engine", "--target", "wasm32-wasip1", "--no-run"])?;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let native = root.join("target/release/planck-cli");
     let wasm = root.join("target/wasm32-wasip1/release/planck-cli.wasm");
@@ -172,6 +179,9 @@ fn web_parity() -> Result<(), String> {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     samples.sort();
+    if samples.is_empty() {
+        return Err("no samples in testfiles/ to compare".to_owned());
+    }
     for s in &samples {
         std::fs::copy(root.join("testfiles").join(s), work.join(s)).map_err(|e| format!("{s}: {e}"))?;
     }
@@ -234,6 +244,14 @@ fn web_parity() -> Result<(), String> {
     } else {
         Err(format!("the WebAssembly build differs from the native one: {}", differ.join(", ")))
     }
+}
+
+/// Whether rustup has the standard library for `target` (false without rustup).
+fn target_installed(target: &str) -> bool {
+    Command::new("rustup")
+        .args(["target", "list", "--installed"])
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim() == target))
 }
 
 fn run(program: &str, args: &[&str]) -> Result<(), String> {

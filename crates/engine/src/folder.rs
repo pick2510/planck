@@ -10,7 +10,7 @@ use planck_thermogram::{EXTENSIONS, Thermogram};
 pub const MAX_CHECKS: usize = 1000;
 /// Files that look like thermograms but fail to open, at most per search (each costs a full read). Fewer in a
 /// browser, where the search holds up the page.
-pub const MAX_FAILED_OPENS: usize = if cfg!(target_arch = "wasm32") { 3 } else { 20 };
+pub const MAX_FAILED_OPENS: usize = if cfg!(all(target_arch = "wasm32", target_os = "unknown")) { 3 } else { 20 };
 
 /// Outcome of a folder search.
 pub(crate) enum Found {
@@ -40,7 +40,7 @@ impl Files {
         }
     }
 
-    fn probe(&self, path: &Path) -> bool {
+    pub(crate) fn probe(&self, path: &Path) -> bool {
         match self {
             Files::Disk => planck_thermogram::probe(path),
             Files::Memory(files) => files.iter().any(|(p, data)| p == path && planck_thermogram::probe_bytes(&p.to_string_lossy(), data)),

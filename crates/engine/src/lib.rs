@@ -282,6 +282,9 @@ impl Session {
     /// As in a folder, only names with an extension planck opens are kept; a name given twice gets a number.
     pub fn open_files(&mut self, files: Vec<(String, Vec<u8>)>) -> Result<String, String> {
         let mut kept: Vec<(PathBuf, Arc<Vec<u8>>)> = Vec::new();
+        // Names taken, and the next number to try for each name given more than once.
+        let mut taken: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        let mut next: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
         for (name, data) in files {
             let path = PathBuf::from(&name);
             let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
@@ -290,20 +293,37 @@ impl Session {
             }
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-            let mut unique = path;
-            let mut n = 2;
-            while kept.iter().any(|(p, _)| *p == unique) {
-                unique = PathBuf::from(format!("{stem} ({n}).{ext}"));
-                n += 1;
+            let mut unique = path.clone();
+            if taken.contains(&unique) {
+                let n = next.entry(path).or_insert(2);
+                loop {
+                    unique = PathBuf::from(format!("{stem} ({n}).{ext}"));
+                    *n += 1;
+                    if !taken.contains(&unique) {
+                        break;
+                    }
+                }
             }
+            taken.insert(unique.clone());
             kept.push((unique, Arc::new(data)));
         }
         let mut files = kept;
         files.sort_by(|a, b| a.0.cmp(&b.0));
         let source = folder::Files::Memory(Arc::new(files));
         let folder::Files::Memory(list) = &source else { return Err("no files given".to_owned()) };
+        // As a folder search: ordinary images are passed over by their first bytes, and only so many files that
+        // fail to open are read in full (in a browser this holds up the page).
         let mut first_error = None;
+        let mut failed = 0;
         for (path, _) in list.iter() {
+            if !source.probe(path) {
+                first_error.get_or_insert_with(|| format!("{}: not a thermogram planck reads", path.display()));
+                continue;
+            }
+            if failed == folder::MAX_FAILED_OPENS {
+                let tried = first_error.unwrap_or_default();
+                return Err(format!("{tried}; stopped after {failed} files that could not be opened"));
+            }
             match source.open(path) {
                 Ok(t) => {
                     let folder = list.iter().map(|(p, _)| p.clone()).collect();
@@ -312,6 +332,7 @@ impl Session {
                     return Ok(self.install(path, t, folder));
                 }
                 Err(e) => {
+                    failed += 1;
                     first_error.get_or_insert_with(|| format!("{}: {e}", path.display()));
                 }
             }

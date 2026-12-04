@@ -630,9 +630,22 @@ fn files_given_as_bytes_browse_like_a_folder() {
     assert!(s.open_files(vec![("x.txt".to_owned(), tiff_bytes(2, 2, 0.0))]).is_err(), "not a name planck opens");
     assert!(s.open_files(Vec::new()).is_err());
     assert_eq!(s.doc().unwrap().path, PathBuf::from("a.tiff"));
-    // A name given twice is kept twice.
-    s.open_files(vec![("a.tiff".to_owned(), tiff_bytes(4, 3, 10.0)), ("a.tiff".to_owned(), tiff_bytes(4, 3, 20.0))]).unwrap();
-    assert_eq!(s.position(), Some((0, 2)));
+    // A name given twice is kept twice, beside one given with the number the second would get.
+    let t = || tiff_bytes(4, 3, 10.0);
+    s.open_files(vec![("a.tiff".to_owned(), t()), ("a.tiff".to_owned(), t()), ("a (2).tiff".to_owned(), t()), ("a.tiff".to_owned(), t())]).unwrap();
+    assert_eq!(s.position(), Some((0, 4)));
+    // Files that look like thermograms but don't open are read in full only up to the search's limit.
+    let broken = |i: usize| (format!("b{i:03}.tiff"), b"II*\0broken".to_vec());
+    let mut many: Vec<_> = (0..planck_engine::folder::MAX_FAILED_OPENS + 5).map(broken).collect();
+    many.push(("z.tiff".to_owned(), t()));
+    let e = s.open_files(many).unwrap_err();
+    assert!(e.contains("b000.tiff") && e.contains(&format!("stopped after {}", planck_engine::folder::MAX_FAILED_OPENS)), "{e}");
+    // Ordinary images don't count: the thermogram after them opens.
+    let mut images: Vec<_> =
+        (0..planck_engine::folder::MAX_FAILED_OPENS + 5).map(|i| (format!("p{i:03}.jpg"), b"\xff\xd8 a photo".to_vec())).collect();
+    images.push(("z.tiff".to_owned(), t()));
+    s.open_files(images).unwrap();
+    assert_eq!(s.doc().unwrap().path, PathBuf::from("z.tiff"));
 }
 
 #[test]

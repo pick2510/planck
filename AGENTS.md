@@ -76,16 +76,18 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   - *Save:* a download named as the desktop's dialog suggests (with the extension of the format chosen), its format
     chosen in a small window (a browser has no save dialog to read an extension from); the bytes are those the
     desktop writes.
-  - *Files given:* only names with an extension planck opens are kept, as in a folder; a file over the size limit
-    is refused before it is read, and a batch reads at most 1 GiB (all of it stays in the page's memory while
-    browsing).
+  - *Files given:* only names with an extension planck opens are read, as only those are listed in a folder; a
+    file over the size limit is refused before it is read, and a batch reads at most 1 GiB (all of it stays in the
+    page's memory while browsing). A newer pick or drop stops an older one still reading. Opening the batch passes
+    over ordinary images and stops after as many files that fail to open as a search does.
   - *Commands with a path* (`file.open`, `export.*`, as `planck-cli run` uses them) refuse in a browser, saying
     where files come from and go instead; the ribbon's Open and Export don't use a path there.
   - *Settings:* the same JSON, kept in the browser's storage for the page (`SettingsStore`).
   - *Background work* (parallax fit, folder search) runs on the page's thread (no threads to start in a browser):
     the page waits for it (the fit takes about 40 ms natively on `flir_c2.jpg`, a frame of about 100 ms in a
     browser), so its Stop control never shows. A search gives up after 3 files that fail to open (20 on the
-    desktop) and says so; pressing again goes on.
+    desktop) and says so; pressing again goes on. (WASI builds, which have no page to hold up, count as the
+    desktop.)
   - *A panic* can't be caught there (the browser's build aborts): the page shows a notice instead of the
     last-resort message in the status bar.
   - *Quit* is disabled: the browser closes the tab. No command-line flags, no `planck-cli`.
@@ -112,9 +114,10 @@ the maintainer's decision. Tests generate their own synthetic files.
 ## Checks before every commit
 
 `cargo xtask ci`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace`, clippy on the browser's code (`--target wasm32-unknown-unknown`), `cargo xtask layers`
+`cargo test --workspace`, clippy on the browser's code (`--target wasm32-unknown-unknown`, skipped with a note
+where that target isn't installed; CI always runs it), `cargo xtask layers`
 and `cargo deny check licenses`. For changes to reading, radiometry, composing or export, also `cargo xtask
-web-parity` (needs `rustup target add wasm32-wasip1` and Node).
+web-parity` (needs `rustup target add wasm32-wasip1` and Node; it also compiles the engine's tests for WASI).
 
 GUI checks without a display (no Xvfb): `crates/ui-egui/tests/it` drives the real viewer headless with
 egui_kittest (clicks, keys, drags), and `ui_shot` renders it offscreen with wgpu from a script of steps:
