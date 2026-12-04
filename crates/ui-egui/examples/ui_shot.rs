@@ -39,6 +39,9 @@ use egui_system_font_provider::SystemFontProvider;
 use planck_ui_egui::{App, Start, theme};
 use serde_json::{Map, Value};
 
+/// Most pixels on a side of a screenshot.
+const MAX_PIXELS: f32 = 8192.0;
+
 /// A failed step (exit 1) or a script that can't be run (exit 2).
 enum Failure {
     Step(String),
@@ -104,6 +107,10 @@ fn run_script(script: &Path) -> Result<(), Failure> {
         size.0 = num("width", 320.0, 4096.0)?.unwrap_or(size.0);
         size.1 = num("height", 240.0, 4096.0)?.unwrap_or(size.1);
         ppp = num("pixelsPerPoint", 0.5, 4.0)?.unwrap_or(ppp);
+        // The largest image every GPU renders.
+        if size.0 * ppp > MAX_PIXELS || size.1 * ppp > MAX_PIXELS {
+            return Err(Failure::Script(format!("{at}: width and height times pixelsPerPoint are at most {MAX_PIXELS} pixels")));
+        }
         if let Some(t) = first.get("theme") {
             let choice = t.as_str().and_then(theme::parse_choice);
             start.theme = Some(choice.ok_or_else(|| Failure::Script(format!("{at}: theme is system, light or dark")))?);
@@ -161,12 +168,13 @@ fn settle(h: &mut Harness<'_, App>) -> Result<(), Failure> {
 }
 
 fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) -> Result<(), Failure> {
-    let known = [
-        "open", "cmd", "params", "settle", "steps", "click", "role", "key", "ctrl", "shift", "alt", "type", "hover", "drag", "to", "scroll", "dy",
-        "shot",
-    ];
-    if let Some(k) = step.keys().find(|k| !known.contains(&k.as_str())) {
-        return Err(Failure::Script(format!("unknown key {k:?}")));
+    let actions = ["open", "cmd", "settle", "steps", "click", "key", "type", "hover", "drag", "scroll", "shot"];
+    let options = ["params", "role", "ctrl", "shift", "alt", "to", "dy"];
+    if let Some(k) = step.keys().find(|k| !actions.contains(&k.as_str()) && !options.contains(&k.as_str())) {
+        return Err(Failure::Script(format!("unknown step field {k:?}")));
+    }
+    if step.keys().filter(|k| actions.contains(&k.as_str())).count() != 1 {
+        return Err(Failure::Script(format!("a step does exactly one of {}", actions.join(", "))));
     }
     let text = |k: &str| step.get(k).and_then(Value::as_str);
     if let Some(path) = step.get("open") {
@@ -182,21 +190,34 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
         let params = step.get("params").cloned().unwrap_or(Value::Null);
         h.state_mut().command(id, &params).map_err(|e| Failure::Step(format!("{id}: {e}")))?;
         settle(h)?;
-    } else if step.contains_key("settle") {
+    } else if let Some(v) = step.get("settle") {
+        if v != &Value::Bool(true) {
+            return Err(Failure::Script("settle takes true".to_owned()));
+        }
         settle(h)?;
     } else if let Some(n) = step.get("steps") {
         let n = n.as_u64().filter(|n| *n <= 10_000).ok_or_else(|| Failure::Script("steps is a number up to 10000".to_owned()))?;
         h.run_steps(usize::try_from(n).unwrap_or(0));
     } else if let Some(label) = text("click") {
-        let node = match text("role") {
-            None => h.query_by_label(label),
-            Some("button") => h.query_by_role_and_label(egui::accesskit::Role::Button, label),
+        // All matches, then exactly one: a label shown twice is the script's to make precise, not a crash.
+        let nodes: Vec<_> = match text("role") {
+            None => h.query_all_by_label(label).collect(),
+            Some("button") => h.query_all_by_role_and_label(egui::accesskit::Role::Button, label).collect(),
             Some(r) => return Err(Failure::Script(format!("unknown role {r:?} (button)"))),
         };
-        node.ok_or_else(|| Failure::Step(format!("no control labelled {label:?}")))?.click();
+        match nodes.as_slice() {
+            [node] => node.click(),
+            [] => return Err(Failure::Step(format!("no control labelled {label:?}"))),
+            more => {
+                return Err(Failure::Step(format!(
+                    "{} controls labelled {label:?} (a click needs a label shown once; \"role\": \"button\" narrows it)",
+                    more.len()
+                )));
+            }
+        }
         h.run_steps(2);
     } else if let Some(name) = text("key") {
-        let key = Key::from_name(name).ok_or_else(|| Failure::Script(format!("unknown key {name:?}")))?;
+        let key = Key::from_name(name).ok_or_else(|| Failure::Script(format!("no key named {name:?} (egui's key names, e.g. ArrowRight)")))?;
         h.key_press_modifiers(modifiers(step), key);
         h.run_steps(2);
     } else if let Some(t) = text("type") {
@@ -235,7 +256,10 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
     } else if let Some(out) = text("shot") {
         let out = PathBuf::from(out);
         h.run_steps(2);
-        let image = h.render().map_err(|e| Failure::Step(format!("rendering: {e}")))?;
+        // Without a usable GPU the renderer panics on setup: that is a failed step, not a crash.
+        let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.render()))
+            .map_err(|_| Failure::Step("rendering failed (no usable GPU adapter?)".to_owned()))?
+            .map_err(|e| Failure::Step(format!("rendering: {e}")))?;
         image.save(&out).map_err(|e| Failure::Step(format!("{}: {e}", out.display())))?;
         println!("{}", out.display());
     } else {

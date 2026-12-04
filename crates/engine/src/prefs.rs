@@ -12,6 +12,8 @@ pub struct Prefs {
     pub theme: Option<String>,
     /// Everything else in the file, written back as read.
     other: Map<String, Value>,
+    /// The file was too large to read: saving would lose what it holds, so it is refused.
+    oversized: bool,
 }
 
 /// Largest settings file read; anything bigger is ignored as broken.
@@ -20,22 +22,39 @@ const MAX_BYTES: u64 = 64 * 1024;
 impl Prefs {
     /// The settings in `path`; the defaults if it is missing, too large or not a JSON object.
     pub fn load(path: &Path) -> Self {
+        use std::io::Read;
         let Ok(meta) = std::fs::metadata(path) else { return Self::default() };
-        if !meta.is_file() || meta.len() > MAX_BYTES {
+        if !meta.is_file() {
             return Self::default();
         }
-        let Ok(Value::Object(mut other)) = std::fs::read(path).map(|b| serde_json::from_slice(&b).unwrap_or(Value::Null)) else {
+        // Read at most one byte past the limit, whatever the size said a moment ago.
+        let mut bytes = Vec::new();
+        let read = std::fs::File::open(path).and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes));
+        if read.is_err() {
+            return Self::default();
+        }
+        if bytes.len() as u64 > MAX_BYTES {
+            return Self { oversized: true, ..Self::default() };
+        }
+        // A broken file is replaced on the next save: nothing in it can be kept.
+        let Ok(Value::Object(mut other)) = serde_json::from_slice(&bytes) else {
             return Self::default();
         };
         let theme = match other.remove("theme") {
             Some(Value::String(s)) if matches!(s.as_str(), "system" | "light" | "dark") => Some(s),
             _ => None,
         };
-        Self { theme, other }
+        Self { theme, other, oversized: false }
     }
 
-    /// Writes the settings to `path` (through a temporary file, so a crash leaves the old one), creating its folder.
+    /// Writes the settings to `path` (through a temporary file of its own, so a crash or another planck saving at
+    /// the same time never leaves a half-written file), creating its folder. A link is followed: the file it points
+    /// to is replaced, not the link.
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        if self.oversized {
+            return Err(format!("{} is larger than {} KiB; not overwritten", path.display(), MAX_BYTES / 1024));
+        }
+        let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let mut map = self.other.clone();
         if let Some(t) = &self.theme {
             map.insert("theme".to_owned(), Value::String(t.clone()));
@@ -44,9 +63,18 @@ impl Prefs {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text + "\n").map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".{}-{n}.tmp", std::process::id()));
+        let tmp = path.with_file_name(name);
+        let written = std::fs::write(&tmp, text + "\n")
+            .map_err(|e| format!("{}: {e}", tmp.display()))
+            .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display())));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written
     }
 
     /// Where the viewer keeps its settings: `planck/prefs.json` in the configuration folder (`$XDG_CONFIG_HOME` or

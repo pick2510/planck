@@ -34,32 +34,41 @@ fn png16(path: &Path, c: f32) {
 /// The viewer in a headless harness, with the system's fonts as the real window has them (for ← → ◀ ▶ ✕). A glyph
 /// missing on the machine draws as a box rather than failing: these tests check behaviour, not fonts.
 fn harness(start: Start) -> Harness<'static, App> {
+    harness_with(start, |_| {})
+}
+
+/// [`harness`] with more set up on the context before the viewer's first frame.
+fn harness_with(start: Start, setup: impl FnOnce(&egui::Context) + 'static) -> Harness<'static, App> {
     Harness::builder()
         .with_size(egui::vec2(1200.0, 800.0))
         .allow_missing_glyphs()
-        .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(SystemFontProvider::new())))
+        .with_context_setup(move |ctx| {
+            ctx.add_font_provider(Arc::new(SystemFontProvider::new()));
+            setup(ctx);
+        })
         .build_eframe(move |_| App::new(start))
 }
 
-/// Frames until background work (folder search, parallax fit) is done.
+/// Frames until background work (folder search, parallax fit) is done; fails if it never is.
 fn settle(h: &mut Harness<'_, App>) {
-    for _ in 0..2000 {
+    for _ in 0..5000 {
         h.step();
         if !h.state().busy() {
-            break;
+            h.run_steps(3);
+            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    h.run_steps(3);
+    panic!("background work did not finish");
 }
 
 #[test]
 fn theme_follows_the_system_else_dark_and_a_choice_is_kept() {
     let dir = temp_dir("theme");
     let prefs = dir.join("cfg").join("prefs.json");
-    let mut h = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+    // No system theme under the test harness: dark, whatever egui would fall back to.
+    let mut h = harness_with(Start { prefs: Some(prefs.clone()), ..Start::default() }, |ctx| ctx.options_mut(|o| o.fallback_theme = Theme::Light));
     h.run_steps(2);
-    // No system theme under the test harness: dark.
     assert_eq!(h.state().theme(), ThemePreference::System);
     assert_eq!(h.ctx.theme(), Theme::Dark);
     assert!(!prefs.exists(), "nothing written until a choice is made");
@@ -92,7 +101,16 @@ fn the_theme_menu_switches_the_theme() {
 #[test]
 fn ui_commands_check_their_parameters() {
     let mut h = harness(Start::default());
-    assert_eq!(UI_COMMANDS.iter().map(|c| c.0).collect::<Vec<_>>(), ["ui.theme"]);
+    // Every listed command is one the window runs (it checks its parameters rather than not knowing it).
+    for (id, params) in UI_COMMANDS {
+        assert!(!params.is_empty());
+        let e = h.state_mut().command(id, &json!({})).unwrap_err();
+        assert!(!e.starts_with("unknown command"), "{id}: {e}");
+    }
+    // Success keeps the status line; an error replaces it.
+    let before = h.state().session().status.clone();
+    h.state_mut().command("ui.theme", &json!({"mode": "dark"})).unwrap();
+    assert_eq!(h.state().session().status, before);
     for bad in [json!({}), json!({"mode": "blue"}), json!({"mode": 1}), json!({"mode": "dark", "x": 1}), json!([1])] {
         assert!(h.state_mut().command("ui.theme", &bad).is_err(), "{bad}");
     }
@@ -116,7 +134,7 @@ fn both_themes_are_readable() {
             assert!(contrast(t.warn, bg) >= 4.5, "warn {:?} on {bg:?}", t.warn);
         }
     }
-    assert_eq!(theme::of(Theme::Dark), DARK);
+    assert_eq!(theme::of(Theme::Light), LIGHT);
     for p in [ThemePreference::System, ThemePreference::Light, ThemePreference::Dark] {
         assert_eq!(theme::parse_choice(theme::choice_id(p)), Some(p));
     }
@@ -158,4 +176,25 @@ fn mode_buttons_switch_what_is_shown() {
     h.get_by_role_and_label(Role::Button, "Visible photo").click();
     h.run_steps(2);
     assert_eq!(h.state().session().view().mode, Mode::Visible);
+}
+
+#[test]
+fn every_control_has_a_name() {
+    // Empty window, then each kind of file with its panels filled, measurements and the theme menu open.
+    let mut h = harness(Start::default());
+    h.run_steps(2);
+    h.check_accessibility();
+    for (file, mode) in [("flir_c2.jpg", "overlay"), ("IR000574.BMT", "thermal"), ("infratec_varioscan-hr_camera-raw.irb", "thermal")] {
+        let mut h = harness(Start { file: Some(testfile(file)), ..Start::default() });
+        settle(&mut h);
+        h.state_mut().command("view.mode", &json!({ "mode": mode })).unwrap();
+        h.state_mut().command("measure.addSpot", &json!(null)).unwrap();
+        h.state_mut().command("measure.addBox", &json!(null)).unwrap();
+        h.state_mut().command("view.markExtremes", &json!({"on": true})).unwrap();
+        settle(&mut h);
+        h.check_accessibility();
+        h.get_by_label("Theme").click();
+        h.run_steps(2);
+        h.check_accessibility();
+    }
 }

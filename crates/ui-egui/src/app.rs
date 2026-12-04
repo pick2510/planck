@@ -143,10 +143,11 @@ impl App {
     pub fn command(&mut self, id: &str, params: &Value) -> Result<String, String> {
         if id.starts_with("ui.") {
             let r = self.ui_command(id, params);
-            self.session.status = match &r {
-                Ok(m) => m.clone(),
-                Err(e) => format!("error: {e}"),
-            };
+            match &r {
+                Ok(m) if m.is_empty() => {}
+                Ok(m) => self.session.status = m.clone(),
+                Err(e) => self.session.status = format!("error: {e}"),
+            }
             return r;
         }
         let r = self.session.run(id, params);
@@ -1383,6 +1384,8 @@ fn colorbar(ui: &mut egui::Ui, lut: &palette::Lut, lo: String, hi: String) {
         let seg = Rect::from_min_max(pos2(rect.left() + rect.width() * t0, rect.top()), pos2(rect.left() + rect.width() * t1 + 0.5, rect.bottom()));
         ui.painter().rect_filled(seg, 0.0, Color32::from_rgb(r, g, b));
     }
+    // An outline, so a palette's pale end stays visible on a light panel.
+    ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, theme::tokens(ui.ctx()).border), egui::StrokeKind::Outside);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(lo).color(theme::tokens(ui.ctx()).muted).size(12.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

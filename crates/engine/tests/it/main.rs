@@ -398,6 +398,46 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
     let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(back, json!({"theme": "light", "ribbon": {"minimised": true}}));
     assert!(!path.with_extension("json.tmp").exists());
+    // A file too large to read is not overwritten (it may hold a newer planck's settings).
+    std::fs::write(&path, format!(r#"{{"theme": "dark", "pad": "{}"}}"#, "x".repeat(100_000))).unwrap();
+    let mut big = Prefs::load(&path);
+    big.theme = Some("light".to_owned());
+    assert!(big.save(&path).is_err());
+    assert!(std::fs::metadata(&path).unwrap().len() > 100_000);
+    // Saves leave no temporary files, and two at once each write a whole file.
+    std::fs::write(&path, r#"{"theme": "dark"}"#).unwrap();
+    let writers: Vec<_> = ["light", "dark"]
+        .into_iter()
+        .map(|t| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for _ in 0..50 {
+                    let mut p = Prefs::load(&path);
+                    p.theme = Some(t.to_owned());
+                    p.save(&path).unwrap();
+                }
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    assert!(Prefs::load(&path).theme.is_some());
+    let names: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, [std::ffi::OsString::from("prefs.json")]);
+    // A link to the settings stays a link; the file it points to changes.
+    #[cfg(unix)]
+    {
+        let real = dir.join("real.json");
+        let link = dir.join("link.json");
+        std::fs::write(&real, r#"{"theme": "dark"}"#).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut p = Prefs::load(&link);
+        p.theme = Some("light".to_owned());
+        p.save(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(Prefs::load(&real).theme.as_deref(), Some("light"));
+    }
     // Saving creates the folder.
     let fresh = dir.join("new").join("prefs.json");
     let mut p = Prefs::default();

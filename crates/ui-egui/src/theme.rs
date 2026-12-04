@@ -123,6 +123,8 @@ fn configure(style: &mut egui::Style, theme: Theme) {
         w.corner_radius = egui::CornerRadius::same(6);
     }
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, t.border);
+    // What the host set up for the cursor (a test harness turns blinking off) stays.
+    v.text_cursor = style.visuals.text_cursor.clone();
     style.visuals = v;
 }
 
