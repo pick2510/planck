@@ -854,3 +854,23 @@ fn a_failed_choice_does_not_overwrite_a_newer_one_from_another_window() {
     let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
     assert_eq!(back, json!({"palette": "inferno", "theme": "light"}));
 }
+
+#[test]
+fn a_failed_card_choice_survives_other_cards_and_an_unreadable_file() {
+    let dir = temp_dir("pendingcard");
+    let prefs = dir.join("prefs.json");
+    let mut a = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(a.state_mut().command("ui.card", &json!({"card": "image", "on": false})).is_err());
+    std::fs::remove_dir(&prefs).unwrap();
+    // Another window hides another card; then the file can't be read for a while.
+    std::fs::write(&prefs, r#"{"hiddenCards": ["Camera"]}"#).unwrap();
+    let kept = std::fs::read(&prefs).unwrap();
+    std::fs::write(&prefs, vec![b' '; 128 * 1024]).unwrap();
+    assert!(a.state_mut().command("ui.theme", &json!({"mode": "light"})).is_err());
+    std::fs::write(&prefs, kept).unwrap();
+    // This window's next setting saves its Image choice beside the other window's.
+    a.state_mut().command("ui.theme", &json!({"mode": "dark"})).unwrap();
+    let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+    assert_eq!(back, json!({"hiddenCards": ["Camera", "Image"], "theme": "dark"}));
+}

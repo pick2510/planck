@@ -159,9 +159,9 @@ pub struct App {
     quit: bool,
     /// The inspector's cards hidden on the View tab.
     hidden_cards: Vec<Card>,
-    /// Settings chosen in this window whose save failed, each with what the file held then: saved with the next
-    /// one, unless another window has saved that setting since.
-    unsaved: Vec<(Pref, String)>,
+    /// Settings chosen in this window whose save failed, each with what the file held then (`None`: it couldn't be
+    /// read): saved with the next one, unless another window has saved that setting since.
+    unsaved: Vec<(Pref, Option<String>)>,
     /// Picture pixels per pixel of what is shown (edges enlarge the thermal image): the zoom shown and 1:1 count
     /// the image's own pixels.
     detail: f32,
@@ -441,6 +441,11 @@ impl App {
     /// show even when the choice can't be saved.
     /// Only what this window had hidden is saved, so a choice another window saved stays when both are shown here.
     fn show_card(&mut self, card: Card) -> Result<String, String> {
+        // A failed choice another window has since replaced doesn't make this one save over it.
+        if let Some(path) = &self.prefs_path {
+            let now = Prefs::load(path);
+            self.drop_superseded(&now, &[]);
+        }
         let mut save = Vec::new();
         if self.hidden_cards.contains(&card) || self.pending(Pref::Card(card)) {
             self.hidden_cards.retain(|c| *c != card);
@@ -473,8 +478,7 @@ impl App {
             return Ok(String::new());
         }
         let before = Prefs::load(&path);
-        // Pending choices another window has since overwritten are dropped: theirs is newer.
-        self.unsaved.retain(|(p, was)| !what.contains(p) && Self::saved_value(&before, *p) == *was);
+        self.drop_superseded(&before, what);
         let pending: Vec<Pref> = self.unsaved.iter().map(|(p, _)| *p).collect();
         let write = |this: &Self, prefs: &[Pref]| -> Result<(), String> {
             let mut p = before.clone();
@@ -499,11 +503,19 @@ impl App {
             Ok(()) => Ok(String::new()),
             Err(e) => {
                 for &p in what {
-                    self.unsaved.push((p, Self::saved_value(&before, p)));
+                    let was = before.unread().is_none().then(|| Self::saved_value(&before, p));
+                    self.unsaved.push((p, was));
                 }
                 Err(e)
             }
         }
+    }
+
+    /// Forgets failed choices another window has saved over since (theirs is newer), and those about to be made
+    /// again (`what`). A file that can't be read shows no change, so nothing else is forgotten then.
+    fn drop_superseded(&mut self, now: &Prefs, what: &[Pref]) {
+        let readable = now.unread().is_none();
+        self.unsaved.retain(|(p, was)| !what.contains(p) && (!readable || was.as_ref().is_none_or(|was| Self::saved_value(now, *p) == *was)));
     }
 
     /// What the settings file holds for one setting, to tell whether another window has changed it.
@@ -514,7 +526,8 @@ impl App {
             Pref::Inspector => format!("{:?}", p.inspector),
             Pref::Palette => format!("{:?}", p.palette),
             Pref::Unit => format!("{:?}", p.unit),
-            Pref::Card(card) => format!("{:?}", p.hidden_cards.as_ref().map(|h| h.iter().any(|c| Card::parse(c) == Some(card)))),
+            // Hidden or not: another card's change, or a list written for the first time, doesn't count.
+            Pref::Card(card) => p.hidden_cards.as_ref().is_some_and(|h| h.iter().any(|c| Card::parse(c) == Some(card))).to_string(),
         }
     }
 
