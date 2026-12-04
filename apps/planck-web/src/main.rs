@@ -5,15 +5,15 @@
 //! (Previous and Next go through the files given together), saving is a download, the settings live in the
 //! browser's storage, and there is no Quit.
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod web;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 fn main() {
     web::start();
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn main() {
     eprintln!("planck-web runs in a browser: build it with `trunk build --release` in apps/planck-web");
 }

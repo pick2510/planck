@@ -13,7 +13,7 @@ planck-thermogram.workspace = true
 planck-engine.workspace = true
 planck-ui-egui.workspace = true
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 eframe = "0.37"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"

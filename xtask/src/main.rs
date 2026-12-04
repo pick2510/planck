@@ -163,8 +163,9 @@ fn web_parity() -> Result<(), String> {
     // The engine's tests compile for WebAssembly too (running them needs threads and temporary folders WASI lacks).
     run(&cargo, &["test", "-p", "planck-engine", "--target", "wasm32-wasip1", "--no-run"])?;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let native = root.join("target/release/planck-cli");
-    let wasm = root.join("target/wasm32-wasip1/release/planck-cli.wasm");
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| root.join("target"));
+    let native = target.join("release").join(format!("planck-cli{}", std::env::consts::EXE_SUFFIX));
+    let wasm = target.join("wasm32-wasip1/release/planck-cli.wasm");
     let runner = root.join("xtask/wasi-run.mjs");
     // WASI sees only the folder it is given: the samples are copied into it.
     let work = root.join("target/web-parity");
@@ -191,10 +192,11 @@ fn web_parity() -> Result<(), String> {
     let mut kinds: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::new();
     let mut differ = Vec::new();
     for s in &samples {
-        let jobs: [(String, Vec<String>); 6] = [
+        let jobs: [(String, Vec<String>); 7] = [
             (format!("{s}.json"), vec!["inspect".into(), s.clone(), "--json".into()]),
             (format!("{s}-align.json"), vec!["align".into(), s.clone(), "--json".into()]),
             (format!("{s}-thermal.png"), vec!["render".into(), s.clone(), "-o".into(), "OUT".into()]),
+            (format!("{s}-thermal.jpg"), vec!["render".into(), s.clone(), "-o".into(), "OUT".into()]),
             (
                 format!("{s}-overlay.png"),
                 vec!["render".into(), s.clone(), "-o".into(), "OUT".into(), "--mode".into(), "overlay".into(), "--edges".into(), "50".into()],

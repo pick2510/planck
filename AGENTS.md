@@ -77,7 +77,7 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
     chosen in a small window (a browser has no save dialog to read an extension from); the bytes are those the
     desktop writes.
   - *Files given:* only names with an extension planck opens are read, as only those are listed in a folder; a
-    file over the size limit is refused before it is read, and a batch reads at most 1 GiB (all of it stays in the
+    file over the size limit is refused before it is read, and a batch reads at most 512 MiB (all of it stays in the
     page's memory while browsing). A newer pick or drop stops an older one still reading. Opening the batch passes
     over ordinary images and stops after as many files that fail to open as a search does.
   - *Commands with a path* (`file.open`, `export.*`, as `planck-cli run` uses them) refuse in a browser, saying

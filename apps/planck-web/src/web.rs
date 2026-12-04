@@ -14,8 +14,10 @@ use planck_ui_egui::{App, SettingsStore, Start};
 const CANVAS: &str = "planck_canvas";
 /// Where the settings are kept in the browser's storage.
 const SETTINGS_KEY: &str = "planck.settings";
-/// Most bytes read from one batch of files given (each is kept while browsing; a browser's memory is limited).
-const MAX_BATCH: f64 = 1024.0 * 1024.0 * 1024.0;
+/// Most bytes read from one batch of files given. Each is kept while browsing, and the batch shown stays until a
+/// new one opens, with a copy made while each file is read: about three times this at the peak, in a page whose
+/// memory never shrinks and whose running out ends it.
+const MAX_BATCH: f64 = 512.0 * 1024.0 * 1024.0;
 /// How long a download's data stays available to the browser (it starts the download in its own time).
 const DOWNLOAD_KEEP_MS: f64 = 60_000.0;
 
@@ -95,7 +97,10 @@ impl eframe::App for WebApp {
         // Dropped files are read by the browser, asynchronously; too large ones not at all.
         // Read once, also when egui runs this pass again.
         let dropped = if ui.ctx().current_pass_index() == 0 { ui.ctx().input(|i| i.raw.dropped_files.clone()) } else { Vec::new() };
-        if !dropped.is_empty() {
+        // Nothing planck opens: said so, and a pick or drop still reading goes on.
+        if !dropped.is_empty() && !dropped.iter().any(|f| opens(&f.path().to_string_lossy())) {
+            self.inbox.borrow_mut().problems.push(NOTHING.to_owned());
+        } else if !dropped.is_empty() {
             let (inbox, ctx) = (Rc::clone(&self.inbox), self.ctx.clone());
             let ticket = begin(&inbox);
             wasm_bindgen_futures::spawn_local(async move {
@@ -109,12 +114,17 @@ impl eframe::App for WebApp {
                     if !current(&inbox, ticket) {
                         return;
                     }
-                    if let Some(problem) = f.web_file().and_then(|w| budget.take(&name, w.size())) {
+                    // The size as the browser states it; read first and counted after when it states none.
+                    let stated = f.web_file().map(|w| w.size());
+                    if let Some(problem) = stated.and_then(|size| budget.take(&name, size)) {
                         problems.push(problem);
                         continue;
                     }
                     match f.bytes_async().await {
-                        Ok(bytes) => keep(&inbox, ticket, name, bytes),
+                        Ok(bytes) => match stated.is_none().then(|| budget.take(&name, bytes.len() as f64)).flatten() {
+                            Some(problem) => problems.push(problem),
+                            None => keep(&inbox, ticket, name, bytes),
+                        },
                         Err(e) => problems.push(format!("{name}: could not be read ({e})")),
                     }
                 }
@@ -178,6 +188,9 @@ impl Budget {
         None
     }
 }
+
+/// What a pick or drop with no name planck opens says.
+const NOTHING: &str = "none of the files given is of a kind planck opens";
 
 /// Whether planck opens a file of this name (only those are read, as only those are listed in a folder).
 fn opens(name: &str) -> bool {
@@ -246,6 +259,12 @@ impl WebApp {
                 return;
             }
             let (inbox, ctx, list) = (Rc::clone(&inbox), ctx.clone(), input_.files());
+            let names = (0..list.as_ref().map_or(0, web_sys::FileList::length)).filter_map(|i| list.as_ref().and_then(|l| l.get(i)));
+            if !names.map(|f| f.name()).any(|n| opens(&n)) {
+                inbox.borrow_mut().problems.push(NOTHING.to_owned());
+                ctx.request_repaint();
+                return;
+            }
             let ticket = begin(&inbox);
             wasm_bindgen_futures::spawn_local(async move {
                 let mut problems = Vec::new();
