@@ -514,9 +514,10 @@ fn run(command: Command) -> Result<String, String> {
                     if !stopping {
                         settle(&mut s);
                     }
-                    // A search that paused at its limit (many other files) goes on, as pressing again would.
+                    // A search that paused at its limit (many other files) goes on, as pressing again would; one that
+                    // failed (the folder became unreadable) keeps its place for a retry, so it ends the loop.
                     let delta = if id == "file.previous" { -1 } else { 1 };
-                    while browse && !stopping && s.generation() == generation && s.search_paused(delta) {
+                    while browse && !stopping && s.generation() == generation && s.search_paused(delta) && !s.status.starts_with("error: ") {
                         s.step(delta)?;
                         settle(&mut s);
                     }
