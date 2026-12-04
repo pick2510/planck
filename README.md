@@ -1,8 +1,14 @@
 # planck
 
-A viewer for thermograms (thermal images), written in Rust with [egui](https://github.com/emilk/egui). Runs on
-Linux, Windows and macOS, and in the browser at <https://pick2510.github.io/planck/> (files are read in the browser
-and never uploaded).
+A viewer for thermograms (thermal images) from FLIR, testo and InfraTec cameras. It shows the temperatures under the
+pointer, measures them with spots, boxes, lines and polylines (a line's profile plots the temperature along it),
+recomputes them when you change emissivity, distance and the other measurement parameters, and lays the camera's
+visible-light photo over the thermal image with the parallax between both cameras corrected. Exports give the picture
+as shown or the temperatures as data, and `planck-cli` does all of it from scripts. planck never modifies your files.
+
+Written in Rust with [egui](https://github.com/emilk/egui). Runs on Linux, Windows and macOS, and in the browser at
+<https://pick2510.github.io/planck/> (files are read in the browser and never uploaded). Downloads:
+[releases](https://github.com/pick2510/planck/releases).
 
 <img src="assets/icon/planck-256.png" width="96" alt="planck icon">
 
@@ -110,9 +116,9 @@ Exit status: 0 success, 1 failure, 2 usage error. With `--json`, stdout holds on
 
 ## Acknowledgements
 
-planck's feature set follows [Blackbody](https://github.com/anieuwland/blackbody) by Arthur Nieuwland, a GTK
-thermogram viewer. planck is an independent implementation: no Blackbody code was used, and planck does not share
-Blackbody's licence (EUPL-1.2).
+planck took the feature set of [Blackbody](https://github.com/anieuwland/blackbody) by Arthur Nieuwland, a GTK
+thermogram viewer, as its starting point, and has since developed in its own direction. planck is an independent
+implementation: no Blackbody code was used, and planck does not share Blackbody's licence (EUPL-1.2).
 
 The headless screenshots (`ui_shot`: egui_kittest with an offscreen wgpu renderer, driven by a JSON-lines script)
 follow the approach of [RustGIS](https://github.com/opengeos/RustGIS) (Apache-2.0); no RustGIS code was used.
