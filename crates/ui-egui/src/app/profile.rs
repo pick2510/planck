@@ -382,6 +382,24 @@ fn tick_label(v: f32, step: f32) -> String {
     format!("{v:.decimals$}")
 }
 
+/// The plot's header (name, statistics `(max, min, mean)` of the sampled part, length) and, when the samples stop
+/// short of the path's end (`complete` false, `length` sampled of `full_length`), the warning saying so. Without
+/// temperatures, the header says where there are none: along the path, or in its sampled part.
+fn summary(name: &str, stats: Option<(f32, f32, f32)>, sym: &str, length: f32, full_length: f32, complete: bool) -> (String, Option<String>) {
+    let header = match (stats, complete) {
+        (Some((hi, lo, mean)), _) => {
+            let shown = if complete { length } else { full_length };
+            format!("{name}   max {hi:.1} {sym}   min {lo:.1} {sym}   mean {mean:.1} {sym}   length {shown:.1} px")
+        }
+        (None, true) => format!("{name}   no temperatures along it"),
+        (None, false) => format!("{name}   no temperatures in the sampled part   length {full_length:.1} px"),
+    };
+    let warning = (!complete).then(|| {
+        format!("Only the first {length:.1} px of {full_length:.1} px are sampled ({} samples at most).", planck_thermogram::measure::MAX_SAMPLES)
+    });
+    (header, warning)
+}
+
 /// Draws the plot of `samples` (temperature in `unit` against distance) in `rect`, with the polyline's corners,
 /// the profile's name and statistics, and a mark at distance `mark` (from the image). Returns the distance under
 /// the pointer, if it is on the plot.
@@ -410,11 +428,7 @@ fn plot(
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     let mean = (!values.is_empty()).then(|| (mean / values.len() as f64) as f32);
     let sym = unit.symbol();
-    let header = match mean {
-        Some(mean) if !complete => format!("{name}   max {hi:.1} {sym}   min {lo:.1} {sym}   mean {mean:.1} {sym}   length {full_length:.1} px"),
-        Some(mean) => format!("{name}   max {hi:.1} {sym}   min {lo:.1} {sym}   mean {mean:.1} {sym}   length {length:.1} px"),
-        None => format!("{name}   no temperatures along it"),
-    };
+    let (header, warning) = summary(name, mean.map(|m| (hi, lo, m)), sym, length, full_length, complete);
     // Wrapped to the plot's width, so a long name keeps the statistics in view (and in a saved picture).
     let wrap = (rect.width() - 20.0).max(40.0);
     let header = painter.layout(header, FontId::proportional(12.0), t.text, wrap);
@@ -422,13 +436,7 @@ fn plot(
     painter.galley(rect.left_top() + vec2(10.0, 8.0), header, t.text);
     // Past the most samples taken, only the start is sampled (the statistics are of that part): said on a row of its
     // own, wrapped to the plot's width.
-    let warning = (!complete && mean.is_some()).then(|| {
-        let text = format!(
-            "Only the first {length:.1} px of {full_length:.1} px are sampled ({} samples at most).",
-            planck_thermogram::measure::MAX_SAMPLES
-        );
-        painter.layout(text, FontId::proportional(11.0), t.warn, wrap)
-    });
+    let warning = warning.map(|text| painter.layout(text, FontId::proportional(11.0), t.warn, wrap));
     if let Some(g) = warning {
         let h = g.size().y;
         painter.galley(rect.left_top() + vec2(10.0, top + 2.0), g, t.warn);
@@ -538,6 +546,25 @@ mod tests {
             assert!(t.len() >= 2 && t.len() <= 12, "{span}: {t:?}");
             assert!(t.windows(2).all(|w| w[1] > w[0]));
         }
+    }
+
+    #[test]
+    fn an_incomplete_profile_always_says_so_and_claims_only_its_sampled_part() {
+        let stats = Some((30.0, 10.0, 20.0));
+        // Complete: no warning, whatever the temperatures.
+        for s in [stats, None] {
+            assert!(summary("P", s, "°C", 50.0, 50.0, true).1.is_none());
+        }
+        assert!(summary("P", None, "°C", 50.0, 50.0, true).0.contains("no temperatures along it"));
+        // Incomplete: always warned, with or without temperatures in the sampled part (e.g. a start off the image).
+        for s in [stats, None] {
+            let (header, warning) = summary("P", s, "°C", 99_999.0, 99_999.4, false);
+            let warning = warning.expect("warned");
+            assert!(warning.contains("99999.0") && warning.contains("99999.4"), "{warning}");
+            assert!(!header.contains("along it"), "{header}");
+        }
+        assert!(summary("P", None, "°C", 99_999.0, 120_000.0, false).0.contains("in the sampled part"));
+        assert!(summary("P", stats, "°C", 99_999.0, 120_000.0, false).0.contains("length 120000.0 px"));
     }
 
     #[test]
