@@ -10,7 +10,7 @@ use serde_json::Value;
 
 /// Each crate's layer. A crate may depend on crates of lower layers only; the apps sit on top and don't depend on
 /// each other. A crate not listed here fails the check, so a new one gets its place on purpose.
-const LAYERS: &[(&str, u8)] = &[("planck-thermogram", 0), ("planck-engine", 1)];
+const LAYERS: &[(&str, u8)] = &[("planck-thermogram", 0), ("planck-engine", 1), ("planck-ui-egui", 2)];
 const APPS: &[&str] = &["planck", "planck-cli"];
 const APP: u8 = 9;
 /// The layer from which GUI crates may be used (the UI layer, then the apps).

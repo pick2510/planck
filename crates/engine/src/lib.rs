@@ -8,6 +8,9 @@
 
 pub mod cmd;
 pub mod folder;
+pub mod prefs;
+
+pub use prefs::Prefs;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};

@@ -373,3 +373,35 @@ fn the_parallax_fit_runs_when_the_photo_is_used() {
     s.open(&flir(), false).unwrap();
     assert_eq!(s.view().shift, (0.0, 0.0));
 }
+
+#[test]
+fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
+    use planck_engine::Prefs;
+    let dir = temp_dir("prefs");
+    let path = dir.join("sub").join("prefs.json");
+    // Missing, broken, the wrong shape, an unknown theme, too large, a folder: the defaults.
+    assert_eq!(Prefs::load(&path), Prefs::default());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for text in ["{", "[1]", "\"light\"", r#"{"theme": "blue"}"#, r#"{"theme": 1}"#] {
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(Prefs::load(&path).theme, None, "{text}");
+    }
+    std::fs::write(&path, format!(r#"{{"theme": "light", "pad": "{}"}}"#, "x".repeat(100_000))).unwrap();
+    assert_eq!(Prefs::load(&path).theme, None, "too large");
+    assert_eq!(Prefs::load(&dir).theme, None, "a folder");
+    // A newer planck's keys are written back as read.
+    std::fs::write(&path, r#"{"theme": "dark", "ribbon": {"minimised": true}}"#).unwrap();
+    let mut p = Prefs::load(&path);
+    assert_eq!(p.theme.as_deref(), Some("dark"));
+    p.theme = Some("light".to_owned());
+    p.save(&path).unwrap();
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(back, json!({"theme": "light", "ribbon": {"minimised": true}}));
+    assert!(!path.with_extension("json.tmp").exists());
+    // Saving creates the folder.
+    let fresh = dir.join("new").join("prefs.json");
+    let mut p = Prefs::default();
+    p.theme = Some("system".to_owned());
+    p.save(&fresh).unwrap();
+    assert_eq!(Prefs::load(&fresh).theme.as_deref(), Some("system"));
+}
