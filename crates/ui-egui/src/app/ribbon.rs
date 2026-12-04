@@ -572,21 +572,19 @@ impl App {
         self.group(ui, "Inspector cards", |this, ui| {
             this.record("ui.card");
             // Two columns of checkboxes, three to a column.
+            // Always enabled, as the command is: a card chosen while the inspector is hidden shows when it opens.
             let mut toggled = None;
-            ui.add_enabled_ui(this.inspector, |ui| {
-                for column in Card::ALL.chunks(3) {
-                    widgets::stack(ui, |ui| {
-                        for &card in column {
-                            let mut shown = !this.hidden_cards.contains(&card);
-                            if ui.checkbox(&mut shown, card.label()).changed() {
-                                toggled = Some((card, shown));
-                            }
+            let hint = Self::hint("ui.card", "Show this card in the inspector");
+            for column in Card::ALL.chunks(3) {
+                widgets::stack(ui, |ui| {
+                    for &card in column {
+                        let mut shown = !this.hidden_cards.contains(&card);
+                        if ui.checkbox(&mut shown, card.label()).on_hover_text(&hint).changed() {
+                            toggled = Some((card, shown));
                         }
-                    });
-                }
-            })
-            .response
-            .on_disabled_hover_text("The inspector is hidden: show it first");
+                    }
+                });
+            }
             if let Some((card, on)) = toggled {
                 this.run_ui("ui.card", &json!({ "card": card.label(), "on": on }));
             }

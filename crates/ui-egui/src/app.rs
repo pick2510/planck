@@ -370,14 +370,8 @@ impl App {
             "ui.card" => {
                 let name = p.get("card").and_then(Value::as_str).ok_or("card: image, measurements, parameters, camera or notes")?;
                 let card = Card::parse(name).ok_or_else(|| format!("unknown card {name:?} (image, measurements, parameters, camera or notes)"))?;
-                let shown = !self.hidden_cards.contains(&card);
-                if on(shown)? {
-                    self.hidden_cards.retain(|c| *c != card);
-                } else if shown {
-                    self.hidden_cards.push(card);
-                }
-                let hidden: Vec<String> = self.hidden_cards.iter().map(|c| c.label().to_owned()).collect();
-                self.save_pref(|p| p.hidden_cards = Some(hidden))
+                let on = on(!self.hidden_cards.contains(&card))?;
+                self.set_card(card, on)
             }
             "ui.fit" => {
                 // The last request wins over a zoom not yet done.
@@ -397,11 +391,11 @@ impl App {
                 let i = self.selected.ok_or("no measurement is selected")?;
                 let name = self.session.doc().and_then(|d| d.measurements.get(i)).map(Measurement::display_label).ok_or("no such measurement")?;
                 self.renaming = Some((i, name));
-                self.show_inspector()
+                self.show_card(Card::Measurements)
             }
             "ui.parameters" => {
                 self.focus_params = true;
-                self.show_inspector()
+                self.show_card(Card::Parameters)
             }
             "ui.quit" => {
                 self.quit = true;
@@ -417,6 +411,32 @@ impl App {
             }
             _ => Err(format!("unknown command {id:?}")),
         }
+    }
+
+    /// Shows or hides an inspector card, and saves the choice. Names in the settings file this planck doesn't know
+    /// (a newer one's cards) are kept.
+    fn set_card(&mut self, card: Card, on: bool) -> Result<String, String> {
+        let was = self.hidden_cards.contains(&card);
+        if on {
+            self.hidden_cards.retain(|c| *c != card);
+        } else if !was {
+            self.hidden_cards.push(card);
+        }
+        if was == !on {
+            return Ok(String::new());
+        }
+        let known: Vec<String> = self.hidden_cards.iter().map(|c| c.label().to_owned()).collect();
+        self.save_pref(|p| {
+            let mut hidden: Vec<String> = p.hidden_cards.take().unwrap_or_default().into_iter().filter(|c| Card::parse(c).is_none()).collect();
+            hidden.extend(known);
+            p.hidden_cards = Some(hidden);
+        })
+    }
+
+    /// Shows the inspector and one of its cards when something in it is asked for (both kept for next time).
+    fn show_card(&mut self, card: Card) -> Result<String, String> {
+        self.set_card(card, true)?;
+        self.show_inspector()
     }
 
     /// Opens the inspector (and keeps it open next time) when something in it is asked for.
@@ -627,6 +647,7 @@ impl App {
             Err(e) => {
                 self.session.status = format!("error: {e}");
                 self.fit_view = true;
+                self.detail = 1.0;
                 return;
             }
         };

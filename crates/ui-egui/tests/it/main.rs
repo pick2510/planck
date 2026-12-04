@@ -623,20 +623,41 @@ fn a_peek_opens_over_the_picture() {
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "Spot").is_some(), "the ribbon shows");
     assert_eq!(h.get_by_label("Image").rect(), before, "nothing below it moved");
+    // A click on the peek's empty part, over the picture, reaches neither the picture nor closes it.
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [40, 30] }] })).unwrap();
+    h.run_steps(2);
+    let spot = h.get_by_role_and_label(Role::Button, "Spot").rect();
+    click_at(&mut h, egui::pos2(700.0, spot.center().y));
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Spot").is_some(), "still open");
+    assert_eq!(h.state().session().doc().unwrap().measurements.len(), 1);
     h.get_by_role_and_label(Role::Button, "Spot").click();
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "Spot").is_none(), "an action ends the peek");
+    // A click on the picture below closes a peek too.
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    click_at(&mut h, egui::pos2(300.0, 600.0));
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Spot").is_none());
 }
 
 #[test]
 fn the_zoom_shown_counts_the_image_pixels_whatever_the_edges() {
     let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
     settle(&mut h);
+    // The zoom in the status bar (the edges field shows a per cent too).
     let zoom = |h: &Harness<'_, App>| -> f32 {
-        let t: String =
-            h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect();
-        t.trim_end_matches(" %").parse().unwrap()
+        let t: Vec<String> = h
+            .query_all_by_label_contains(" %")
+            .filter(|n| n.rect().top() > 800.0 - 30.0)
+            .filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string())))
+            .collect();
+        let [one] = t.as_slice() else { panic!("{t:?}") };
+        one.trim_end_matches(" %").parse().unwrap()
     };
+    h.get_by_role_and_label(Role::Tab, "Photo").click();
+    h.run_steps(2);
     let plain = zoom(&h);
     h.state_mut().command("view.edges", &json!({"percent": 50})).unwrap();
     settle(&mut h);
@@ -692,4 +713,30 @@ fn ribbon_labels_keep_to_one_line() {
         let r = h.get_by_role_and_label(Role::CheckBox, card).rect();
         assert!(r.height() <= 24.0 && r.width() > r.height(), "{card}: {r:?}");
     }
+}
+
+#[test]
+fn a_card_asked_for_shows_and_cards_this_planck_does_not_know_are_kept() {
+    let dir = temp_dir("cards");
+    let prefs = dir.join("prefs.json");
+    std::fs::write(&prefs, r#"{"hiddenCards": ["Parameters", "Histogram"]}"#).unwrap();
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), prefs: Some(prefs.clone()), ..Start::default() });
+    settle(&mut h);
+    // On the Home tab only the card is called Parameters.
+    assert_eq!(h.query_all_by_label("Parameters").count(), 0);
+    h.state_mut().command("ui.parameters", &json!(null)).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_label("Parameters").count(), 1, "shown, and it stays");
+    h.state_mut().command("ui.card", &json!({"card": "camera", "on": false})).unwrap();
+    let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+    assert_eq!(back["hiddenCards"], json!(["Histogram", "Camera"]));
+}
+
+#[test]
+fn starting_writes_no_settings() {
+    let dir = temp_dir("nowrite");
+    let prefs = dir.join("prefs.json");
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), prefs: Some(prefs.clone()), ..Start::default() });
+    settle(&mut h);
+    assert!(!prefs.exists(), "the camera palette and °C are defaults, not choices");
 }
