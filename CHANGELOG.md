@@ -5,9 +5,10 @@
 - A Rainbow palette for every file (`--palette rainbow`, Home › Palette): navy through blue, green, yellow, orange
   and red to pale cream, the look thermal cameras call rainbow, with planck's own colours. Before, that look was
   shown only for files whose camera stored such a palette.
-- The web page says what planck is: a descriptive title and description, a short text shown while the app loads
-  (and to search engines and browsers without JavaScript), a preview picture and tags for link previews, and
-  `robots.txt` and `sitemap.xml`. The preview picture shows a made-up scene (`assets/social`).
+- The web page says what planck is: the planck logo turns while the app loads, above a short text about planck
+  (shown to search engines and browsers without JavaScript too); a descriptive title and description, a preview
+  picture and tags for link previews, and `robots.txt` and `sitemap.xml`. The preview picture shows a made-up scene
+  (`assets/social`).
 
 ## 0.1.0 (2026-12-04)
 

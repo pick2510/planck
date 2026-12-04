@@ -21,6 +21,7 @@
   <link data-trunk rel="copy-file" href="../../LICENSE-APACHE">
   <link data-trunk rel="copy-file" href="../../ATTRIBUTION.md">
   <link data-trunk rel="copy-file" href="../../assets/social/planck-social.png">
+  <link data-trunk rel="copy-file" href="../../assets/icon/planck-256.png">
   <link data-trunk rel="copy-file" href="static/robots.txt">
   <link data-trunk rel="copy-file" href="static/sitemap.xml">
   <link data-trunk rel="rust" data-bin="planck-web" data-cargo-profile="web" data-wasm-opt="z">
@@ -36,7 +37,10 @@
     #planck_local code { padding: 6px 10px; border-radius: 6px; background: #262320; }
     /* While the app loads (or without JavaScript), the page says what planck is; the running app covers it. */
     #planck_loading { inset: 0 0 auto 0; }
-    #planck_about { box-sizing: border-box; height: 100%; overflow: auto; padding: 72px 24px 24px; color: #A39A90;
+    #planck_loading img { width: 96px; height: 96px; animation: planck_spin 6s linear infinite; }
+    @keyframes planck_spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { #planck_loading img { animation: none; } }
+    #planck_about { box-sizing: border-box; height: 100%; overflow: auto; padding: 176px 24px 24px; color: #A39A90;
       font: 14px/1.5 system-ui, sans-serif; text-align: center; }
     #planck_about h1 { margin: 0 0 8px; color: #ECE7E1; font-size: 22px; font-weight: 600; }
     #planck_about p { max-width: 640px; margin: 0 auto 10px; }
@@ -60,7 +64,7 @@
   </main>
   <canvas id="planck_canvas"></canvas>
   <noscript><style>#planck_canvas, #planck_loading { display: none; }</style></noscript>
-  <div id="planck_loading">Loading planck&hellip;</div>
+  <div id="planck_loading"><img src="planck-256.png" alt=""><div>Loading planck&hellip;</div></div>
   <div id="planck_crash" role="alert" hidden>planck stopped after an internal error. Reload the page, and please report it with the file that caused it.</div>
   <div id="planck_local" role="alert" hidden>
     <strong>planck needs a web server</strong>

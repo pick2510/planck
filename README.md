@@ -122,7 +122,8 @@ thermogram viewer, as its starting point, and has since developed in its own dir
 implementation: no Blackbody code was used, and planck does not share Blackbody's licence (EUPL-1.2).
 
 The headless screenshots (`ui_shot`: egui_kittest with an offscreen wgpu renderer, driven by a JSON-lines script)
-follow the approach of [RustGIS](https://github.com/opengeos/RustGIS) (Apache-2.0); no RustGIS code was used.
+follow the approach of [RustGIS](https://github.com/opengeos/RustGIS) (Apache-2.0), as does the web page's turning
+logo while it loads; no RustGIS code was used.
 
 FLIR is a trademark of Teledyne FLIR LLC. planck is not affiliated with or endorsed by Teledyne FLIR; the name is
 used only to say which files planck opens.
