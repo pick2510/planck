@@ -174,7 +174,12 @@ fn web_parity() -> Result<(), String> {
     for d in ["native", "wasm", "tmp"] {
         std::fs::create_dir_all(work.join(d)).map_err(|e| format!("{}: {e}", work.display()))?;
     }
-    wasi_tests(&cargo, &runner, &work.join("tmp"))?;
+    // The tests reach their files by absolute path, which WASI maps only where paths start at `/`.
+    if cfg!(unix) {
+        wasi_tests(&cargo, &runner, &work.join("tmp"))?;
+    } else {
+        println!("skipped the engine's tests under WASI: they need a Unix host (absolute paths starting at /)");
+    }
     let mut samples: Vec<String> = std::fs::read_dir(root.join("testfiles"))
         .map_err(|e| format!("testfiles: {e}"))?
         .filter_map(Result::ok)
@@ -263,33 +268,46 @@ fn target_installed(target: &str) -> bool {
 fn wasi_tests(cargo: &str, runner: &std::path::Path, tmp: &std::path::Path) -> Result<(), String> {
     let args = ["test", "-p", "planck-engine", "--target", "wasm32-wasip1", "--no-run", "--message-format=json"];
     println!("$ cargo {}", args.join(" "));
-    let out = Command::new(cargo).args(args).output().map_err(|e| format!("cargo test: {e}"))?;
+    // Cargo's progress and warnings show as it builds; only its messages (stdout) are read.
+    let out = Command::new(cargo).args(args).stderr(std::process::Stdio::inherit()).output().map_err(|e| format!("cargo test: {e}"))?;
     if !out.status.success() {
-        return Err(format!("building the engine's tests for WASI failed: {}", String::from_utf8_lossy(&out.stderr)));
+        return Err("building the engine's tests for WASI failed".to_owned());
     }
     let programs: Vec<String> = String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter_map(|m| m.get("executable").and_then(Value::as_str).map(str::to_owned))
         .collect();
-    if programs.is_empty() {
-        return Err("no engine test program was built for WASI".to_owned());
-    }
+    let mut passed = 0usize;
     for program in &programs {
         println!("$ node {} --tests {program}", runner.display());
-        let status = Command::new("node")
+        let out = Command::new("node")
             .arg("--no-warnings")
             .arg(runner)
             .arg("--tests")
             .arg(program)
             .arg("--test-threads=1")
             .env("PLANCK_TEST_TMP", tmp)
-            .status()
+            .stderr(std::process::Stdio::inherit())
+            .output()
             .map_err(|e| format!("node: {e}"))?;
-        if !status.success() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        print!("{text}");
+        // A failing test aborts its program there (no unwinding in WebAssembly): the tests after it don't run.
+        if !out.status.success() {
             return Err(format!("the engine's tests failed under WASI: {program}"));
         }
+        // "test result: ok. 17 passed; …"
+        passed += text
+            .lines()
+            .filter_map(|l| l.strip_prefix("test result: ok. "))
+            .filter_map(|l| l.split(' ').next().and_then(|n| n.parse::<usize>().ok()))
+            .sum::<usize>();
     }
+    if passed == 0 {
+        return Err("no engine test ran under WASI".to_owned());
+    }
+    println!("{passed} engine tests passed under WASI");
     Ok(())
 }
 

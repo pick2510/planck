@@ -42,7 +42,8 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    // Under WASI (cargo xtask web-parity) there is no temporary folder or process id: the runner names a folder.
+    // Under WASI (cargo xtask web-parity) there is no temporary folder or process id: the runner names a folder,
+    // one per run (it wipes it first and runs one test program at a time).
     let (base, id) = match std::env::var_os("PLANCK_TEST_TMP") {
         Some(base) => (PathBuf::from(base), 0),
         None => (std::env::temp_dir(), std::process::id()),
