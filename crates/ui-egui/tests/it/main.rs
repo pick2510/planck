@@ -837,3 +837,20 @@ fn asking_for_a_shown_card_leaves_another_windows_choices_alone() {
     let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
     assert_eq!(back, json!({"inspector": false, "hiddenCards": ["Parameters"]}));
 }
+
+#[test]
+fn a_failed_choice_does_not_overwrite_a_newer_one_from_another_window() {
+    let dir = temp_dir("superseded");
+    let prefs = dir.join("prefs.json");
+    let mut a = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+    // This window's palette can't be saved (a folder in the file's place)…
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(a.state_mut().command("view.palette", &json!({"palette": "turbo"})).is_err());
+    std::fs::remove_dir(&prefs).unwrap();
+    // …another window then saves its own…
+    std::fs::write(&prefs, r#"{"palette": "inferno"}"#).unwrap();
+    // …and this window's next setting leaves it.
+    a.state_mut().command("ui.theme", &json!({"mode": "light"})).unwrap();
+    let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+    assert_eq!(back, json!({"palette": "inferno", "theme": "light"}));
+}

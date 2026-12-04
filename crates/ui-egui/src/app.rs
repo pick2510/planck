@@ -159,8 +159,9 @@ pub struct App {
     quit: bool,
     /// The inspector's cards hidden on the View tab.
     hidden_cards: Vec<Card>,
-    /// Settings chosen in this window whose save failed: saved with the next one.
-    unsaved: Vec<Pref>,
+    /// Settings chosen in this window whose save failed, each with what the file held then: saved with the next
+    /// one, unless another window has saved that setting since.
+    unsaved: Vec<(Pref, String)>,
     /// Picture pixels per pixel of what is shown (edges enlarge the thermal image): the zoom shown and 1:1 count
     /// the image's own pixels.
     detail: f32,
@@ -440,39 +441,81 @@ impl App {
     /// show even when the choice can't be saved.
     /// Only what this window had hidden is saved, so a choice another window saved stays when both are shown here.
     fn show_card(&mut self, card: Card) -> Result<String, String> {
-        let ask = self.hidden_cards.contains(&card) || self.unsaved.contains(&Pref::Card(card));
-        let shown = if ask { self.set_card(card, true) } else { Ok(String::new()) };
-        let opened = self.show_inspector();
-        shown.and(opened)
+        let mut save = Vec::new();
+        if self.hidden_cards.contains(&card) || self.pending(Pref::Card(card)) {
+            self.hidden_cards.retain(|c| *c != card);
+            save.push(Pref::Card(card));
+        }
+        if !self.inspector || self.pending(Pref::Inspector) {
+            self.inspector = true;
+            save.push(Pref::Inspector);
+        }
+        // One write for both, so a restart never finds only one of them saved.
+        self.save_prefs(&save)
     }
 
-    /// Opens the inspector (and keeps it open next time) when something in it is asked for.
-    fn show_inspector(&mut self) -> Result<String, String> {
-        if self.inspector && !self.unsaved.contains(&Pref::Inspector) {
+    /// A save of this setting failed and is still to be made.
+    fn pending(&self, pref: Pref) -> bool {
+        self.unsaved.iter().any(|(p, _)| *p == pref)
+    }
+
+    fn save_pref(&mut self, what: Pref) -> Result<String, String> {
+        self.save_prefs(&[what])
+    }
+
+    /// Changes settings in the settings file, in one write (read again first, so another planck's choices are kept).
+    /// The file is written only when a setting changes there; a file that can't be read is reported, not taken as
+    /// holding the choice. A choice that failed to save goes with the next write, unless another window has saved
+    /// that setting since; if the two together can't be saved, the new choice is tried alone.
+    fn save_prefs(&mut self, what: &[Pref]) -> Result<String, String> {
+        let Some(path) = self.prefs_path.clone() else { return Ok(String::new()) };
+        if what.is_empty() && self.unsaved.is_empty() {
             return Ok(String::new());
         }
-        self.inspector = true;
-        self.save_pref(Pref::Inspector)
+        let before = Prefs::load(&path);
+        // Pending choices another window has since overwritten are dropped: theirs is newer.
+        self.unsaved.retain(|(p, was)| !what.contains(p) && Self::saved_value(&before, *p) == *was);
+        let pending: Vec<Pref> = self.unsaved.iter().map(|(p, _)| *p).collect();
+        let write = |this: &Self, prefs: &[Pref]| -> Result<(), String> {
+            let mut p = before.clone();
+            for &pref in prefs {
+                this.write_pref(&mut p, pref);
+            }
+            if p != before || before.unread().is_some() {
+                p.save(&path).map_err(|e| format!("setting not saved: {e}"))?;
+            }
+            Ok(())
+        };
+        let all: Vec<Pref> = what.iter().copied().chain(pending.iter().copied()).collect();
+        let result = match write(self, &all) {
+            Ok(()) => {
+                self.unsaved.clear();
+                Ok(())
+            }
+            Err(e) if !pending.is_empty() && !what.is_empty() => write(self, what).map_err(|_| e),
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(()) => Ok(String::new()),
+            Err(e) => {
+                for &p in what {
+                    self.unsaved.push((p, Self::saved_value(&before, p)));
+                }
+                Err(e)
+            }
+        }
     }
 
-    /// Changes one setting in the settings file (read again first, so another planck's choices are kept). The file
-    /// is written only when the setting changes there; a file that can't be read is reported, not taken as holding
-    /// the choice. A choice that failed to save is saved with the next one (or when made again).
-    fn save_pref(&mut self, what: Pref) -> Result<String, String> {
-        let Some(path) = self.prefs_path.clone() else { return Ok(String::new()) };
-        if !self.unsaved.contains(&what) {
-            self.unsaved.push(what);
+    /// What the settings file holds for one setting, to tell whether another window has changed it.
+    fn saved_value(p: &Prefs, pref: Pref) -> String {
+        match pref {
+            Pref::Theme => format!("{:?}", p.theme),
+            Pref::Ribbon => format!("{:?}", p.ribbon_minimized),
+            Pref::Inspector => format!("{:?}", p.inspector),
+            Pref::Palette => format!("{:?}", p.palette),
+            Pref::Unit => format!("{:?}", p.unit),
+            Pref::Card(card) => format!("{:?}", p.hidden_cards.as_ref().map(|h| h.iter().any(|c| Card::parse(c) == Some(card)))),
         }
-        let before = Prefs::load(&path);
-        let mut prefs = before.clone();
-        for &pref in &self.unsaved {
-            self.write_pref(&mut prefs, pref);
-        }
-        if prefs != before || before.unread().is_some() {
-            prefs.save(&path).map_err(|e| format!("setting not saved: {e}"))?;
-        }
-        self.unsaved.clear();
-        Ok(String::new())
     }
 
     /// Puts this window's value of one setting into `p`.
