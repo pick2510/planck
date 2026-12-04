@@ -70,6 +70,8 @@ struct Inbox {
     files: Option<Vec<(String, Vec<u8>)>>,
     /// The newest pick or drop: an older one still reading stops, and what it read is dropped.
     latest: u64,
+    /// What the newest pick or drop has read so far (here, not with the reader, so a newer one frees it at once).
+    reading: Vec<(String, Vec<u8>)>,
     /// Files that couldn't be read, and why.
     problems: Vec<String>,
 }
@@ -97,7 +99,6 @@ impl eframe::App for WebApp {
             let (inbox, ctx) = (Rc::clone(&self.inbox), self.ctx.clone());
             let ticket = begin(&inbox);
             wasm_bindgen_futures::spawn_local(async move {
-                let mut files = Vec::new();
                 let mut problems = Vec::new();
                 let mut budget = Budget::default();
                 for f in &dropped {
@@ -113,11 +114,11 @@ impl eframe::App for WebApp {
                         continue;
                     }
                     match f.bytes_async().await {
-                        Ok(bytes) => files.push((name, bytes)),
+                        Ok(bytes) => keep(&inbox, ticket, name, bytes),
                         Err(e) => problems.push(format!("{name}: could not be read ({e})")),
                     }
                 }
-                deliver(&inbox, ticket, files, problems);
+                deliver(&inbox, ticket, problems);
                 ctx.request_repaint();
             });
         }
@@ -183,11 +184,23 @@ fn opens(name: &str) -> bool {
     std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Starts a pick or drop: it is the newest now.
+/// Starts a pick or drop: it is the newest now, and what older ones read or left for the viewer is dropped (the
+/// file shown stays until the new one opens).
 fn begin(inbox: &RefCell<Inbox>) -> u64 {
     let mut inbox = inbox.borrow_mut();
     inbox.latest += 1;
+    inbox.reading = Vec::new();
+    inbox.files = None;
+    inbox.problems.clear();
     inbox.latest
+}
+
+/// Keeps a file the pick or drop `ticket` has read, if it is still the newest.
+fn keep(inbox: &RefCell<Inbox>, ticket: u64, name: String, bytes: Vec<u8>) {
+    let mut inbox = inbox.borrow_mut();
+    if inbox.latest == ticket {
+        inbox.reading.push((name, bytes));
+    }
 }
 
 /// Whether the pick or drop `ticket` is still the newest.
@@ -197,11 +210,12 @@ fn current(inbox: &RefCell<Inbox>, ticket: u64) -> bool {
 
 /// Hands what a pick or drop read to the viewer, unless a newer one has started. Files with no thermogram among
 /// them still go, so the viewer says so.
-fn deliver(inbox: &RefCell<Inbox>, ticket: u64, files: Vec<(String, Vec<u8>)>, problems: Vec<String>) {
+fn deliver(inbox: &RefCell<Inbox>, ticket: u64, problems: Vec<String>) {
     let mut inbox = inbox.borrow_mut();
     if inbox.latest != ticket {
         return;
     }
+    let files = std::mem::take(&mut inbox.reading);
     if !files.is_empty() || problems.is_empty() {
         inbox.files = Some(files);
     }
@@ -234,7 +248,7 @@ impl WebApp {
             let (inbox, ctx, list) = (Rc::clone(&inbox), ctx.clone(), input_.files());
             let ticket = begin(&inbox);
             wasm_bindgen_futures::spawn_local(async move {
-                let (mut files, mut problems) = (Vec::new(), Vec::new());
+                let mut problems = Vec::new();
                 let mut budget = Budget::default();
                 for i in 0..list.as_ref().map_or(0, web_sys::FileList::length) {
                     let Some(f) = list.as_ref().and_then(|l| l.get(i)) else { continue };
@@ -250,11 +264,12 @@ impl WebApp {
                         continue;
                     }
                     match wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await {
-                        Ok(buffer) => files.push((name, js_sys::Uint8Array::new(&buffer).to_vec())),
+                        Ok(buffer) if current(&inbox, ticket) => keep(&inbox, ticket, name, js_sys::Uint8Array::new(&buffer).to_vec()),
+                        Ok(_) => return,
                         Err(e) => problems.push(format!("{name}: could not be read ({})", js(e))),
                     }
                 }
-                deliver(&inbox, ticket, files, problems);
+                deliver(&inbox, ticket, problems);
                 ctx.request_repaint();
             });
         });

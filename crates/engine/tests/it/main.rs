@@ -632,8 +632,21 @@ fn files_given_as_bytes_browse_like_a_folder() {
     assert_eq!(s.doc().unwrap().path, PathBuf::from("a.tiff"));
     // A name given twice is kept twice, beside one given with the number the second would get.
     let t = || tiff_bytes(4, 3, 10.0);
-    s.open_files(vec![("a.tiff".to_owned(), t()), ("a.tiff".to_owned(), t()), ("a (2).tiff".to_owned(), t()), ("a.tiff".to_owned(), t())]).unwrap();
+    let given = [("a.tiff", 10.0), ("a.tiff", 20.0), ("a (2).tiff", 30.0), ("a.tiff", 40.0)];
+    s.open_files(given.iter().map(|(n, v)| (n.to_string(), tiff_bytes(4, 3, *v))).collect()).unwrap();
     assert_eq!(s.position(), Some((0, 4)));
+    // By name: the file given as "a (2).tiff" keeps its name; the repeats take the numbers after it.
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let doc = s.doc().unwrap();
+        seen.push((doc.path.to_string_lossy().into_owned(), doc.stats.as_ref().map(|st| st.mean.round()).unwrap_or(f32::NAN)));
+        s.run("file.next", &Value::Null).unwrap();
+        settle(&mut s);
+    }
+    // (Each file's temperatures are its value plus the same pattern, so the means differ as the values do.)
+    let want = [("a (2).tiff", 30.0), ("a (3).tiff", 20.0), ("a (4).tiff", 40.0), ("a.tiff", 10.0)];
+    let offset = seen[0].1 - want[0].1;
+    assert_eq!(seen, want.map(|(n, v)| (n.to_owned(), v + offset)));
     // Files that look like thermograms but don't open are read in full only up to the search's limit.
     let broken = |i: usize| (format!("b{i:03}.tiff"), b"II*\0broken".to_vec());
     let mut many: Vec<_> = (0..planck_engine::folder::MAX_FAILED_OPENS + 5).map(broken).collect();

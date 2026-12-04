@@ -281,20 +281,23 @@ impl Session {
     /// reads is shown, and Previous and Next go through the others as through a folder.
     /// As in a folder, only names with an extension planck opens are kept; a name given twice gets a number.
     pub fn open_files(&mut self, files: Vec<(String, Vec<u8>)>) -> Result<String, String> {
-        let mut kept: Vec<(PathBuf, Arc<Vec<u8>>)> = Vec::new();
-        // Names taken, and the next number to try for each name given more than once.
-        let mut taken: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-        let mut next: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
-        for (name, data) in files {
-            let path = PathBuf::from(&name);
+        let opens = |path: &Path| {
             let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-            if !planck_thermogram::EXTENSIONS.contains(&ext.as_str()) {
-                continue;
-            }
+            planck_thermogram::EXTENSIONS.contains(&ext.as_str())
+        };
+        let files: Vec<(PathBuf, Vec<u8>)> =
+            files.into_iter().map(|(name, data)| (PathBuf::from(name), data)).filter(|(path, _)| opens(path)).collect();
+        let mut kept: Vec<(PathBuf, Arc<Vec<u8>>)> = Vec::new();
+        // Every name given is reserved for its first file, so a number given to a repeat never takes one.
+        let mut taken: std::collections::HashSet<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
+        let mut first: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        // The next number to try for each name given more than once.
+        let mut next: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
+        for (path, data) in files {
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
             let mut unique = path.clone();
-            if taken.contains(&unique) {
+            if !first.insert(path.clone()) {
                 let n = next.entry(path).or_insert(2);
                 loop {
                     unique = PathBuf::from(format!("{stem} ({n}).{ext}"));
@@ -315,8 +318,8 @@ impl Session {
         // fail to open are read in full (in a browser this holds up the page).
         let mut first_error = None;
         let mut failed = 0;
-        for (path, _) in list.iter() {
-            if !source.probe(path) {
+        for (path, data) in list.iter() {
+            if !planck_thermogram::probe_bytes(&path.to_string_lossy(), data) {
                 first_error.get_or_insert_with(|| format!("{}: not a thermogram planck reads", path.display()));
                 continue;
             }

@@ -40,20 +40,25 @@ impl Files {
         }
     }
 
+    /// The bytes of the file given as `path` (found by name in the sorted list).
+    fn given(files: &[(PathBuf, Arc<Vec<u8>>)], path: &Path) -> Option<Arc<Vec<u8>>> {
+        files.binary_search_by(|(p, _)| p.as_path().cmp(path)).ok().and_then(|i| files.get(i)).map(|(_, data)| Arc::clone(data))
+    }
+
     pub(crate) fn probe(&self, path: &Path) -> bool {
         match self {
             Files::Disk => planck_thermogram::probe(path),
-            Files::Memory(files) => files.iter().any(|(p, data)| p == path && planck_thermogram::probe_bytes(&p.to_string_lossy(), data)),
+            Files::Memory(files) => Self::given(files, path).is_some_and(|data| planck_thermogram::probe_bytes(&path.to_string_lossy(), &data)),
         }
     }
 
     pub(crate) fn open(&self, path: &Path) -> planck_thermogram::Result<Thermogram> {
         match self {
             Files::Disk => Thermogram::open(path),
-            Files::Memory(files) => match files.iter().find(|(p, _)| p == path) {
+            Files::Memory(files) => match Self::given(files, path) {
                 // The limit a file on disk has.
-                Some((_, data)) if data.len() as u64 > planck_thermogram::MAX_FILE_LEN => Err(planck_thermogram::Error::TooLarge),
-                Some((_, data)) => Thermogram::from_bytes(data),
+                Some(data) if data.len() as u64 > planck_thermogram::MAX_FILE_LEN => Err(planck_thermogram::Error::TooLarge),
+                Some(data) => Thermogram::from_bytes(&data),
                 None => Err(planck_thermogram::Error::Unsupported(format!("{} is not among the files given", path.display()))),
             },
         }
