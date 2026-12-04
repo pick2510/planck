@@ -329,7 +329,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "measure.saveProfile",
         "Save profile…",
-        "Measure › Selected",
+        "Measure › Profile window",
         "index?: number | name?: string (a line or polyline), path: string (CSV: distance_px, x, y, celsius)",
         &["index", "name", "path"],
         need_measurement,

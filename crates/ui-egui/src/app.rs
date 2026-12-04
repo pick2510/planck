@@ -278,8 +278,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.zoomOut", "Zoom out", Some("Minus"), ""),
     ui_cmd("ui.zoom100", "Actual size (1:1)", Some("1"), ""),
     ui_cmd("ui.rename", "Rename the selected measurement", Some("F2"), ""),
-    ui_cmd("ui.drawLine", "Draw a line: click its start and end on the image", None, ""),
-    ui_cmd("ui.drawPolyline", "Draw a polyline: click its points on the image, double-click or Enter ends it", None, ""),
+    ui_cmd("ui.drawLine", "Draw a line: click its start and end on the image (again: stop drawing)", None, ""),
+    ui_cmd("ui.drawPolyline", "Draw a polyline: click its points on the image, double-click or Enter ends it (again: stop)", None, ""),
     ui_cmd("ui.profile", "Show the selected line's or polyline's temperature along it", None, ""),
     ui_cmd("ui.parameters", "Show the measurement parameters", None, ""),
     ui_cmd("ui.shortcuts", "Keyboard shortcuts", Some("F1"), ""),
@@ -503,7 +503,12 @@ impl App {
             }
             "ui.drawLine" | "ui.drawPolyline" => {
                 let kind = if id == "ui.drawLine" { profile::PathKind::Line } else { profile::PathKind::Polyline };
-                self.session.status = self.start_drawing(kind);
+                // Pressed again while drawing that kind: stops, as Esc does.
+                if self.drawing.as_ref().is_some_and(|d| d.kind == kind) {
+                    self.cancel_drawing();
+                } else {
+                    self.session.status = self.start_drawing(kind);
+                }
                 Ok(String::new())
             }
             "ui.profile" => {
@@ -1362,7 +1367,8 @@ impl App {
                 ref shape @ (Shape::Line { .. } | Shape::Polyline { .. }) => {
                     let path = shape.path()?;
                     let screen: Vec<Pos2> = path.iter().map(|&(x, y)| to_screen(x, y)).collect::<Option<_>>()?;
-                    if let Some(k) = screen.iter().position(|s| s.distance(p) <= GRAB_RADIUS * 0.8) {
+                    let nearest = screen.iter().enumerate().min_by(|(_, a), (_, b)| a.distance(p).total_cmp(&b.distance(p)));
+                    if let Some((k, _)) = nearest.filter(|(_, s)| s.distance(p) <= GRAB_RADIUS * 0.8) {
                         let (x, y) = path.get(k).copied()?;
                         return Some((i, Handle::Vertex { k, dx: x - tx, dy: y - ty }));
                     }
@@ -1445,7 +1451,7 @@ impl App {
             }
             draw_done = response.double_clicked();
         } else if response.clicked() {
-            // Spots and boxes where they are grabbed; the camera's ellipses and lines by their outline (they
+            // Spots, boxes, lines and polylines where they are grabbed; the camera's ellipses by their outline (they
             // can't be dragged, but can be renamed and removed).
             let outline_at = |p: Pos2| -> Option<usize> {
                 doc.measurements.iter().enumerate().rev().find_map(|(i, m)| {

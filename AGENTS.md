@@ -80,8 +80,12 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
     file over the size limit is refused before it is read, and a batch reads at most 512 MiB (all of it stays in the
     page's memory while browsing). A newer pick or drop stops an older one still reading. Opening the batch passes
     over ordinary images and stops after as many files that fail to open as a search does.
-  - *Commands with a path* (`file.open`, `export.*`, as `planck-cli run` uses them) refuse in a browser, saying
+  - *Commands with a path* (`file.open`, `export.*`, `measure.saveProfile`, as `planck-cli run` uses them) refuse in a browser, saying
     where files come from and go instead; the ribbon's Open and Export don't use a path there.
+  - *The profile's picture* (Save PNG in the profile window) is the plot as drawn on screen, cut from a picture of
+    the window: its pixels depend on the renderer, the display's scale and the theme, so it is the one save whose
+    bytes may differ from the desktop's (and not an engine command: the engine draws no text). Its samples are saved
+    as CSV, which is the same everywhere.
   - *Settings:* the same JSON, kept in the browser's storage for the page (`SettingsStore`).
   - *Background work* (parallax fit, folder search) runs on the page's thread (no threads to start in a browser):
     the page waits for it (the fit takes about 40 ms natively on `flir_c2.jpg`, a frame of about 100 ms in a

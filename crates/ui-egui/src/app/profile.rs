@@ -79,6 +79,10 @@ impl App {
     /// A line ends with its second point.
     pub(super) fn drawing_click(&mut self, p: (f32, f32), same_as_last: bool) {
         let Some(d) = self.drawing.as_mut() else { return };
+        if d.points.len() >= planck_thermogram::measure::MAX_POINTS {
+            self.session.status = format!("A polyline has at most {} points: double-click or Enter ends it", planck_thermogram::measure::MAX_POINTS);
+            return;
+        }
         if !same_as_last {
             d.points.push(p);
         }
@@ -105,6 +109,14 @@ impl App {
             let last = self.session.doc().map_or(0, |d| d.measurements.len().saturating_sub(1));
             self.selected = Some(last);
             self.open_profile(last);
+        } else {
+            // Refused (the error is in the status bar): the points stay, to take some back or cancel; a line's end
+            // is clicked again.
+            let mut d = d;
+            if d.kind == PathKind::Line {
+                d.points.truncate(1);
+            }
+            self.drawing = Some(d);
         }
     }
 
@@ -148,7 +160,9 @@ impl App {
         let corners = corner_distances(&m.shape);
         let unit = self.session.view().unit;
         let name = m.display_label();
-        let image_mark = self.image_mark;
+        // While a picture of the plot is taken, it is drawn without the pointer's readout and mark.
+        let clean = self.plot_shot.is_some();
+        let image_mark = self.image_mark.filter(|_| !clean);
         let mut open = true;
         let mut plot_mark = None;
         let mut plot_rect = None;
@@ -167,7 +181,7 @@ impl App {
                 let size = vec2(ui.available_width().max(200.0), (ui.available_height() - 34.0).max(140.0));
                 let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, format!("Temperature along {name}")));
-                plot_mark = plot(ui, rect, &response, &name, &samples, &corners, unit, image_mark);
+                plot_mark = plot(ui, rect, (!clean).then_some(&response), &name, &samples, &corners, unit, image_mark);
                 plot_rect = Some(rect);
                 ui.horizontal(|ui| {
                     save_csv = ui.button("Save CSV…").on_hover_text("The samples: distance, x, y (thermal pixels) and °C").clicked();
@@ -223,6 +237,11 @@ impl App {
 
     /// Asks for a picture of the window; the plot is cut from it when it comes ([`App::take_plot_shot`]).
     fn save_profile_png(&mut self, ctx: &egui::Context, rect: Rect, name: &str) {
+        // Only a whole plot is saved: one partly outside the window is moved in first.
+        if !ctx.content_rect().contains_rect(rect) {
+            self.session.status = "The plot isn't wholly in the window: move the profile window in to save its picture".to_owned();
+            return;
+        }
         let file_name = format!("{}-profile.png", self.profile_stem(name));
         let to = if self.browser {
             ShotTarget::Download(file_name)
@@ -251,6 +270,7 @@ impl App {
             repaint.request_repaint();
         });
         self.plot_shot = Some(PlotShot { rect, to, image });
+        self.session.status = "Saving the plot's picture…".to_owned();
     }
 
     /// The picture of the window asked for by [`App::save_profile_png`], when it has come: the plot cut from it
@@ -357,7 +377,7 @@ fn tick_label(v: f32, step: f32) -> String {
 fn plot(
     ui: &egui::Ui,
     rect: Rect,
-    response: &egui::Response,
+    response: Option<&egui::Response>,
     name: &str,
     samples: &[Sample],
     corners: &[f32],
@@ -368,7 +388,8 @@ fn plot(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, t.field);
     let small = FontId::proportional(11.0);
-    let values: Vec<f32> = samples.iter().filter_map(|s| s.celsius).map(|c| unit.from_celsius(c)).collect();
+    // A file may hold temperatures so large that another unit overflows: those can't be plotted.
+    let values: Vec<f32> = samples.iter().filter_map(|s| s.celsius).map(|c| unit.from_celsius(c)).filter(|v| v.is_finite()).collect();
     let length = samples.last().map_or(0.0, |s| s.distance);
     // Name and statistics on the plot, so a saved picture says what it shows.
     let (lo, hi, mean) =
@@ -382,7 +403,7 @@ fn plot(
     };
     painter.text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, header, FontId::proportional(12.0), t.text);
     let plot = Rect::from_min_max(rect.min + vec2(54.0, 44.0), rect.max - vec2(14.0, 38.0));
-    if mean.is_none() || plot.width() < 20.0 || plot.height() < 20.0 {
+    if mean.is_none() || !(hi - lo).is_finite() || plot.width() < 20.0 || plot.height() < 20.0 {
         return None;
     }
     // Some room above and below the curve; a flat one gets a degree either side.
@@ -436,22 +457,22 @@ fn plot(
     };
     for s in samples {
         match s.celsius {
-            Some(c) => run.push(to_screen(s.distance, unit.from_celsius(c))),
+            Some(c) if unit.from_celsius(c).is_finite() => run.push(to_screen(s.distance, unit.from_celsius(c))),
+            Some(_) => flush(&mut run),
             None => flush(&mut run),
         }
     }
     flush(&mut run);
     // The pointer's distance, or the one marked on the image.
     let hovered = response
-        .hover_pos()
+        .and_then(egui::Response::hover_pos)
         .filter(|p| plot.expand2(vec2(0.0, 20.0)).contains(*p))
         .map(|p| ((p.x - plot.left()) / plot.width() * x1).clamp(0.0, length));
     if let Some(s) = hovered.or(mark).and_then(|d| sample_at(samples, d)) {
         let x = to_screen(s.distance, y0).x;
         painter.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, t.text));
-        let label = match s.celsius {
-            Some(c) => {
-                let v = unit.from_celsius(c);
+        let label = match s.celsius.map(|c| unit.from_celsius(c)).filter(|v| v.is_finite()) {
+            Some(v) => {
                 let p = to_screen(s.distance, v);
                 painter.circle(p, 4.0, t.accent, Stroke::new(1.5, t.text));
                 format!("{:.1} px   {v:.1} {sym}", s.distance)

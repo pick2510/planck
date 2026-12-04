@@ -59,9 +59,9 @@ pub struct Sample {
 }
 
 /// Temperatures along `path` (thermal pixels): a sample at the first point, then along each segment one per pixel
-/// step (the larger of its horizontal and vertical extent, so no pixel it crosses is missed), each the temperature
-/// of the pixel under it. At most [`MAX_SAMPLES`]; empty for an empty path or one with a coordinate that isn't a
-/// number.
+/// step (the larger of its horizontal and vertical extent), each the temperature of the pixel under it. Every column
+/// (or row) a segment spans gets a sample; a pixel whose corner a diagonal only clips may get none. At most
+/// [`MAX_SAMPLES`]; empty for an empty path or one with a coordinate that isn't a number.
 pub fn profile(t: &Thermogram, path: &[(f32, f32)]) -> Vec<Sample> {
     let px = |v: f32| -> Option<usize> {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked non-negative and finite

@@ -45,8 +45,8 @@ enum Command {
         /// Also measure the polyline through three or more points X,Y;X,Y;X,Y;… (repeatable), named NAME if given.
         #[arg(long = "polyline", value_name = "[NAME=]X,Y;X,Y;X,Y…", value_parser = parse_polyline, allow_hyphen_values = true)]
         polylines: Vec<(Option<String>, Shape)>,
-        /// Rename the measurement shown as OLD (ignoring case; OLD can't hold "=") to NEW. Applies after --spot and
-        /// --box, so it can rename the file's measurements or added ones; repeatable, in the order given.
+        /// Rename the measurement shown as OLD (ignoring case; OLD can't hold "=") to NEW. Applies after --spot,
+        /// --box, --line and --polyline, so it can rename the file's measurements or added ones; repeatable, in the order given.
         #[arg(long = "rename", value_name = "OLD=NEW", value_parser = parse_rename, allow_hyphen_values = true)]
         renames: Vec<(String, String)>,
         #[arg(long)]

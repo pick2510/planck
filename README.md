@@ -20,11 +20,12 @@ and never uploaded).
   its name in the inspector to rename it (Enter or clicking elsewhere applies the
   new name, Esc cancels); a name shows exactly as typed. Bare numbers stored by some cameras get their type prefix
   (`1` → `Sp1`). Changes stay on screen; the file is never modified.
-- **Profiles:** draw a straight line (**+ Line**: click its start and end) or a polyline (**+ Polyline**: click its
-  points; a double-click or Enter ends it, Backspace takes back a point, Esc cancels). Clicking one, on the image or
+- **Profiles:** draw a straight line (Measure › **Line**: click its start and end) or a polyline (Measure ›
+  **Polyline**: click its points; a double-click or Enter ends it, Backspace takes back a point, Esc or the button
+  again cancels). Clicking one, on the image or
   in the inspector, opens its profile: the temperature along it against the distance (thermal pixels), with its
   maximum, minimum, mean and length. Hover the plot to mark the point on the image, or the line on the image to mark
-  the plot. Save the samples as CSV or the plot as PNG. Drag a line or polyline to move it, or one of its points to
+  the plot. Save the samples as CSV, or the plot as drawn as PNG. Drag a line or polyline to move it, or one of its points to
   move that point.
 - **Three views:** *Thermal*, *Overlay* (the visible-light photo with the thermal image inset where the camera
   places it) and *Visible photo*. Measurements and the cursor readout work on the thermal part of the overlay too.
