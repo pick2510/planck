@@ -144,6 +144,15 @@ fn shape(v: &Value) -> Result<Shape, String> {
 }
 
 /// The measurement meant: `index` (from 0) or `name` (as shown, ignoring case).
+/// The measurement a command's `index` or `name` picks, as `measure.remove` and `measure.rename` resolve it (for
+/// a window that keeps its own hold on measurements, such as a selection).
+pub fn measurement_target(s: &Session, params: &Value) -> Result<usize, String> {
+    match params {
+        Value::Object(p) => target(s, p),
+        _ => Err("parameters are a JSON object".to_owned()),
+    }
+}
+
 fn target(s: &Session, p: &Map<String, Value>) -> Result<usize, String> {
     match (p.get("index"), text(p, "name")?) {
         (Some(v), None) => v

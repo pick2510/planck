@@ -541,6 +541,10 @@ fn one_to_one_fit_and_held_keys_do_what_they_say() {
     h.state_mut().command("ui.zoom100", &json!(null)).unwrap();
     h.run_steps(2);
     assert_eq!(zoom(&h), "100 %");
+    // Already below the smallest step: zooming out stays (it never enlarges).
+    h.state_mut().command("ui.zoomOut", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert_eq!(zoom(&h), "100 %");
     // Zoom in then Fit before a frame is drawn: Fit wins.
     h.state_mut().command("ui.zoomIn", &json!(null)).unwrap();
     h.state_mut().command("ui.fit", &json!(null)).unwrap();

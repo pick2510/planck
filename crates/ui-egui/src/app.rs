@@ -405,13 +405,10 @@ impl App {
 
     /// Runs an engine command, keeping the window's hold on measurements right when one is removed.
     fn run_engine(&mut self, id: &str, params: &Value) -> Result<String, String> {
-        // Which one went is read from the lists before and after, as the engine resolved it.
-        let before = (id == "measure.remove").then(|| self.session.doc().map(|d| d.measurements.clone())).flatten();
+        // Which one goes, resolved as the engine resolves it.
+        let removing = (id == "measure.remove").then(|| planck_engine::cmd::measurement_target(&self.session, params).ok()).flatten();
         let r = self.session.run(id, params);
-        if let (Some(before), Some(after), true) = (before, self.session.doc().map(|d| &d.measurements), r.is_ok())
-            && after.len() + 1 == before.len()
-        {
-            let i = (0..before.len()).find(|&k| before.get(k) != after.get(k)).unwrap_or(after.len());
+        if let Some(i) = removing.filter(|_| r.is_ok()) {
             self.removed(i);
         }
         r
@@ -871,7 +868,7 @@ impl App {
         // From the ribbon or the keys: about the middle of the window.
         if let Some(by) = self.zoom_by.take() {
             let new_zoom = match by {
-                ZoomBy::Factor(f) => (self.zoom * f).clamp(fit_zoom * MIN_ZOOM_OF_FIT, MAX_ZOOM.max(fit_zoom)),
+                ZoomBy::Factor(f) => stepped_zoom(self.zoom, f, fit_zoom),
                 // 1:1 is 1:1, even below the smallest zoom a step reaches.
                 ZoomBy::Actual => 1.0 / ui.ctx().pixels_per_point(),
             };
@@ -885,7 +882,7 @@ impl App {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let factor = (scroll * 0.002).exp() * pinch;
             if (factor - 1.0).abs() > 1e-4 {
-                let new_zoom = (self.zoom * factor).clamp(fit_zoom * MIN_ZOOM_OF_FIT, MAX_ZOOM.max(fit_zoom));
+                let new_zoom = stepped_zoom(self.zoom, factor, fit_zoom);
                 let applied = new_zoom / self.zoom;
                 let center = area.center() + self.pan;
                 self.pan = cursor + (center - cursor) * applied - area.center();
@@ -1016,19 +1013,15 @@ impl App {
                 doc.measurements.iter().enumerate().rev().find_map(|(i, m)| {
                     let near = match m.shape {
                         Shape::Ellipse { x1, y1, x2, y2 } => {
+                            // The outline as short segments, the distance in screen points.
                             let r = Rect::from_two_pos(to_screen(x1, y1)?, to_screen(x2, y2)?);
-                            let (rx, ry) = (r.width() / 2.0, r.height() / 2.0);
-                            let d = p - r.center();
-                            // How far out from the centre along this direction, 1 on the outline.
-                            let along = ((d.x / rx.max(1.0)).powi(2) + (d.y / ry.max(1.0)).powi(2)).sqrt();
-                            ((along - 1.0) * rx.min(ry).max(1.0)).abs() <= GRAB_RADIUS
+                            let at = |k: usize| {
+                                let a = k as f32 / OUTLINE_STEPS as f32 * std::f32::consts::TAU;
+                                r.center() + vec2(a.cos() * r.width() / 2.0, a.sin() * r.height() / 2.0)
+                            };
+                            (0..OUTLINE_STEPS).any(|k| segment_distance(p, at(k), at(k + 1)) <= GRAB_RADIUS)
                         }
-                        Shape::Line { x1, y1, x2, y2 } => {
-                            let (a, b) = (to_screen(x1, y1)?, to_screen(x2, y2)?);
-                            let ab = b - a;
-                            let t = ((p - a).dot(ab) / ab.length_sq().max(f32::EPSILON)).clamp(0.0, 1.0);
-                            (a + ab * t).distance(p) <= GRAB_RADIUS
-                        }
+                        Shape::Line { x1, y1, x2, y2 } => segment_distance(p, to_screen(x1, y1)?, to_screen(x2, y2)?) <= GRAB_RADIUS,
                         _ => false,
                     };
                     near.then_some(i)
@@ -1142,6 +1135,30 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         ctx.request_repaint();
+    }
+}
+
+/// Segments an ellipse's outline is checked in for a click.
+const OUTLINE_STEPS: usize = 72;
+
+/// Screen distance from `p` to the segment `a`–`b`.
+fn segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_sq().max(f32::EPSILON)).clamp(0.0, 1.0);
+    (a + ab * t).distance(p)
+}
+
+/// A zoom step by `factor` from `zoom` within the bounds relative to fitting (`fit`). A step never goes the other
+/// way: from beyond a bound (1:1 can be), zooming further out (or in) stays where it is.
+fn stepped_zoom(zoom: f32, factor: f32, fit: f32) -> f32 {
+    let (lo, hi) = (fit * MIN_ZOOM_OF_FIT, MAX_ZOOM.max(fit));
+    let next = zoom * factor;
+    if factor < 1.0 {
+        if zoom <= lo { zoom } else { next.max(lo) }
+    } else if zoom >= hi {
+        zoom
+    } else {
+        next.min(hi)
     }
 }
 
