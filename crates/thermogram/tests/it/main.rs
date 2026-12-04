@@ -111,12 +111,16 @@ fn measurements_keep_shown_tools_and_prefix_bare_numbers() {
             Tool { shown: true, kind: 1, params: vec![3, 4], label: "1".into() },
             Tool { shown: false, kind: 2, params: vec![0, 0, 8, 8], label: "1".into() },
             Tool { shown: true, kind: 2, params: vec![1, 1, 4, 3], label: "Box A".into() },
+            // Control bytes in a stored label don't hide a bare number; other bytes still show as "?".
+            Tool { shown: true, kind: 1, params: vec![5, 5], label: "2\t\r\n".into() },
+            Tool { shown: true, kind: 1, params: vec![6, 6], label: "B\u{7f}ox\u{e9}".into() },
+            Tool { shown: true, kind: 1, params: vec![7, 7], label: "1\t2".into() },
         ],
         ..Builder::gradient(8, 8, 0.0, 70.0)
     };
     let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
     let labels: Vec<String> = t.measurements.iter().map(Measurement::display_label).collect();
-    assert_eq!(labels, ["Sp1", "Box A"]);
+    assert_eq!(labels, ["Sp1", "Box A", "Sp2", "B?ox??", "1?2"]);
     let spot = t.measurements[0].read(&t).unwrap();
     assert_eq!(spot.mean, t.at(3, 4).unwrap());
     let area = t.measurements[1].read(&t).unwrap();
@@ -128,10 +132,66 @@ fn new_measurement_names_skip_the_ones_in_use() {
     let spot = |label: &str| Measurement { label: label.into(), shape: Shape::Spot { x: 0.0, y: 0.0 } };
     let area = |label: &str| Measurement { label: label.into(), shape: Shape::Area { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } };
     assert_eq!(measure::next_label(&[], "Sp"), "Sp1");
-    assert_eq!(measure::next_label(&[spot("1"), spot("Sp3")], "Sp"), "Sp2");
+    assert_eq!(measure::next_label(&[spot("Sp1"), spot("Sp3")], "Sp"), "Sp2");
     assert_eq!(measure::next_label(&[spot("sp1"), spot("Sp2")], "Sp"), "Sp3");
-    // Boxes count separately from spots; a box stored as a bare number takes its name.
-    assert_eq!(measure::next_label(&[spot("Sp1"), area("1")], "Bx"), "Bx2");
+    // Boxes count separately from spots.
+    assert_eq!(measure::next_label(&[spot("Sp1"), area("Bx1")], "Bx"), "Bx2");
+    // A name typed as a bare number is just that name: it doesn't take Sp1.
+    assert_eq!(measure::next_label(&[spot("1")], "Sp"), "Sp1");
+    // A file's bare number shows with the prefix, so it does.
+    let from_file =
+        |label: &str| Measurement { label: measure::file_label(label, Shape::Spot { x: 0.0, y: 0.0 }), shape: Shape::Spot { x: 0.0, y: 0.0 } };
+    assert_eq!(measure::next_label(&[from_file("1")], "Sp"), "Sp2");
+    assert_eq!(from_file(" 7 ").display_label(), "Sp7");
+    assert_eq!(from_file("").display_label(), "Sp");
+    assert_eq!(from_file("Pipe").display_label(), "Pipe");
+    // Hidden characters from a file don't make a number look like a name; in a name they show as `?`.
+    assert_eq!(from_file("1\u{200B}").display_label(), "Sp1");
+    assert_eq!(from_file("\t1\r\n").display_label(), "Sp1");
+    assert_eq!(from_file("\t\r").display_label(), "Sp", "only control characters: empty");
+    assert_eq!(from_file("1\t2").display_label(), "1?2");
+    assert_eq!(from_file("Pi\u{202E}pe\n").display_label(), "Pi?pe?");
+}
+
+#[test]
+fn a_measurement_can_be_renamed_to_any_free_name() {
+    let spot = |label: &str| Measurement { label: label.into(), shape: Shape::Spot { x: 0.0, y: 0.0 } };
+    let area = |label: &str| Measurement { label: label.into(), shape: Shape::Area { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } };
+    let ms = [spot("Sp1"), area("Bx1"), spot("Centre")];
+    assert_eq!(measure::rename(&ms, 0, "  Pipe outlet "), Ok("Pipe outlet".to_owned()), "trimmed");
+    assert_eq!(measure::rename(&ms, 0, "Wärme 1 °C"), Ok("Wärme 1 °C".to_owned()), "any letters");
+    assert!(measure::rename(&ms, 2, "centre").is_ok(), "its own name, in other case");
+    // Another one's shown name, ignoring case.
+    for (i, taken) in [(0, "centre"), (0, "BX1"), (2, "sp1")] {
+        assert!(measure::rename(&ms, i, taken).is_err(), "{taken:?}");
+    }
+    // A bare number is a name like any other, shown as typed.
+    let renamed = measure::rename(&ms, 2, "1").unwrap();
+    assert_eq!(Measurement { label: renamed, shape: Shape::Spot { x: 0.0, y: 0.0 } }.display_label(), "1");
+    let longest = "x".repeat(measure::MAX_LABEL);
+    assert!(measure::rename(&ms, 0, &longest).is_ok());
+    for bad in [
+        "",
+        "   ",
+        "a\nb",
+        "tab\there",
+        "x\u{202E}y",
+        "zero\u{200B}width",
+        "line\u{2028}break",
+        "no\u{A0}break",
+        "tag\u{E0041}",
+        &format!("{longest}x"),
+    ] {
+        assert!(measure::rename(&ms, 0, bad).is_err(), "{bad:?}");
+    }
+    assert!(measure::rename(&ms, ms.len(), "New").is_err(), "no such measurement");
+    // Found by shown name, ignoring case; a name two measurements show (as a file may store) finds neither.
+    assert_eq!(measure::find(&ms, " CENTRE "), Ok(2));
+    assert!(measure::find(&ms, "Sp2").is_err());
+    let twice = [spot("Sp1"), area("Bx1"), spot("sp1")];
+    let (shared, missing) = (measure::find(&twice, "Sp1").unwrap_err(), measure::find(&twice, "Sp2").unwrap_err());
+    assert_ne!(shared, missing, "a shared name says so, not that there is none");
+    assert_eq!(measure::find(&twice, "Bx1"), Ok(1));
 }
 
 #[test]
@@ -844,6 +904,16 @@ fn ordinary_jpegs_mentioning_the_bmt_header_are_not_thermal() {
 fn hostile_input_sweep_never_panics() {
     let mut inputs = vec![
         Builder::gradient(12, 9, 0.0, 30.0).jpeg(),
+        // With measurement tools, so the sweep reaches their records and labels.
+        Builder {
+            tools: vec![
+                Tool { shown: true, kind: 1, params: vec![3, 4], label: "1\t".into() },
+                Tool { shown: true, kind: 2, params: vec![1, 1, 4, 3], label: "Box A".into() },
+                Tool { shown: true, kind: 4, params: vec![0, 0, 8, 6], label: String::new() },
+            ],
+            ..Builder::gradient(12, 9, 0.0, 30.0)
+        }
+        .jpeg(),
         Builder { raw_as_png: true, ..Builder::gradient(12, 9, 0.0, 30.0) }.fff(),
         Builder::pattern_with_photo(32, 24, 2.0, (3.0, 1.0)).jpeg(),
         Irb::ramp(12, 9).bytes(),

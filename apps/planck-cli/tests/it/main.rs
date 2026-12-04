@@ -120,9 +120,79 @@ fn inspect_measures_added_spots_and_boxes() {
     }
     assert!(cli(&["inspect", &thermal_png(), "--box", "0,0,8,4", "--spot", "7.9,3.9"]).status.success(), "the whole image is fine");
     // Malformed shapes are usage errors.
-    for bad in [["--box", "1,2"], ["--spot", "1,2,3,4"], ["--box", "1,2,0,3"]] {
+    let long = format!("{}=1,1", "x".repeat(65));
+    for bad in [
+        ["--box", "1,2"],
+        ["--spot", "1,2,3,4"],
+        ["--box", "1,2,0,3"],
+        ["--box", "Hot=1,2"],
+        ["--rename", "Sp1"],
+        // Names wrong on their own: no file needed to tell.
+        ["--spot", "=1,1"],
+        ["--spot", " =1,1"],
+        ["--spot", &long],
+        ["--spot", "x\u{202E}y=1,1"],
+        ["--rename", "Sp1="],
+        ["--rename", "=New"],
+    ] {
         assert_eq!(cli(&["inspect", "/nonexistent.jpg", bad[0], bad[1]]).status.code(), Some(2), "{bad:?}");
     }
+}
+
+#[test]
+fn inspect_names_and_renames_measurements() {
+    let labels = |args: &[&str]| -> Vec<String> {
+        let out = cli(&[&["inspect", &thermal_png(), "--json"], args].concat());
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["measurements"].as_array().unwrap().iter().map(|m| m["label"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(
+        labels(&["--spot", "Left=1,1", "--box", "a=b=0,0,2,2", "--spot", "2,2"]),
+        ["Left", "Sp1", "a=b"],
+        "spots, then boxes; names may hold '='"
+    );
+    // Renames see the names before them, ignoring case.
+    assert_eq!(labels(&["--spot", "1,1", "--spot", "2,2", "--rename", "sp1=Pipe", "--rename", "SP2=Sp1"]), ["Pipe", "Sp1"]);
+    // Names given get theirs before unnamed ones are numbered, whatever the order on the line.
+    assert_eq!(labels(&["--box", "Sp1=1,1,2,2", "--spot", "3,3"]), ["Sp2", "Sp1"]);
+    // Names may start with a hyphen.
+    assert_eq!(labels(&["--spot", "-hot=1,1", "--rename", "-HOT=cold"]), ["cold"]);
+    // Names show exactly as given, a bare number too; OLD is the shown name.
+    assert_eq!(labels(&["--spot", "2=1,1", "--spot", "3,3", "--rename", "Sp1=1"]), ["2", "1"]);
+    // A name in use (by the file's or another given one) or an unknown one fails after reading, like other
+    // measurements that can't be made.
+    for bad in [&["--spot", "A=1,1", "--spot", "a=2,2"][..], &["--spot", "1,1", "--spot", "2,2", "--rename", "Sp2=sp1"], &["--rename", "Sp9=New"]] {
+        let o = cli(&[&["inspect", &thermal_png()], bad].concat());
+        assert_eq!(o.status.code(), Some(1), "{bad:?}");
+        assert!(String::from_utf8_lossy(&o.stderr).starts_with("error: "), "{bad:?}");
+        assert!(o.stdout.is_empty());
+    }
+}
+
+#[test]
+fn inspect_adds_and_renames_next_to_the_files_measurements() {
+    // A testo 883 file with its own spots and a box.
+    let file = format!("{}/../../testfiles/IR000574.BMT", env!("CARGO_MANIFEST_DIR"));
+    let labels = |args: &[&str]| -> Vec<String> {
+        let out = cli(&[&["inspect", &file, "--json"], args].concat());
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["measurements"].as_array().unwrap().iter().map(|m| m["label"].as_str().unwrap().to_owned()).collect()
+    };
+    let own = labels(&[]);
+    assert!(!own.is_empty());
+    // Additions follow the file's own, in the order given; a rename changes only the one named.
+    let renamed = own.first().unwrap().clone();
+    let got = labels(&["--box", "X=0,0,4,4", "--spot", "1,1", "--rename", &format!("{renamed}=Door")]);
+    assert_eq!(got.len(), own.len() + 2);
+    assert_eq!(got.first().map(String::as_str), Some("Door"));
+    assert_eq!(got.get(1..own.len()), own.get(1..));
+    assert_eq!(got.get(own.len()..), Some(&["Sp1".to_owned(), "X".to_owned()][..]));
+    // A file's name is taken, in any case.
+    let o = cli(&["inspect", &file, "--spot", &format!("{}=1,1", renamed.to_uppercase())]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(o.stdout.is_empty());
 }
 
 #[test]

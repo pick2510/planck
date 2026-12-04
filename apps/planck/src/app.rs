@@ -141,6 +141,8 @@ pub struct App {
     zoom: f32,
     pan: Vec2,
     gesture: Gesture,
+    /// The measurement whose name is being edited in the side panel, and the text typed so far.
+    renaming: Option<(usize, String)>,
     status: String,
     screenshot: Option<(PathBuf, u32)>,
     shot_done: Arc<AtomicBool>,
@@ -178,6 +180,7 @@ impl App {
             zoom: 1.0,
             pan: Vec2::ZERO,
             gesture: Gesture::None,
+            renaming: None,
             status: "Open a thermogram (Ctrl+O) or drop one on the window".to_owned(),
             screenshot: start.screenshot.map(|p| (p, 0)),
             shot_done: Arc::new(AtomicBool::new(false)),
@@ -245,6 +248,7 @@ impl App {
             None => format!("Opened {}: no temperatures in this file", file_name(&doc.path)),
         };
         self.doc = Some(doc);
+        self.renaming = None;
         self.gesture = match self.gesture {
             Gesture::Edit(..) => Gesture::Stale,
             g => g,
@@ -1016,6 +1020,9 @@ impl App {
         // Measurements (working copy).
         section(ui, "Measurements");
         let mut remove: Option<usize> = None;
+        // A name typed and confirmed (Enter or clicking elsewhere), or `None` text for Esc (keep the name).
+        let mut renamed: Option<(usize, Option<String>)> = None;
+        let mut start_rename: Option<(usize, String)> = None;
         let mut add_spot = false;
         let mut add_box = false;
         // One row per measurement at the panel's width: long values are cut (whole on hover) rather than
@@ -1037,11 +1044,42 @@ impl App {
                 }
             };
             let one_value = matches!(m.shape, Shape::Spot { .. }) || reading.is_none();
+            let editing = self.renaming.as_mut().filter(|(r, _)| *r == i);
             ui.horizontal(|ui| {
                 let name = m.display_label();
+                if let Some((_, text)) = editing {
+                    // The name field takes the row; the value waits until it is done.
+                    let mut out = egui::TextEdit::singleline(text)
+                        .char_limit(measure::MAX_LABEL)
+                        .desired_width((ui.available_width() - 8.0).max(NAME_WIDTH))
+                        .hint_text(name.as_str())
+                        .id_salt(("rename", i))
+                        .show(ui);
+                    let field = out.response;
+                    // Just opened: take the keyboard with the whole name selected, so typing replaces it.
+                    if !field.has_focus() && !field.lost_focus() {
+                        field.request_focus();
+                        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+                        out.state.cursor.set_char_range(Some(all));
+                        out.state.store(ui.ctx(), field.id);
+                    }
+                    if field.lost_focus() {
+                        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        renamed = Some((i, (!escaped).then(|| text.clone())));
+                    }
+                    return;
+                }
                 let used = ui
                     .allocate_ui_with_layout(vec2(NAME_WIDTH, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(&name).strong()).truncate()).on_hover_text(&name);
+                        let label = ui
+                            .add(egui::Label::new(egui::RichText::new(&name).strong()).truncate().sense(Sense::click()))
+                            .on_hover_text(format!("{name}\nClick to rename"));
+                        if label.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                        }
+                        if label.clicked() {
+                            start_rename = Some((i, name.clone()));
+                        }
                     })
                     .response
                     .rect
@@ -1239,9 +1277,30 @@ impl App {
         let new_radiometry = if reset { doc.file_radiometry } else { edited };
         let mut dirty = false;
         if let Some(doc) = self.doc.as_mut() {
+            // Before a removal, while the index still points at the renamed measurement.
+            if let Some((i, text)) = renamed {
+                self.renaming = None;
+                let old = doc.measurements.get(i).map(Measurement::display_label).unwrap_or_default();
+                // Esc, an emptied field (its hint shows the old name) or the name as it was changes nothing (a
+                // file's names needn't pass the checks).
+                if let Some(text) = text.filter(|t| !t.trim().is_empty() && t.trim() != old) {
+                    match (measure::rename(&doc.measurements, i, &text), doc.measurements.get_mut(i)) {
+                        (Ok(label), Some(m)) => {
+                            m.label = label;
+                            self.status = format!("Renamed {old} to {}", m.display_label());
+                        }
+                        (Ok(_), None) => {}
+                        (Err(e), _) => self.status = format!("Not renamed: {e}"),
+                    }
+                }
+            }
+            if let Some(start) = start_rename {
+                self.renaming = Some(start);
+            }
             if let Some(i) = remove
                 && i < doc.measurements.len()
             {
+                self.renaming = None;
                 let m = doc.measurements.remove(i);
                 self.status = format!("Removed {}", m.display_label());
                 if matches!(self.gesture, Gesture::Edit(..)) {

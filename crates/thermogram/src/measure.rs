@@ -113,16 +113,11 @@ impl Measurement {
         acc.finish()
     }
 
-    /// The label to show: bare numbers get the tool's prefix ("1" → "Sp1").
+    /// The label to show: as stored, or the tool's prefix if there is none. (A file's bare numbers get the prefix
+    /// when the file is read, see [`file_label`]; a name typed by the user shows exactly as typed.)
     pub fn display_label(&self) -> String {
         let l = self.label.trim();
-        if l.is_empty() {
-            self.shape.prefix().to_owned()
-        } else if l.chars().all(|c| c.is_ascii_digit()) {
-            format!("{}{l}", self.shape.prefix())
-        } else {
-            l.to_owned()
-        }
+        if l.is_empty() { self.shape.prefix().to_owned() } else { l.to_owned() }
     }
 }
 
@@ -150,6 +145,75 @@ impl Acc {
     fn finish(self) -> Option<Reading> {
         #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
         (self.n > 0).then(|| Reading { min: self.min, max: self.max, mean: (self.sum / self.n as f64) as f32 })
+    }
+}
+
+/// A label as a file stores it, as planck shows it: bare numbers with the tool's prefix ("1" → "Sp1", also with
+/// control or invisible characters around them), an empty one as the prefix alone; otherwise control and invisible
+/// characters show as `?`, as other metadata does.
+pub fn file_label(label: &str, shape: Shape) -> String {
+    let odd = |c: char| c.is_control() || is_hidden(c);
+    // Odd characters as spaces for the number check, so "1<tab>2" is not the number 12.
+    let spaced: String = label.chars().map(|c| if odd(c) { ' ' } else { c }).collect();
+    let l = spaced.trim();
+    if l.is_empty() || l.chars().all(|c| c.is_ascii_digit()) {
+        return format!("{}{l}", shape.prefix());
+    }
+    label.chars().map(|c| if odd(c) { '?' } else { c }).collect::<String>().trim_matches(' ').to_owned()
+}
+
+/// Longest name a measurement can be given, in characters.
+pub const MAX_LABEL: usize = 64;
+
+/// Characters that don't show but change how text around them shows (direction overrides, zero-width marks,
+/// tags: Unicode's format characters), and line breaks and spacing other than the plain space.
+fn is_hidden(c: char) -> bool {
+    (c.is_whitespace() && c != ' ')
+        || matches!(c, '\u{AD}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}' | '\u{890}'..='\u{891}'
+            | '\u{8E2}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
+/// Checks a name on its own and returns it trimmed: not empty, at most [`MAX_LABEL`] characters, and without
+/// control characters, invisible formatting characters or line breaks.
+pub fn check_name(name: &str) -> std::result::Result<String, String> {
+    let label = name.trim();
+    if label.is_empty() {
+        return Err("a name can't be empty".to_owned());
+    }
+    if label.chars().count() > MAX_LABEL {
+        return Err(format!("a name can have at most {MAX_LABEL} characters"));
+    }
+    if label.chars().any(|c| c.is_control() || is_hidden(c)) {
+        return Err("a name can't hold control characters, invisible formatting characters or line breaks".to_owned());
+    }
+    Ok(label.to_owned())
+}
+
+/// Checks `name` as the new name of measurement `index` and returns the label to store: [`check_name`], and it
+/// must not be another measurement's shown name (ignoring case). It shows exactly as given, a bare number too.
+pub fn rename(existing: &[Measurement], index: usize, name: &str) -> std::result::Result<String, String> {
+    let shape = existing.get(index).ok_or("no such measurement")?.shape;
+    let label = check_name(name)?;
+    let shown = Measurement { label: label.clone(), shape }.display_label();
+    let taken = existing.iter().enumerate().any(|(i, m)| i != index && m.display_label().to_lowercase() == shown.to_lowercase());
+    if taken {
+        return Err(format!("{shown} is already in use"));
+    }
+    Ok(label)
+}
+
+/// The one measurement shown as `name` (ignoring case). A file may show two alike; picking one of them would be a
+/// guess, so that is an error too.
+pub fn find(existing: &[Measurement], name: &str) -> std::result::Result<usize, String> {
+    let name = name.trim();
+    let key = name.to_lowercase();
+    let mut alike = existing.iter().enumerate().filter(|(_, m)| m.display_label().to_lowercase() == key).map(|(i, _)| i);
+    match (alike.next(), alike.count()) {
+        (Some(i), 0) => Ok(i),
+        (Some(_), more) => Err(format!("{} measurements are named {name:?}; can't tell which one is meant", more.saturating_add(1))),
+        (None, _) => Err(format!("no measurement {name:?}")),
     }
 }
 
@@ -259,7 +323,7 @@ pub(crate) fn read_record(record: &[u8]) -> Result<Vec<Measurement>> {
         for i in 0..n {
             p.push(f32::from(r.i16(params_at + 2 * i)?));
         }
-        let label = r.text(params_at + params_len, label_len).unwrap_or_default();
+        let label = r.name(params_at + params_len, label_len).unwrap_or_default();
         let shape = match (kind, p.as_slice()) {
             (1, [x, y, ..]) => Some(Shape::Spot { x: x + 0.5, y: y + 0.5 }),
             (2, [x, y, w, h, ..]) => Some(Shape::Area { x: *x, y: *y, w: *w, h: *h }),
@@ -268,7 +332,7 @@ pub(crate) fn read_record(record: &[u8]) -> Result<Vec<Measurement>> {
             _ => None,
         };
         if shown && let Some(shape) = shape {
-            out.push(Measurement { label, shape });
+            out.push(Measurement { label: file_label(&label, shape), shape });
         }
         at = at.saturating_add(len);
     }

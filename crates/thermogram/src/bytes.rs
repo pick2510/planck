@@ -72,12 +72,26 @@ impl<'a> Reader<'a> {
         Ok(f32::from_bits(self.u32(at)?))
     }
 
-    /// A NUL-terminated ASCII field of fixed length; `None` when empty.
+    /// A NUL-terminated ASCII field of fixed length, other bytes as `?`; `None` when empty.
     pub(crate) fn text(&self, at: usize, len: usize) -> Option<String> {
+        self.ascii(at, len, false)
+    }
+
+    /// As [`Reader::text`], but control bytes (tabs, line breaks, DEL, …) are kept as they are, for
+    /// [`crate::measure::file_label`] to decide on: a bare number with a stray tab is still a number.
+    pub(crate) fn name(&self, at: usize, len: usize) -> Option<String> {
+        self.ascii(at, len, true)
+    }
+
+    fn ascii(&self, at: usize, len: usize, keep_controls: bool) -> Option<String> {
         let b = self.bytes(at, len).ok()?;
         let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-        let s: String = b.get(..end)?.iter().map(|&c| if c.is_ascii_graphic() || c == b' ' { char::from(c) } else { '?' }).collect();
-        let s = s.trim().to_owned();
+        let s: String = b
+            .get(..end)?
+            .iter()
+            .map(|&c| if c.is_ascii_graphic() || c == b' ' || (keep_controls && c.is_ascii_control()) { char::from(c) } else { '?' })
+            .collect();
+        let s = s.trim_matches(' ').to_owned();
         (!s.is_empty()).then_some(s)
     }
 
