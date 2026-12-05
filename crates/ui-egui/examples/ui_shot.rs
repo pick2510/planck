@@ -20,7 +20,7 @@
 //! | `{"type": "text"}` | types text into the focused field |
 //! | `{"hover": [x, y]}` | moves the pointer (points from the window's top left) |
 //! | `{"drag": [x, y], "to": [x, y], "shift": false}` | drags with the primary button |
-//! | `{"clickAt": [x, y], "double": false}` | clicks (or double-clicks) the primary button there |
+//! | `{"clickAt": [x, y], "double": false, "right": false}` | clicks (or double-clicks) there, with the primary button or the right one |
 //! | `{"scroll": [x, y], "dy": 120}` | scrolls the wheel there |
 //! | `{"shot": "out.png"}` | saves the window as PNG (relative to the current folder) |
 //!
@@ -177,7 +177,7 @@ fn settle(h: &mut Harness<'_, App>) -> Result<(), Failure> {
 
 fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) -> Result<(), Failure> {
     let actions = ["open", "cmd", "settle", "steps", "click", "key", "type", "hover", "drag", "clickAt", "scroll", "shot"];
-    let options = ["params", "role", "ctrl", "shift", "alt", "to", "dy", "double"];
+    let options = ["params", "role", "ctrl", "shift", "alt", "to", "dy", "double", "right"];
     if let Some(k) = step.keys().find(|k| !actions.contains(&k.as_str()) && !options.contains(&k.as_str())) {
         return Err(Failure::Script(format!("unknown step field {k:?}")));
     }
@@ -252,13 +252,14 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
     } else if step.contains_key("clickAt") {
         let at = point(step.get("clickAt"), "clickAt")?;
         let m = modifiers(step);
-        let times = if step.get("double").and_then(Value::as_bool).unwrap_or(false) { 2 } else { 1 };
+        let times = if flag(step, "double") { 2 } else { 1 };
+        let button = if flag(step, "right") { PointerButton::Secondary } else { PointerButton::Primary };
         h.event(Event::PointerMoved(at));
         h.step();
         // All in one frame: the harness moves a quarter second a frame, beyond a double-click's 0.3 s.
         for _ in 0..times {
             for pressed in [true, false] {
-                h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: m });
+                h.input_mut().events.push(Event::PointerButton { pos: at, button, pressed, modifiers: m });
             }
         }
         h.step();

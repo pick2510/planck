@@ -6,6 +6,7 @@ mod inspector;
 mod profile;
 mod ribbon;
 mod strip;
+mod values;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -193,6 +194,12 @@ pub struct App {
     image_mark: Option<f32>,
     /// A picture of the plot asked for, waiting for the window's.
     plot_shot: Option<profile::PlotShot>,
+    /// What planck copied last, with what pasting it sets (the right-click menu pastes it), and text waiting to go
+    /// to the clipboard.
+    clipboard: Option<(String, Option<&'static str>)>,
+    copy_out: Option<String>,
+    /// Where the picture's right-click menu was opened, and in which file (by generation).
+    menu_at: Option<(u64, values::Place)>,
 }
 
 /// A setting this window saves.
@@ -401,6 +408,9 @@ impl App {
             strip_state: strip::StripState::default(),
             selected: None,
             focus_params: false,
+            clipboard: None,
+            copy_out: None,
+            menu_at: None,
             show_shortcuts: false,
             show_about: false,
             zoom_by: None,
@@ -721,6 +731,15 @@ impl App {
         // Which one goes, resolved as the engine resolves it.
         let removing = (id == "measure.remove").then(|| planck_engine::cmd::measurement_target(&self.session, params).ok()).flatten();
         let r = self.session.run(id, params);
+        // Copied text goes to the clipboard, not the status bar.
+        if id == "edit.copy" {
+            return r.map(|text| {
+                self.copy_out = Some(text.clone());
+                let kind = planck_engine::clip::paste_kind(&text);
+                self.clipboard = Some((text, kind));
+                "Copied".to_owned()
+            });
+        }
         if let Some(i) = removing.filter(|_| r.is_ok()) {
             self.removed(i);
         }
@@ -1029,6 +1048,11 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        // Ctrl+V: parameters, measurements or a range copied in planck (this window or another).
+        let pasted = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(text) = e { Some(text.clone()) } else { None }));
+        if let Some(text) = pasted {
+            self.paste_from_clipboard(&text);
+        }
         let zoom = ctx.input(|i| {
             let k = |key| i.key_pressed(key) && !i.modifiers.command;
             if k(egui::Key::Plus) || k(egui::Key::Equals) {
@@ -1057,7 +1081,7 @@ impl App {
                 k(egui::Key::F),
                 k(egui::Key::T),
                 k(egui::Key::O) && !i.modifiers.command,
-                k(egui::Key::V),
+                k(egui::Key::V) && !i.modifiers.command,
                 k(egui::Key::I),
                 k(egui::Key::Escape),
                 k(egui::Key::Enter),
@@ -1278,6 +1302,15 @@ impl App {
         let before = self.cursor_reading.take();
         let zoom_before = self.zoom;
         self.canvas_inner(ui, &response, &painter, area, view);
+        // The right-click menu, for where it was opened.
+        let mut chosen = None;
+        // Only for the file it was opened on: another one opened while it was open closes it.
+        if let Some(place) = self.menu_at.filter(|(g, _)| *g == self.session.generation()).map(|(_, p)| p) {
+            response.context_menu(|ui| chosen = values::show(ui, &self.values_menu(place)));
+        }
+        if let Some(c) = chosen {
+            self.values_chosen(c);
+        }
         if self.cursor_reading != before || self.zoom != zoom_before {
             ui.ctx().request_repaint();
         }
@@ -1490,22 +1523,36 @@ impl App {
                 draw_click = Some((p, last.is_some_and(|l| l.distance(pos) <= profile::SAME_POINT)));
             }
             draw_done = response.double_clicked();
-        } else if response.clicked() {
-            // Spots, boxes, lines and polylines where they are grabbed; the camera's ellipses by their outline (they
-            // can't be dragged, but can be renamed and removed).
-            let outline_at = |p: Pos2| -> Option<usize> {
-                doc.measurements.iter().enumerate().rev().find_map(|(i, m)| {
-                    let near = match m.shape {
-                        Shape::Ellipse { x1, y1, x2, y2 } => {
-                            hit::ellipse_distance(p, Rect::from_two_pos(to_screen(x1, y1)?, to_screen(x2, y2)?)) <= GRAB_RADIUS
-                        }
-                        Shape::Line { x1, y1, x2, y2 } => hit::segment_distance(p, to_screen(x1, y1)?, to_screen(x2, y2)?) <= GRAB_RADIUS,
-                        _ => false,
-                    };
-                    near.then_some(i)
-                })
-            };
-            select = Some(response.interact_pointer_pos().and_then(|p| grab_at(p).map(|(i, _)| i).or_else(|| outline_at(p))));
+        }
+        // Spots, boxes, lines and polylines where they are grabbed; the camera's ellipses by their outline (they
+        // can't be dragged, but can be renamed and removed).
+        let outline_at = |p: Pos2| -> Option<usize> {
+            doc.measurements.iter().enumerate().rev().find_map(|(i, m)| {
+                let near = match m.shape {
+                    Shape::Ellipse { x1, y1, x2, y2 } => {
+                        hit::ellipse_distance(p, Rect::from_two_pos(to_screen(x1, y1)?, to_screen(x2, y2)?)) <= GRAB_RADIUS
+                    }
+                    Shape::Line { x1, y1, x2, y2 } => hit::segment_distance(p, to_screen(x1, y1)?, to_screen(x2, y2)?) <= GRAB_RADIUS,
+                    _ => false,
+                };
+                near.then_some(i)
+            })
+        };
+        let measurement_at = |p: Pos2| grab_at(p).map(|(i, _)| i).or_else(|| outline_at(p));
+        if !drawing && response.clicked() {
+            select = Some(response.interact_pointer_pos().and_then(measurement_at));
+        }
+        // A right-click opens the menu for what is under it (and selects the measurement there).
+        let mut menu_at = None;
+        if response.secondary_clicked()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            let measurement = measurement_at(p);
+            // As a click does (not while drawing a line, where clicks add points).
+            if measurement.is_some() && !drawing {
+                select = Some(measurement);
+            }
+            menu_at = Some(values::Place::Image { measurement, pixel: to_thermal(p).filter(|&(x, y)| shown(x, y)) });
         }
         if let Gesture::Edit(i, _) = self.gesture
             && response.drag_started()
@@ -1619,6 +1666,9 @@ impl App {
         if let Some((i, shape)) = edited {
             let _ = self.session.drag_shape(i, shape);
         }
+        if let Some(place) = menu_at {
+            self.menu_at = Some((self.session.generation(), place));
+        }
         if let Some(sel) = select {
             self.selected = sel;
             // A line's or polyline's profile shows when it is picked.
@@ -1709,6 +1759,9 @@ impl eframe::App for App {
             self.session.status = "error: internal error while drawing; please report it with the file that caused it".to_owned();
         }
         let ctx = ui.ctx().clone();
+        if let Some(text) = self.copy_out.take() {
+            ctx.copy_text(text);
+        }
         self.handle_screenshot(&ctx);
     }
 }

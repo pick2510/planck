@@ -6,6 +6,7 @@ use planck_thermogram::Radiometry;
 use planck_thermogram::measure::{self, Measurement, Shape};
 use serde_json::{Value, json};
 
+use super::values::{self, Place};
 use super::{App, Card, NAME_WIDTH, colorbar, named, params_change, profile, row, temperature_field};
 use crate::theme;
 
@@ -36,6 +37,10 @@ impl App {
         let focus_params = std::mem::take(&mut self.focus_params);
         let hidden = self.hidden_cards.clone();
         let hidden = hidden.as_slice();
+        // The right-click menus, worked out before the document is borrowed; what is chosen is done at the end.
+        let card_menu = self.values_menu(Place::Measurements(None));
+        let params_menu = self.values_menu(Place::Parameters);
+        let mut chosen: Option<values::Chosen> = None;
         let Some(doc) = self.session.doc() else { return };
         let t = &doc.t;
 
@@ -62,7 +67,7 @@ impl App {
         let mut add_box = false;
         let renaming = &mut self.renaming;
         let typing = renaming.is_some();
-        card(ui, "Measurements", hidden, typing, |ui| {
+        let shown = card(ui, "Measurements", hidden, typing, |ui| {
             // One row per measurement at the pane's width: long values are cut (whole on hover) rather than
             // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
             for (i, m) in doc.measurements.iter().enumerate() {
@@ -156,6 +161,11 @@ impl App {
                         });
                     }
                 });
+                rows.response.container_context_menu(|ui| {
+                    if let Some(c) = values::show(ui, &card_menu.for_row(i, m)) {
+                        chosen = Some(c);
+                    }
+                });
                 if is_selected {
                     let r = rows.response.rect.expand2(vec2(4.0, 1.0));
                     ui.painter().rect_stroke(r, 4.0, egui::Stroke::new(1.0, tk.accent), egui::StrokeKind::Inside);
@@ -178,6 +188,13 @@ impl App {
                     .clicked();
             });
         });
+        if let Some(shown) = shown {
+            shown.header_response.context_menu(|ui| {
+                if let Some(c) = values::show(ui, &card_menu) {
+                    chosen = Some(c);
+                }
+            });
+        }
 
         // Measurement parameters.
         let mut edited: Option<Radiometry> = None;
@@ -244,6 +261,17 @@ impl App {
                     reset = true;
                 }
             });
+            if let Some(shown) = &shown {
+                let mut menu = |ui: &mut egui::Ui| {
+                    if let Some(c) = values::show(ui, &params_menu) {
+                        chosen = Some(c);
+                    }
+                };
+                shown.header_response.context_menu(&mut menu);
+                if let Some(body) = &shown.body_response {
+                    body.container_context_menu(&mut menu);
+                }
+            }
             // Asked for from the ribbon: brought into view.
             if let Some(shown) = shown.filter(|_| focus_params) {
                 shown.header_response.scroll_to_me(Some(egui::Align::TOP));
@@ -298,6 +326,9 @@ impl App {
         ui.label(egui::RichText::new(doc.path.display().to_string()).color(tk.muted).size(11.0));
 
         // Apply changes after drawing (the pane borrowed the document), as commands.
+        if let Some(c) = chosen {
+            self.values_chosen(c);
+        }
         // Before a removal, while the index still points at the renamed measurement.
         if let Some((i, text)) = renamed {
             self.renaming = None;

@@ -1314,3 +1314,100 @@ fn the_folder_strip_shows_the_folder_and_opens_a_file_by_a_click() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&alone);
 }
+
+/// A press and release of the right button at `at`: opens the right-click menu there.
+fn right_click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+    }
+    h.run_steps(2);
+}
+
+/// Clicks a menu item and returns the text that frame put on the clipboard, if any.
+fn choose(h: &mut Harness<'_, App>, item: &str) -> Option<String> {
+    h.get_by_label(item).click();
+    h.step();
+    let copied = h.output().platform_output.commands.iter().find_map(|c| match c {
+        egui::OutputCommand::CopyText(t) => Some(t.clone()),
+        _ => None,
+    });
+    h.run_steps(2);
+    copied
+}
+
+#[test]
+fn the_right_click_menu_copies_values_and_pastes_them_back() {
+    let dir = temp_dir("menu");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [32, 24], "name": "Mid" }] })).unwrap();
+    h.state_mut().command("ui.strip", &json!({ "on": false })).unwrap();
+    h.run_steps(2);
+    // The spot sits in the middle of the fitted picture, the canvas's centre.
+    let pane = h.get_by_label("Image").rect();
+    let ribbon_bottom = h.get_by_role_and_label(Role::Button, "Fit").rect().bottom() + 20.0;
+    let status_top = 800.0 - 26.0;
+    let mid = egui::pos2((pane.left() - 12.0) / 2.0, (ribbon_bottom + status_top) / 2.0);
+    let spot = h.state().session().doc().unwrap().measurements.len() - 1;
+    let found = [-6.0, -3.0, 0.0, 3.0, 6.0].into_iter().find(|dy| {
+        right_click_at(&mut h, mid + egui::vec2(0.0, *dy));
+        let on_spot = h.state().selected() == Some(spot);
+        if !on_spot {
+            h.key_press(Key::Escape);
+            h.run_steps(2);
+        }
+        on_spot
+    });
+    assert!(found.is_some(), "no right-click near {mid:?} opened the spot's menu");
+    // On a measurement: its readings, as text for a spreadsheet.
+    let readings = choose(&mut h, "Copy readings of Mid").expect("copied");
+    assert!(readings.starts_with("Name\tKind\tMin (°C)") && readings.contains("\nMid\tspot\t"), "{readings}");
+    assert_eq!(h.state().session().status, "Copied readings of Mid");
+
+    // On its row in the inspector: the measurement, copied and pasted (in its very place, so left out).
+    let row = h.get_by_label("Mid").rect().center();
+    right_click_at(&mut h, row);
+    assert!(h.query_by_label("Copy range").is_none(), "the card's own menu");
+    assert!(choose(&mut h, "Copy Mid").is_some_and(|t| t.contains("measure.add")));
+    right_click_at(&mut h, row);
+    assert!(choose(&mut h, "Paste measurements").is_none(), "a paste copies nothing");
+    assert_eq!(h.state().session().status, "Nothing pasted: the measurement is already here");
+
+    // The parameters, copied, changed and pasted back.
+    let before = h.state().session().doc().unwrap().t.metadata.radiometry.unwrap();
+    let empty = mid + egui::vec2(40.0, 40.0);
+    right_click_at(&mut h, empty);
+    assert!(h.query_by_label("Copy readings of Mid").is_none(), "not on the spot");
+    assert!(choose(&mut h, "Copy parameters").is_some_and(|t| t.contains("params.set")));
+    h.state_mut().command("params.set", &json!({ "emissivity": 0.5 })).unwrap();
+    right_click_at(&mut h, empty);
+    assert!(choose(&mut h, "Paste parameters").is_none(), "a paste copies nothing");
+    assert_eq!(h.state().session().doc().unwrap().t.metadata.radiometry.unwrap(), before);
+    assert_eq!(h.state().session().status, "Pasted parameters");
+
+    // On the inspector's Parameters card too.
+    let field = h.get_by_label("Emissivity").rect().center();
+    right_click_at(&mut h, field);
+    assert!(h.query_by_label("Copy parameters").is_some() && h.query_by_label("Copy range").is_none(), "the card's own menu");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+
+    // Ctrl+V pastes from the clipboard (copied in another window, say); other text is refused.
+    let n = h.state().session().doc().unwrap().measurements.len();
+    let text = r#"{"cmd":"measure.add","params":{"items":[{"shape":[5,5],"name":"Corner"}]}}"#;
+    h.event(egui::Event::Paste(text.to_owned()));
+    h.run_steps(2);
+    assert_eq!(h.state().session().doc().unwrap().measurements.len(), n + 1);
+    h.event(egui::Event::Paste("hello".to_owned()));
+    h.run_steps(2);
+    assert!(h.state().session().status.starts_with("error: "), "{}", h.state().session().status);
+    assert_eq!(h.state().session().doc().unwrap().measurements.len(), n + 1);
+    // Ctrl+V is not V (the visible photo).
+    let ctrl = egui::Modifiers::COMMAND;
+    h.event_modifiers(egui::Event::Key { key: Key::V, physical_key: None, pressed: true, repeat: false, modifiers: ctrl }, ctrl);
+    h.run_steps(2);
+    assert_eq!(h.state().session().view().mode, Mode::Thermal);
+    let _ = std::fs::remove_dir_all(&dir);
+}

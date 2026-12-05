@@ -682,6 +682,7 @@ impl App {
                     ("Drag", "Pan, or move a measurement"),
                     ("Shift+drag", "Draw a box"),
                     ("Double-click", "Add a spot"),
+                    ("Right-click", "Copy values, paste them"),
                     ("Double-click a tab", "Minimise or expand the ribbon"),
                 ] {
                     row(key.to_owned(), what);

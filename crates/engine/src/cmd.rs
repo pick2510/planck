@@ -10,6 +10,7 @@ use planck_thermogram::measure::{self, Shape};
 use planck_thermogram::{Palette, Unit};
 use serde_json::{Map, Value};
 
+use crate::clip::CopyWhat;
 use crate::{NOT_ON_THERMAL, ParamsChange, Session, TemperatureFormat};
 
 /// A command: what it is called, where the viewer offers it, and what it does.
@@ -135,7 +136,7 @@ fn path(p: &Map<String, Value>) -> Result<PathBuf, String> {
 
 /// A shape as `"X,Y"` / `"X,Y,W,H"` / `"X,Y;X,Y;…"` or `[x, y]` / `[x, y, w, h]` / `[[x, y], [x, y], …]` (thermal
 /// pixels): a spot, a box, a line (two points) or a polyline (three or more).
-fn shape(v: &Value) -> Result<Shape, String> {
+pub(crate) fn shape(v: &Value) -> Result<Shape, String> {
     match v {
         Value::String(s) => measure::parse_shape(s),
         Value::Array(a) if a.first().is_some_and(Value::is_array) => {
@@ -397,6 +398,58 @@ static COMMANDS: &[CommandSpec] = &[
             "Camera alignment kept (no clearly better fit)".to_owned()
         })
     }),
+    spec(
+        "edit.copy",
+        "Copy",
+        "Right-click › Copy",
+        "what: \"parameters\" | \"measurements\" | \"range\" | \"readings\" | \"temperature\", index?: number | name?: string \
+         (measurements, readings: one; default all; a camera's ellipses are left out of measurements), x, y: numbers \
+         (temperature: a thermal pixel)",
+        &["what", "index", "name", "x", "y"],
+        need_file,
+        |s, p| {
+            let what = text(p, "what")?.ok_or("what is required: parameters, measurements, range, readings or temperature")?;
+            let one = p.contains_key("index") || p.contains_key("name");
+            let point = p.contains_key("x") || p.contains_key("y");
+            let copy = match what {
+                "measurements" | "readings" if !point => {
+                    let index = if one { Some(target(s, p)?) } else { None };
+                    if what == "readings" { CopyWhat::Readings(index) } else { CopyWhat::Measurements(index) }
+                }
+                "temperature" if !one => {
+                    #[allow(clippy::cast_possible_truncation)] // pixels fit f32
+                    let (x, y) = (required(p, "x")? as f32, required(p, "y")? as f32);
+                    CopyWhat::Temperature(x, y)
+                }
+                "parameters" if !one && !point => CopyWhat::Parameters,
+                "range" if !one && !point => CopyWhat::Range,
+                "parameters" | "range" | "measurements" | "readings" | "temperature" => {
+                    return Err(format!(
+                        "{what} takes {}",
+                        match what {
+                            "measurements" | "readings" => "index or name (or neither, for all)",
+                            "temperature" => "x and y",
+                            _ => "nothing more",
+                        }
+                    ));
+                }
+                w => return Err(format!("unknown what {w:?} (use parameters, measurements, range, readings or temperature)")),
+            };
+            s.copy_text(copy)
+        },
+    ),
+    key(
+        spec(
+            "edit.paste",
+            "Paste copied parameters, measurements or range",
+            "Right-click › Paste",
+            "text: string (parameters, measurements or a range, as edit.copy gives them)",
+            &["text"],
+            need_file,
+            |s, p| s.paste_text(text(p, "text")?.ok_or("text is required")?),
+        ),
+        "Mod+V",
+    ),
     spec("export.render", "Save render…", "Export › Picture", "path: string (.png, .jpg or .jpeg)", &["path"], need_file, |s, p| {
         s.export_render(&path(p)?)
     }),

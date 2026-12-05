@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A right-click menu to copy and paste values, on the image (a measurement there, or anywhere) and on the
+  inspector's Measurements and Parameters cards. Copy a pixel's temperature or the readings of one measurement or
+  all (tab-separated, with a header, in the unit shown) for a spreadsheet; copy one measurement or all, the
+  measurement parameters or the range, and paste them onto this or another image. Ctrl+V pastes them from the
+  clipboard. Copies are one line of JSON, the command that sets the values again; `edit.copy` and `edit.paste` run
+  them from scripts and `planck-cli run`. A pasted measurement in the very place of one already there is left out,
+  one whose name is taken gets a number after it ("Pipe 2"); parameters a file can't take (distance, air
+  temperature and humidity without an atmosphere model) are left out. A right-click on a measurement selects it, as
+  a click does. The camera's ellipses are left out of a copy (they can't be added to a file), and the status bar
+  says so.
+  Changed defaults: V with Ctrl (Cmd on macOS) no longer switches to the visible photo; it pastes. Numbers in
+  command parameters are read exactly as written (before, the last digit of a long one could differ).
+
 ## 0.2.0 (2026-12-05)
 
 A folder strip for browsing, a Rainbow palette for every file, and a web page that says what planck is.
