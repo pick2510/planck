@@ -1438,3 +1438,23 @@ fn controls_outside_the_window_are_greyed_as_the_ribbon_is() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_view_chosen_by_command_fits_the_picture_as_the_ribbon_does() {
+    let dir = temp_dir("mode-fit");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), ..Start::default() });
+    settle(&mut h);
+    let zoom = |h: &Harness<'_, App>| -> String {
+        h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect()
+    };
+    h.state_mut().command("view.mode", &json!({ "mode": "visible" })).unwrap();
+    h.run_steps(2);
+    let fitted = zoom(&h);
+    h.state_mut().command("view.mode", &json!({ "mode": "thermal" })).unwrap();
+    h.state_mut().command("ui.zoomIn", &json!(null)).unwrap();
+    h.run_steps(2);
+    h.state_mut().command("view.mode", &json!({ "mode": "visible" })).unwrap();
+    h.run_steps(2);
+    assert_eq!(zoom(&h), fitted, "fitted again");
+    let _ = std::fs::remove_dir_all(&dir);
+}

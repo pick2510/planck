@@ -118,11 +118,14 @@ impl MenuBar {
     }
 
     /// Runs the items chosen since the last frame (before the frame, so it shows what they did).
-    pub fn run_chosen(&mut self, app: &mut App) {
+    pub fn run_chosen(&mut self, app: &mut App, ctx: &egui::Context) {
         while let Ok(e) = self.events.try_recv() {
             if let Some(it) = self.items.iter().find(|it| it.item.id() == &e.id) {
                 if it.command == OPEN_DIALOG {
                     app.show_open_dialog();
+                } else if it.command == "ui.quit" {
+                    // Closed now: `ui.quit` would close the window only in its next frame, and none comes while it is minimised.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else {
                     // An error shows in the status bar, as for a ribbon button.
                     let _ = app.command(it.command, &it.params);

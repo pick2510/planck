@@ -446,7 +446,12 @@ impl App {
             }
             return r;
         }
+        let mode_before = self.view().mode;
         let r = self.run_engine(id, params);
+        // A view chosen as the ribbon chooses it: the picture is fitted to the window again (when it changed).
+        if id == "view.mode" && r.is_ok() && self.view().mode != mode_before {
+            self.fit_view = true;
+        }
         self.session.status = match &r {
             Ok(m) if m.is_empty() => std::mem::take(&mut self.session.status),
             Ok(m) => m.clone(),

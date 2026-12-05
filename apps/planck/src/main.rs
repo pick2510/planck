@@ -123,15 +123,22 @@ impl Shell {
 
 // `App` implements only `ui`: should it implement more of `eframe::App` (`save`, `on_exit`, …), pass them on here.
 impl eframe::App for Shell {
-    fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
+    // Before each frame, and also while the window is minimised (when there is none): a menu item chosen then runs now.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    fn logic(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
         if let Some(menu) = &mut self.menu {
             // Under the same last-resort guard as the window's own controls.
             let app = &mut self.app;
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| menu.run_chosen(app))).is_err() {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| menu.run_chosen(app, ctx))).is_err() {
                 self.app.report("error: internal error in a menu command; please report it with the file that caused it");
             }
+            // Also while minimised, when no frame follows to do it.
+            menu.grey_out(&self.app);
         }
+    }
+
+    fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui, frame);
         #[cfg(target_os = "macos")]
         if let Some(menu) = &mut self.menu {
