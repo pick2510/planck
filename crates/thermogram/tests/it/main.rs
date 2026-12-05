@@ -1075,3 +1075,21 @@ fn the_rainbow_runs_from_dark_blue_through_green_yellow_and_red_to_pale() {
     let lut = p.lut();
     assert!(lut.windows(2).all(|w| w[0].iter().zip(&w[1]).all(|(a, b)| a.abs_diff(*b) <= 12)));
 }
+
+#[test]
+fn a_thumbnail_keeps_the_shape_never_grows_and_spans_the_palette() {
+    // Warming from left to right: the left edge is the palette's coldest colour, the right its hottest.
+    let (w, h) = (300, 100);
+    let t = Thermogram::new(w, h, (0..w * h).map(|i| (i % w) as f32 / 10.0).collect(), SourceFormat::Tiff).unwrap();
+    let (tw, th, rgba) = planck_thermogram::palette::thumbnail(&t, Palette::Rainbow, 120, 90).unwrap();
+    assert_eq!((tw, th), (120, 40));
+    assert_eq!(rgba.len(), tw * th * 4);
+    let px = |x: usize| <[u8; 3]>::try_from(&rgba[x * 4..x * 4 + 3]).unwrap();
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 4);
+    assert!(near(px(0), Palette::Rainbow.color(0.0)) && near(px(tw - 1), Palette::Rainbow.color(1.0)));
+    // A small image keeps its size; one without temperatures has no thumbnail.
+    let small = Thermogram::new(4, 3, vec![1.0; 12], SourceFormat::Tiff).unwrap();
+    assert_eq!(planck_thermogram::palette::thumbnail(&small, Palette::HotMetal, 120, 90).map(|(w, h, _)| (w, h)), Some((4, 3)));
+    let empty = Thermogram::new(4, 3, vec![f32::NAN; 12], SourceFormat::Tiff).unwrap();
+    assert!(planck_thermogram::palette::thumbnail(&empty, Palette::HotMetal, 120, 90).is_none());
+}

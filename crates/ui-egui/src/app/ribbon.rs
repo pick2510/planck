@@ -582,6 +582,9 @@ impl App {
             if this.toggle(ui, Size::Big, "ui.inspector", Icon::Inspector, "Inspector", this.inspector) {
                 this.run_ui("ui.inspector", &Value::Null);
             }
+            if this.toggle(ui, Size::Big, "ui.strip", Icon::Strip, "Folder strip", this.strip) {
+                this.run_ui("ui.strip", &Value::Null);
+            }
             if this.toggle(ui, Size::Big, "ui.ribbon", Icon::RibbonCollapse, "Minimise ribbon", this.ribbon_minimized) {
                 this.run_ui("ui.ribbon", &Value::Null);
             }

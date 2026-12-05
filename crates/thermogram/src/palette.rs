@@ -269,3 +269,46 @@ pub fn encode_rgba(width: usize, height: usize, rgba: Vec<u8>, format: RenderFor
     }
     Ok(out.into_inner())
 }
+
+/// A small picture of `t` for browsing: its temperatures in `palette` over its own range (coldest to hottest),
+/// shrunk to fit `max_w × max_h` (never enlarged; each pixel the mean of those it covers). `None` without
+/// temperatures. Returns width, height and RGBA bytes.
+pub fn thumbnail(t: &Thermogram, palette: Palette, max_w: usize, max_h: usize) -> Option<(usize, usize, Vec<u8>)> {
+    let stats = t.stats()?;
+    let (w, h) = (t.width(), t.height());
+    if w == 0 || h == 0 || max_w == 0 || max_h == 0 {
+        return None;
+    }
+    let full = render_lut(t, &palette.lut_for(t), stats.min, stats.max);
+    // The largest size within the box that keeps the image's shape: the smaller of the two scales, at most 1.
+    let (ow, oh) = if w.saturating_mul(max_h) <= h.saturating_mul(max_w) {
+        let oh = h.min(max_h);
+        (w.saturating_mul(oh).checked_div(h).unwrap_or(1).max(1), oh)
+    } else {
+        let ow = w.min(max_w);
+        (ow, h.saturating_mul(ow).checked_div(w).unwrap_or(1).max(1))
+    };
+    let mut out = Vec::with_capacity(ow.saturating_mul(oh).saturating_mul(4));
+    for y in 0..oh {
+        let (y0, y1) = (y * h / oh, ((y + 1) * h / oh).max(y * h / oh + 1).min(h));
+        for x in 0..ow {
+            let (x0, x1) = (x * w / ow, ((x + 1) * w / ow).max(x * w / ow + 1).min(w));
+            let mut sum = [0u64; 4];
+            let mut n = 0u64;
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let i = (sy * w + sx) * 4;
+                    if let Some(px) = full.get(i..i + 4) {
+                        for (s, &v) in sum.iter_mut().zip(px) {
+                            *s += u64::from(v);
+                        }
+                        n += 1;
+                    }
+                }
+            }
+            #[allow(clippy::cast_possible_truncation)] // a mean of bytes is a byte
+            out.extend(sum.iter().map(|s| s.checked_div(n).unwrap_or(0) as u8));
+        }
+    }
+    Some((ow, oh, out))
+}

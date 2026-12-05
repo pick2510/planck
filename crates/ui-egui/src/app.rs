@@ -5,6 +5,7 @@
 mod inspector;
 mod profile;
 mod ribbon;
+mod strip;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -152,6 +153,11 @@ pub struct App {
     peek: bool,
     /// The inspector pane is shown (when a file is open).
     inspector: bool,
+    /// The folder strip is shown (when the open file has others beside it).
+    strip: bool,
+    /// The window had room for the strip in the last frame.
+    strip_room: bool,
+    strip_state: strip::StripState,
     /// The measurement chosen on the image or in the inspector, for the ribbon's Rename and Remove.
     selected: Option<usize>,
     /// The inspector is to bring its parameters into view.
@@ -195,6 +201,7 @@ enum Pref {
     Theme,
     Ribbon,
     Inspector,
+    Strip,
     Palette,
     Unit,
     Card(Card),
@@ -267,6 +274,12 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.theme", "Theme", None, "mode: \"system\" | \"light\" | \"dark\" (saved for the next start)"),
     ui_cmd("ui.ribbon", "Minimise the ribbon", Some("Mod+F1"), "on?: bool (default: toggle; saved for the next start)"),
     ui_cmd("ui.inspector", "Show the inspector", None, "on?: bool (default: toggle; saved for the next start)"),
+    ui_cmd(
+        "ui.strip",
+        "Show the folder strip: thumbnails of the folder's files above the status bar (when it holds others and the window has room)",
+        None,
+        "on?: bool (default: toggle; saved for the next start)",
+    ),
     ui_cmd(
         "ui.card",
         "Show a card of the inspector",
@@ -383,6 +396,9 @@ impl App {
             ribbon_minimized: prefs.ribbon_minimized.unwrap_or(false),
             peek: false,
             inspector: prefs.inspector.unwrap_or(true),
+            strip: prefs.strip.unwrap_or(true),
+            strip_room: true,
+            strip_state: strip::StripState::default(),
             selected: None,
             focus_params: false,
             show_shortcuts: false,
@@ -441,7 +457,7 @@ impl App {
         }
         let allowed: &[&str] = match id {
             "ui.theme" => &["mode"],
-            "ui.ribbon" | "ui.inspector" => &["on"],
+            "ui.ribbon" | "ui.inspector" | "ui.strip" => &["on"],
             "ui.card" => &["card", "on"],
             _ => &[],
         };
@@ -474,6 +490,10 @@ impl App {
             "ui.inspector" => {
                 self.inspector = on(self.inspector)?;
                 self.save_pref(Pref::Inspector)
+            }
+            "ui.strip" => {
+                self.strip = on(self.strip)?;
+                self.save_pref(Pref::Strip)
             }
             "ui.card" => {
                 let name = p.get("card").and_then(Value::as_str).ok_or("card: image, measurements, parameters, camera or notes")?;
@@ -639,6 +659,7 @@ impl App {
             Pref::Theme => format!("{:?}", p.theme),
             Pref::Ribbon => format!("{:?}", p.ribbon_minimized),
             Pref::Inspector => format!("{:?}", p.inspector),
+            Pref::Strip => format!("{:?}", p.strip),
             Pref::Palette => format!("{:?}", p.palette),
             Pref::Unit => format!("{:?}", p.unit),
             // Hidden or not: another card's change, or a list written for the first time, doesn't count.
@@ -653,6 +674,7 @@ impl App {
             Pref::Theme => p.theme = Some(theme::choice_id(self.theme).to_owned()),
             Pref::Ribbon => p.ribbon_minimized = Some(self.ribbon_minimized),
             Pref::Inspector => p.inspector = Some(self.inspector),
+            Pref::Strip => p.strip = Some(self.strip),
             Pref::Palette => p.palette = Some(planck_engine::cmd::palette_id(view.palette)),
             Pref::Unit => p.unit = Some(planck_engine::cmd::unit_id(view.unit).to_owned()),
             // Only this card changes in the file: another window's choices stay as it saved them.
@@ -940,6 +962,8 @@ impl App {
         self.ensure_picture(&ctx);
         self.top(root);
         self.status_bar(root);
+        // Above the status bar, the window's full width.
+        self.strip(root);
         if self.session.doc().is_some() && self.inspector {
             // At most half the window, so the picture keeps room however narrow it gets.
             let width = root.available_width();
@@ -1232,8 +1256,11 @@ impl App {
         let area = ui.max_rect();
         // The inspector's resize handle reaches into the canvas: the canvas leaves it that strip, or a press there
         // would pan instead of resizing the pane.
-        let handle = if self.inspector && self.session.doc().is_some() { ui.style().interaction.resize_grab_radius_side } else { 0.0 };
-        let response = ui.allocate_rect(area.with_max_x(area.max.x - handle), Sense::click_and_drag());
+        let grab = ui.style().interaction.resize_grab_radius_side;
+        let handle = if self.inspector && self.session.doc().is_some() { grab } else { 0.0 };
+        // So does the strip's, along the canvas's bottom edge.
+        let below = if self.strip_shown() && self.strip_room { grab } else { 0.0 };
+        let response = ui.allocate_rect(area.with_max_x(area.max.x - handle).with_max_y(area.max.y - below), Sense::click_and_drag());
         let painter = ui.painter_at(area);
         let view = *self.session.view();
         // The status bar was drawn before the canvas: a change shows on the next frame, asked for here.

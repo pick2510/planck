@@ -44,7 +44,9 @@ Written in Rust with [egui](https://github.com/emilk/egui). Runs on Linux, Windo
   store finished temperatures, so theirs stay as the camera computed them)
 - **Camera information:** model, serial number, lens, capture time, camera range, GPS position with a link to
   the map
-- **Browse a folder** with ← / →, zoom with the scroll wheel, pan by dragging
+- **Browse a folder** with ← / →, or in the **folder strip** above the status bar: thumbnails of the folder's
+  thermograms, made in the background, the open one marked; click one to open it, scroll with the wheel, drag the
+  strip's top edge to make it taller (View › **Folder strip** hides it). Zoom with the scroll wheel, pan by dragging
 - **Ribbon:** the controls in tabs (Home, Measure, Photo, Export, View, Help) with planck's own icons; hover a
   ribbon button for its shortcut, or why it can't be used now. Ctrl+F1 (Cmd+F1 on macOS) or a double-click on a tab
   minimises the ribbon; F1 lists every shortcut. The inspector pane on the right holds the file's details,
@@ -103,6 +105,7 @@ planck-cli inspect IR_0001.jpg --box Door=40,30,80,60 --rename Sp1=Pipe   # name
 planck-cli inspect IR_0001.jpg --line "10,10;70,50" --polyline "Pipe=5,5;40,30;70,8"   # lines, polylines
 planck-cli profile IR_0001.jpg --path "10,10;70,50"   # temperature along a line or polyline, as CSV (-o, --json)
 planck-cli profile IR_0001.jpg --name Li1 -o li1.csv # along one of the file's lines
+planck-cli thumbnail IR_0001.jpg -o thumb.png      # the folder strip's thumbnail
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
 ```

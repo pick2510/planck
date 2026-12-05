@@ -95,6 +95,17 @@ enum Command {
         #[command(flatten)]
         params: Params,
     },
+    /// The thumbnail the viewer's folder strip shows: the temperatures over the file's own range, shrunk to fit
+    /// 192 × 144 pixels (never enlarged), as PNG or JPEG (chosen by the output extension).
+    Thumbnail {
+        file: PathBuf,
+        /// Output image: .png, .jpg or .jpeg.
+        #[arg(short, long, value_parser = parse_render_output)]
+        output: PathBuf,
+        /// Palette name: camera (the file's own, default), hot-metal, rainbow, turbo, …
+        #[arg(long, default_value = "camera", value_parser = parse_palette)]
+        palette: Palette,
+    },
     /// Where the thermal image lies on the photo: the stored alignment and the automatic parallax fit.
     Align {
         file: PathBuf,
@@ -357,8 +368,10 @@ fn main() -> ExitCode {
         eprintln!("error: --min {lo} must be below --max {hi}");
         return ExitCode::from(2);
     }
-    if let Command::Render { file, output, .. } | Command::Export { file, output, .. } | Command::Profile { file, output: Some(output), .. } =
-        &cli.command
+    if let Command::Render { file, output, .. }
+    | Command::Thumbnail { file, output, .. }
+    | Command::Export { file, output, .. }
+    | Command::Profile { file, output: Some(output), .. } = &cli.command
         && planck_thermogram::same_file(file, output)
     {
         eprintln!("error: refusing to overwrite the input file");
@@ -465,6 +478,12 @@ fn run(command: Command) -> Result<String, String> {
             } else {
                 Ok(unit.format(Some(c)))
             }
+        }
+        Command::Thumbnail { file, output, palette: pal } => {
+            let s = load(&file, &Params::default())?;
+            let (w, h, rgba) = planck_engine::thumbs::render(&doc(&s)?.t, pal).ok_or("the file has no temperatures to show")?;
+            planck_thermogram::palette::save_rgba(w, h, rgba, &output).map_err(|e| e.to_string())?;
+            Ok(String::new())
         }
         Command::Render { file, output, palette: pal, mode, edges, smooth, alignment, min, max, params } => {
             let mut s = load(&file, &params)?;

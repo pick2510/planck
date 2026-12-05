@@ -450,6 +450,16 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
     p.save(&path).unwrap();
     let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(back, json!({"ribbonMinimized": true, "inspector": false}));
+    // The folder strip's choice likewise.
+    std::fs::write(&path, r#"{"folderStrip": false}"#).unwrap();
+    let mut p = Prefs::load(&path);
+    assert_eq!(p.strip, Some(false));
+    p.strip = Some(true);
+    p.save(&path).unwrap();
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(back, json!({"folderStrip": true}));
+    std::fs::write(&path, r#"{"folderStrip": "below"}"#).unwrap();
+    assert_eq!(Prefs::load(&path).strip, None);
     // Palette, unit and hidden cards: kept; one this planck doesn't know is left as it was.
     std::fs::write(&path, r#"{"palette": "turbo", "unit": "f", "hiddenCards": ["Camera"]}"#).unwrap();
     let p = Prefs::load(&path);
@@ -739,4 +749,66 @@ fn lines_and_polylines_are_added_and_their_profile_saved() {
     assert_eq!(std::fs::read(&out).unwrap(), s.profile_csv(1).unwrap());
     assert!(s.run("measure.saveProfile", &json!({"name": "pl1", "path": file})).is_err());
     assert!(s.run("measure.saveProfile", &json!({"index": 3, "path": dir.join("q.csv")})).is_err(), "a spot has none");
+}
+
+#[test]
+fn the_folder_strip_gets_thumbnails_in_the_background_and_opens_files_in_place() {
+    use planck_engine::thumbs::{THUMB_HEIGHT, THUMB_WIDTH, Thumb};
+    let dir = temp_dir("strip");
+    let _cleanup = Cleanup(dir.clone());
+    // Wide, tall and tiny thermograms, and one that isn't.
+    tiff(&dir.join("a.tiff"), 400, 100, 10.0);
+    tiff(&dir.join("b.tiff"), 60, 300, 20.0);
+    tiff(&dir.join("c.tiff"), 8, 6, 30.0);
+    std::fs::write(dir.join("d.tiff"), b"not a tiff").unwrap();
+    let mut s = opened(&dir.join("a.tiff"));
+    let folder: Vec<PathBuf> = s.folder().to_vec();
+    assert_eq!(folder.len(), 4);
+    // Asking never makes one there and then: it comes with a later poll.
+    for p in &folder {
+        assert!(s.thumbnail(p).is_none());
+    }
+    let start = Instant::now();
+    let mut thumbs = Vec::new();
+    while thumbs.len() < folder.len() {
+        assert!(start.elapsed() < Duration::from_secs(60), "thumbnails not made");
+        s.poll();
+        thumbs = folder.iter().filter_map(|p| s.thumbnail(p)).collect();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let size = |t: &Thumb| match t {
+        Thumb::Ready { width, height, rgba } => {
+            assert_eq!(rgba.len(), width * height * 4);
+            Some((*width, *height))
+        }
+        Thumb::Failed(_) => None,
+    };
+    let sizes: Vec<_> = thumbs.iter().map(size).collect();
+    // Shrunk into the box keeping the shape; a small image is never enlarged; the broken file has none.
+    let (aw, ah) = sizes[0].unwrap();
+    assert!(aw <= THUMB_WIDTH && ah <= THUMB_HEIGHT && aw == THUMB_WIDTH && (aw as f32 / ah as f32 - 4.0).abs() < 0.1);
+    let (bw, bh) = sizes[1].unwrap();
+    assert!(bh == THUMB_HEIGHT && (bh as f32 / bw as f32 - 5.0).abs() < 0.2);
+    assert_eq!(sizes[2], Some((8, 6)));
+    assert_eq!(sizes[3], None);
+    // Another palette starts afresh.
+    let epoch = s.thumbnails_epoch();
+    s.run("view.palette", &json!({ "palette": "white-hot" })).unwrap();
+    assert_ne!(s.thumbnails_epoch(), epoch);
+    assert!(s.thumbnail(&folder[0]).is_none());
+    // A file opened from the strip keeps the folder as listed; the open one again, or a place outside, changes nothing.
+    let generation = s.generation();
+    s.run("file.openAt", &json!({ "index": 2 })).unwrap();
+    assert_eq!(s.doc().unwrap().path, folder[2]);
+    assert_eq!(s.folder(), &folder[..]);
+    assert_eq!(s.generation(), generation + 1);
+    s.run("file.openAt", &json!({ "index": 2 })).unwrap();
+    assert_eq!(s.generation(), generation + 1);
+    for bad in [json!({ "index": 4 }), json!({ "index": -1 }), json!({ "index": 1.5 }), json!({})] {
+        assert!(s.run("file.openAt", &bad).is_err(), "{bad}");
+    }
+    // A file that doesn't open says so and leaves the open one shown.
+    assert!(s.run("file.openAt", &json!({ "index": 3 })).is_err());
+    assert_eq!(s.doc().unwrap().path, folder[2]);
+    settle(&mut s);
 }

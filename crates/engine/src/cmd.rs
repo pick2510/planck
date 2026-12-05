@@ -227,6 +227,22 @@ static COMMANDS: &[CommandSpec] = &[
     ),
     key(spec("file.previous", "Previous", "Home › File", "", &[], need_file, |s, _| s.step(-1)), "ArrowLeft"),
     key(spec("file.next", "Next", "Home › File", "", &[], need_file, |s, _| s.step(1)), "ArrowRight"),
+    spec(
+        "file.openAt",
+        "Open from the folder",
+        "Folder strip › Thumbnail",
+        "index: number (the file's place in the folder, from 0, as the strip and `position` count)",
+        &["index"],
+        need_file,
+        |s, p| {
+            let i = required(p, "index")?;
+            if i.fract() != 0.0 || i < 0.0 {
+                return Err(format!("index: a whole number from 0, not {i}"));
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // whole and not negative; too large is refused by open_at
+            s.open_at(i.min(usize::MAX as f64) as usize)
+        },
+    ),
     key(spec("file.stopSearch", "Stop searching", "Home › File", "", &[], need_search, |s, _| Ok(s.stop_search().unwrap_or_default())), "Escape"),
     spec("view.mode", "Show", "Home › View", "mode: \"thermal\" | \"overlay\" | \"visible\"", &["mode"], always, |s, p| {
         let m = text(p, "mode")?.ok_or("mode is required")?;

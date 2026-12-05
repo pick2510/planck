@@ -9,6 +9,7 @@
 pub mod cmd;
 pub mod folder;
 pub mod prefs;
+pub mod thumbs;
 
 pub use prefs::Prefs;
 
@@ -178,6 +179,8 @@ pub struct Session {
     generation: u64,
     /// The last thing that happened, for a status bar; `error: …` for failures.
     pub status: String,
+    /// Thumbnails of the folder's files, made in the background.
+    thumbs: thumbs::Thumbs,
 }
 
 impl Default for Session {
@@ -194,6 +197,7 @@ impl Session {
             files: folder::Files::Disk,
             resume: None,
             search: None,
+            thumbs: thumbs::Thumbs::new(view.palette),
             view: View { edges: view.edges.clamp(0.0, 1.0), ..view },
             generation: 0,
             status: String::new(),
@@ -217,6 +221,35 @@ impl Session {
     pub fn position(&self) -> Option<(usize, usize)> {
         let doc = self.doc.as_ref()?;
         self.folder.iter().position(|p| p == &doc.path).map(|i| (i, self.folder.len()))
+    }
+
+    /// The files of the open file's folder planck may open (by extension), sorted by name; the open file among them.
+    /// In a browser, the files given together.
+    pub fn folder(&self) -> &[PathBuf] {
+        &self.folder
+    }
+
+    /// The thumbnail of `path` (one of [`Session::folder`]), if made: otherwise it is made in the background, and
+    /// asked for again on a later frame. Only files asked for since the last [`Session::poll`] are made.
+    pub fn thumbnail(&mut self, path: &Path) -> Option<thumbs::Thumb> {
+        self.thumbs.get(path)
+    }
+
+    /// Changes whenever the thumbnails start afresh (another palette, other files), so pictures made from older
+    /// ones can be dropped.
+    pub fn thumbnails_epoch(&self) -> u64 {
+        self.thumbs.epoch()
+    }
+
+    /// Opens the folder's file at `index` (of [`Session::folder`]), keeping the folder as it is listed.
+    pub fn open_at(&mut self, index: usize) -> Result<String, String> {
+        let path = self.folder.get(index).cloned().ok_or_else(|| format!("index: the folder holds {} files", self.folder.len()))?;
+        if self.doc.as_ref().is_some_and(|d| d.path == path) {
+            return Ok(String::new());
+        }
+        let t = self.files.open(&path).map_err(|e| format!("{}: {e}", file_name(&path)))?;
+        let folder = self.folder.clone();
+        Ok(self.install(path, t, folder))
     }
 
     /// The last folder search stopped at its limit in direction `delta`: another search that way continues it.
@@ -359,6 +392,7 @@ impl Session {
         };
         self.doc = Some(doc);
         self.folder = folder;
+        self.thumbs.set_files(&self.files, &self.folder);
         self.resume = None;
         self.generation = self.generation.wrapping_add(1);
         // Parallax differs from shot to shot: a manual shift belongs to one file.
@@ -409,7 +443,8 @@ impl Session {
     pub fn poll(&mut self) -> bool {
         self.poll_search();
         self.poll_fit();
-        self.search.is_some() || matches!(self.doc.as_ref().map(|d| &d.fit), Some(FitJob::Running { .. }))
+        let thumbs = self.thumbs.poll();
+        thumbs || self.search.is_some() || matches!(self.doc.as_ref().map(|d| &d.fit), Some(FitJob::Running { .. }))
     }
 
     fn poll_search(&mut self) {
@@ -431,12 +466,14 @@ impl Session {
             }
             folder::Found::Limit { last, folder, checked, skipped } => {
                 self.folder = folder;
+                self.thumbs.set_files(&self.files, &self.folder);
                 self.resume = Some((last, delta));
                 let way = if delta < 0 { "earlier" } else { "later" };
                 self.status = format!("No {way} thermogram in the next {checked} files{}; press again to search further", note(skipped));
             }
             folder::Found::End { folder, skipped } => {
                 self.folder = folder;
+                self.thumbs.set_files(&self.files, &self.folder);
                 self.resume = None;
                 let first = delta < 0;
                 self.status = format!("{} thermogram in the folder{}", if first { "First" } else { "Last" }, note(skipped));
@@ -470,6 +507,7 @@ impl Session {
     pub fn set_palette(&mut self, palette: Palette) {
         if palette != self.view.palette {
             self.view.palette = palette;
+            self.thumbs.set_palette(palette);
             self.invalidate();
         }
     }
@@ -957,7 +995,7 @@ impl Session {
 
 /// Runs `job` on a thread of its own; in a browser, which has none to start, right away on this one (its result
 /// arrives through the same channel).
-fn background(name: &str, job: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+pub(crate) fn background(name: &str, job: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = name;
