@@ -54,8 +54,8 @@ file, and hovering it says why).*
   card. Copy a temperature or readings (maximum, minimum, mean) as text for a spreadsheet; copy measurements, the
   measurement parameters or the range, and paste them onto another image (the next file in the folder, say;
   measurements must fit on it). Ctrl+V pastes them from the clipboard, also when copied in another planck window. A
-  pasted measurement in the very place of one already there is left out; one whose name is taken gets a number after
-  it. The camera's ellipses can't be pasted, so they are left out of a copy.
+  pasted measurement in the very place of one already there (or pasted with it) is left out; one whose name is taken
+  gets a number after it. The camera's ellipses can't be pasted, so they are left out of a copy.
 - **Camera information:** model, serial number, lens, capture time, camera range, GPS position with a link to
   the map
 - **Browse a folder** with ← / →, or in the **folder strip** above the status bar: thumbnails of the folder's

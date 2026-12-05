@@ -63,8 +63,10 @@ fn num(v: f32) -> Value {
     format!("{v}").parse::<f64>().ok().filter(|v| v.is_finite()).map_or(Value::Null, Value::from)
 }
 
-/// A shape as `measure.add` takes it; `None` for an ellipse, which can't be added.
+/// A shape as `measure.add` takes it (a box with its corner at the top left, as a camera's box drawn backwards is
+/// shown); `None` for an ellipse, which can't be added.
 fn shape_json(shape: &Shape) -> Option<Value> {
+    let shape = &shape.normalized();
     Some(match shape {
         &Shape::Spot { x, y } => json!([num(x), num(y)]),
         &Shape::Area { x, y, w, h } => json!([num(x), num(y), num(w), num(h)]),
@@ -134,8 +136,10 @@ impl Session {
                 let mut out = format!("Name\tKind\tMin ({s})\tMax ({s})\tMean ({s})\n");
                 for m in ms {
                     let r = m.read(t);
-                    // Tabs and line breaks in a name would split its row.
+                    // Tabs and line breaks in a name would split its row; one starting like a formula (a file's name
+                    // can be anything) gets an apostrophe first, so a spreadsheet takes it as text, not a formula.
                     let name: String = m.display_label().chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+                    let name = if name.starts_with(['=', '+', '-', '@']) { format!("'{name}") } else { name };
                     out +=
                         &format!("{name}\t{}\t{}\t{}\t{}\n", kind(&m.shape), cell(r.map(|r| r.min)), cell(r.map(|r| r.max)), cell(r.map(|r| r.mean)));
                 }
@@ -159,7 +163,7 @@ impl Session {
     ///
     /// Parameters the file can't take (distance, air temperature and humidity where it has no atmosphere model) are
     /// left out; a pasted measurement whose name is taken gets a number after it ("Pipe 2"), and one in the very place
-    /// of one already here is left out.
+    /// of one already here, or of one before it in the same paste, is left out.
     pub fn paste_text(&mut self, text: &str) -> Result<String, String> {
         let (cmd, mut params) = parse(text)?;
         let mut note = "";
@@ -180,16 +184,35 @@ impl Session {
                 let doc = self.doc.as_ref().ok_or("no file is open")?;
                 if let Some(Value::Array(items)) = params.get_mut("items") {
                     // Refused before any work on them: a long text from the clipboard must not hold up the window.
-                    if doc.measurements.len().saturating_add(items.len()) > MAX_MEASUREMENTS {
+                    // (Whether those left fit in the file is checked when they are added.)
+                    if items.is_empty() {
+                        return Err("there are no measurements to paste".to_owned());
+                    }
+                    if items.len() > MAX_MEASUREMENTS {
                         return Err(format!("at most {MAX_MEASUREMENTS} measurements"));
                     }
                     // One in the very place of one already here (a camera puts its own in each of its files, and
-                    // the same may be pasted twice) is not added again.
-                    let there = |item: &Value| {
-                        item.get("shape").and_then(|v| crate::cmd::shape(v).ok()).is_some_and(|s| doc.measurements.iter().any(|m| m.shape == s))
-                    };
+                    // the same may be pasted twice), or of one pasted before it, is not added again.
+                    let mut places: Vec<Shape> = doc.measurements.iter().map(|m| m.shape.normalized()).collect();
                     let before = items.len();
-                    items.retain(|item| !there(item));
+                    // Only items measure.add would take: any other is refused with its reason when added.
+                    let well_formed = |item: &Value| {
+                        item.as_object().is_some_and(|o| {
+                            o.keys().all(|k| k == "shape" || k == "name")
+                                && o.get("name").is_none_or(|n| n.as_str().is_some_and(|n| measure::check_name(n).is_ok()))
+                        })
+                    };
+                    items.retain(|item| {
+                        match item.get("shape").filter(|_| well_formed(item)).and_then(|v| crate::cmd::shape(v).ok()).map(|s| s.normalized()) {
+                            Some(s) if places.contains(&s) => false,
+                            Some(s) => {
+                                places.push(s);
+                                true
+                            }
+                            // Refused with its reason when added.
+                            None => true,
+                        }
+                    });
                     skipped = before - items.len();
                     if items.is_empty() {
                         let what = if skipped == 1 { "measurement is" } else { "measurements are" };
@@ -226,8 +249,8 @@ impl Session {
             "measure.add" => {
                 let also = match skipped {
                     0 => String::new(),
-                    1 => " (one was already here)".to_owned(),
-                    n => format!(" ({n} were already here)"),
+                    1 => " (one left out: in the place of another)".to_owned(),
+                    n => format!(" ({n} left out: each in the place of another)"),
                 };
                 format!("Pasted {}{also}", msg.strip_prefix("Added ").unwrap_or(&msg))
             }
