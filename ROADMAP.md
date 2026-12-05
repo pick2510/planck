@@ -22,6 +22,8 @@
   profiles and notes on a page, and export it as one picture (a report page)
 - Copy and paste measurement parameters (emissivity, distance, reflected and air temperature, humidity, window
   transmission) from one thermogram to a series of others, e.g. all the files of a folder or those picked together
+- A strip of thumbnails above the status bar for browsing the thermograms of the opened folder: the current one
+  marked, click one to open it, scroll through long folders
 - More camera formats: Fluke `.is2`, HTI / ToolTop, InfiRay IRG (reading, and writing where the format allows)
 - InfraTec IRB as saved by IRBIS (compressed images); recomputing testo temperatures with other parameters;
   aligning the testo photo with the thermal image
