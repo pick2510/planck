@@ -809,11 +809,37 @@ fn the_folder_strip_gets_thumbnails_in_the_background_and_opens_files_in_place()
     for bad in [json!({ "index": 4 }), json!({ "index": -1 }), json!({ "index": 1.5 }), json!({})] {
         assert!(s.run("file.openAt", &bad).is_err(), "{bad}");
     }
+    // Clicks in quick succession: only the last choice is shown, installed once; the one being read again is no
+    // second read.
+    let generation = s.generation();
+    for i in [0, 1, 1, 0, 1] {
+        s.run("file.openAt", &json!({ "index": i })).unwrap();
+    }
+    settle(&mut s);
+    assert_eq!(s.doc().unwrap().path, folder[1]);
+    assert_eq!(s.generation(), generation + 1);
+    // Choosing the file shown while another is read keeps the one shown.
+    s.run("file.openAt", &json!({ "index": 2 })).unwrap();
+    s.run("file.openAt", &json!({ "index": 1 })).unwrap();
+    settle(&mut s);
+    assert_eq!(s.doc().unwrap().path, folder[1]);
+    assert_eq!(s.generation(), generation + 1);
     // A file that doesn't open says so and leaves the open one shown.
     s.run("file.openAt", &json!({ "index": 3 })).unwrap();
     settle(&mut s);
     assert!(s.status.starts_with("error: d.tiff"), "{}", s.status);
-    assert_eq!(s.doc().unwrap().path, folder[2]);
+    assert_eq!(s.doc().unwrap().path, folder[1]);
+    // Another folder starts the thumbnails afresh; a file of the same folder keeps them.
+    let epoch = s.thumbnails_epoch();
+    s.run("file.openAt", &json!({ "index": 0 })).unwrap();
+    settle(&mut s);
+    assert_eq!(s.thumbnails_epoch(), epoch);
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    tiff(&other.join("e.tiff"), 10, 10, 5.0);
+    s.open(&other.join("e.tiff"), true).unwrap();
+    assert_ne!(s.thumbnails_epoch(), epoch);
+    s.open(&folder[2], true).unwrap();
     // A file that failed is tried again when the folder is listed again (it may have been copied meanwhile).
     std::fs::copy(dir.join("c.tiff"), dir.join("d.tiff")).unwrap();
     s.run("file.openAt", &json!({ "index": 0 })).unwrap();

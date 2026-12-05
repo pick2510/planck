@@ -51,6 +51,8 @@ fn make(files: &Files, path: &Path, palette: Palette) -> Thumb {
 pub(crate) struct Thumbs {
     palette: Palette,
     files: Option<Files>,
+    /// On disk: the folder the thumbnails belong to.
+    dir: Option<PathBuf>,
     /// Made, with when each was last asked for.
     done: HashMap<PathBuf, (Thumb, u64)>,
     /// Asked for since the last poll, most recent last.
@@ -73,6 +75,7 @@ impl Thumbs {
         Self {
             palette,
             files: None,
+            dir: None,
             done: HashMap::new(),
             wanted: Vec::new(),
             running: Vec::new(),
@@ -104,10 +107,11 @@ impl Thumbs {
     }
 
     /// The files are now in `files`, listed as `folder`: thumbnails of files no longer listed are dropped; another
-    /// place (other files given in a browser) starts afresh.
+    /// place (another folder, other files given in a browser) starts afresh.
     pub(crate) fn set_files(&mut self, files: &Files, folder: &[PathBuf]) {
+        let dir = folder.first().and_then(|p| p.parent()).map(Path::to_path_buf);
         let same = match (&self.files, files) {
-            (Some(Files::Disk), Files::Disk) => true,
+            (Some(Files::Disk), Files::Disk) => self.dir == dir,
             (Some(Files::Memory(a)), Files::Memory(b)) => Arc::ptr_eq(a, b),
             _ => false,
         };
@@ -118,6 +122,7 @@ impl Thumbs {
             self.done.retain(|p, (thumb, _)| listed.contains(p) && matches!(thumb, Thumb::Ready { .. }));
         } else {
             self.files = Some(files.clone());
+            self.dir = dir;
             self.restart();
         }
     }

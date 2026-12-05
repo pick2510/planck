@@ -96,7 +96,7 @@ enum Command {
         params: Params,
     },
     /// The thumbnail the viewer's folder strip shows: the temperatures over the file's own range, shrunk to fit
-    /// 192 × 144 pixels (never enlarged), as PNG or JPEG (chosen by the output extension).
+    /// 256 × 192 pixels (never enlarged), as PNG or JPEG (chosen by the output extension).
     Thumbnail {
         file: PathBuf,
         /// Output image: .png, .jpg or .jpeg.
