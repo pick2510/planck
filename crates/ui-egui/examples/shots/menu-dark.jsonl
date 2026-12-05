@@ -1,0 +1,22 @@
+# The right-click menu, dark theme: on a spot, then copying all measurements, opening the next file and pasting them
+# there; then on a measurement's row in the inspector.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/IR000574.BMT"}
+{"cmd": "ui.strip", "params": {"on": false}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [250, 60], "name": "Pipe"}]}}
+{"settle": true}
+{"clickAt": [741, 318], "right": true}
+{"steps": 4}
+{"shot": "menu-dark-spot.png"}
+{"click": "Copy all measurements"}
+{"key": "ArrowRight"}
+{"settle": true}
+{"clickAt": [300, 650], "right": true}
+{"steps": 4}
+{"shot": "menu-dark-paste.png"}
+{"click": "Paste measurements"}
+{"steps": 4}
+{"shot": "menu-dark-pasted.png"}
+{"clickAt": [1100, 444], "right": true}
+{"steps": 4}
+{"shot": "menu-dark-row.png"}

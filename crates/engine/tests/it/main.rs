@@ -9,6 +9,11 @@ use planck_thermogram::measure::Shape;
 use planck_thermogram::{SourceFormat, Thermogram, plain};
 use serde_json::{Value, json};
 
+// The synthetic radiometric files the reading crate's tests build.
+#[allow(dead_code, reason = "shared with the reading crate's tests, which use more of it")]
+#[path = "../../../thermogram/tests/it/fixture.rs"]
+mod fixture;
+
 /// A folder of its own per test.
 /// Removes a test's folder when the test ends, passed or failed.
 struct Cleanup(PathBuf);
@@ -851,4 +856,125 @@ fn the_folder_strip_gets_thumbnails_in_the_background_and_opens_files_in_place()
         std::thread::sleep(Duration::from_millis(5));
     }
     settle(&mut s);
+}
+
+#[test]
+fn values_are_copied_as_text_and_pasted_back() {
+    // Radiometric files, made here: one with an atmosphere model, one without.
+    let dir = temp_dir("clip");
+    let (with_air, without) = (dir.join("air.jpg"), dir.join("plain.jpg"));
+    let mut b = fixture::Builder::gradient(32, 24, 10.0, 40.0);
+    b.realistic_atmosphere = true;
+    std::fs::write(&with_air, b.jpeg()).unwrap();
+    b.realistic_atmosphere = false;
+    std::fs::write(&without, b.jpeg()).unwrap();
+
+    // Parameters, copied, changed back and pasted.
+    let mut s = opened(&with_air);
+    s.run("params.set", &json!({"emissivity": 0.5, "reflected": 5})).unwrap();
+    let params = s.run("edit.copy", &json!({"what": "parameters"})).unwrap();
+    assert!(params.starts_with(r#"{"cmd":"params.set","params":{"#) && !params.contains('\n'), "{params}");
+    let changed = s.doc().unwrap().t.metadata.radiometry.unwrap();
+    s.run("params.reset", &Value::Null).unwrap();
+    assert_eq!(s.run("edit.paste", &json!({ "text": params })).unwrap(), "Pasted parameters");
+    assert_eq!(s.doc().unwrap().t.metadata.radiometry.unwrap(), changed);
+    // The range, as set by hand.
+    s.run("range.set", &json!({"low": 10.1, "high": 30})).unwrap();
+    let range = s.run("edit.copy", &json!({"what": "range"})).unwrap();
+    assert!(range.contains("10.1,") || range.contains("10.1}"), "written as short as it is: {range}");
+    s.run("range.fit", &Value::Null).unwrap();
+    assert_eq!(s.run("edit.paste", &json!({ "text": range })).unwrap(), "Pasted range");
+    assert_eq!((s.view().range, s.view().auto_range), ((10.1, 30.0), false));
+    // Onto a file without an atmosphere model: what it can't take is left out, and said so.
+    s.open(&without, false).unwrap();
+    let pasted = s.run("edit.paste", &json!({ "text": params })).unwrap();
+    assert!(pasted.starts_with("Pasted parameters (without distance"), "{pasted}");
+    assert_eq!(s.doc().unwrap().t.metadata.radiometry.unwrap().emissivity, 0.5);
+
+    // Measurements: all, onto another file; then one whose name is taken there by another, which gets a number.
+    let (file, other) = (dir.join("a.tiff"), dir.join("b.tiff"));
+    tiff(&file, 40, 30, 20.0);
+    tiff(&other, 40, 30, 10.0);
+    let mut s = opened(&file);
+    let items =
+        json!({"items": [{"shape": [3, 4], "name": "Pipe"}, {"shape": [5, 6, 10, 8]}, {"shape": [[1, 1], [20, 10], [30, 2]], "name": "Path"}]});
+    s.run("measure.add", &items).unwrap();
+    let copied = s.doc().unwrap().measurements.clone();
+    let all = s.run("edit.copy", &json!({"what": "measurements"})).unwrap();
+    let one = s.run("edit.copy", &json!({"what": "measurements", "name": "pipe"})).unwrap();
+    s.open(&other, false).unwrap();
+    s.run("measure.add", &json!({"items": [{"shape": [9, 9], "name": "Pipe"}]})).unwrap();
+    let pasted = s.run("edit.paste", &json!({ "text": all })).unwrap();
+    assert_eq!(pasted, format!("Pasted Pipe 2, {}, Path", copied[1].label));
+    let ms = &s.doc().unwrap().measurements;
+    for k in 0..3 {
+        assert_eq!(ms[k + 1].shape, copied[k].shape, "{} keeps its place", copied[k].label);
+    }
+    // The same again: in the same places, so not added twice; once one is moved, it is pasted again.
+    assert_eq!(s.run("edit.paste", &json!({ "text": all })).unwrap(), "Nothing pasted: the measurements are already here");
+    assert_eq!(s.run("edit.paste", &json!({ "text": one })).unwrap(), "Nothing pasted: the measurement is already here");
+    s.run("measure.setShape", &json!({"name": "Pipe 2", "shape": [7, 7]})).unwrap();
+    assert_eq!(s.run("edit.paste", &json!({ "text": all })).unwrap(), "Pasted Pipe 3 (2 left out: each in the place of another)");
+    // Written by hand with whole numbers: the same places all the same.
+    let by_hand = r#"{"cmd":"measure.add","params":{"items":[{"shape":[3,4],"name":"Pipe"},{"shape":[5,6,10,8]}]}}"#;
+    assert_eq!(s.run("edit.paste", &json!({ "text": by_hand })).unwrap(), "Nothing pasted: the measurements are already here");
+    // More than a file may hold is refused before any work on them.
+    let many: Vec<Value> = (0..600).map(|k| json!({"shape": [k % 40, k / 40], "name": "a"})).collect();
+    let many = json!({"cmd": "measure.add", "params": {"items": many}}).to_string();
+    let n = labels(&s).len();
+    assert!(s.run("edit.paste", &json!({ "text": many })).unwrap_err().contains("at most"));
+    assert_eq!(labels(&s).len(), n);
+    // The same place twice in one paste: added once. With the file full, one already here is still left out.
+    let twice = r#"{"cmd":"measure.add","params":{"items":[{"shape":[39,29]},{"shape":[39,29]}]}}"#;
+    assert!(s.run("edit.paste", &json!({ "text": twice })).unwrap().ends_with("(one left out: in the place of another)"));
+    // (Filled on rows 10 to 22, away from that place.)
+    let free: Vec<Value> = (0..planck_engine::MAX_MEASUREMENTS - labels(&s).len()).map(|k| json!({"shape": [k % 40, 10 + k / 40]})).collect();
+    s.run("measure.add", &json!({ "items": free })).unwrap();
+    assert_eq!(s.run("edit.paste", &json!({ "text": twice })).unwrap(), "Nothing pasted: the measurements are already here");
+    // A malformed item is refused, even in a taken place; so is a paste of none.
+    let bad = r#"{"cmd":"measure.add","params":{"items":[{"shape":[39,29],"colour":"red"}]}}"#;
+    assert!(s.run("edit.paste", &json!({ "text": bad })).is_err());
+    let none = r#"{"cmd":"measure.add","params":{"items":[]}}"#;
+    assert!(s.run("edit.paste", &json!({ "text": none })).is_err());
+    // A box stored from its far corner (as cameras may) is copied as drawn, and pastes.
+    s.open(&file, false).unwrap();
+    s.run("measure.add", &json!({"items": [{"shape": [30, 20, 2, 2], "name": "Back"}]})).unwrap();
+    let back = labels(&s).len() - 1;
+    s.drag_shape(back, Shape::Area { x: 30.0, y: 20.0, w: -5.0, h: -4.0 }).unwrap();
+    let text = s.run("edit.copy", &json!({"what": "measurements", "name": "back"})).unwrap();
+    assert!(text.contains("[25.0,16.0,5.0,4.0]"), "{text}");
+    assert_eq!(s.run("edit.paste", &json!({ "text": text })).unwrap(), "Nothing pasted: the measurement is already here");
+    s.run("measure.remove", &json!({"name": "back"})).unwrap();
+    assert_eq!(s.run("edit.paste", &json!({ "text": text })).unwrap(), "Pasted Back");
+    // A name that starts like a formula is copied as text.
+    s.run("measure.add", &json!({"items": [{"shape": [1, 1], "name": "=1+1"}]})).unwrap();
+    assert!(s.run("edit.copy", &json!({"what": "readings", "name": "=1+1"})).unwrap().contains("\n'=1+1\tspot\t"));
+    s.open(&file, false).unwrap();
+    s.run("measure.add", &items).unwrap();
+
+    // Readings and a temperature: text for a spreadsheet, in the unit shown.
+    let r = s.run("edit.copy", &json!({"what": "readings", "name": "Pipe"})).unwrap();
+    assert_eq!(r, "Name\tKind\tMin (°C)\tMax (°C)\tMean (°C)\nPipe\tspot\t23.0\t23.0\t23.0\n");
+    s.run("view.unit", &json!({"unit": "f"})).unwrap();
+    let all = s.run("edit.copy", &json!({"what": "readings"})).unwrap();
+    assert_eq!(all.lines().count(), 1 + labels(&s).len());
+    assert!(all.starts_with("Name\tKind\tMin (°F)") && all.contains("\nPipe\tspot\t73.4\t73.4\t73.4\n"), "{all}");
+    assert_eq!(s.run("edit.copy", &json!({"what": "temperature", "x": 3.5, "y": 4})).unwrap(), "73.4 °F");
+    assert!(s.run("edit.copy", &json!({"what": "temperature", "x": 40, "y": 4})).is_err(), "off the image");
+    assert!(s.run("edit.copy", &json!({"what": "temperature", "x": 3})).is_err(), "y missing");
+    assert!(s.run("edit.copy", &json!({"what": "range", "index": 0})).is_err(), "nothing more");
+    assert!(s.run("edit.copy", &json!({"what": "colours"})).is_err());
+
+    // Only parameters, measurements and a range are pasted: not readings, other commands or other text.
+    let n = labels(&s).len();
+    let out = dir.join("out.png");
+    for text in [all.clone(), format!(r#"{{"cmd":"export.render","params":{{"path":{:?}}}}}"#, out.display()), "hello".to_owned(), String::new()] {
+        assert!(s.run("edit.paste", &json!({ "text": text })).is_err(), "{text}");
+    }
+    assert!(!out.exists());
+    assert_eq!(labels(&s).len(), n);
+    // Parameters need a file that takes them.
+    assert!(s.run("edit.paste", &json!({ "text": params })).is_err());
+    assert!(s.run("edit.copy", &json!({"what": "parameters"})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
 }

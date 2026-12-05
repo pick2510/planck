@@ -18,7 +18,8 @@ planck-engine = { path = "crates/engine" }
 planck-ui-egui = { path = "crates/ui-egui" }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a number written and read back is the same number (copied parameters paste exactly).
+serde_json = { version = "1", features = ["float_roundtrip"] }
 clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
