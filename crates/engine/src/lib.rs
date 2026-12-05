@@ -188,6 +188,9 @@ pub struct Session {
     opening: Arc<std::sync::atomic::AtomicUsize>,
     /// A file chosen from the folder while another was still being read: opened when that read ends.
     next_open: Option<PathBuf>,
+    /// Reads started by [`Session::open_at`] (for tests).
+    #[cfg(test)]
+    reads: usize,
 }
 
 impl Default for Session {
@@ -207,6 +210,8 @@ impl Session {
             thumbs: thumbs::Thumbs::new(view.palette),
             opening: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             next_open: None,
+            #[cfg(test)]
+            reads: 0,
             view: View { edges: view.edges.clamp(0.0, 1.0), ..view },
             generation: 0,
             status: String::new(),
@@ -272,8 +277,12 @@ impl Session {
             return Ok(String::new());
         }
         if self.opening.load(Ordering::Relaxed) > 0 {
-            // Opened when the read now running ends (the status bar says a file is opening meanwhile).
-            if let Some(search) = self.search.take() {
+            // Opened when the read now running ends (the status bar says a file is opening meanwhile). A file read
+            // for an earlier choice stays known until then (its result is dropped), so choosing it again starts no
+            // second read; a folder search ends.
+            if self.search.as_ref().is_some_and(|s| s.opening.is_none())
+                && let Some(search) = self.search.take()
+            {
                 search.cancel.store(true, Ordering::Relaxed);
             }
             self.next_open = Some(path);
@@ -287,6 +296,10 @@ impl Session {
             search.cancel.store(true, Ordering::Relaxed);
         }
         self.next_open = None;
+        #[cfg(test)]
+        {
+            self.reads += 1;
+        }
         let (files, folder, opening) = (self.files.clone(), self.folder.clone(), Arc::clone(&self.opening));
         let (tx, rx) = mpsc::channel();
         let target = path.clone();
@@ -486,6 +499,8 @@ impl Session {
         })
         .map_err(|e| format!("cannot start the folder search: {e}"))?;
         self.search = Some(Search { delta, cancel, rx, opening: None });
+        // ← / → are the newest choice: a file chosen in the strip and waiting is dropped.
+        self.next_open = None;
         Ok(String::new())
     }
 
@@ -1158,4 +1173,70 @@ fn kind(shape: &Shape) -> &'static str {
 
 pub fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of three thermograms, with the first open.
+    fn session(name: &str) -> (Session, Vec<PathBuf>) {
+        // Under WASI (cargo xtask web-parity) there is no temporary folder or process id: the runner names a folder.
+        let (base, id) = match std::env::var_os("PLANCK_TEST_TMP") {
+            Some(base) => (PathBuf::from(base), 0),
+            None => (std::env::temp_dir(), std::process::id()),
+        };
+        let dir = base.join(format!("planck-engine-unit-{id}-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, n) in ["a.tiff", "b.tiff", "c.tiff"].iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let t = Thermogram::new(4, 3, vec![i as f32; 12], planck_thermogram::SourceFormat::Tiff).unwrap();
+            planck_thermogram::plain::write_tiff(&t, &dir.join(n)).unwrap();
+        }
+        let mut s = Session::new(View::default());
+        s.open(&dir.join("a.tiff"), true).unwrap();
+        let folder = s.folder().to_vec();
+        assert_eq!(folder.len(), 3);
+        (s, folder)
+    }
+
+    fn settle(s: &mut Session) {
+        let start = std::time::Instant::now();
+        while s.poll() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(60), "never settled");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_file_chosen_again_while_it_is_read_is_read_once() {
+        let (mut s, folder) = session("again");
+        s.open_at(1).unwrap();
+        // Held as if b were still being read, whatever its thread does meanwhile.
+        s.opening.fetch_add(1, Ordering::Relaxed);
+        s.open_at(2).unwrap();
+        s.open_at(1).unwrap();
+        s.opening.fetch_sub(1, Ordering::Relaxed);
+        settle(&mut s);
+        assert_eq!(s.doc().unwrap().path, folder[1]);
+        assert_eq!(s.reads, 1);
+    }
+
+    #[test]
+    fn next_drops_a_choice_waiting_to_be_opened() {
+        let (mut s, folder) = session("next");
+        s.open_at(2).unwrap();
+        s.opening.fetch_add(1, Ordering::Relaxed);
+        // While c is read, b is chosen and waits; then → is pressed.
+        s.open_at(1).unwrap();
+        assert_eq!(s.searching(), Some(0));
+        s.run("file.next", &serde_json::json!({})).unwrap();
+        assert!(s.next_open.is_none());
+        s.opening.fetch_sub(1, Ordering::Relaxed);
+        settle(&mut s);
+        // → from a is b; c (read before →) and the waiting b are dropped, so b shows by the search, read once.
+        assert_eq!(s.doc().unwrap().path, folder[1]);
+        assert_eq!(s.reads, 1);
+    }
 }
