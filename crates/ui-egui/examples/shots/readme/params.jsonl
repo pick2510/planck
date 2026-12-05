@@ -1,0 +1,10 @@
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../../testfiles/infratec_varioscan-hr_camera-raw.irb"}
+{"cmd": "ui.strip", "params": {"on": false}}
+{"cmd": "view.palette", "params": {"palette": "hot-metal"}}
+{"cmd": "params.set", "params": {"emissivity": 0.9, "reflected": 5}}
+{"cmd": "view.markExtremes", "params": {"on": true}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [220, 120], "name": "Roof"}, {"shape": [40, 170, 110, 50], "name": "Facade"}]}}
+{"settle": true}
+{"steps": 10}
+{"shot": "params.png"}

@@ -1,0 +1,10 @@
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "light"}
+{"open": "../../../../../testfiles/flir_c2.jpg"}
+{"cmd": "ui.strip", "params": {"on": false}}
+{"cmd": "view.mode", "params": {"mode": "overlay"}}
+{"cmd": "view.edges", "params": {"percent": 40}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [62, 22], "name": "Wall"}, {"shape": [10, 35, 25, 15]}]}}
+{"settle": true}
+{"click": "Photo"}
+{"steps": 10}
+{"shot": "overlay.png"}

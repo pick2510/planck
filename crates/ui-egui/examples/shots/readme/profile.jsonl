@@ -1,0 +1,9 @@
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../../testfiles/IR000574.BMT"}
+{"cmd": "ui.strip", "params": {"on": false}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [[20, 20], [120, 100], [300, 70]], "name": "Path"}]}}
+{"settle": true}
+{"steps": 5}
+{"clickAt": [644, 378]}
+{"steps": 10}
+{"shot": "profile.png"}

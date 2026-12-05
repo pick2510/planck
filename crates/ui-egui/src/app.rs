@@ -828,6 +828,11 @@ impl App {
     }
 
     /// Background work is running (a folder search, the parallax fit).
+    /// The folder strip is still waiting for thumbnails of files it shows.
+    pub fn strip_loading(&self) -> bool {
+        self.strip_waiting()
+    }
+
     /// The folder strip shows a picture of the file named `name` (for tests).
     pub fn strip_texture(&self, name: &str) -> bool {
         self.strip_has(name)

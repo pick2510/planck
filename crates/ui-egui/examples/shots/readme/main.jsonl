@@ -1,0 +1,7 @@
+# The README's pictures, of the published samples in testfiles/. From docs/images: cargo run --release -p planck-ui-egui --example ui_shot -- ../../crates/ui-egui/examples/shots/readme/*.jsonl, then optipng -o2 *.png (smaller files, same pixels).
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../../testfiles/IR000574.BMT"}
+{"cmd": "measure.add", "params": {"items": [{"shape": [250, 60], "name": "Pipe"}]}}
+{"settle": true}
+{"steps": 3}
+{"shot": "main.png"}
