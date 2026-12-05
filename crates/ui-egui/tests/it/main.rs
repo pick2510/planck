@@ -1458,3 +1458,62 @@ fn a_view_chosen_by_command_fits_the_picture_as_the_ribbon_does() {
     assert_eq!(zoom(&h), fitted, "fitted again");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_view_chosen_after_a_zoom_not_yet_drawn_is_fitted() {
+    let dir = temp_dir("mode-zoom");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), ..Start::default() });
+    settle(&mut h);
+    let zoom = |h: &Harness<'_, App>| -> String {
+        h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect()
+    };
+    h.state_mut().command("view.mode", &json!({ "mode": "visible" })).unwrap();
+    h.run_steps(2);
+    let fitted = zoom(&h);
+    h.state_mut().command("view.mode", &json!({ "mode": "thermal" })).unwrap();
+    h.run_steps(2);
+    // Both before the next frame: the zoom is dropped for the fit.
+    h.state_mut().command("ui.zoom100", &json!(null)).unwrap();
+    h.state_mut().command("view.mode", &json!({ "mode": "visible" })).unwrap();
+    h.run_steps(2);
+    assert_eq!(zoom(&h), fitted);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn background_work_is_taken_in_without_a_frame() {
+    let dir = temp_dir("poll");
+    let (a, b) = (dir.join("a.png"), dir.join("b.png"));
+    png16(&a, 20.0);
+    png16(&b, 30.0);
+    let mut h = harness(Start { file: Some(a.clone()), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("file.next", &json!(null)).unwrap();
+    let open = |h: &Harness<'_, App>| h.state().session().doc().map(|d| d.path.clone());
+    // No frame: only the polling, as while the window is minimised.
+    let start = std::time::Instant::now();
+    while h.state_mut().poll_background() && start.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(open(&h), Some(b));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_new_file_is_fitted_even_after_a_zoom_not_yet_drawn() {
+    let dir = temp_dir("file-zoom");
+    let (a, b) = (dir.join("a.png"), dir.join("b.png"));
+    png16(&a, 20.0);
+    png16(&b, 30.0);
+    let mut h = harness(Start { file: Some(a), ..Start::default() });
+    settle(&mut h);
+    let zoom = |h: &Harness<'_, App>| -> String {
+        h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect()
+    };
+    let fitted = zoom(&h);
+    h.state_mut().command("ui.zoom100", &json!(null)).unwrap();
+    h.state_mut().open_path(&b);
+    settle(&mut h);
+    assert_eq!(zoom(&h), fitted);
+    let _ = std::fs::remove_dir_all(&dir);
+}

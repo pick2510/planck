@@ -451,6 +451,8 @@ impl App {
         // A view chosen as the ribbon chooses it: the picture is fitted to the window again (when it changed).
         if id == "view.mode" && r.is_ok() && self.view().mode != mode_before {
             self.fit_view = true;
+            // An earlier zoom not yet drawn would undo the fit (a later one still applies).
+            self.zoom_by = None;
         }
         self.session.status = match &r {
             Ok(m) if m.is_empty() => std::mem::take(&mut self.session.status),
@@ -874,6 +876,14 @@ impl App {
         }
     }
 
+    /// Takes in what the background work finished (another file found in the folder, the alignment, …) without a
+    /// frame, as when the window is minimised; `true` while some is still running.
+    pub fn poll_background(&mut self) -> bool {
+        let running = self.session.poll();
+        self.follow_session();
+        running
+    }
+
     /// Shows the file dialog to open a thermogram, as the ribbon's Open… does (a dialog is no command: commands
     /// take the path).
     pub fn show_open_dialog(&mut self) {
@@ -947,12 +957,15 @@ impl App {
                 g => g,
             };
             self.fit_view = true;
+            // A zoom chosen for the old file and not yet drawn is not taken to the new one.
+            self.zoom_by = None;
         }
     }
 
     fn set_mode(&mut self, mode: Mode) {
         if self.session.mode_available(mode).is_ok() && mode != self.view().mode && self.run("view.mode", &json!({ "mode": mode_id(mode) })) {
             self.fit_view = true;
+            self.zoom_by = None;
         }
     }
 

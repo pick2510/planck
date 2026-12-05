@@ -133,7 +133,15 @@ impl eframe::App for Shell {
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| menu.run_chosen(app, ctx))).is_err() {
                 self.app.report("error: internal error in a menu command; please report it with the file that caused it");
             }
-            // Also while minimised, when no frame follows to do it.
+            // Also while minimised, when no frame follows to do it: what a chosen item started in the background
+            // (Next File's folder search) is taken in, then the items greyed for it. Taking in a file reads it, so
+            // this is guarded too.
+            let app = &mut self.app;
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.poll_background())) {
+                Ok(true) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+                Ok(false) => {}
+                Err(_) => self.app.report("error: internal error while opening a file; please report it with the file that caused it"),
+            }
             menu.grey_out(&self.app);
         }
     }
