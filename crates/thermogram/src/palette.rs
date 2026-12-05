@@ -269,3 +269,60 @@ pub fn encode_rgba(width: usize, height: usize, rgba: Vec<u8>, format: RenderFor
     }
     Ok(out.into_inner())
 }
+
+/// A small picture of `t` for browsing: its temperatures in `palette` over its own range (coldest to hottest),
+/// shrunk to fit `max_w × max_h` (never enlarged; each pixel shows the mean temperature of those it covers, and has
+/// no colour where none of them has a temperature). `None` without temperatures. Returns width, height and RGBA
+/// bytes. Needs memory for the result only, not for a full-size picture.
+pub fn thumbnail(t: &Thermogram, palette: Palette, max_w: usize, max_h: usize) -> Option<(usize, usize, Vec<u8>)> {
+    let stats = t.stats()?;
+    let (w, h) = (t.width(), t.height());
+    if w == 0 || h == 0 || max_w == 0 || max_h == 0 {
+        return None;
+    }
+    // In u64: sizes multiplied here overflow a 32-bit usize (a browser's) for very long images.
+    let (w64, h64) = (w as u64, h as u64);
+    // The largest size within the box that keeps the image's shape: the smaller of the two scales, at most 1.
+    let (ow, oh) = if w64.saturating_mul(max_h as u64) <= h64.saturating_mul(max_w as u64) {
+        let oh = h.min(max_h) as u64;
+        ((w64.saturating_mul(oh) / h64).max(1), oh)
+    } else {
+        let ow = w.min(max_w) as u64;
+        (ow, (h64.saturating_mul(ow) / w64).max(1))
+    };
+    // A block's source range along one axis: rows or columns `i * n / out` up to the next block's start.
+    let span = |i: u64, n: u64, out: u64| {
+        let a = i.saturating_mul(n) / out;
+        let b = (i + 1).saturating_mul(n) / out;
+        (a, b.max(a + 1).min(n))
+    };
+    let lut = palette.lut_for(t);
+    let celsius = t.celsius();
+    #[allow(clippy::cast_possible_truncation)] // ow, oh ≤ max_w, max_h, which are usize
+    let (ow, oh) = (ow as usize, oh as usize);
+    let mut out = Vec::with_capacity(ow.saturating_mul(oh).saturating_mul(4));
+    for y in 0..oh as u64 {
+        let (y0, y1) = span(y, h64, oh as u64);
+        for x in 0..ow as u64 {
+            let (x0, x1) = span(x, w64, ow as u64);
+            let (mut sum, mut n) = (0.0f64, 0u64);
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    #[allow(clippy::cast_possible_truncation)] // below w * h, a usize
+                    let c = celsius.get((sy * w64 + sx) as usize).copied().unwrap_or(f32::NAN);
+                    if c.is_finite() {
+                        sum += f64::from(c);
+                        n += 1;
+                    }
+                }
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)] // a mean of f32 values
+            let mean = if n > 0 { (sum / n as f64) as f32 } else { f32::NAN };
+            match color_of(&lut, mean, stats.min, stats.max) {
+                Some([r, g, b]) => out.extend_from_slice(&[r, g, b, 255]),
+                None => out.extend_from_slice(&NO_DATA),
+            }
+        }
+    }
+    Some((ow, oh, out))
+}

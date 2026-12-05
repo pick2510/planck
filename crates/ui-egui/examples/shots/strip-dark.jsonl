@@ -1,0 +1,11 @@
+# The folder strip under the sample files, dark theme; then taller, and the View tab with its switch.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/IR000574.BMT"}
+{"settle": true}
+{"steps": 400}
+{"shot": "strip-dark.png"}
+{"drag": [600, 647], "to": [600, 540]}
+{"steps": 200}
+{"click": "View", "role": "tab"}
+{"steps": 4}
+{"shot": "strip-dark-taller.png"}

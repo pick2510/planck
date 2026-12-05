@@ -90,8 +90,10 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   - *Background work* (parallax fit, folder search) runs on the page's thread (no threads to start in a browser):
     the page waits for it (the fit takes about 40 ms natively on `flir_c2.jpg`, a frame of about 100 ms in a
     browser), so its Stop control never shows. A search gives up after 3 files that fail to open (20 on the
-    desktop) and says so; pressing again goes on. (WASI builds, which have no page to hold up, count as the
-    desktop.)
+    desktop) and says so; pressing again goes on. The folder strip's thumbnails are made one per frame there (two
+    at a time on threads on the desktop, so the window never waits), so the strip fills in more slowly; they come
+    from the files given together, already in the page's memory. (WASI builds, which have no page to hold up,
+    count as the desktop for the search's limit; they make thumbnails one per poll too, having no threads.)
   - *A panic* can't be caught there (the browser's build aborts): the page shows a notice instead of the
     last-resort message in the status bar.
   - *Quit* is disabled: the browser closes the tab. No command-line flags, no `planck-cli`.
@@ -99,7 +101,7 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   `the_browser_offers_what_the_desktop_does` (headless, both modes: same controls, same reasons, downloads with the
   desktop's bytes) and `cargo xtask web-parity` check this; CI runs both. `web-parity` runs the engine's tests built
   for WebAssembly under WASI (by Node; all but the Unix-only one), then compares `planck-cli` built for WASI and
-  natively on every sample: readings, a profile, parallax fit, renders and both exports must be exactly the same bytes (no
+  natively on every sample: readings, a profile, a thumbnail, parallax fit, renders and both exports must be exactly the same bytes (no
   tolerance). WASI shares the code and compiler with the browser's build, not its C library. A failing test there
   aborts its program (no unwinding), so the tests after it don't run; the tests run on Unix hosts only (they use
   absolute paths); elsewhere they are compiled, not run. Tests that need a temporary folder take it from `PLANCK_TEST_TMP` when set (WASI has none, nor process ids or threads).

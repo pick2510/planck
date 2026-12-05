@@ -16,6 +16,10 @@
 - `planck-cli`: inspect, at, render, export, align, profile, and every viewer action by id (`run`, `commands`)
 - Builds: Linux AppImage (self-updating), Windows zip, macOS app, web app
 
+## Done since 0.1
+
+- Folder strip: thumbnails of the folder's thermograms above the status bar, made in the background
+
 ## Next
 
 - Layout manager for exported images: arrange the thermal image, the photo, the colour bar, the measurements' table,

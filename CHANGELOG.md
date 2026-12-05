@@ -5,6 +5,14 @@
 - A Rainbow palette for every file (`--palette rainbow`, Home › Palette): navy through blue, green, yellow, orange
   and red to pale cream, the look thermal cameras call rainbow, with planck's own colours. Before, that look was
   shown only for files whose camera stored such a palette.
+- The folder strip: a band of thumbnails above the status bar for browsing the open file's folder (in a browser,
+  the files given together). The open file is marked and kept in view; a click opens another (`file.openAt`), the
+  wheel scrolls along it, and dragging its top edge resizes it. Thumbnails are made in the background, only for
+  what the strip shows (on the desktop on threads, so the window never waits; in a browser one per frame). View ›
+  Folder strip hides it (kept for the next start, `ui.strip`); a window too low for it shows none.
+  `planck-cli thumbnail` writes the same picture.
+  Changed defaults: the viewer shows the strip when the open file has others beside it (before: no strip; the
+  canvas reached down to the status bar).
 - The web page says what planck is: the planck logo turns while the app loads, above a short text about planck
   (shown to search engines and browsers without JavaScript too); a descriptive title and description, a preview
   picture and tags for link previews, and a `sitemap.xml` (to give to search engines' webmaster tools). The preview picture shows a made-up scene

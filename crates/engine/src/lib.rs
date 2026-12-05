@@ -9,6 +9,7 @@
 pub mod cmd;
 pub mod folder;
 pub mod prefs;
+pub mod thumbs;
 
 pub use prefs::Prefs;
 
@@ -161,6 +162,8 @@ struct Search {
     delta: isize,
     cancel: Arc<AtomicBool>,
     rx: mpsc::Receiver<folder::Found>,
+    /// The file being read, for a file chosen from the folder (`delta` 0).
+    opening: Option<PathBuf>,
 }
 
 /// The open thermogram, its folder, and how it is shown and measured.
@@ -178,6 +181,16 @@ pub struct Session {
     generation: u64,
     /// The last thing that happened, for a status bar; `error: …` for failures.
     pub status: String,
+    /// Thumbnails of the folder's files, made in the background.
+    thumbs: thumbs::Thumbs,
+    /// Files being read by [`Session::open_at`]'s workers (one at most is started; a worker can't be stopped
+    /// mid-read, so one replaced by another choice still counts until it ends).
+    opening: Arc<std::sync::atomic::AtomicUsize>,
+    /// A file chosen from the folder while another was still being read: opened when that read ends.
+    next_open: Option<PathBuf>,
+    /// Reads started by [`Session::open_at`] (for tests).
+    #[cfg(test)]
+    reads: usize,
 }
 
 impl Default for Session {
@@ -194,6 +207,11 @@ impl Session {
             files: folder::Files::Disk,
             resume: None,
             search: None,
+            thumbs: thumbs::Thumbs::new(view.palette),
+            opening: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            next_open: None,
+            #[cfg(test)]
+            reads: 0,
             view: View { edges: view.edges.clamp(0.0, 1.0), ..view },
             generation: 0,
             status: String::new(),
@@ -219,14 +237,100 @@ impl Session {
         self.folder.iter().position(|p| p == &doc.path).map(|i| (i, self.folder.len()))
     }
 
+    /// The files of the open file's folder planck may open (by extension), sorted by name; the open file among them.
+    /// In a browser, the files given together.
+    pub fn folder(&self) -> &[PathBuf] {
+        &self.folder
+    }
+
+    /// The thumbnail of `path` (one of [`Session::folder`]), if made: otherwise it is made in the background, and
+    /// asked for again on a later frame. Only files asked for since the last [`Session::poll`] are made; a path not
+    /// in the folder gets none (`Failed`), and nothing is read for it.
+    pub fn thumbnail(&mut self, path: &Path) -> Option<thumbs::Thumb> {
+        self.thumbs.get(path)
+    }
+
+    /// Changes whenever the thumbnails start afresh (another palette, other files), so pictures made from older
+    /// ones can be dropped.
+    pub fn thumbnails_epoch(&self) -> u64 {
+        self.thumbs.epoch()
+    }
+
+    /// Opens the folder's file at `index` (of [`Session::folder`]) in the background, keeping the folder as it is
+    /// listed; the file shows after a later [`Session::poll`] (as a folder search's does, which this replaces). A
+    /// file that doesn't open says so in the status and leaves the open one shown.
+    ///
+    /// One file is read at a time: a choice made while another is read waits for that read to end (the newest
+    /// choice wins, and what the older read gave is dropped); choosing the file being read again changes nothing.
+    pub fn open_at(&mut self, index: usize) -> Result<String, String> {
+        let path = self.folder.get(index).cloned().ok_or_else(|| format!("index: the folder holds {} files", self.folder.len()))?;
+        // The file being read: it stays the choice.
+        if self.search.as_ref().and_then(|s| s.opening.as_ref()) == Some(&path) {
+            self.next_open = None;
+            return Ok(String::new());
+        }
+        // The file shown: it stays, and a read for another choice is dropped.
+        if self.doc.as_ref().is_some_and(|d| d.path == path) {
+            if self.search.as_ref().is_some_and(|s| s.delta == 0) {
+                self.search = None;
+            }
+            self.next_open = None;
+            return Ok(String::new());
+        }
+        if self.opening.load(Ordering::Relaxed) > 0 {
+            // Opened when the read now running ends (the status bar says a file is opening meanwhile). A file read
+            // for an earlier choice stays known until then (its result is dropped), so choosing it again starts no
+            // second read; a folder search ends.
+            if self.search.as_ref().is_some_and(|s| s.opening.is_none())
+                && let Some(search) = self.search.take()
+            {
+                search.cancel.store(true, Ordering::Relaxed);
+            }
+            self.next_open = Some(path);
+            return Ok(String::new());
+        }
+        self.start_open(path)
+    }
+
+    fn start_open(&mut self, path: PathBuf) -> Result<String, String> {
+        if let Some(search) = self.search.take() {
+            search.cancel.store(true, Ordering::Relaxed);
+        }
+        self.next_open = None;
+        #[cfg(test)]
+        {
+            self.reads += 1;
+        }
+        let (files, folder, opening) = (self.files.clone(), self.folder.clone(), Arc::clone(&self.opening));
+        let (tx, rx) = mpsc::channel();
+        let target = path.clone();
+        opening.fetch_add(1, Ordering::Relaxed);
+        let started = background("open", move || {
+            let found = catch_unwind(AssertUnwindSafe(|| match files.open(&path) {
+                Ok(t) => folder::Found::Opened { path, t: Box::new(t), folder, skipped: 0 },
+                Err(e) => folder::Found::Failed(format!("{}: {e}", file_name(&path))),
+            }))
+            .unwrap_or_else(|_| folder::Found::Failed("opening the file stopped unexpectedly".to_owned()));
+            // Counted off before the result goes, so the poll that collects it may start a waiting choice.
+            opening.fetch_sub(1, Ordering::Relaxed);
+            let _ = tx.send(found);
+        });
+        if let Err(e) = started {
+            self.opening.fetch_sub(1, Ordering::Relaxed);
+            return Err(format!("cannot open the file: {e}"));
+        }
+        self.search = Some(Search { delta: 0, cancel: Arc::new(AtomicBool::new(false)), rx, opening: Some(target) });
+        Ok(String::new())
+    }
+
     /// The last folder search stopped at its limit in direction `delta`: another search that way continues it.
     pub fn search_paused(&self, delta: isize) -> bool {
         self.resume.as_ref().is_some_and(|(_, d)| *d == delta)
     }
 
-    /// The direction of a running folder search (-1 or 1).
+    /// The direction of a running folder search (-1 or 1), or 0 while a file chosen from the folder opens.
     pub fn searching(&self) -> Option<isize> {
-        self.search.as_ref().map(|s| s.delta)
+        self.search.as_ref().map(|s| s.delta).or(self.next_open.as_ref().map(|_| 0))
     }
 
     pub fn fit_status(&self) -> FitStatus {
@@ -348,10 +452,11 @@ impl Session {
         if let Some(old) = self.doc.as_mut() {
             old.cancel_fit();
         }
-        // A file opened another way ends a folder search.
+        // A file opened another way ends a folder search, and a choice waiting to be opened.
         if let Some(search) = self.search.take() {
             search.cancel.store(true, Ordering::Relaxed);
         }
+        self.next_open = None;
         let doc = Doc::new(path, t);
         let msg = match &doc.stats {
             Some(_) => format!("Opened {}", file_name(&doc.path)),
@@ -359,6 +464,7 @@ impl Session {
         };
         self.doc = Some(doc);
         self.folder = folder;
+        self.thumbs.set_files(&self.files, &self.folder);
         self.resume = None;
         self.generation = self.generation.wrapping_add(1);
         // Parallax differs from shot to shot: a manual shift belongs to one file.
@@ -376,12 +482,15 @@ impl Session {
     /// arrives through [`Session::poll`].
     pub fn step(&mut self, delta: isize) -> Result<String, String> {
         let current = self.doc.as_ref().map(|d| d.path.clone()).ok_or("no file is open")?;
-        if let Some(search) = self.search.as_ref() {
-            if search.delta == delta {
-                return Ok(String::new()); // Already searching this way.
-            }
+        if self.search.as_ref().is_some_and(|s| s.delta == delta) {
+            return Ok(String::new()); // Already searching this way.
+        }
+        // ← / → are the newest choice, even if their search can't start: what ran before ends, and a file chosen
+        // in the strip and waiting is dropped.
+        if let Some(search) = self.search.take() {
             search.cancel.store(true, Ordering::Relaxed);
         }
+        self.next_open = None;
         let resume = self.resume.clone().filter(|(_, d)| *d == delta).map(|(p, _)| p);
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
@@ -393,23 +502,32 @@ impl Session {
             let _ = tx.send(found);
         })
         .map_err(|e| format!("cannot start the folder search: {e}"))?;
-        self.search = Some(Search { delta, cancel, rx });
+        self.search = Some(Search { delta, cancel, rx, opening: None });
         Ok(String::new())
     }
 
     /// Stops a running folder search.
     pub fn stop_search(&mut self) -> Option<String> {
-        let search = self.search.take()?;
+        let waiting = self.next_open.take().is_some();
+        let Some(search) = self.search.take() else { return waiting.then(|| "Opening stopped".to_owned()) };
         search.cancel.store(true, Ordering::Relaxed);
-        Some("Folder search stopped".to_owned())
+        Some(if search.delta == 0 { "Opening stopped" } else { "Folder search stopped" }.to_owned())
     }
 
     /// Collects finished background work and starts the parallax fit when what is shown needs it. Returns whether
     /// work is still running (poll again soon).
     pub fn poll(&mut self) -> bool {
         self.poll_search();
+        // A choice that waited for an older read: started once that read has ended (its result is dropped).
+        if self.opening.load(Ordering::Relaxed) == 0
+            && let Some(path) = self.next_open.take()
+            && let Err(e) = self.start_open(path)
+        {
+            self.status = format!("error: {e}");
+        }
         self.poll_fit();
-        self.search.is_some() || matches!(self.doc.as_ref().map(|d| &d.fit), Some(FitJob::Running { .. }))
+        let thumbs = self.thumbs.poll();
+        thumbs || self.search.is_some() || self.next_open.is_some() || matches!(self.doc.as_ref().map(|d| &d.fit), Some(FitJob::Running { .. }))
     }
 
     fn poll_search(&mut self) {
@@ -421,6 +539,10 @@ impl Session {
         };
         let delta = search.delta;
         self.search = None;
+        // A newer choice waits: what this read gave is dropped, and the poll goes on to open that one.
+        if delta == 0 && self.next_open.is_some() {
+            return;
+        }
         let note = |skipped: usize| {
             if skipped > 0 { format!(" (skipped {skipped} file{} planck cannot open)", if skipped == 1 { "" } else { "s" }) } else { String::new() }
         };
@@ -431,12 +553,14 @@ impl Session {
             }
             folder::Found::Limit { last, folder, checked, skipped } => {
                 self.folder = folder;
+                self.thumbs.set_files(&self.files, &self.folder);
                 self.resume = Some((last, delta));
                 let way = if delta < 0 { "earlier" } else { "later" };
                 self.status = format!("No {way} thermogram in the next {checked} files{}; press again to search further", note(skipped));
             }
             folder::Found::End { folder, skipped } => {
                 self.folder = folder;
+                self.thumbs.set_files(&self.files, &self.folder);
                 self.resume = None;
                 let first = delta < 0;
                 self.status = format!("{} thermogram in the folder{}", if first { "First" } else { "Last" }, note(skipped));
@@ -470,6 +594,7 @@ impl Session {
     pub fn set_palette(&mut self, palette: Palette) {
         if palette != self.view.palette {
             self.view.palette = palette;
+            self.thumbs.set_palette(palette);
             self.invalidate();
         }
     }
@@ -957,7 +1082,7 @@ impl Session {
 
 /// Runs `job` on a thread of its own; in a browser, which has none to start, right away on this one (its result
 /// arrives through the same channel).
-fn background(name: &str, job: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+pub(crate) fn background(name: &str, job: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = name;
@@ -1050,4 +1175,88 @@ fn kind(shape: &Shape) -> &'static str {
 
 pub fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Removes a test's folder when the test ends, passed or not.
+    struct Cleanup(PathBuf);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A folder of three thermograms, with the first open; the folder goes when the returned guard does.
+    fn session(name: &str) -> (Session, Vec<PathBuf>, Cleanup) {
+        // Under WASI (cargo xtask web-parity) there is no temporary folder or process id: the runner names a folder.
+        let (base, id) = match std::env::var_os("PLANCK_TEST_TMP") {
+            Some(base) => (PathBuf::from(base), 0),
+            None => (std::env::temp_dir(), std::process::id()),
+        };
+        let dir = base.join(format!("planck-engine-unit-{id}-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let guard = Cleanup(dir.clone());
+        for (i, n) in ["a.tiff", "b.tiff", "c.tiff"].iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let t = Thermogram::new(4, 3, vec![i as f32; 12], planck_thermogram::SourceFormat::Tiff).unwrap();
+            planck_thermogram::plain::write_tiff(&t, &dir.join(n)).unwrap();
+        }
+        let mut s = Session::new(View::default());
+        s.open(&dir.join("a.tiff"), true).unwrap();
+        let folder = s.folder().to_vec();
+        assert_eq!(folder.len(), 3);
+        (s, folder, guard)
+    }
+
+    fn settle(s: &mut Session) {
+        let start = std::time::Instant::now();
+        while s.poll() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(60), "never settled");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_file_chosen_again_while_it_is_read_is_read_once() {
+        let (mut s, folder, _dir) = session("again");
+        s.open_at(1).unwrap();
+        // Held as if b were still being read, whatever its thread does meanwhile.
+        s.opening.fetch_add(1, Ordering::Relaxed);
+        s.open_at(2).unwrap();
+        s.open_at(1).unwrap();
+        s.opening.fetch_sub(1, Ordering::Relaxed);
+        settle(&mut s);
+        assert_eq!(s.doc().unwrap().path, folder[1]);
+        assert_eq!(s.reads, 1);
+    }
+
+    #[test]
+    fn next_drops_a_choice_waiting_to_be_opened() {
+        let (mut s, folder, _dir) = session("next");
+        s.open_at(2).unwrap();
+        s.opening.fetch_add(1, Ordering::Relaxed);
+        // While c is read, b is chosen and waits; then → is pressed.
+        s.open_at(1).unwrap();
+        assert_eq!(s.searching(), Some(0));
+        s.run("file.next", &serde_json::json!({})).unwrap();
+        assert!(s.next_open.is_none());
+        s.opening.fetch_sub(1, Ordering::Relaxed);
+        settle(&mut s);
+        // → from a is b; c (read before →) and the waiting b are dropped, so b shows by the search, read once.
+        assert_eq!(s.doc().unwrap().path, folder[1]);
+        assert_eq!(s.reads, 1);
+    }
+
+    #[test]
+    fn only_the_folders_files_get_thumbnails() {
+        let (mut s, folder, _dir) = session("listed");
+        let outside = folder[0].parent().unwrap().parent().unwrap().join("elsewhere.tiff");
+        assert!(matches!(s.thumbnail(&outside), Some(thumbs::Thumb::Failed(_))));
+        assert!(s.thumbnail(&folder[1]).is_none(), "a listed file is asked for");
+    }
 }

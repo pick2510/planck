@@ -15,6 +15,8 @@ pub struct Prefs {
     pub ribbon_minimized: Option<bool>,
     /// The inspector pane is shown; `None` until chosen.
     pub inspector: Option<bool>,
+    /// The folder strip is shown; `None` until chosen.
+    pub strip: Option<bool>,
     /// The last palette chosen (an id `view.palette` takes); `None` until chosen.
     pub palette: Option<String>,
     /// The last unit chosen (`c`, `f` or `k`); `None` until chosen.
@@ -30,6 +32,7 @@ pub struct Prefs {
 
 const RIBBON_MINIMIZED: &str = "ribbonMinimized";
 const INSPECTOR: &str = "inspector";
+const STRIP: &str = "folderStrip";
 const PALETTE: &str = "palette";
 const UNIT: &str = "unit";
 const HIDDEN_CARDS: &str = "hiddenCards";
@@ -94,6 +97,7 @@ impl Prefs {
         };
         let ribbon_minimized = flag(RIBBON_MINIMIZED);
         let inspector = flag(INSPECTOR);
+        let strip = flag(STRIP);
         // A value this planck doesn't understand is kept as it was.
         let mut take = |key: &str, ok: &dyn Fn(&Value) -> bool| match other.remove(key) {
             Some(v) if ok(&v) => Some(v),
@@ -108,7 +112,7 @@ impl Prefs {
         let unit = take(UNIT, &|v| v.as_str().and_then(Unit::parse).is_some()).and_then(as_text);
         let hidden_cards = take(HIDDEN_CARDS, &|v| v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
             .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()));
-        Self { theme, ribbon_minimized, inspector, palette, unit, hidden_cards, other, unread: None }
+        Self { theme, ribbon_minimized, inspector, strip, palette, unit, hidden_cards, other, unread: None }
     }
 
     /// The text of the settings file (also what a browser keeps): readable JSON when it fits, compact when only
@@ -121,7 +125,7 @@ impl Prefs {
         if let Some(t) = &self.theme {
             map.insert("theme".to_owned(), Value::String(t.clone()));
         }
-        for (key, value) in [(RIBBON_MINIMIZED, self.ribbon_minimized), (INSPECTOR, self.inspector)] {
+        for (key, value) in [(RIBBON_MINIMIZED, self.ribbon_minimized), (INSPECTOR, self.inspector), (STRIP, self.strip)] {
             if let Some(v) = value {
                 map.insert(key.to_owned(), Value::Bool(v));
             }

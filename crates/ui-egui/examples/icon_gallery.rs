@@ -65,6 +65,7 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::ThemeSystem, "Follow system"),
             (Icon::Smooth, "Smooth"),
             (Icon::Inspector, "Inspector"),
+            (Icon::Strip, "Folder strip"),
             (Icon::RibbonCollapse, "Minimise ribbon"),
             (Icon::RibbonExpand, "Expand ribbon"),
         ],

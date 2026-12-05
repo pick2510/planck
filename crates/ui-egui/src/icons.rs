@@ -51,6 +51,7 @@ pub enum Icon {
     ThemeSystem,
     Smooth,
     Inspector,
+    Strip,
     RibbonCollapse,
     RibbonExpand,
     Keyboard,
@@ -61,7 +62,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 42] = [
+    pub const ALL: [Icon; 43] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -98,6 +99,7 @@ impl Icon {
         Icon::ThemeSystem,
         Icon::Smooth,
         Icon::Inspector,
+        Icon::Strip,
         Icon::RibbonCollapse,
         Icon::RibbonExpand,
         Icon::Keyboard,
@@ -780,6 +782,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             for y in [6.5, 9.5, 12.5] {
                 g.line(&[(13.8, y), (16.2, y)], OUTLINE, c.ink);
             }
+        }
+        Icon::Strip => {
+            // A row of thermal pictures, the middle one marked.
+            for x in [1.0, 7.25, 13.5] {
+                g.thermal_picture(x, 6.0, x + 5.5, 13.0);
+            }
+            g.frame(6.5, 5.2, 13.5, 13.8, 0.8, ACTION, a1);
+            g.line(&[(2.0, 16.2), (18.0, 16.2)], OUTLINE, c.ink);
         }
         Icon::RibbonCollapse => g.nav(&[(4.5, 12.5), (10.0, 7.0), (15.5, 12.5)]),
         Icon::RibbonExpand => g.nav(&[(4.5, 7.5), (10.0, 13.0), (15.5, 7.5)]),

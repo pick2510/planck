@@ -211,6 +211,10 @@ fn every_control_has_a_name() {
         // A polyline, picked in the inspector: its profile window shows.
         h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "1,1;5,4;9,2", "name": "Path" }] })).unwrap();
         settle(&mut h);
+        // Scrolled to first: a long list of the camera's measurements reaches below the inspector's view.
+        // (The scroll lands a few frames later.)
+        h.get_by_label("Path").scroll_to_me();
+        h.run_steps(6);
         h.get_by_label("Path").click();
         h.run_steps(2);
         h.key_press(Key::Escape); // ends the rename the click starts
@@ -419,6 +423,8 @@ fn a_click_on_the_image_selects_the_measurement_under_it() {
     let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
     settle(&mut h);
     h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [40, 30], "name": "Mid" }] })).unwrap();
+    // The canvas reaches down to the status bar (its centre is worked out from the window's edges).
+    h.state_mut().command("ui.strip", &json!({ "on": false })).unwrap();
     h.run_steps(2);
     // The spot sits in the middle of the fitted picture, the canvas's centre.
     let pane = h.get_by_label("Image").rect();
@@ -1250,4 +1256,61 @@ fn a_lines_statistics_in_the_inspector_open_its_profile_without_renaming_it() {
     assert_eq!(h.state().selected(), Some(stats));
     assert!(plot_shown(&mut h, "Li1"));
     assert!(h.query_by_role(Role::TextInput).is_none(), "no rename started");
+}
+
+#[test]
+fn the_folder_strip_shows_the_folder_and_opens_a_file_by_a_click() {
+    let dir = temp_dir("strip");
+    for (name, c) in [("a.png", 10.0), ("b.png", 20.0), ("c.png", 30.0)] {
+        png16(&dir.join(name), c);
+    }
+    let mut h = harness(Start { file: Some(dir.join("b.png")), ..Start::default() });
+    settle(&mut h);
+    // Each file is a button named by its file name; the open one is marked as selected.
+    let thumb = |h: &Harness<'_, App>, name: &str| {
+        h.query_by_role_and_label(Role::Button, name).map(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+    };
+    // The window keeps asking for frames until every thumbnail is made, with nothing else happening (no input).
+    let made = |h: &Harness<'_, App>| ["a.png", "b.png", "c.png"].iter().all(|n| h.state().strip_texture(n));
+    for _ in 0..2000 {
+        if made(&h) {
+            break;
+        }
+        assert!(h.ctx.has_requested_repaint(), "the strip stopped asking for frames before its thumbnails were made");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(made(&h), "thumbnails not made");
+    assert_eq!((thumb(&h, "a.png"), thumb(&h, "b.png"), thumb(&h, "c.png")), (Some(false), Some(true), Some(false)));
+    h.get_by_role_and_label(Role::Button, "c.png").click();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(h.state().session().doc().unwrap().path, dir.join("c.png"));
+    assert_eq!(h.state().session().folder().len(), 3, "the folder stays as listed");
+    assert_eq!(thumb(&h, "c.png"), Some(true));
+    // Hidden from the View tab's switch; a folder of one file has no strip either.
+    // A new palette makes them anew, again without input.
+    h.state_mut().command("view.palette", &json!({ "palette": "rainbow" })).unwrap();
+    h.step();
+    assert!(!made(&h));
+    for _ in 0..2000 {
+        if made(&h) {
+            break;
+        }
+        assert!(h.ctx.has_requested_repaint(), "the strip stopped asking for frames after a new palette");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(made(&h));
+    h.state_mut().command("ui.strip", &json!({ "on": false })).unwrap();
+    h.run_steps(2);
+    assert_eq!(thumb(&h, "a.png"), None);
+    h.state_mut().command("ui.strip", &json!({ "on": true })).unwrap();
+    let alone = temp_dir("strip-alone");
+    png16(&alone.join("only.png"), 15.0);
+    h.state_mut().command("file.open", &json!({ "path": alone.join("only.png") })).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.query_by_role_and_label(Role::Button, "only.png").map(|_| ()), None);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&alone);
 }
