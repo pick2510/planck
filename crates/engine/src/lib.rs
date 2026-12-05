@@ -244,7 +244,8 @@ impl Session {
     }
 
     /// The thumbnail of `path` (one of [`Session::folder`]), if made: otherwise it is made in the background, and
-    /// asked for again on a later frame. Only files asked for since the last [`Session::poll`] are made.
+    /// asked for again on a later frame. Only files asked for since the last [`Session::poll`] are made; a path not
+    /// in the folder gets none (`Failed`), and nothing is read for it.
     pub fn thumbnail(&mut self, path: &Path) -> Option<thumbs::Thumb> {
         self.thumbs.get(path)
     }
@@ -481,12 +482,15 @@ impl Session {
     /// arrives through [`Session::poll`].
     pub fn step(&mut self, delta: isize) -> Result<String, String> {
         let current = self.doc.as_ref().map(|d| d.path.clone()).ok_or("no file is open")?;
-        if let Some(search) = self.search.as_ref() {
-            if search.delta == delta {
-                return Ok(String::new()); // Already searching this way.
-            }
+        if self.search.as_ref().is_some_and(|s| s.delta == delta) {
+            return Ok(String::new()); // Already searching this way.
+        }
+        // ← / → are the newest choice, even if their search can't start: what ran before ends, and a file chosen
+        // in the strip and waiting is dropped.
+        if let Some(search) = self.search.take() {
             search.cancel.store(true, Ordering::Relaxed);
         }
+        self.next_open = None;
         let resume = self.resume.clone().filter(|(_, d)| *d == delta).map(|(p, _)| p);
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
@@ -499,8 +503,6 @@ impl Session {
         })
         .map_err(|e| format!("cannot start the folder search: {e}"))?;
         self.search = Some(Search { delta, cancel, rx, opening: None });
-        // ← / → are the newest choice: a file chosen in the strip and waiting is dropped.
-        self.next_open = None;
         Ok(String::new())
     }
 
@@ -1179,8 +1181,17 @@ pub fn file_name(path: &Path) -> String {
 mod tests {
     use super::*;
 
-    /// A folder of three thermograms, with the first open.
-    fn session(name: &str) -> (Session, Vec<PathBuf>) {
+    /// Removes a test's folder when the test ends, passed or not.
+    struct Cleanup(PathBuf);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A folder of three thermograms, with the first open; the folder goes when the returned guard does.
+    fn session(name: &str) -> (Session, Vec<PathBuf>, Cleanup) {
         // Under WASI (cargo xtask web-parity) there is no temporary folder or process id: the runner names a folder.
         let (base, id) = match std::env::var_os("PLANCK_TEST_TMP") {
             Some(base) => (PathBuf::from(base), 0),
@@ -1189,6 +1200,7 @@ mod tests {
         let dir = base.join(format!("planck-engine-unit-{id}-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        let guard = Cleanup(dir.clone());
         for (i, n) in ["a.tiff", "b.tiff", "c.tiff"].iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
             let t = Thermogram::new(4, 3, vec![i as f32; 12], planck_thermogram::SourceFormat::Tiff).unwrap();
@@ -1198,7 +1210,7 @@ mod tests {
         s.open(&dir.join("a.tiff"), true).unwrap();
         let folder = s.folder().to_vec();
         assert_eq!(folder.len(), 3);
-        (s, folder)
+        (s, folder, guard)
     }
 
     fn settle(s: &mut Session) {
@@ -1211,7 +1223,7 @@ mod tests {
 
     #[test]
     fn a_file_chosen_again_while_it_is_read_is_read_once() {
-        let (mut s, folder) = session("again");
+        let (mut s, folder, _dir) = session("again");
         s.open_at(1).unwrap();
         // Held as if b were still being read, whatever its thread does meanwhile.
         s.opening.fetch_add(1, Ordering::Relaxed);
@@ -1225,7 +1237,7 @@ mod tests {
 
     #[test]
     fn next_drops_a_choice_waiting_to_be_opened() {
-        let (mut s, folder) = session("next");
+        let (mut s, folder, _dir) = session("next");
         s.open_at(2).unwrap();
         s.opening.fetch_add(1, Ordering::Relaxed);
         // While c is read, b is chosen and waits; then → is pressed.
@@ -1238,5 +1250,13 @@ mod tests {
         // → from a is b; c (read before →) and the waiting b are dropped, so b shows by the search, read once.
         assert_eq!(s.doc().unwrap().path, folder[1]);
         assert_eq!(s.reads, 1);
+    }
+
+    #[test]
+    fn only_the_folders_files_get_thumbnails() {
+        let (mut s, folder, _dir) = session("listed");
+        let outside = folder[0].parent().unwrap().parent().unwrap().join("elsewhere.tiff");
+        assert!(matches!(s.thumbnail(&outside), Some(thumbs::Thumb::Failed(_))));
+        assert!(s.thumbnail(&folder[1]).is_none(), "a listed file is asked for");
     }
 }

@@ -53,6 +53,8 @@ pub(crate) struct Thumbs {
     files: Option<Files>,
     /// On disk: the folder the thumbnails belong to.
     dir: Option<PathBuf>,
+    /// The folder's files: only these get thumbnails.
+    listed: std::collections::HashSet<PathBuf>,
     /// Made, with when each was last asked for.
     done: HashMap<PathBuf, (Thumb, u64)>,
     /// Asked for since the last poll, most recent last.
@@ -76,6 +78,7 @@ impl Thumbs {
             palette,
             files: None,
             dir: None,
+            listed: std::collections::HashSet::new(),
             done: HashMap::new(),
             wanted: Vec::new(),
             running: Vec::new(),
@@ -110,6 +113,7 @@ impl Thumbs {
     /// place (another folder, other files given in a browser) starts afresh.
     pub(crate) fn set_files(&mut self, files: &Files, folder: &[PathBuf]) {
         let dir = folder.first().and_then(|p| p.parent()).map(Path::to_path_buf);
+        self.listed = folder.iter().cloned().collect();
         let same = match (&self.files, files) {
             (Some(Files::Disk), Files::Disk) => self.dir == dir,
             (Some(Files::Memory(a)), Files::Memory(b)) => Arc::ptr_eq(a, b),
@@ -118,7 +122,7 @@ impl Thumbs {
         if same {
             // Files no longer listed go; so do those that failed, which are tried again (a file still being copied
             // when it was first asked for).
-            let listed: std::collections::HashSet<&PathBuf> = folder.iter().collect();
+            let listed = &self.listed;
             self.done.retain(|p, (thumb, _)| listed.contains(p) && matches!(thumb, Thumb::Ready { .. }));
         } else {
             self.files = Some(files.clone());
@@ -127,8 +131,12 @@ impl Thumbs {
         }
     }
 
-    /// The thumbnail of `path` if made; otherwise it is asked for (made after the next poll).
+    /// The thumbnail of `path` if made; otherwise it is asked for (made after the next poll). A file not in the
+    /// folder gets none.
     pub(crate) fn get(&mut self, path: &Path) -> Option<Thumb> {
+        if !self.listed.contains(path) {
+            return Some(Thumb::Failed("not in the folder".to_owned()));
+        }
         self.clock = self.clock.wrapping_add(1);
         if let Some((thumb, used)) = self.done.get_mut(path) {
             *used = self.clock;
