@@ -157,11 +157,18 @@ fn modifiers(step: &Map<String, Value>) -> Modifiers {
 
 /// Frames until background work is done, the folder strip's thumbnails included (at most about a minute).
 fn settle(h: &mut Harness<'_, App>) -> Result<(), Failure> {
+    // Settled after a few quiet frames in a row: a frame may scroll the strip and so ask for more thumbnails.
+    let mut quiet = 0;
     for _ in 0..12_000 {
         h.step();
-        if !h.state().busy() && !h.state().strip_loading() {
-            h.run_steps(3);
-            return Ok(());
+        if h.state().busy() || h.state().strip_loading() {
+            quiet = 0;
+        } else {
+            quiet += 1;
+            if quiet >= 5 {
+                return Ok(());
+            }
+            continue;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -180,9 +187,14 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
     let text = |k: &str| step.get(k).and_then(Value::as_str);
     if let Some(path) = step.get("open") {
         let path = path.as_str().ok_or_else(|| Failure::Script("open takes a path".to_owned()))?;
-        // Without `..`, so the path the inspector shows doesn't depend on where the script was run from.
+        // Without `..`, so the path the inspector shows doesn't depend on where the script was run from. Only the
+        // folder is resolved: a file that is a link is still browsed beside the link.
         let path = base.join(path);
-        h.state_mut().open_path(&std::fs::canonicalize(&path).unwrap_or(path));
+        let path = match (path.parent().map(std::fs::canonicalize), path.file_name()) {
+            (Some(Ok(dir)), Some(name)) => dir.join(name),
+            _ => path,
+        };
+        h.state_mut().open_path(&path);
         settle(h)?;
         let status = &h.state().session().status;
         if let Some(e) = status.strip_prefix("error: ") {
