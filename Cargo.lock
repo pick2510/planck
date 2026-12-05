@@ -2638,7 +2638,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "planck"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "eframe",
@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "planck-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "image",
@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "planck-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "planck-thermogram",
  "serde_json",
@@ -2670,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "planck-thermogram"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "colorous",
@@ -2682,7 +2682,7 @@ dependencies = [
 
 [[package]]
 name = "planck-ui-egui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -2696,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "planck-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "js-sys",
@@ -4491,7 +4491,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
 ]

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.2.0 (2026-12-05)
+
+A folder strip for browsing, a Rainbow palette for every file, and a web page that says what planck is.
+
 - A Rainbow palette for every file (`--palette rainbow`, Home › Palette): navy through blue, green, yellow, orange
   and red to pale cream, the look thermal cameras call rainbow, with planck's own colours. Before, that look was
   shown only for files whose camera stored such a palette.
