@@ -12,9 +12,10 @@ Written in Rust with [egui](https://github.com/emilk/egui). Runs on Linux, Windo
 
 <img src="assets/icon/planck-256.png" width="96" alt="planck icon">
 
-![planck with a testo thermogram: the ribbon on top, the image with the camera's measurements and an own spot, the inspector on the right, and the folder strip of thumbnails above the status bar](docs/images/main.png)
+![planck with a testo thermogram: ribbon, measurements, inspector and the folder strip of
+thumbnails](docs/images/main.png)
 
-*A testo file with the camera's measurements (centre, hottest and coldest spot, a box) and an own spot "Pipe".
+*A testo file with the camera's measurements (centre, hot and cold spot, a box) and an added spot "Pipe".
 The inspector on the right shows the image's range and every measurement; the folder strip at the bottom shows the
 folder's other thermograms (click one to open it; "–" marks a file planck cannot read, here a compressed IRBIS
 file, and hovering it says why).*
@@ -69,20 +70,20 @@ file, and hovering it says why).*
 
 ## In pictures
 
-![The FLIR sample in the Overlay view, light theme: the visible photo with the thermal image inset and edges blended in, a spot and a box](docs/images/overlay.png)
+![The FLIR sample in the Overlay view, light theme, with a spot and a box](docs/images/overlay.png)
 
 *Overlay (Photo tab): the camera's photo with the thermal image placed where the camera sees it, the photo's edges
 blended in at 40 %, and the parallax between both cameras checked automatically ("Camera alignment kept" in the
 status bar). Spots and boxes work on the thermal part. Light theme.*
 
-![A polyline across a testo image with its profile window: the temperature along the line, with a mark that follows the pointer](docs/images/profile.png)
+![A polyline across a testo image and its profile window](docs/images/profile.png)
 
 *A profile: the temperature along a polyline drawn on the image, with its maximum, minimum, mean and length. The
-pointer on the line marks the same point in the plot (231 px along it, 41.4 °C). Save it as CSV or as PNG.*
+pointer on the line marks the same point in the plot (219 px along it, 41.2 °C). Save it as CSV or as PNG.*
 
-![An InfraTec image in the hot-metal palette with the hottest and coldest pixel marked, a spot and a box, and the measurement parameters in the inspector](docs/images/params.png)
+![An InfraTec image in hot metal with changed measurement parameters](docs/images/params.png)
 
-*Measurement parameters: emissivity 0.900 and reflected temperature 5 °C typed into the inspector, and every
+*Measurement parameters: emissivity 0.900 and reflected temperature 5 °C set in the inspector, and every
 temperature on screen recomputed from the camera's raw values (InfraTec and FLIR files). Hot-metal palette, the
 hottest and coldest pixels marked.*
 

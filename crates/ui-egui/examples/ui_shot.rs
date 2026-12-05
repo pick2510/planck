@@ -13,7 +13,7 @@
 //! |---|---|
 //! | `{"open": "path"}` | opens a file as the Open dialog does (relative to the script's folder) |
 //! | `{"cmd": "id", "params": {…}}` | runs a command by id: the engine's (`planck-cli commands`) or the window's (`ui.*`) |
-//! | `{"settle": true}` | draws frames until the folder search and the parallax fit are done |
+//! | `{"settle": true}` | draws frames until the folder search, the parallax fit and the strip's thumbnails are done |
 //! | `{"steps": n}` | draws `n` frames |
 //! | `{"click": "label", "role": "button"}` | clicks the control with that accessible label (role optional: `button` or `tab`) |
 //! | `{"key": "ArrowRight", "ctrl": false, "shift": false}` | presses a key (egui's key names) |
@@ -155,11 +155,11 @@ fn modifiers(step: &Map<String, Value>) -> Modifiers {
     Modifiers { ctrl: flag(step, "ctrl"), command: flag(step, "ctrl"), shift: flag(step, "shift"), alt: flag(step, "alt"), ..Modifiers::NONE }
 }
 
-/// Frames until background work is done (at most about a minute).
+/// Frames until background work is done, the folder strip's thumbnails included (at most about a minute).
 fn settle(h: &mut Harness<'_, App>) -> Result<(), Failure> {
     for _ in 0..12_000 {
         h.step();
-        if !h.state().busy() {
+        if !h.state().busy() && !h.state().strip_loading() {
             h.run_steps(3);
             return Ok(());
         }
@@ -180,7 +180,9 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
     let text = |k: &str| step.get(k).and_then(Value::as_str);
     if let Some(path) = step.get("open") {
         let path = path.as_str().ok_or_else(|| Failure::Script("open takes a path".to_owned()))?;
-        h.state_mut().open_path(&base.join(path));
+        // Without `..`, so the path the inspector shows doesn't depend on where the script was run from.
+        let path = base.join(path);
+        h.state_mut().open_path(&std::fs::canonicalize(&path).unwrap_or(path));
         settle(h)?;
         let status = &h.state().session().status;
         if let Some(e) = status.strip_prefix("error: ") {

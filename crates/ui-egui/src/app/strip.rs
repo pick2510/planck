@@ -37,12 +37,19 @@ pub(super) struct StripState {
     /// width (in whole points). Another file, a resize or a new width brings the current file into view again;
     /// scrolling by hand doesn't change it, so the strip stays where it was scrolled.
     followed: Option<(u64, u32, u32)>,
+    /// The last frame asked for thumbnails not yet made.
+    waiting: bool,
 }
 
 impl App {
     /// The strip holds a picture of the file named `name`.
     pub(super) fn strip_has(&self, name: &str) -> bool {
         self.strip_state.textures.keys().any(|p| p.file_name().is_some_and(|n| n == name))
+    }
+
+    /// The strip is shown and waits for thumbnails of files in view.
+    pub(super) fn strip_waiting(&self) -> bool {
+        self.strip_state.waiting && self.strip_shown() && self.strip_room
     }
 
     /// The strip is shown: chosen, and a file open with others beside it.
@@ -186,6 +193,7 @@ impl App {
         }
         // Thumbnails asked for this frame are started by the next poll: that frame must come, even if nothing else
         // moves (the poll before this frame's drawing may have found nothing to do).
+        self.strip_state.waiting = !asked.is_empty();
         if !asked.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }

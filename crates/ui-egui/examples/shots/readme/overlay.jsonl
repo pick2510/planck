@@ -6,6 +6,5 @@
 {"cmd": "measure.add", "params": {"items": [{"shape": [62, 22], "name": "Wall"}, {"shape": [10, 35, 25, 15]}]}}
 {"settle": true}
 {"click": "Photo"}
-{"hover": [1200, 790]}
 {"steps": 10}
 {"shot": "overlay.png"}
