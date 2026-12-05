@@ -40,6 +40,11 @@ pub(super) struct StripState {
 }
 
 impl App {
+    /// The strip holds a picture of the file named `name`.
+    pub(super) fn strip_has(&self, name: &str) -> bool {
+        self.strip_state.textures.keys().any(|p| p.file_name().is_some_and(|n| n == name))
+    }
+
     /// The strip is shown: chosen, and a file open with others beside it.
     pub(super) fn strip_shown(&self) -> bool {
         self.strip && self.session.doc().is_some() && self.session.folder().len() > 1
@@ -70,9 +75,8 @@ impl App {
             self.strip_state.textures.clear();
             self.strip_state.epoch = epoch;
         }
-        let folder: Vec<PathBuf> = self.session.folder().to_vec();
         let current = self.session.position().map(|(i, _)| i);
-        let n = folder.len();
+        let n = self.session.folder().len();
         let frame = ctx.cumulative_frame_nr();
         // The mouse wheel scrolls along the strip, without Shift; the scroll bar gets room of its own below the names.
         ui.style_mut().always_scroll_the_only_direction = true;
@@ -96,7 +100,9 @@ impl App {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // non-negative, bounded by n
             let (first, last) =
                 (((viewport.min.x / step).floor().max(0.0) as usize).min(n), ((viewport.max.x / step).ceil().max(0.0) as usize).min(n));
-            for (i, path) in folder.iter().enumerate().take(last).skip(first) {
+            // Only the files in view are copied (a folder may hold tens of thousands).
+            let shown: Vec<PathBuf> = self.session.folder().get(first..last).map(<[PathBuf]>::to_vec).unwrap_or_default();
+            for (i, path) in (first..).zip(shown.iter()) {
                 #[allow(clippy::cast_precision_loss)]
                 let x = content.min.x + step * i as f32;
                 let cell = Rect::from_min_size(pos2(x, content.min.y), vec2(pic_w, height));
@@ -105,7 +111,7 @@ impl App {
                 let name = planck_engine::file_name(path);
                 let response = ui.interact(cell, ui.scope_id().with(("strip", i)), Sense::click());
                 response.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Button, true, is_current, &name));
-                let painter = ui.painter_at(cell.expand(2.0));
+                let painter = ui.painter_at(cell.expand(GAP / 2.0));
                 if response.hovered() && !is_current {
                     painter.rect_filled(cell.expand(1.0), 4.0, t.card);
                 }
@@ -144,7 +150,7 @@ impl App {
                     }
                 }
                 if is_current {
-                    painter.rect_stroke(pic.expand(1.0), 3.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Outside);
+                    painter.rect_stroke(pic, 3.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
                 }
                 // The name, cut off to the picture's width.
                 let mut job =
@@ -175,8 +181,13 @@ impl App {
             self.strip_state.followed = Some(key);
         }
         // The current file's thumbnail is asked for last, so it is made first.
-        if let Some(path) = current.filter(|i| asked.contains(i)).and_then(|i| folder.get(i)) {
-            let _ = self.session.thumbnail(path);
+        if let Some(path) = current.filter(|i| asked.contains(i)).and_then(|i| self.session.folder().get(i).cloned()) {
+            let _ = self.session.thumbnail(&path);
+        }
+        // Thumbnails asked for this frame are started by the next poll: that frame must come, even if nothing else
+        // moves (the poll before this frame's drawing may have found nothing to do).
+        if !asked.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
         // Pictures not drawn for longest go first when there are too many.
         if self.strip_state.textures.len() > MAX_TEXTURES {

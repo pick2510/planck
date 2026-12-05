@@ -1093,3 +1093,19 @@ fn a_thumbnail_keeps_the_shape_never_grows_and_spans_the_palette() {
     let empty = Thermogram::new(4, 3, vec![f32::NAN; 12], SourceFormat::Tiff).unwrap();
     assert!(planck_thermogram::palette::thumbnail(&empty, Palette::HotMetal, 120, 90).is_none());
 }
+
+#[test]
+fn a_thumbnail_of_a_very_long_image_and_of_gaps() {
+    // One column 2 million pixels tall: shrunk to the box's height, one pixel wide.
+    let n = 2_000_000;
+    let tall = Thermogram::new(1, n, (0..n).map(|i| i as f32).collect(), SourceFormat::Tiff).unwrap();
+    let (w, h, rgba) = planck_thermogram::palette::thumbnail(&tall, Palette::HotMetal, 120, 90).unwrap();
+    assert_eq!((w, h, rgba.len()), (1, 90, 360));
+    // Pixels without a temperature don't darken the others: a block with some is the colour of their mean.
+    let mut c = vec![10.0f32; 16];
+    c[0] = f32::NAN;
+    c[15] = 20.0;
+    let t = Thermogram::new(4, 4, c, SourceFormat::Tiff).unwrap();
+    let (_, _, small) = planck_thermogram::palette::thumbnail(&t, Palette::HotMetal, 2, 2).unwrap();
+    assert_eq!(&small[0..4], &[Palette::HotMetal.color(0.0)[0], Palette::HotMetal.color(0.0)[1], Palette::HotMetal.color(0.0)[2], 255]);
+}

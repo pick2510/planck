@@ -1270,16 +1270,38 @@ fn the_folder_strip_shows_the_folder_and_opens_a_file_by_a_click() {
     let thumb = |h: &Harness<'_, App>, name: &str| {
         h.query_by_role_and_label(Role::Button, name).map(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
     };
-    for _ in 0..200 {
+    // The window keeps asking for frames until every thumbnail is made, with nothing else happening (no input).
+    let made = |h: &Harness<'_, App>| ["a.png", "b.png", "c.png"].iter().all(|n| h.state().strip_texture(n));
+    for _ in 0..2000 {
+        if made(&h) {
+            break;
+        }
+        assert!(h.ctx.has_requested_repaint(), "the strip stopped asking for frames before its thumbnails were made");
         h.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
+    assert!(made(&h), "thumbnails not made");
     assert_eq!((thumb(&h, "a.png"), thumb(&h, "b.png"), thumb(&h, "c.png")), (Some(false), Some(true), Some(false)));
     h.get_by_role_and_label(Role::Button, "c.png").click();
     h.run_steps(2);
+    settle(&mut h);
     assert_eq!(h.state().session().doc().unwrap().path, dir.join("c.png"));
     assert_eq!(h.state().session().folder().len(), 3, "the folder stays as listed");
     assert_eq!(thumb(&h, "c.png"), Some(true));
     // Hidden from the View tab's switch; a folder of one file has no strip either.
+    // A new palette makes them anew, again without input.
+    h.state_mut().command("view.palette", &json!({ "palette": "rainbow" })).unwrap();
+    h.step();
+    assert!(!made(&h));
+    for _ in 0..2000 {
+        if made(&h) {
+            break;
+        }
+        assert!(h.ctx.has_requested_repaint(), "the strip stopped asking for frames after a new palette");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(made(&h));
     h.state_mut().command("ui.strip", &json!({ "on": false })).unwrap();
     h.run_steps(2);
     assert_eq!(thumb(&h, "a.png"), None);

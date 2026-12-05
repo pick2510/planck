@@ -241,15 +241,30 @@ impl Session {
         self.thumbs.epoch()
     }
 
-    /// Opens the folder's file at `index` (of [`Session::folder`]), keeping the folder as it is listed.
+    /// Opens the folder's file at `index` (of [`Session::folder`]) in the background, keeping the folder as it is
+    /// listed; the file shows after a later [`Session::poll`] (as a folder search's does, which this replaces). A
+    /// file that doesn't open says so in the status and leaves the open one shown.
     pub fn open_at(&mut self, index: usize) -> Result<String, String> {
         let path = self.folder.get(index).cloned().ok_or_else(|| format!("index: the folder holds {} files", self.folder.len()))?;
         if self.doc.as_ref().is_some_and(|d| d.path == path) {
             return Ok(String::new());
         }
-        let t = self.files.open(&path).map_err(|e| format!("{}: {e}", file_name(&path)))?;
-        let folder = self.folder.clone();
-        Ok(self.install(path, t, folder))
+        if let Some(search) = self.search.take() {
+            search.cancel.store(true, Ordering::Relaxed);
+        }
+        let (files, folder) = (self.files.clone(), self.folder.clone());
+        let (tx, rx) = mpsc::channel();
+        background("open", move || {
+            let found = catch_unwind(AssertUnwindSafe(|| match files.open(&path) {
+                Ok(t) => folder::Found::Opened { path, t: Box::new(t), folder, skipped: 0 },
+                Err(e) => folder::Found::Failed(format!("{}: {e}", file_name(&path))),
+            }))
+            .unwrap_or_else(|_| folder::Found::Failed("opening the file stopped unexpectedly".to_owned()));
+            let _ = tx.send(found);
+        })
+        .map_err(|e| format!("cannot open the file: {e}"))?;
+        self.search = Some(Search { delta: 0, cancel: Arc::new(AtomicBool::new(false)), rx });
+        Ok(String::new())
     }
 
     /// The last folder search stopped at its limit in direction `delta`: another search that way continues it.
@@ -257,7 +272,7 @@ impl Session {
         self.resume.as_ref().is_some_and(|(_, d)| *d == delta)
     }
 
-    /// The direction of a running folder search (-1 or 1).
+    /// The direction of a running folder search (-1 or 1), or 0 while a file chosen from the folder opens.
     pub fn searching(&self) -> Option<isize> {
         self.search.as_ref().map(|s| s.delta)
     }

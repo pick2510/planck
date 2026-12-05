@@ -799,6 +799,8 @@ fn the_folder_strip_gets_thumbnails_in_the_background_and_opens_files_in_place()
     // A file opened from the strip keeps the folder as listed; the open one again, or a place outside, changes nothing.
     let generation = s.generation();
     s.run("file.openAt", &json!({ "index": 2 })).unwrap();
+    // It opens in the background, as a folder search does.
+    settle(&mut s);
     assert_eq!(s.doc().unwrap().path, folder[2]);
     assert_eq!(s.folder(), &folder[..]);
     assert_eq!(s.generation(), generation + 1);
@@ -808,7 +810,19 @@ fn the_folder_strip_gets_thumbnails_in_the_background_and_opens_files_in_place()
         assert!(s.run("file.openAt", &bad).is_err(), "{bad}");
     }
     // A file that doesn't open says so and leaves the open one shown.
-    assert!(s.run("file.openAt", &json!({ "index": 3 })).is_err());
+    s.run("file.openAt", &json!({ "index": 3 })).unwrap();
+    settle(&mut s);
+    assert!(s.status.starts_with("error: d.tiff"), "{}", s.status);
     assert_eq!(s.doc().unwrap().path, folder[2]);
+    // A file that failed is tried again when the folder is listed again (it may have been copied meanwhile).
+    std::fs::copy(dir.join("c.tiff"), dir.join("d.tiff")).unwrap();
+    s.run("file.openAt", &json!({ "index": 0 })).unwrap();
+    settle(&mut s);
+    let start = Instant::now();
+    while !matches!(s.thumbnail(&folder[3]), Some(Thumb::Ready { .. })) {
+        assert!(start.elapsed() < Duration::from_secs(60), "the failed thumbnail was not made again");
+        s.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     settle(&mut s);
 }

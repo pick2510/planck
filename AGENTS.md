@@ -93,7 +93,7 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
     desktop) and says so; pressing again goes on. The folder strip's thumbnails are made one per frame there (two
     at a time on threads on the desktop, so the window never waits), so the strip fills in more slowly; they come
     from the files given together, already in the page's memory. (WASI builds, which have no page to hold up,
-    count as the desktop.)
+    count as the desktop for the search's limit; they make thumbnails one per poll too, having no threads.)
   - *A panic* can't be caught there (the browser's build aborts): the page shows a notice instead of the
     last-resort message in the status bar.
   - *Quit* is disabled: the browser closes the tab. No command-line flags, no `planck-cli`.

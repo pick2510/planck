@@ -828,6 +828,11 @@ impl App {
     }
 
     /// Background work is running (a folder search, the parallax fit).
+    /// The folder strip shows a picture of the file named `name` (for tests).
+    pub fn strip_texture(&self, name: &str) -> bool {
+        self.strip_has(name)
+    }
+
     pub fn busy(&self) -> bool {
         self.session.searching().is_some() || self.session.fit_status() == FitStatus::Running
     }
@@ -1238,9 +1243,10 @@ impl App {
                     }
                     ui.add_space(8.0);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        if self.session.searching().is_some() {
+                        if let Some(delta) = self.session.searching() {
                             ui.spinner();
-                            ui.label(egui::RichText::new("Searching the folder… (Esc: stop)").color(t.muted));
+                            let what = if delta == 0 { "Opening… (Esc: stop)" } else { "Searching the folder… (Esc: stop)" };
+                            ui.label(egui::RichText::new(what).color(t.muted));
                             ui.separator();
                         }
                         let status = &self.session.status;

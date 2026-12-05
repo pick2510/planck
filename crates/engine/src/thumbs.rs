@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
 use planck_thermogram::Palette;
@@ -16,10 +17,10 @@ use planck_thermogram::Palette;
 use crate::folder::Files;
 
 /// Largest thumbnail, in pixels (an image is shrunk to fit, keeping its shape).
-pub const THUMB_WIDTH: usize = 192;
-pub const THUMB_HEIGHT: usize = 144;
-/// Thumbnails kept at most (about 110 KB each); those asked for least recently go first.
-pub const MAX_KEPT: usize = 256;
+pub const THUMB_WIDTH: usize = 256;
+pub const THUMB_HEIGHT: usize = 192;
+/// Thumbnails kept at most (about 200 KB each); those asked for least recently go first.
+pub const MAX_KEPT: usize = 160;
 /// Thumbnails made at the same time on the desktop.
 const WORKERS: usize = 2;
 
@@ -54,8 +55,11 @@ pub(crate) struct Thumbs {
     done: HashMap<PathBuf, (Thumb, u64)>,
     /// Asked for since the last poll, most recent last.
     wanted: Vec<PathBuf>,
-    /// Being made.
+    /// Being made for the current start.
     running: Vec<PathBuf>,
+    /// Threads making one now, whatever start they belong to: an older start's still count, so a new palette
+    /// doesn't add threads while the old ones finish.
+    busy: Arc<AtomicUsize>,
     /// Changes when the palette or the files change, so a result for the old ones is dropped.
     epoch: u64,
     clock: u64,
@@ -66,7 +70,18 @@ pub(crate) struct Thumbs {
 impl Thumbs {
     pub(crate) fn new(palette: Palette) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { palette, files: None, done: HashMap::new(), wanted: Vec::new(), running: Vec::new(), epoch: 0, clock: 0, tx, rx }
+        Self {
+            palette,
+            files: None,
+            done: HashMap::new(),
+            wanted: Vec::new(),
+            running: Vec::new(),
+            busy: Arc::new(AtomicUsize::new(0)),
+            epoch: 0,
+            clock: 0,
+            tx,
+            rx,
+        }
     }
 
     /// Changes with every new start (palette, files), so a front end can drop the pictures it made from the old ones.
@@ -97,8 +112,10 @@ impl Thumbs {
             _ => false,
         };
         if same {
+            // Files no longer listed go; so do those that failed, which are tried again (a file still being copied
+            // when it was first asked for).
             let listed: std::collections::HashSet<&PathBuf> = folder.iter().collect();
-            self.done.retain(|p, _| listed.contains(p));
+            self.done.retain(|p, (thumb, _)| listed.contains(p) && matches!(thumb, Thumb::Ready { .. }));
         } else {
             self.files = Some(files.clone());
             self.restart();
@@ -143,18 +160,22 @@ impl Thumbs {
         let mut wanted = std::mem::take(&mut self.wanted);
         let mut left = false;
         // A browser makes one per poll, on the page's thread, so the page keeps drawing between them.
-        let room = if cfg!(target_arch = "wasm32") { 1 } else { WORKERS.saturating_sub(self.running.len()) };
+        let room = if cfg!(target_arch = "wasm32") { 1 } else { WORKERS.saturating_sub(self.busy.load(Ordering::Relaxed)) };
         left |= wanted.len() > room;
         for path in wanted.drain(..).rev().take(room) {
             self.running.push(path.clone());
-            let (tx, files, palette, epoch) = (self.tx.clone(), files.clone(), self.palette, self.epoch);
+            let (tx, files, palette, epoch, busy) = (self.tx.clone(), files.clone(), self.palette, self.epoch, Arc::clone(&self.busy));
+            busy.fetch_add(1, Ordering::Relaxed);
             let started = crate::background("thumbnail", move || {
                 let thumb = catch_unwind(AssertUnwindSafe(|| make(&files, &path, palette)))
                     .unwrap_or_else(|_| Thumb::Failed("making the thumbnail stopped unexpectedly".to_owned()));
+                // Counted off before the result goes, so the poll that collects it may start the next.
+                busy.fetch_sub(1, Ordering::Relaxed);
                 let _ = tx.send((epoch, path, thumb));
             });
             if started.is_err() {
                 // No thread to be had now: asked for again by the next frame that shows it.
+                self.busy.fetch_sub(1, Ordering::Relaxed);
                 self.running.pop();
                 left = true;
             }
@@ -169,6 +190,6 @@ impl Thumbs {
             }
         }
         // More to make: the caller polls again soon (the strip asks for them again as it draws).
-        !self.running.is_empty() || left
+        !self.running.is_empty() || left || self.busy.load(Ordering::Relaxed) > 0
     }
 }
