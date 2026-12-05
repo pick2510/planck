@@ -1411,3 +1411,30 @@ fn the_right_click_menu_copies_values_and_pastes_them_back() {
     assert_eq!(h.state().session().view().mode, Mode::Thermal);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn controls_outside_the_window_are_greyed_as_the_ribbon_is() {
+    let mode = |m: &str| json!({ "mode": m });
+    let mut h = harness(Start::default());
+    h.run_steps(2);
+    for m in ["thermal", "overlay", "visible"] {
+        assert!(h.state().disabled_reason("view.mode", &mode(m)).is_some(), "{m} without a file");
+    }
+    assert!(h.state().disabled_reason("file.next", &serde_json::Value::Null).is_some());
+    // A file that holds temperatures only: thermal, not the photo views.
+    let dir = temp_dir("greyed");
+    let plain = dir.join("a.png");
+    png16(&plain, 20.0);
+    h.state_mut().open_path(&plain);
+    settle(&mut h);
+    assert!(h.state().disabled_reason("view.mode", &mode("thermal")).is_none());
+    assert!(h.state().disabled_reason("view.mode", &mode("overlay")).is_some());
+    assert!(h.state().disabled_reason("view.mode", &mode("visible")).is_some());
+    // One with a photo and its alignment: all three.
+    h.state_mut().open_path(&radiometric(&dir));
+    settle(&mut h);
+    for m in ["thermal", "overlay", "visible"] {
+        assert!(h.state().disabled_reason("view.mode", &mode(m)).is_none(), "{m}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

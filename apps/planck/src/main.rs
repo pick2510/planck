@@ -4,6 +4,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(target_os = "macos")]
+mod menu;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -91,11 +94,48 @@ fn main() -> ExitCode {
             .with_icon(icon()),
         ..Default::default()
     };
-    match eframe::run_native("planck", options, Box::new(move |_| Ok(Box::new(state)))) {
+    match eframe::run_native("planck", options, Box::new(move |cc| Ok(Box::new(Shell::new(state, &cc.egui_ctx))))) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::from(1)
+        }
+    }
+}
+
+/// The window: the viewer, and on macOS the menu bar, whose choices run before each frame.
+struct Shell {
+    app: App,
+    #[cfg(target_os = "macos")]
+    menu: Option<menu::MenuBar>,
+}
+
+impl Shell {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    fn new(app: App, ctx: &eframe::egui::Context) -> Self {
+        Shell {
+            app,
+            #[cfg(target_os = "macos")]
+            menu: menu::MenuBar::new(ctx),
+        }
+    }
+}
+
+// `App` implements only `ui`: should it implement more of `eframe::App` (`save`, `on_exit`, …), pass them on here.
+impl eframe::App for Shell {
+    fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = &mut self.menu {
+            // Under the same last-resort guard as the window's own controls.
+            let app = &mut self.app;
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| menu.run_chosen(app))).is_err() {
+                self.app.report("error: internal error in a menu command; please report it with the file that caused it");
+            }
+        }
+        self.app.ui(ui, frame);
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = &mut self.menu {
+            menu.grey_out(&self.app);
         }
     }
 }

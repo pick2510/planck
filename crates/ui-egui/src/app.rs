@@ -857,6 +857,24 @@ impl App {
         self.strip_has(name)
     }
 
+    /// Why the command `id` (the engine's or a `ui.*` one) with `params` can't run now, as its control says; `None`
+    /// if it can. For controls outside the window, such as the macOS menu bar.
+    pub fn disabled_reason(&self, id: &str, params: &Value) -> Option<&'static str> {
+        match (id, params.get("mode").and_then(Value::as_str).and_then(Mode::parse)) {
+            // As the ribbon's view buttons: each mode by what the file holds.
+            ("view.mode", Some(mode)) => {
+                self.session.doc().is_none().then_some("Open a thermogram first").or(self.session.mode_available(mode).err())
+            }
+            _ => self.reason(id),
+        }
+    }
+
+    /// Shows the file dialog to open a thermogram, as the ribbon's Open… does (a dialog is no command: commands
+    /// take the path).
+    pub fn show_open_dialog(&mut self) {
+        self.open_dialog();
+    }
+
     pub fn busy(&self) -> bool {
         self.session.searching().is_some() || self.session.fit_status() == FitStatus::Running
     }
