@@ -446,7 +446,14 @@ impl App {
             }
             return r;
         }
+        let mode_before = self.view().mode;
         let r = self.run_engine(id, params);
+        // A view chosen as the ribbon chooses it: the picture is fitted to the window again (when it changed).
+        if id == "view.mode" && r.is_ok() && self.view().mode != mode_before {
+            self.fit_view = true;
+            // An earlier zoom not yet drawn would undo the fit (a later one still applies).
+            self.zoom_by = None;
+        }
         self.session.status = match &r {
             Ok(m) if m.is_empty() => std::mem::take(&mut self.session.status),
             Ok(m) => m.clone(),
@@ -857,6 +864,32 @@ impl App {
         self.strip_has(name)
     }
 
+    /// Why the command `id` (the engine's or a `ui.*` one) with `params` can't run now, as its control says; `None`
+    /// if it can. For controls outside the window, such as the macOS menu bar.
+    pub fn disabled_reason(&self, id: &str, params: &Value) -> Option<&'static str> {
+        match (id, params.get("mode").and_then(Value::as_str).and_then(Mode::parse)) {
+            // As the ribbon's view buttons: each mode by what the file holds.
+            ("view.mode", Some(mode)) => {
+                self.session.doc().is_none().then_some("Open a thermogram first").or(self.session.mode_available(mode).err())
+            }
+            _ => self.reason(id),
+        }
+    }
+
+    /// Takes in what the background work finished (another file found in the folder, the alignment, …) without a
+    /// frame, as when the window is minimised; `true` while some is still running.
+    pub fn poll_background(&mut self) -> bool {
+        let running = self.session.poll();
+        self.follow_session();
+        running
+    }
+
+    /// Shows the file dialog to open a thermogram, as the ribbon's Open… does (a dialog is no command: commands
+    /// take the path).
+    pub fn show_open_dialog(&mut self) {
+        self.open_dialog();
+    }
+
     pub fn busy(&self) -> bool {
         self.session.searching().is_some() || self.session.fit_status() == FitStatus::Running
     }
@@ -924,12 +957,15 @@ impl App {
                 g => g,
             };
             self.fit_view = true;
+            // A zoom chosen for the old file and not yet drawn is not taken to the new one.
+            self.zoom_by = None;
         }
     }
 
     fn set_mode(&mut self, mode: Mode) {
         if self.session.mode_available(mode).is_ok() && mode != self.view().mode && self.run("view.mode", &json!({ "mode": mode_id(mode) })) {
             self.fit_view = true;
+            self.zoom_by = None;
         }
     }
 

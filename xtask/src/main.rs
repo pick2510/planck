@@ -32,6 +32,7 @@ const UI_ONLY: &[&str] = &[
     "rfd",
     "native-dialog",
     "tinyfiledialogs",
+    "muda",
     "gtk",
     "gtk-sys",
 ];

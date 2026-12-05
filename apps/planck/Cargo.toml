@@ -15,5 +15,10 @@ clap.workspace = true
 image.workspace = true
 eframe = "0.37"
 
+# The macOS menu bar (menu.rs); without its default GTK feature, which only Linux would use.
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.22", default-features = false }
+serde_json.workspace = true
+
 [lints]
 workspace = true

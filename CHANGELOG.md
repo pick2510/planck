@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- On macOS, a menu bar as Mac apps have: planck (About, Hide, Quit), File (Open…, Previous and Next File), View
+  (Thermal, Overlay, Visible Photo, zoom, the inspector and the folder strip, Full Screen), Window and Help
+  (Keyboard Shortcuts, with the menu search). Each item does what its ribbon control does and is greyed out when it
+  can't now. The menu's keys: Cmd+O, Cmd+Q, Cmd+H, Cmd+Opt+H, Cmd+W, Cmd+M and Ctrl+Cmd+F; the other keys stay with
+  the window.
+  Changed defaults: on macOS the menu bar shows these menus (before: the windowing library's app menu only); Cmd+W
+  closes the window, which quits planck, Cmd+M minimises it and Ctrl+Cmd+F makes it full screen (before: nothing);
+  Cmd+O opens the file dialog also while a text field has the keyboard (before: not then).
+
 - A right-click menu to copy and paste values, on the image (a measurement there, or anywhere) and on the
   inspector's Measurements and Parameters cards. Copy a pixel's temperature or the readings of one measurement or
   all (tab-separated, with a header, in the unit shown) for a spreadsheet; copy one measurement or all, the

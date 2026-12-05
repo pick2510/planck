@@ -65,7 +65,8 @@ file, and hovering it says why).*
   ribbon button for its shortcut, or why it can't be used now. Ctrl+F1 (Cmd+F1 on macOS) or a double-click on a tab
   minimises the ribbon; F1 lists every shortcut. The inspector pane on the right holds the file's details,
   measurements and parameters; the View tab chooses which of its cards show. When minimised, a click on a tab opens
-  the ribbon over the picture.
+  the ribbon over the picture. On macOS the menu bar has planck's menus too (File, View, Window, Help), with the
+  system's own items such as Hide, Minimise and Full Screen.
 - **Light and dark theme:** follows the system (dark where it reports none), or chosen on the View tab; kept for the
   next start like the ribbon and inspector choices, the palette and the unit (`planck --palette` picks one for a
   run)
