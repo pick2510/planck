@@ -1092,19 +1092,22 @@ impl App {
     pub(super) fn apply_analysis_dialog(&mut self) {
         if self.browser {
             self.open_requested = true;
-            return;
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.apply_analysis_dialog_native();
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let mut dialog = rfd::FileDialog::new().add_filter("planck analysis", &["json", "JSON"]);
-            if let Some(dir) = self.session.doc().and_then(|d| d.path.parent()) {
-                dialog = dialog.set_directory(dir);
-            }
-            if let Some(path) = dialog.pick_file() {
-                let r = self.session.apply_analysis_file(&path);
-                self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
-                self.follow_session();
-            }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_analysis_dialog_native(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter("planck analysis", &["json", "JSON"]);
+        if let Some(dir) = self.session.doc().and_then(|d| d.path.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            let r = self.session.apply_analysis_file(&path);
+            self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
+            self.follow_session();
         }
     }
 

@@ -288,10 +288,14 @@ fn web_parity() -> Result<(), String> {
 
 /// Whether rustup has the standard library for `target` (false without rustup).
 fn target_installed(target: &str) -> bool {
-    Command::new("rustup")
-        .args(["target", "list", "--installed"])
-        .output()
-        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim() == target))
+    match Command::new("rustup").args(["target", "list", "--installed"]).output() {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim() == target),
+        // Without rustup (a distribution's Rust): the target's standard library in rustc's sysroot.
+        _ => Command::new("rustc").args(["--print", "sysroot"]).output().is_ok_and(|o| {
+            o.status.success()
+                && std::path::Path::new(String::from_utf8_lossy(&o.stdout).trim()).join("lib/rustlib").join(target).join("lib").is_dir()
+        }),
+    }
 }
 
 /// The engine's tests, built for WASI and run by Node, one at a time (WASI has no threads); `tmp` is their
