@@ -5,6 +5,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+use planck_thermogram::plain::CsvSeparator;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -176,6 +177,10 @@ enum Command {
         /// Output file: .tif, .tiff, .png or .csv.
         #[arg(short, long, value_parser = parse_export_output)]
         output: PathBuf,
+        /// A CSV's separator: comma (decimal point), semicolon (decimal comma, as Excel in German or French
+        /// expects) or tab.
+        #[arg(long, value_parser = parse_separator)]
+        separator: Option<CsvSeparator>,
         #[command(flatten)]
         params: Params,
     },
@@ -402,6 +407,10 @@ fn parse_export_output(s: &str) -> Result<PathBuf, String> {
         Some("tif" | "tiff" | "png" | "csv") => Ok(p),
         _ => Err("temperatures are exported as .tif, .tiff, .png or .csv".to_owned()),
     }
+}
+
+fn parse_separator(s: &str) -> Result<CsvSeparator, String> {
+    CsvSeparator::parse(s).ok_or_else(|| format!("unknown separator {s:?} (use comma, semicolon or tab)"))
 }
 
 fn parse_unit(s: &str) -> Result<Unit, String> {
@@ -759,9 +768,13 @@ fn run(command: Command) -> Result<String, String> {
             }
             Ok(out)
         }
-        Command::Export { file, output, params } => {
+        Command::Export { file, output, separator, params } => {
+            let csv = output.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csv"));
+            if separator.is_some() && !csv {
+                return Err("--separator is for a .csv output".to_owned());
+            }
             let mut s = load(&file, &params)?;
-            s.export_temperatures(&output, None)?;
+            s.export_temperatures(&output, separator.map(planck_engine::TemperatureFormat::Csv))?;
             Ok(String::new())
         }
         Command::Run { file, cmds, json: as_json, saved } => {

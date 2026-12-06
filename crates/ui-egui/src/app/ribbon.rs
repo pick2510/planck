@@ -8,10 +8,11 @@ use planck_thermogram::compose::Mode;
 use planck_thermogram::{Palette, Unit};
 use serde_json::{Value, json};
 
-use super::{App, Card, Export, MAX_SHIFT, Tab, UI_COMMANDS, named};
+use super::{App, Card, Export, ExportFormat, MAX_SHIFT, Tab, UI_COMMANDS, named};
 use crate::icons::{self, Icon, IconColors};
 use crate::theme;
 use crate::widgets::{self, Look};
+use planck_engine::TemperatureFormat;
 
 /// The size of a ribbon control.
 #[derive(Clone, Copy)]
@@ -747,7 +748,7 @@ impl App {
     pub(super) fn windows(&mut self, ctx: &egui::Context) {
         let t = theme::tokens(ctx);
         self.leave_window(ctx);
-        // In a browser a save is a download in a format chosen here (a desktop dialog takes it from the name).
+        // The format is chosen here; then a browser downloads it, and the desktop asks where to save it.
         if self.export_choice.is_some_and(|(_, g)| g != self.session.generation()) {
             self.export_choice = None;
         }
@@ -761,15 +762,39 @@ impl App {
             egui::Window::new(title).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(
                 ctx,
                 |ui| {
-                    for &(format, label) in super::export_formats(what) {
-                        if ui.button(label).clicked() {
+                    for &format in super::export_formats(what) {
+                        let format = match format {
+                            ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => {
+                                ExportFormat::Temperatures(TemperatureFormat::Csv(self.csv_separator))
+                            }
+                            f => f,
+                        };
+                        if ui.button(format.label()).clicked() {
                             chosen = Some(format);
+                        }
+                        if matches!(format, ExportFormat::Temperatures(TemperatureFormat::Csv(_))) {
+                            ui.horizontal(|ui| {
+                                ui.add_space(12.0);
+                                let id = ui.label("Separator").id;
+                                let shown = super::CSV_SEPARATORS.iter().find(|(s, _)| *s == self.csv_separator).map_or("", |(_, l)| l);
+                                egui::ComboBox::from_id_salt("csv-separator")
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        for (s, l) in super::CSV_SEPARATORS {
+                                            ui.selectable_value(&mut self.csv_separator, s, l);
+                                        }
+                                    })
+                                    .response
+                                    .labelled_by(id);
+                            });
                         }
                     }
                 },
             );
             if let Some(format) = chosen {
-                self.download(format);
+                // Closed first: the desktop's save dialog waits for its answer.
+                self.export_choice = None;
+                self.save_export(format);
             }
             if !open || chosen.is_some() {
                 self.export_choice = None;

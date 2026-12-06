@@ -592,17 +592,29 @@ static COMMANDS: &[CommandSpec] = &[
         "export.temperatures",
         "Save temperatures…",
         "Export › Temperatures",
-        "path: string, format?: \"tiff\" (32-bit float °C) | \"png16\" (16-bit centikelvin) | \"csv\" (text, °C) (default: by extension)",
-        &["path", "format"],
+        "path: string, format?: \"tiff\" (32-bit float °C) | \"png16\" (16-bit centikelvin) | \"csv\" (text, °C) (default: by extension), separator?: \"comma\" (decimal point, default) | \"semicolon\" (decimal comma) | \"tab\" (CSV only)",
+        &["path", "format", "separator"],
         need_file,
         |s, p| {
-            let format = match text(p, "format")? {
+            let separator = match text(p, "separator")? {
                 None => None,
+                Some(id) => Some(
+                    planck_thermogram::plain::CsvSeparator::parse(id)
+                        .ok_or_else(|| format!("unknown separator {id:?} (use comma, semicolon or tab)"))?,
+                ),
+            };
+            let csv = |sep: Option<_>| TemperatureFormat::Csv(sep.unwrap_or_default());
+            let format = match text(p, "format")? {
                 Some("tiff") => Some(TemperatureFormat::Tiff),
                 Some("png16") => Some(TemperatureFormat::Png16),
-                Some("csv") => Some(TemperatureFormat::Csv),
+                Some("csv") => Some(csv(separator)),
                 Some(f) => return Err(format!("unknown format {f:?} (use tiff, png16 or csv)")),
+                // A separator says CSV.
+                None => separator.map(|s| csv(Some(s))),
             };
+            if separator.is_some() && !matches!(format, Some(TemperatureFormat::Csv(_))) {
+                return Err("separator: only for CSV".to_owned());
+            }
             s.export_temperatures(&path(p)?, format)
         },
     ),

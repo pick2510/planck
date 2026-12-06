@@ -2,11 +2,15 @@
 
 ## Unreleased
 
-- Temperatures can be exported as CSV (roadmap P1): text in °C, one image row per line, comma-separated, exact to
-  the bit (each value the shortest decimal that reads back the same), `NaN` where a pixel has none. Export ›
-  Temperatures… › CSV in the viewer (a download in the browser), `planck-cli export FILE -o temps.csv`, command
-  `export.temperatures` with `.csv` or `"format": "csv"`. `planck-cli compare` reads it back
-  ([docs/formats.md](docs/formats.md)).
+- Temperatures can be exported as CSV (roadmap P1): text in °C, one image row per line, exact to the bit (each
+  value the shortest decimal that reads back the same), `NaN` where a pixel has none. Separated by commas with a
+  decimal point, by semicolons with a decimal comma (as Excel in German or French opens it), or by tabs. Export ›
+  Temperatures… › CSV in the viewer, with a Separator box (a download in the browser), `planck-cli export FILE -o
+  temps.csv [--separator semicolon]`, command `export.temperatures` with `.csv` or `"format": "csv"` and
+  `"separator"`. `planck-cli compare` reads it back ([docs/formats.md](docs/formats.md)).
+- Export › Picture… and Temperatures… on the desktop ask for the format first, as in the browser, then open the
+  save dialog with a matching name. Choosing a type in the save dialog left the suggested `.tiff` name, so the
+  file was written as TIFF; now the temperatures are written in the format chosen, whatever the name.
 
 - The analysis can be saved (roadmap P1, project persistence). *Save analysis* (Home › File, the File menu,
   Ctrl+S / Cmd+S; command `analysis.save`) writes the measurements, measurement parameters, colour scale and photo

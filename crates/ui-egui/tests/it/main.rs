@@ -977,6 +977,32 @@ fn in_a_browser_files_come_as_bytes_and_leave_as_downloads() {
     assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r.csv"]);
     desktop.state_mut().command("export.temperatures", &json!({ "path": dir.join("d.csv") })).unwrap();
     assert_eq!(downloads[0].bytes, std::fs::read(dir.join("d.csv")).unwrap());
+    // With semicolons for Excel in German or French, chosen beside it (and kept for the next export).
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::Button, "Temperatures…").click();
+        h.run_steps(2);
+        if h.query_by_label("Semicolon, decimal comma (Excel in German, French)").is_none() {
+            h.get_by_label("Separator").click();
+            h.run_steps(2);
+            h.get_by_label("Semicolon, decimal comma (Excel in German, French)").click();
+            h.run_steps(2);
+        }
+        h.get_by_role_and_label(Role::Button, "CSV, °C (text, for spreadsheets)").click();
+        h.run_steps(2);
+        let downloads = h.state_mut().take_downloads();
+        desktop.state_mut().command("export.temperatures", &json!({ "path": dir.join("s.csv"), "separator": "semicolon" })).unwrap();
+        assert_eq!(downloads[0].bytes, std::fs::read(dir.join("s.csv")).unwrap());
+        assert!(!downloads[0].bytes.contains(&b'.'));
+    }
+    // The desktop chooses the format first too, then asks where (its dialog isn't opened here).
+    desktop.get_by_role_and_label(Role::Tab, "Export").click();
+    desktop.run_steps(2);
+    desktop.get_by_role_and_label(Role::Button, "Temperatures…").click();
+    desktop.run_steps(2);
+    assert!(desktop.query_by_role_and_label(Role::Button, "CSV, °C (text, for spreadsheets)").is_some());
+    desktop.key_press(egui::Key::Escape);
+    desktop.run_steps(2);
+    assert!(desktop.query_by_role_and_label(Role::Button, "CSV, °C (text, for spreadsheets)").is_none());
 }
 
 #[test]

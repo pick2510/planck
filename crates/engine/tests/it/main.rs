@@ -733,12 +733,12 @@ fn saving_as_bytes_gives_the_bytes_a_file_gets() {
     assert_eq!(s.render_bytes(RenderFormat::Jpeg).unwrap(), file("r.jpg"));
     assert_eq!(s.temperatures_bytes(TemperatureFormat::Tiff).unwrap(), file("t.tiff"));
     assert_eq!(s.temperatures_bytes(TemperatureFormat::Png16).unwrap(), file("t.png"));
-    assert_eq!(s.temperatures_bytes(TemperatureFormat::Csv).unwrap(), file("t.csv"));
+    assert_eq!(s.temperatures_bytes(TemperatureFormat::Csv(Default::default())).unwrap(), file("t.csv"));
     // The same file given as bytes reads the same.
     let mut b = Session::default();
     b.open_files(vec![("flir_c2.jpg".to_owned(), std::fs::read(flir()).unwrap())]).unwrap();
     assert_eq!(b.temperatures_bytes(TemperatureFormat::Tiff).unwrap(), file("t.tiff"));
-    assert_eq!(b.temperatures_bytes(TemperatureFormat::Csv).unwrap(), file("t.csv"));
+    assert_eq!(b.temperatures_bytes(TemperatureFormat::Csv(Default::default())).unwrap(), file("t.csv"));
 }
 
 #[test]

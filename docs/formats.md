@@ -247,12 +247,14 @@ Not used yet: `FileInfo/DateTime` (seconds since 1970 of the camera's local time
   writes 32-bit float °C, with NaN where there is no temperature.
 - **PNG:** 16-bit grayscale in centikelvin (`value / 100 − 273.15` °C; 0.01 K steps up to 382.2 °C). 0 means
   "no temperature".
-- **CSV** (written, not opened as a thermogram): text in °C, one image row per line from the top, values separated by `,` with a decimal
-  point, no header, lines ending in `\n`. Each value is the shortest decimal that reads back as the same 32-bit
-  float, so the file holds the temperatures exactly; `NaN` is a pixel without a temperature (an empty field would
-  make a first row without temperatures look like a header). `planck-cli compare` reads it back (up to its 512 MiB
-  limit; an export larger than that is refused). Excel set to a language that separates with `;` (German, French,
-  Swiss) puts each row in one cell when the file is opened by double-click: import it with Data › From Text/CSV,
-  comma as separator and `.` as the decimal mark. LibreOffice asks on opening.
+- **CSV** (written, not opened as a thermogram): text in °C, one image row per line from the top, no header,
+  lines ending in `\n`. The values are separated by `,` with a decimal point (the default), by `;` with a decimal
+  comma, or by a tab with a decimal point (`planck-cli export --separator comma|semicolon|tab`, the command's
+  `"separator"`, the viewer's Separator box beside CSV). Each value is the shortest decimal that reads back as the
+  same 32-bit float, so the file holds the temperatures exactly; `NaN` is a pixel without a temperature (an empty
+  field would make a first row without temperatures look like a header). `planck-cli compare` reads all three back
+  (up to its 512 MiB limit; an export larger than that is refused). Excel opens a file by double-click with the
+  separator of its language: `,` in English, `;` in German, French or Swiss settings; a file with the other one
+  puts each row in one cell (import it with Data › From Text/CSV instead). LibreOffice asks on opening.
 
 These are planck's own conventions, documented here so other tools can read the files.

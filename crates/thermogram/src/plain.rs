@@ -90,19 +90,48 @@ pub fn tiff_bytes(t: &Thermogram) -> Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
-/// Writes the temperatures as CSV text ([`csv_bytes`]).
-pub fn write_csv(t: &Thermogram, path: &Path) -> Result<()> {
-    std::fs::write(path, csv_bytes(t)?).map_err(|e| write_err(path, e))
+/// How the values of a CSV export are separated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CsvSeparator {
+    /// `,` with a decimal point: the international form (Python, R, LibreOffice, English Excel).
+    #[default]
+    Comma,
+    /// `;` with a decimal comma: what Excel opens directly in German, French or Swiss settings.
+    Semicolon,
+    /// A tab with a decimal point.
+    Tab,
 }
 
-/// The temperatures as CSV text, in °C: one image row per line (top first), values separated by commas, with a
-/// decimal point and no header. Each value is the shortest decimal that reads back as the same 32-bit float, so
-/// the text holds the temperatures exactly; a pixel without a temperature is `NaN`. Lines end with `\n`.
+impl CsvSeparator {
+    /// The separator's id in commands and on the command line.
+    pub fn id(self) -> &'static str {
+        match self {
+            CsvSeparator::Comma => "comma",
+            CsvSeparator::Semicolon => "semicolon",
+            CsvSeparator::Tab => "tab",
+        }
+    }
+
+    /// The separator for an id ([`CsvSeparator::id`]).
+    pub fn parse(id: &str) -> Option<Self> {
+        [CsvSeparator::Comma, CsvSeparator::Semicolon, CsvSeparator::Tab].into_iter().find(|s| s.id() == id)
+    }
+}
+
+/// Writes the temperatures as CSV text ([`csv_bytes`]).
+pub fn write_csv(t: &Thermogram, path: &Path, separator: CsvSeparator) -> Result<()> {
+    std::fs::write(path, csv_bytes(t, separator)?).map_err(|e| write_err(path, e))
+}
+
+/// The temperatures as CSV text, in °C: one image row per line (top first), values separated as `separator` says
+/// (a comma with a decimal point, a semicolon with a decimal comma, or a tab with a decimal point), no header.
+/// Each value is the shortest decimal that reads back as the same 32-bit float, so the text holds the temperatures
+/// exactly; a pixel without a temperature is `NaN`. Lines end with `\n`.
 /// [`crate::compare::read_csv`] reads it back.
 ///
 /// Refused when the text would be larger than [`crate::MAX_FILE_LEN`] (a hostile file's huge image), rather than
 /// running out of memory.
-pub fn csv_bytes(t: &Thermogram) -> Result<Vec<u8>> {
+pub fn csv_bytes(t: &Thermogram, separator: CsvSeparator) -> Result<Vec<u8>> {
     use std::fmt::Write;
     let w = t.width();
     let cap = usize::try_from(crate::MAX_FILE_LEN).unwrap_or(usize::MAX);
@@ -121,11 +150,21 @@ pub fn csv_bytes(t: &Thermogram) -> Result<Vec<u8>> {
                 out.try_reserve(out.len().max(4096)).map_err(|_| too_large())?;
             }
             if i > 0 {
-                out.push(',');
+                out.push(match separator {
+                    CsvSeparator::Comma => ',',
+                    CsvSeparator::Semicolon => ';',
+                    CsvSeparator::Tab => '\t',
+                });
             }
             if c.is_finite() {
                 // Display gives the shortest text that parses back to the same f32 (never an exponent).
+                let at = out.len();
                 let _ = write!(out, "{c}");
+                if separator == CsvSeparator::Semicolon
+                    && let Some(dot) = out.get(at..).and_then(|v| v.find('.'))
+                {
+                    out.replace_range(at + dot..at + dot + 1, ",");
+                }
             } else {
                 out.push_str("NaN");
             }
