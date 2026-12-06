@@ -1798,9 +1798,11 @@ impl App {
                 let (px, py) = (x as usize, y as usize);
                 let temperature = unit.format(t.at(px, py));
                 // With uncertainties: the temperature ± its uncertainty; on the uncertainty map, that first.
-                let label = match doc.propagation.as_ref().and_then(|p| p.at(px, py)) {
-                    Some(b) if view.uncertainty_map => format!("{} ({temperature})", plus_minus(b.combined_k, unit)),
-                    Some(b) => format!("{temperature} {}", plus_minus(b.combined_k, unit)),
+                let label = match doc.propagation.as_ref().filter(|_| t.at(px, py).is_some()).map(|p| p.at(t, px, py)) {
+                    Some(Some(b)) if view.uncertainty_map => format!("{} ({temperature})", plus_minus(b.combined_k, unit)),
+                    Some(Some(b)) => format!("{temperature} {}", plus_minus(b.combined_k, unit)),
+                    // A moved input leaves this pixel without a temperature both ways.
+                    Some(None) => format!("{temperature} ± unknown"),
                     None => temperature,
                 };
                 tag(painter, pos + vec2(16.0, -12.0), &label, ON_IMAGE_TEXT, area);
@@ -2119,7 +2121,7 @@ fn uncertainty_field(ui: &mut egui::Ui, name: &str, value: f64, scale: f64, spee
         .min_decimals(decimals)
         .max_decimals(decimals + 2)
         .suffix(suffix)
-        .custom_formatter(move |v, _| if v == 0.0 { "–".to_owned() } else { format!("±{v:.decimals$}") })
+        .custom_formatter(move |v, _| plus_minus_text(v, decimals))
         .custom_parser(|t| {
             let t = t.trim().trim_start_matches('±').trim();
             if t.is_empty() || t == "–" || t == "-" { Some(0.0) } else { t.parse().ok() }
@@ -2127,6 +2129,21 @@ fn uncertainty_field(ui: &mut egui::Ui, name: &str, value: f64, scale: f64, spee
     let r = named(ui.add(field), &format!("Uncertainty of {name}"))
         .on_hover_text(format!("Standard uncertainty of {name} (k = 1), as you assume it; – for none"));
     (r.changed() && v.is_finite()).then_some(v / scale)
+}
+
+/// An uncertainty field's text: – for none; a value too small for `decimals` with two significant digits, so it
+/// doesn't read as none.
+fn plus_minus_text(v: f64, decimals: usize) -> String {
+    let shown = format!("{v:.decimals$}");
+    if v == 0.0 {
+        "–".to_owned()
+    } else if shown.trim_start_matches(['0', '.']).is_empty() {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // v is small and positive here
+        let d = (1.0 - v.abs().log10().floor()).max(0.0) as usize;
+        format!("±{v:.d$}")
+    } else {
+        format!("±{shown}")
+    }
 }
 
 /// Text on a dark rounded background, kept inside `clip`.
@@ -2185,4 +2202,18 @@ fn write_screenshot(path: &Path, image: &egui::ColorImage) -> Result<(), String>
     let data: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
     let img = image::RgbaImage::from_raw(w, h, data).ok_or("screenshot size mismatch")?;
     img.save_with_format(path, image::ImageFormat::Png).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plus_minus_text;
+
+    #[test]
+    fn small_uncertainties_do_not_read_as_none() {
+        assert_eq!(plus_minus_text(0.0, 0), "–");
+        assert_eq!(plus_minus_text(5.0, 0), "±5");
+        assert_eq!(plus_minus_text(0.4, 0), "±0.40");
+        assert_eq!(plus_minus_text(0.0004, 3), "±0.00040");
+        assert_eq!(plus_minus_text(0.02, 3), "±0.020");
+    }
 }

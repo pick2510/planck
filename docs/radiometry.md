@@ -203,10 +203,18 @@ these to every temperature. Nothing is propagated when none is given (the defaul
 
 **Method.** First-order propagation for uncorrelated inputs, the GUM's law of propagation of uncertainty [8, eq.
 10]: `u(T)² = Σᵢ (∂T/∂xᵢ · u(xᵢ))²`. Each contribution `∂T/∂xᵢ · u(xᵢ)` is found by finite differences over the
-uncertainty itself [9]: the temperature is converted again with input `xᵢ` moved by `+u(xᵢ)` and by `−u(xᵢ)`, and the
-contribution is half the difference. Where one direction leaves the input's range (an emissivity of 1 cannot rise,
-a humidity of 0 cannot fall, a distance not below 0), the one-sided difference is used; where both do, the
-uncertainty is refused. The inputs are:
+uncertainty itself, a central-difference variant of Kragten's technique [9] (his moves each input one way only):
+the temperature is converted again with input `xᵢ` moved by `+u(xᵢ)` and by `−u(xᵢ)`, and the contribution is half
+the difference. Where one direction leaves the input's range (an emissivity of 1 cannot rise, a humidity of 0
+cannot fall, a distance not below 0), the one-sided difference is used; where both do, the uncertainty is refused.
+Where one direction leaves a pixel without a temperature (a low emissivity and a warmer surrounding can leave a
+cold pixel's signal below what the surroundings alone reflect), that pixel takes the one-sided difference too;
+where both do, its uncertainty is unknown, and so is that of every measurement reading it.
+
+A pixel's contributions depend on its raw value alone, since all pixels share the parameters. They are computed
+once for each raw value the image holds, at most 65 536, whatever the image's size. Inputs the file does not use
+(the atmosphere's without an atmosphere model, the window's temperature without a window) are left out. The
+inputs are:
 
 | Input | Unit of its uncertainty | Acts where |
 |---|---|---|
@@ -221,7 +229,8 @@ uncertainty is refused. The inputs are:
 **Measurements.** All pixels share the same parameters, so an input moves every pixel at once. The uncertainty of a
 measurement's mean takes each input's contribution as the mean of its pixels' signed contributions. That is how far
 the mean moves, and it is smaller than the mean of the sizes where pixels move opposite ways, for example on either
-side of the reflected temperature. The minimum's and maximum's are those of the coldest and hottest pixel.
+side of the reflected temperature. The minimum's and maximum's are those of the coldest and hottest pixel. That too
+is first order: a moved input may make another pixel the coldest or hottest.
 
 **What it is, and what it is not.**
 
@@ -244,7 +253,8 @@ side of the reflected temperature. The minimum's and maximum's are those of the 
 | Combined uncertainty | against a Monte Carlo simulation: 20 000 draws of all seven inputs from normal distributions with the stated uncertainties, as GUM Supplement 1 [10] describes, at three pixels | 3 % of the simulated standard deviation |
 | Measurements | the mean's contributions against how far the mean of a box moves when each input moves; the minimum and maximum against their pixels; spots and lines | 10⁻⁴ K |
 | Range ends | emissivity 1, humidity 1, a short distance and no window: the one-sided difference | 10⁻⁵ K |
-| Inputs the file does not use | contribute nothing | exact |
+| Inputs the file does not use | left out of the budget | exact |
+| A pixel one way left without a temperature | every pixel of a scene at emissivity 0.3 under a ±15 K reflected temperature: the one-sided difference where one way has none, unknown where both have none | 10⁻⁵, relative |
 | Refusals | negative, infinite or not-a-number uncertainties; an uncertainty past its range both ways; a file of temperatures | as stated |
 
 ## References

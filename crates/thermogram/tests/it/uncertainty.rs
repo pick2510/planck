@@ -57,7 +57,7 @@ fn each_contribution_is_the_derivative_times_the_uncertainty() {
     };
     let p = propagate(&t, &u).unwrap().unwrap();
     for (x, y) in [(0, 0), (7, 4), (15, 9)] {
-        let b = p.at(x, y).unwrap();
+        let b = p.at(&t, x, y).unwrap();
         let mut sum = 0.0;
         for c in &b.contributions {
             let h = c.uncertainty / 1000.0;
@@ -109,7 +109,7 @@ fn the_combined_uncertainty_agrees_with_a_monte_carlo_simulation() {
             .collect();
         let mean = samples.iter().sum::<f64>() / n as f64;
         let sd = (samples.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt();
-        let got = p.at(x, y).unwrap().combined_k;
+        let got = p.at(&t, x, y).unwrap().combined_k;
         // 20 000 draws estimate a standard deviation to about 0.5 %; first order adds a little more.
         assert!((got - sd).abs() <= 0.03 * sd, "({x},{y}): propagated {got} K, simulated {sd} K");
     }
@@ -132,19 +132,19 @@ fn a_measurement_s_mean_takes_the_mean_of_its_pixels_contributions_and_its_extre
         let want = ((mean_with(&moved(&r, c.input, ui)) - mean_with(&moved(&r, c.input, -ui))) / 2.0).abs();
         assert!((c.kelvin - want).abs() < 1e-4, "{:?}: {} vs {want}", c.input, c.kelvin);
     }
-    let sizes = (1..5).flat_map(|y| (2..8).map(move |x| (x, y))).map(|(x, y)| p.at(x, y).unwrap().contributions[0].kelvin).sum::<f64>() / 24.0;
+    let sizes = (1..5).flat_map(|y| (2..8).map(move |x| (x, y))).map(|(x, y)| p.at(&t, x, y).unwrap().contributions[0].kelvin).sum::<f64>() / 24.0;
     assert!(rb.mean.contributions[0].kelvin < sizes);
     // The gradient is coldest at the top left and hottest at the bottom right.
-    assert_eq!(rb.min, p.at(2, 1).unwrap());
-    assert_eq!(rb.max, p.at(7, 4).unwrap());
+    assert_eq!(rb.min, p.at(&t, 2, 1).unwrap());
+    assert_eq!(rb.max, p.at(&t, 7, 4).unwrap());
     // A spot is its pixel.
     let spot = Measurement { label: String::new(), shape: Shape::Spot { x: 5.5, y: 3.2 } };
     let rs = p.reading(&spot, &t).unwrap();
-    assert!(rs.mean == p.at(5, 3).unwrap() && rs.min == rs.mean && rs.max == rs.mean);
+    assert!(rs.mean == p.at(&t, 5, 3).unwrap() && rs.min == rs.mean && rs.max == rs.mean);
     // A line reads its samples' pixels.
     let line = Measurement { label: String::new(), shape: Shape::Line { x1: 0.5, y1: 0.5, x2: 15.5, y2: 0.5 } };
     let rl = p.reading(&line, &t).unwrap();
-    assert_eq!(rl.max, p.at(15, 0).unwrap());
+    assert_eq!(rl.max, p.at(&t, 15, 0).unwrap());
     // Outside the image: nothing.
     let away = Measurement { label: String::new(), shape: Shape::Spot { x: 40.0, y: 3.0 } };
     assert!(p.reading(&away, &t).is_none());
@@ -154,15 +154,15 @@ fn a_measurement_s_mean_takes_the_mean_of_its_pixels_contributions_and_its_extre
 fn the_map_holds_each_pixel_s_combined_uncertainty() {
     let t = scene();
     let p = propagate(&t, &all()).unwrap().unwrap();
-    assert_eq!(p.combined().len(), 160);
+    assert_eq!(p.map(&t).len(), 160);
     for y in 0..10 {
         for x in 0..16 {
-            let want = p.at(x, y).unwrap().combined_k;
-            assert!((f64::from(p.combined()[y * 16 + x]) - want).abs() <= want * 1e-6);
+            let want = p.at(&t, x, y).unwrap().combined_k;
+            assert!((f64::from(p.map(&t)[y * 16 + x]) - want).abs() <= want * 1e-6);
         }
     }
     // Low emissivity at 20 m makes the cold end far less certain than the warm end.
-    assert!(p.combined()[0] > p.combined()[159]);
+    assert!(p.map(&t)[0] > p.map(&t)[159]);
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn an_input_at_the_end_of_its_range_moves_one_way_only() {
     t.set_radiometry(Radiometry { emissivity: 1.0, humidity: 1.0, distance_m: 0.3, window_transmission: 1.0, ..r });
     let r = t.metadata.radiometry.unwrap();
     let u = Uncertainties { emissivity: 0.02, humidity: 0.05, distance_m: 0.5, window_transmission: 0.01, ..Default::default() };
-    let b = propagate(&t, &u).unwrap().unwrap().at(3, 3).unwrap();
+    let b = propagate(&t, &u).unwrap().unwrap().at(&t, 3, 3).unwrap();
     let t0 = temperature(&t, &r, 3, 3);
     let want = |input: Input, delta: f64| (temperature(&t, &moved(&r, input, delta), 3, 3) - t0).abs();
     for (c, (input, delta)) in
@@ -190,11 +190,11 @@ fn inputs_the_file_does_not_use_contribute_nothing() {
     let r = t.metadata.radiometry.unwrap();
     assert!(!r.models_atmosphere());
     t.set_radiometry(Radiometry { window_transmission: 1.0, ..r });
-    let b = propagate(&t, &all()).unwrap().unwrap().at(2, 2).unwrap();
-    for c in &b.contributions {
-        let acts = c.input.matters(&t.metadata.radiometry.unwrap());
-        assert_eq!(c.kelvin > 0.0, acts, "{:?}: {}", c.input, c.kelvin);
-    }
+    let p = propagate(&t, &all()).unwrap().unwrap();
+    let acting: Vec<Input> = p.inputs().iter().map(|(i, _)| *i).collect();
+    assert_eq!(acting, [Input::Emissivity, Input::Reflected, Input::WindowTransmission]);
+    let b = p.at(&t, 2, 2).unwrap();
+    assert!(b.contributions.iter().all(|c| c.kelvin > 0.0), "{b:?}");
 }
 
 #[test]
@@ -223,8 +223,46 @@ fn pixels_without_a_temperature_have_no_uncertainty() {
     let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
     let p = propagate(&t, &Uncertainties { emissivity: 0.01, ..Default::default() }).unwrap().unwrap();
     for x in 0..10 {
-        assert_eq!(t.at(x, 0).is_some(), p.at(x, 0).is_some(), "{x}");
-        assert_eq!(t.at(x, 0).is_some(), p.combined()[x].is_finite(), "{x}");
+        assert_eq!(t.at(x, 0).is_some(), p.at(&t, x, 0).is_some(), "{x}");
+        assert_eq!(t.at(x, 0).is_some(), p.map(&t)[x].is_finite(), "{x}");
     }
-    assert!(p.at(10, 0).is_none() && p.at(0, 1).is_none());
+    assert!(p.at(&t, 10, 0).is_none() && p.at(&t, 0, 1).is_none());
+}
+
+#[test]
+fn a_pixel_one_way_leaves_without_a_temperature_takes_the_other_way() {
+    // A low emissivity and a warm surrounding: warmer still, the coldest pixels have no temperature left.
+    let mut t = scene();
+    let r = t.metadata.radiometry.unwrap();
+    t.set_radiometry(Radiometry { emissivity: 0.3, reflected_c: 20.0, distance_m: 1.0, window_transmission: 1.0, ..r });
+    let r = t.metadata.radiometry.unwrap();
+    let u = Uncertainties { reflected_k: 15.0, ..Default::default() };
+    let p = propagate(&t, &u).unwrap().unwrap();
+    let finite = |v: f64| v.is_finite().then_some(v);
+    let (mut one_way, mut both) = (0, 0);
+    for y in 0..t.height() {
+        for x in 0..t.width() {
+            let Some(_) = t.at(x, y) else { continue };
+            let t0 = temperature(&t, &r, x, y);
+            let up = finite(temperature(&t, &moved(&r, Input::Reflected, 15.0), x, y));
+            let down = finite(temperature(&t, &moved(&r, Input::Reflected, -15.0), x, y));
+            let want = match (up, down) {
+                (Some(a), Some(b)) => (a - b).abs() / 2.0,
+                (Some(a), None) => (a - t0).abs(),
+                (None, Some(b)) => (t0 - b).abs(),
+                (None, None) => {
+                    assert!(p.at(&t, x, y).is_none());
+                    continue;
+                }
+            };
+            if up.is_some() && down.is_some() {
+                both += 1
+            } else {
+                one_way += 1
+            }
+            let got = p.at(&t, x, y).unwrap().combined_k;
+            assert!((got - want).abs() <= want * 1e-5 + 1e-5, "({x}, {y}): {got} vs {want}");
+        }
+    }
+    assert!(one_way > 0 && both > 0, "{one_way} one way, {both} both");
 }

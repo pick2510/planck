@@ -1290,7 +1290,7 @@ fn uncertainties_are_propagated_kept_while_browsing_and_shown_as_a_map() {
     let i = s.doc().unwrap().measurements.len() - 1;
     let r = s.reading_uncertainty(i).unwrap();
     let p = s.doc().unwrap().propagation.as_ref().unwrap();
-    assert_eq!(r.mean, p.at(40, 30).unwrap());
+    assert_eq!(r.mean, p.at(&s.doc().unwrap().t, 40, 30).unwrap());
     assert!(r.mean.combined_k > 0.0);
     // New parameters: propagated again.
     s.run("params.set", &json!({"emissivity": 0.5})).unwrap();
@@ -1308,7 +1308,8 @@ fn uncertainties_are_propagated_kept_while_browsing_and_shown_as_a_map() {
     let out = dir.join("u.tif");
     s.run("export.uncertainty", &json!({"path": out.to_string_lossy()})).unwrap();
     let saved = Thermogram::open(&out).unwrap();
-    let combined = s.doc().unwrap().propagation.as_ref().unwrap().combined().to_vec();
+    let d = s.doc().unwrap();
+    let combined = d.propagation.as_ref().unwrap().map(&d.t);
     assert_eq!(saved.celsius().len(), combined.len());
     assert!(saved.celsius().iter().zip(&combined).all(|(a, b)| a == b || (a.is_nan() && b.is_nan())));
     assert!(s.run("export.uncertainty", &json!({"path": dir.join("u.png").to_string_lossy()})).is_err());

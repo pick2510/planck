@@ -88,8 +88,12 @@ impl App {
             for (i, m) in doc.measurements.iter().enumerate() {
                 let reading = m.read(t);
                 let budget = self.session.reading_uncertainty(i);
-                let pm = |b: Option<&planck_thermogram::uncertainty::Budget>| {
-                    b.map(|b| format!(" {}", plus_minus(b.combined_k, unit))).unwrap_or_default()
+                // Uncertainties given, but a moved parameter leaves a pixel it reads without a temperature both ways.
+                let unknown = budget.is_none() && doc.propagation.is_some();
+                let pm = |b: Option<&planck_thermogram::uncertainty::Budget>| match b {
+                    Some(b) => format!(" {}", plus_minus(b.combined_k, unit)),
+                    None if unknown => " ± unknown".to_owned(),
+                    None => String::new(),
                 };
                 // Where it comes from, for the hover text.
                 let sources = budget.as_ref().map(|b| {

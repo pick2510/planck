@@ -954,11 +954,19 @@ impl Session {
         if let Some(p) = u.problem() {
             return Err(p);
         }
-        if let Some(doc) = self.doc.as_ref() {
-            uncertainty::propagate(&doc.t, &u).map_err(|e| e.to_string())?;
-        }
+        // Propagated once: refused as a whole, or installed.
+        let propagation = match self.doc.as_ref() {
+            Some(doc) => uncertainty::propagate(&doc.t, &u).map_err(|e| e.to_string())?,
+            None => None,
+        };
         self.uncertainties = u;
-        self.repropagate();
+        if let Some(doc) = self.doc.as_mut() {
+            (doc.propagation, doc.uncertainty_problem) = (propagation, None);
+            if doc.propagation.is_none() {
+                self.view.uncertainty_map = false;
+            }
+        }
+        self.invalidate();
         let given = u.given();
         Ok(if given.is_empty() {
             "No uncertainties: temperatures are shown without".to_owned()
@@ -1005,8 +1013,7 @@ impl Session {
     /// The span the uncertainty map's colours cover, kelvin: 0 to the largest uncertainty.
     pub fn uncertainty_map_range(&self) -> Option<(f32, f32)> {
         let p = self.doc.as_ref()?.propagation.as_ref()?;
-        let hi = p.combined().iter().copied().filter(|v| v.is_finite()).fold(0.0f32, f32::max);
-        Some((0.0, if hi > 0.0 { hi } else { 1e-3 }))
+        Some((0.0, map_top(p)))
     }
 
     /// Saves each pixel's propagated standard uncertainty (k = 1, kelvin) as a 32-bit float TIFF; `NaN` where
@@ -1029,7 +1036,7 @@ impl Session {
     fn uncertainty_raster(&self) -> Result<Thermogram, String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let p = doc.propagation.as_ref().ok_or("no uncertainties are given (params.uncertainty)")?;
-        Thermogram::new(doc.t.width(), doc.t.height(), p.combined().to_vec(), planck_thermogram::SourceFormat::Tiff).map_err(|e| e.to_string())
+        Thermogram::new(doc.t.width(), doc.t.height(), p.map(&doc.t), planck_thermogram::SourceFormat::Tiff).map_err(|e| e.to_string())
     }
 
     // ---- Picture ----
@@ -1052,10 +1059,13 @@ impl Session {
         let lut = palette.lut_for(&doc.t);
         // The uncertainty map: the same palette over 0 to the largest uncertainty, in the Thermal view alone.
         let map = match (&doc.propagation, self.view.uncertainty_map) {
-            (Some(p), true) => Some(Thermogram::new(doc.t.width(), doc.t.height(), p.combined().to_vec(), planck_thermogram::SourceFormat::Tiff)),
+            (Some(p), true) => {
+                Some((Thermogram::new(doc.t.width(), doc.t.height(), p.map(&doc.t), planck_thermogram::SourceFormat::Tiff), map_top(p)))
+            }
             _ => None,
         };
-        let map_hi = map.as_ref().and_then(|m| m.as_ref().ok()).and_then(Thermogram::stats).map_or(1e-3, |s| s.max.max(1e-3));
+        let map_hi = map.as_ref().map_or(1e-3, |m| m.1);
+        let map = map.map(|m| m.0);
         let opts = match map {
             Some(_) => compose::Options {
                 mode: Mode::Thermal,
@@ -1299,12 +1309,18 @@ impl Session {
         self.invalidate();
         // Pixels outside a calibration table have none under any parameters; the file's notes name them.
         let without = self.doc.as_ref().map_or(0, |d| d.t.without_temperature().saturating_sub(d.t.outside_calibration()));
-        match r.problem() {
+        let mut msg = match r.problem() {
             None if without == 0 => "Temperatures recomputed".to_owned(),
             None if without == 1 => "Temperatures recomputed (1 pixel has none with these parameters)".to_owned(),
             None => format!("Temperatures recomputed ({without} pixels have none with these parameters)"),
             Some(p) => format!("No temperatures: {p}"),
+        };
+        if r.problem().is_none()
+            && let Some(p) = self.doc.as_ref().and_then(|d| d.uncertainty_problem.as_ref())
+        {
+            msg += &format!(" (no uncertainties: {p})");
         }
+        msg
     }
 
     // ---- Export ----
@@ -1586,6 +1602,11 @@ fn merge_narrowest(breaks: &mut Vec<f32>, lo: f32, hi: f32) {
     {
         breaks.remove(i.min(breaks.len() - 1));
     }
+}
+
+/// The top of the uncertainty map's colour span, kelvin: its largest uncertainty, at least a millikelvin.
+fn map_top(p: &Propagation) -> f32 {
+    p.max().max(1e-3)
 }
 
 #[cfg(test)]

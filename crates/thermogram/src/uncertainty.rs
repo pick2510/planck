@@ -112,10 +112,12 @@ impl Input {
     fn moved(self, r: &Radiometry, delta: f64) -> Option<Radiometry> {
         let mut m = *r;
         let v = self.slot(&mut m);
+        let original = *v;
         *v += delta;
+        // A file's own value outside the range (the transmission clamps it) is not held against the step.
         let inside = match self {
-            Input::Distance => *v >= 0.0,
-            Input::Humidity => (0.0..=1.0).contains(v),
+            Input::Distance => *v >= 0.0 || original < 0.0,
+            Input::Humidity => (0.0..=1.0).contains(v) || !(0.0..=1.0).contains(&original),
             _ => true, // the rest is what `problem` checks
         };
         (inside && m.problem().is_none()).then_some(m)
@@ -174,25 +176,27 @@ pub struct ReadingBudget {
     pub mean: Budget,
 }
 
-/// The propagated uncertainty of every pixel of one thermogram under one set of parameters and uncertainties.
+/// The propagated uncertainties of one thermogram under one set of parameters and uncertainties. The contributions
+/// depend on a pixel's raw value alone, so they are kept per raw value (at most 65 536, whatever the image's size).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Propagation {
+    /// The inputs given that act on this file, with their uncertainties.
     inputs: Vec<(Input, f64)>,
-    width: usize,
-    /// Per input, each pixel's signed contribution in kelvin (`NaN` where there is no temperature).
-    fields: Vec<Vec<f32>>,
-    /// Each pixel's combined standard uncertainty in kelvin (`NaN` where there is no temperature).
+    /// Per input, the signed contribution in kelvin of each raw value 0..=65535; `NaN` where it is unknown or the
+    /// raw value has no temperature.
+    tables: Vec<Vec<f32>>,
+    /// Each raw value's combined standard uncertainty in kelvin; `NaN` as above.
     combined: Vec<f32>,
 }
 
-/// Propagates `u` to every pixel of `t`, under the parameters `t` was converted with. `Ok(None)` when no
-/// uncertainty is given.
+/// Propagates `u` to the temperatures of `t`, under the parameters `t` was converted with. `Ok(None)` when no
+/// uncertainty is given. Inputs the file does not use (the atmosphere's without an atmosphere model, the window's
+/// temperature without a window) are left out: they change nothing.
 pub fn propagate(t: &Thermogram, u: &Uncertainties) -> Result<Option<Propagation>> {
     if let Some(p) = u.problem() {
         return Err(Error::Unsupported(p));
     }
-    let inputs = u.given();
-    if inputs.is_empty() {
+    if u.is_empty() {
         return Ok(None);
     }
     let (Some(r), Some(raw)) = (t.metadata.radiometry, t.raw.as_deref()) else {
@@ -201,6 +205,7 @@ pub fn propagate(t: &Thermogram, u: &Uncertainties) -> Result<Option<Propagation
     if let Some(p) = r.problem() {
         return Err(Error::Unsupported(format!("no temperatures to propagate to: {p}")));
     }
+    let inputs: Vec<(Input, f64)> = u.given().into_iter().filter(|(i, _)| i.matters(&r)).collect();
     let base = r.converter();
     let mut steps = Vec::with_capacity(inputs.len());
     for &(input, ui) in &inputs {
@@ -209,68 +214,92 @@ pub fn propagate(t: &Thermogram, u: &Uncertainties) -> Result<Option<Propagation
         if up.is_none() && down.is_none() {
             let mut c = r;
             return Err(Error::Unsupported(format!(
-                "the uncertainty of the {} ({ui}) reaches past its range both ways from {}",
+                "the uncertainty of the {} ({ui}) reaches past its range both ways from {}, or leaves no temperatures",
                 input.label(),
                 *input.slot(&mut c)
             )));
         }
         steps.push(Step { up, down });
     }
-    let n = raw.len();
-    let mut fields = vec![Vec::with_capacity(n); steps.len()];
-    let mut combined = Vec::with_capacity(n);
+    // Only the raw values the image holds.
+    let mut present = vec![false; 1 << 16];
+    for &v in raw {
+        if let Some(p) = present.get_mut(usize::from(v)) {
+            *p = true;
+        }
+    }
+    let mut tables = vec![vec![f32::NAN; 1 << 16]; steps.len()];
+    let mut combined = vec![f32::NAN; 1 << 16];
     #[allow(clippy::cast_possible_truncation)] // uncertainties fit f32
-    for (&s, &t0) in raw.iter().zip(t.celsius()) {
-        let s = f64::from(s);
-        if !t0.is_finite() {
-            for f in &mut fields {
-                f.push(f32::NAN);
-            }
-            combined.push(f32::NAN);
+    for (v, _) in present.iter().enumerate().filter(|(_, p)| **p) {
+        #[allow(clippy::cast_precision_loss)] // raw values are 16-bit
+        let s = v as f64;
+        let t0 = base.celsius(s);
+        // Pixels whose temperature is none, as `set_radiometry` stores it.
+        if !(t0 as f32).is_finite() {
             continue;
         }
-        let at = |c: &Converter| c.celsius(s);
         let mut sum = 0.0f64;
-        for (f, step) in fields.iter_mut().zip(&steps) {
-            let c = match (&step.up, &step.down) {
-                (Some(a), Some(b)) => (at(a) - at(b)) / 2.0,
-                (Some(a), None) => at(a) - at(&base),
-                (None, Some(b)) => at(&base) - at(b),
-                (None, None) => f64::NAN, // refused above
+        for (table, step) in tables.iter_mut().zip(&steps) {
+            let at = |c: &Option<Converter>| c.map(|c| c.celsius(s)).filter(|t| t.is_finite());
+            // Both ways where both give a temperature, else the way that does.
+            let c = match (at(&step.up), at(&step.down)) {
+                (Some(a), Some(b)) => (a - b) / 2.0,
+                (Some(a), None) => a - t0,
+                (None, Some(b)) => t0 - b,
+                (None, None) => f64::NAN,
             };
-            // A moved input that leaves this pixel without a temperature: its contribution is unknown.
-            let c = if c.is_finite() { c } else { f64::NAN };
             sum += c * c;
-            f.push(c as f32);
+            if let Some(slot) = table.get_mut(v) {
+                *slot = c as f32;
+            }
         }
-        combined.push(sum.sqrt() as f32);
+        if let Some(slot) = combined.get_mut(v) {
+            *slot = sum.sqrt() as f32;
+        }
     }
-    Ok(Some(Propagation { inputs, width: t.width(), fields, combined }))
+    Ok(Some(Propagation { inputs, tables, combined }))
 }
 
 impl Propagation {
-    /// The inputs propagated, with their uncertainties.
+    /// The inputs propagated (those given that act on this file), with their uncertainties.
     pub fn inputs(&self) -> &[(Input, f64)] {
         &self.inputs
     }
 
-    /// Each pixel's combined standard uncertainty in kelvin, row by row; `NaN` where there is none.
-    pub fn combined(&self) -> &[f32] {
-        &self.combined
+    /// The largest combined uncertainty of any pixel, kelvin; 0 if none is known.
+    pub fn max(&self) -> f32 {
+        self.combined.iter().copied().filter(|v| v.is_finite()).fold(0.0, f32::max)
     }
 
-    fn index(&self, x: usize, y: usize) -> Option<usize> {
-        if x >= self.width {
-            return None;
+    /// The raw value of a pixel with a temperature.
+    fn raw(t: &Thermogram, x: usize, y: usize) -> Option<usize> {
+        t.at(x, y)?;
+        t.raw_at(x, y).map(usize::from)
+    }
+
+    fn signed(&self, raw: usize) -> Vec<f64> {
+        self.tables.iter().map(|f| f.get(raw).map_or(f64::NAN, |&c| f64::from(c))).collect()
+    }
+
+    /// Each pixel's combined standard uncertainty in kelvin, row by row; `NaN` where it has no temperature or
+    /// its uncertainty is unknown.
+    pub fn map(&self, t: &Thermogram) -> Vec<f32> {
+        let n = t.celsius().len();
+        let mut out = Vec::with_capacity(n);
+        for y in 0..t.height() {
+            for x in 0..t.width() {
+                out.push(Self::raw(t, x, y).and_then(|r| self.combined.get(r).copied()).unwrap_or(f32::NAN));
+            }
         }
-        y.checked_mul(self.width)?.checked_add(x).filter(|&i| i < self.combined.len())
+        out
     }
 
-    /// The budget of one pixel; `None` outside the image or where it has no temperature (or no uncertainty).
-    pub fn at(&self, x: usize, y: usize) -> Option<Budget> {
-        let i = self.index(x, y)?;
-        let cs: Vec<f64> = self.fields.iter().map(|f| f.get(i).map_or(f64::NAN, |&c| f64::from(c))).collect();
-        self.budget(&cs)
+    /// The budget of one pixel of `t` (the thermogram this was propagated for); `None` outside the image, where
+    /// it has no temperature, or where its uncertainty is unknown (a moved input leaves it without a temperature
+    /// both ways).
+    pub fn at(&self, t: &Thermogram, x: usize, y: usize) -> Option<Budget> {
+        self.budget(&self.signed(Self::raw(t, x, y)?))
     }
 
     fn budget(&self, signed: &[f64]) -> Option<Budget> {
@@ -286,27 +315,26 @@ impl Propagation {
     /// The uncertainties of a measurement's reading on `t` (the thermogram this was propagated for). The
     /// inputs move every pixel together, so the mean's contribution from each input is the mean of the pixels'
     /// (signed) contributions; the minimum's and maximum's are those of the coldest and hottest pixel. `None`
-    /// where the measurement reads no temperature, or a pixel it reads has no uncertainty.
+    /// where the measurement reads no temperature, or a pixel it reads has no known uncertainty.
     pub fn reading(&self, m: &Measurement, t: &Thermogram) -> Option<ReadingBudget> {
-        let k = self.fields.len();
-        let mut sum = vec![0.0f64; k];
+        let mut sum = vec![0.0f64; self.tables.len()];
         let mut n = 0usize;
         let mut coldest: Option<(f32, usize)> = None;
         let mut hottest: Option<(f32, usize)> = None;
         let mut unknown = false;
         m.for_each_pixel(t, |x, y| {
-            let (Some(c), Some(i)) = (t.at(x, y), self.index(x, y)) else { return };
-            for (s, f) in sum.iter_mut().zip(&self.fields) {
-                let v = f.get(i).map_or(f64::NAN, |&v| f64::from(v));
+            let (Some(c), Some(raw)) = (t.at(x, y), Self::raw(t, x, y)) else { return };
+            for (s, f) in sum.iter_mut().zip(&self.tables) {
+                let v = f.get(raw).map_or(f64::NAN, |&v| f64::from(v));
                 unknown |= !v.is_finite();
                 *s += v;
             }
             n += 1;
             if coldest.is_none_or(|(t, _)| c < t) {
-                coldest = Some((c, i));
+                coldest = Some((c, raw));
             }
             if hottest.is_none_or(|(t, _)| c > t) {
-                hottest = Some((c, i));
+                hottest = Some((c, raw));
             }
         });
         if n == 0 || unknown {
@@ -314,7 +342,6 @@ impl Propagation {
         }
         #[allow(clippy::cast_precision_loss)] // pixel counts are far below 2^52
         let mean: Vec<f64> = sum.iter().map(|s| s / n as f64).collect();
-        let pixel = |i: usize| -> Vec<f64> { self.fields.iter().map(|f| f.get(i).map_or(f64::NAN, |&v| f64::from(v))).collect() };
-        Some(ReadingBudget { min: self.budget(&pixel(coldest?.1))?, max: self.budget(&pixel(hottest?.1))?, mean: self.budget(&mean)? })
+        Some(ReadingBudget { min: self.budget(&self.signed(coldest?.1))?, max: self.budget(&self.signed(hottest?.1))?, mean: self.budget(&mean)? })
     }
 }

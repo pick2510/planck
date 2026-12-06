@@ -32,6 +32,8 @@ enum Command {
         file: PathBuf,
         #[command(flatten)]
         params: Params,
+        #[command(flatten)]
+        u: UncertaintyArgs,
         /// Also measure a spot at X,Y (thermal pixels from the top left; repeatable), named NAME if given. Named
         /// measurements get their names before unnamed ones are numbered.
         #[arg(long = "spot", value_name = "[NAME=]X,Y", value_parser = parse_spot, allow_hyphen_values = true)]
@@ -60,6 +62,8 @@ enum Command {
         y: usize,
         #[command(flatten)]
         params: Params,
+        #[command(flatten)]
+        u: UncertaintyArgs,
         /// Unit for the output: c, f or k.
         #[arg(long, default_value = "c", value_parser = parse_unit)]
         unit: Unit,
@@ -176,6 +180,8 @@ enum Command {
         uncertainty: bool,
         #[command(flatten)]
         params: Params,
+        #[command(flatten)]
+        u: UncertaintyArgs,
     },
     /// Open FILE and run commands on it by id, in the order given (the viewer runs the same ones); see `commands`.
     /// Each waits for the background work it starts. A failing command stops the run (exit 1) after printing what
@@ -308,6 +314,11 @@ struct Params {
     /// Relative humidity in percent.
     #[arg(long, value_parser = parse_percent)]
     humidity: Option<f64>,
+}
+
+/// The parameters' standard uncertainties as the user assumes them (radiometric files only).
+#[derive(Args, Default)]
+struct UncertaintyArgs {
     /// Standard uncertainty (k = 1) of the emissivity: with any --u-… option, temperatures come with their
     /// uncertainty propagated from the uncertainties given (none for the inputs left out).
     #[arg(long = "u-emissivity", value_parser = parse_uncertainty)]
@@ -332,11 +343,7 @@ struct Params {
     u_window_temperature: Option<f64>,
 }
 
-impl Params {
-    fn is_empty(&self) -> bool {
-        self.emissivity.is_none() && self.distance.is_none() && self.reflected.is_none() && self.air.is_none() && self.humidity.is_none()
-    }
-
+impl UncertaintyArgs {
     /// The uncertainties given, if any.
     fn uncertainties(&self) -> Option<Uncertainties> {
         let u = Uncertainties {
@@ -351,15 +358,21 @@ impl Params {
         (!u.is_empty()).then_some(u)
     }
 
+    /// Propagates the uncertainties given, if any, to the open file.
     fn apply(&self, s: &mut Session) -> Result<(), String> {
-        self.apply_parameters(s)?;
         match self.uncertainties() {
             Some(u) => s.set_uncertainties(u).map(|_| ()),
             None => Ok(()),
         }
     }
+}
 
-    fn apply_parameters(&self, s: &mut Session) -> Result<(), String> {
+impl Params {
+    fn is_empty(&self) -> bool {
+        self.emissivity.is_none() && self.distance.is_none() && self.reflected.is_none() && self.air.is_none() && self.humidity.is_none()
+    }
+
+    fn apply(&self, s: &mut Session) -> Result<(), String> {
         if self.is_empty() {
             return Ok(());
         }
@@ -471,6 +484,18 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    if let Command::Export { output, uncertainty, u, .. } = &cli.command {
+        if *uncertainty && u.uncertainties().is_none() {
+            eprintln!("error: --uncertainty needs the parameters' uncertainties (--u-emissivity, --u-reflected, …)");
+            return ExitCode::from(2);
+        }
+        if *uncertainty
+            && !output.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
+        {
+            eprintln!("error: --uncertainty writes a 32-bit float TIFF: give -o a .tif or .tiff name");
+            return ExitCode::from(2);
+        }
+    }
     if let Command::Render { file, output, .. }
     | Command::Thumbnail { file, output, .. }
     | Command::Export { file, output, .. }
@@ -555,8 +580,9 @@ struct MeasurementReport {
 
 fn run(command: Command) -> Result<String, String> {
     match command {
-        Command::Inspect { file, params, spots, boxes, lines, polylines, renames, json: as_json } => {
+        Command::Inspect { file, params, u, spots, boxes, lines, polylines, renames, json: as_json } => {
             let mut s = load(&file, &params)?;
+            u.apply(&mut s)?;
             // Added after the file's own, named as given or like the viewer names them.
             let added: Vec<(Option<String>, Shape)> = spots.into_iter().chain(boxes).chain(lines).chain(polylines).collect();
             s.add_measurements(&added)?;
@@ -586,18 +612,20 @@ fn run(command: Command) -> Result<String, String> {
                         uncertainty: s.reading_uncertainty(i),
                     })
                     .collect(),
-                uncertainties: params.uncertainties(),
+                uncertainties: u.uncertainties(),
             };
             if as_json { json(&report) } else { Ok(inspect_text(&s)) }
         }
-        Command::At { file, x, y, params, unit, json: as_json } => {
-            let s = load(&file, &params)?;
+        Command::At { file, x, y, params, u, unit, json: as_json } => {
+            let mut s = load(&file, &params)?;
+            u.apply(&mut s)?;
             let t = &doc(&s)?.t;
             if x >= t.width() || y >= t.height() {
                 return Err(format!("pixel ({x}, {y}) is outside the {}×{} image", t.width(), t.height()));
             }
             let c = t.at(x, y).ok_or_else(|| format!("no temperature at ({x}, {y})"))?;
-            let budget = doc(&s)?.propagation.as_ref().map(|p| p.at(x, y).ok_or_else(|| format!("no uncertainty at ({x}, {y})"))).transpose()?;
+            // With --u-…: the budget, or `None` where a moved input leaves the pixel without a temperature both ways.
+            let budget = doc(&s)?.propagation.as_ref().map(|p| p.at(t, x, y));
             if as_json {
                 #[derive(Serialize)]
                 struct At {
@@ -607,14 +635,15 @@ fn run(command: Command) -> Result<String, String> {
                     value: f32,
                     unit: Unit,
                     raw: Option<u16>,
-                    /// The standard uncertainty (k = 1) and its budget, kelvin, with --u-….
+                    /// The standard uncertainty (k = 1) and its budget, kelvin, with --u-…; `null` where unknown.
                     #[serde(skip_serializing_if = "Option::is_none")]
-                    uncertainty: Option<Budget>,
+                    uncertainty: Option<Option<Budget>>,
                 }
                 json(&At { x, y, celsius: c, value: unit.from_celsius(c), unit, raw: t.raw_at(x, y), uncertainty: budget })
             } else {
                 Ok(match budget {
-                    Some(b) => format!("{} {}\n{}", unit.format(Some(c)), plus_minus(b.combined_k, unit), budget_text(&b, unit)),
+                    Some(Some(b)) => format!("{} {}\n{}", unit.format(Some(c)), plus_minus(b.combined_k, unit), budget_text(&b, unit)),
+                    Some(None) => format!("{} ± unknown (a moved parameter leaves this pixel without a temperature)", unit.format(Some(c))),
                     None => unit.format(Some(c)),
                 })
             }
@@ -766,12 +795,10 @@ fn run(command: Command) -> Result<String, String> {
             }
             Ok(out)
         }
-        Command::Export { file, output, uncertainty, params } => {
+        Command::Export { file, output, uncertainty, params, u } => {
             let mut s = load(&file, &params)?;
+            u.apply(&mut s)?;
             if uncertainty {
-                if params.uncertainties().is_none() {
-                    return Err("--uncertainty needs the parameters' uncertainties (--u-emissivity, --u-reflected, …)".to_owned());
-                }
                 s.export_uncertainty(&output)?;
             } else {
                 s.export_temperatures(&output, None)?;

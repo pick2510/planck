@@ -85,8 +85,12 @@ fn need_radiometric(s: &Session) -> Option<&'static str> {
 }
 
 fn need_propagation(s: &Session) -> Option<&'static str> {
-    need_radiometric(s)
-        .or_else(|| s.doc().is_some_and(|d| d.propagation.is_none()).then_some("Give the parameters' uncertainties first (Measure › Parameters)"))
+    need_radiometric(s).or_else(|| {
+        s.doc().filter(|d| d.propagation.is_none()).map(|d| match d.uncertainty_problem {
+            Some(_) => "The uncertainties given can't be propagated for this file: the Parameters card says why",
+            None => "Give the parameters' uncertainties first (Measure › Parameters)",
+        })
+    })
 }
 
 fn need_photo(s: &Session) -> Option<&'static str> {

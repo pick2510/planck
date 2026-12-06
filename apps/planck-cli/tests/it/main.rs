@@ -525,7 +525,12 @@ fn uncertainties_given_come_back_with_the_temperatures() {
     let o = cli(&[&["export", &file, "-o", &out, "--uncertainty"], &u[..]].concat());
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(std::fs::metadata(&*out).unwrap().len() > 80 * 60 * 4);
-    assert_eq!(cli(&["export", &file, "-o", &out, "--uncertainty"]).status.code(), Some(1));
+    // Usage errors, told before the file is read: no uncertainties given, or not a TIFF.
+    assert_eq!(cli(&["export", &file, "-o", &out, "--uncertainty"]).status.code(), Some(2));
+    let png = dir().join("u.png");
+    assert_eq!(cli(&["export", &file, "-o", &png.to_string_lossy(), "--uncertainty", "--u-emissivity", "0.02"]).status.code(), Some(2));
+    // Only where temperatures are read out: not on render, profile or compare.
+    assert_eq!(cli(&["render", &file, "-o", &png.to_string_lossy(), "--u-emissivity", "0.02"]).status.code(), Some(2));
     // A negative uncertainty is a usage error; one past its range both ways, or on a file of temperatures, a failure.
     assert_eq!(cli(&["at", &file, "1", "1", "--u-emissivity", "-0.1"]).status.code(), Some(2));
     assert_eq!(cli(&["at", &file, "1", "1", "--u-humidity", "90"]).status.code(), Some(1));
