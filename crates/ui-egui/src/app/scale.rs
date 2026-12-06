@@ -3,24 +3,53 @@
 //! double-click fits the range to the image again. The same commands as the ribbon's Range group (`range.set`,
 //! `range.fit`) do it, and the fields behave as the ribbon's do.
 //!
+//! Below them, the palette's colours: smooth, or a number of flat bands. Their breaks show as markers under the bar
+//! and as fields; a marker drags its break and a right-click removes it. Breaks moved by hand stay where they are
+//! when the range changes, until Even breaks spreads them again (`scale.steps`, `scale.breaks`, `scale.even`).
+//!
 //! A range may be reversed (low above high, which reverses the palette): the bar's left end is still the low
 //! bound, and dragging keeps the order.
 
 use eframe::egui::{self, Color32, CursorIcon, Rect, Sense, Stroke, pos2, vec2};
 use planck_thermogram::Unit;
-use planck_thermogram::palette::Lut;
+use planck_thermogram::palette::{Lut, MAX_COLOURS, Scale};
 
 use super::named;
 use crate::theme;
 
 /// What was changed on the colour scale.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Change {
     /// The range, °C (low, high; reversed if it was): `range.set`.
     Set(f32, f32),
     /// `range.fit`.
     Fit,
+    /// The number of colours, 0 smooth: `scale.steps`.
+    Colours(usize),
+    /// Breaks placed by hand, °C, ascending: `scale.breaks`.
+    Breaks(Vec<f32>),
+    /// `scale.even`.
+    Even,
 }
+
+/// What the colour scale shows.
+pub(super) struct Look {
+    /// °C, low and high (reversed if low is above).
+    pub range: (f32, f32),
+    /// The range follows the image.
+    pub auto: bool,
+    /// 0 smooth, else the number of bands.
+    pub colours: u8,
+    /// Ascending, °C.
+    pub breaks: Vec<f32>,
+    /// The breaks were placed by hand.
+    pub placed: bool,
+}
+
+/// The colours a stepped palette gets when switched on.
+const DEFAULT_COLOURS: usize = 8;
+/// How close to a marker (points) a press grabs it.
+const MARKER: f32 = 7.0;
 
 /// Which part of the bar a drag holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,8 +84,9 @@ const HANDLE: f32 = 4.0;
 
 /// Draws the colour scale for `range` (°C) on `lut`; returns what was changed. `generation` is the open file's
 /// (a drag is not taken on to another file).
-pub(super) fn show(ui: &mut egui::Ui, lut: &Lut, range: (f32, f32), auto: bool, unit: Unit, generation: u64) -> Option<Change> {
+pub(super) fn show(ui: &mut egui::Ui, lut: &Lut, look: &Look, unit: Unit, generation: u64) -> Option<Change> {
     let mut change = None;
+    let (range, auto) = (look.range, look.auto);
     let (lo, hi) = range;
     // As the ribbon's fields: a bound as typed (past the other one reverses the palette), but never an empty range
     // (one dragged onto the other; the drag goes on past it).
@@ -77,7 +107,7 @@ pub(super) fn show(ui: &mut egui::Ui, lut: &Lut, range: (f32, f32), auto: bool, 
             }
         });
     });
-    if let Some(c) = bar(ui, lut, range, generation) {
+    if let Some(c) = bar(ui, lut, look, generation) {
         change = Some(c);
     }
     ui.horizontal(|ui| {
@@ -85,7 +115,92 @@ pub(super) fn show(ui: &mut egui::Ui, lut: &Lut, range: (f32, f32), auto: bool, 
             change = set(v, hi);
         }
     });
+    if let Some(c) = colours(ui, look, unit) {
+        change = Some(c);
+    }
     change
+}
+
+/// The palette's colours: smooth or stepped, how many, and the breaks.
+fn colours(ui: &mut egui::Ui, look: &Look, unit: Unit) -> Option<Change> {
+    let mut change = None;
+    let n = usize::from(look.colours);
+    let t = theme::tokens(ui.ctx());
+    ui.add_space(6.0);
+    let mut stepped = n > 0;
+    let r = ui.checkbox(&mut stepped, "Discrete colours").on_hover_text("Show the palette in flat bands instead of a smooth gradient");
+    if r.changed() {
+        change = Some(Change::Colours(if stepped { DEFAULT_COLOURS } else { 0 }));
+    }
+    if n == 0 {
+        return change;
+    }
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(52.0, 20.0), egui::Label::new("Colours"));
+        if named(ui.add_enabled(n > 2, egui::Button::new("−").small()), "Fewer colours").clicked() {
+            change = Some(Change::Colours(n - 1));
+        }
+        let mut v = n;
+        let r = ui.add(egui::DragValue::new(&mut v).range(2..=MAX_COLOURS).speed(0.1));
+        // Its own name: the ribbon has a "Colours" choice too.
+        if named(r, "Number of colours").changed() && v != n {
+            change = Some(Change::Colours(v));
+        }
+        if named(ui.add_enabled(n < MAX_COLOURS, egui::Button::new("+").small()), "More colours").clicked() {
+            change = Some(Change::Colours(n + 1));
+        }
+        let breaks = n - 1;
+        ui.label(egui::RichText::new(if breaks == 1 { "1 break".to_owned() } else { format!("{breaks} breaks") }).color(t.muted).size(12.0));
+    });
+    // Each break as a field, kept between its neighbours.
+    ui.label(format!("Breaks ({})", unit.symbol()));
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(INSET_LEFT);
+        for (i, b) in look.breaks.iter().enumerate() {
+            let mut v = unit.from_celsius(*b);
+            let r = ui.add(egui::DragValue::new(&mut v).speed(0.1).fixed_decimals(1));
+            if named(r, &format!("Break {}", i + 1)).changed() {
+                let mut breaks = look.breaks.clone();
+                if let Some(slot) = breaks.get_mut(i) {
+                    *slot = unit.to_celsius(v);
+                }
+                change = Some(Change::Breaks(between_neighbours(breaks, i)));
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(INSET_LEFT);
+        let more = ui
+            .add_enabled(n < MAX_COLOURS, egui::Button::new("+ Break"))
+            .on_hover_text("One colour more: even breaks spread again; breaks you placed stay, and the widest band is split in two");
+        if more.clicked() {
+            change = Some(Change::Colours(n + 1));
+        }
+        let even = ui
+            .add_enabled(look.placed, egui::Button::new("Even breaks"))
+            .on_hover_text("Spread the breaks evenly over the range")
+            .on_disabled_hover_text("The breaks are even: move one, on the bar or in its field, to place it");
+        if even.clicked() {
+            change = Some(Change::Even);
+        }
+    });
+    change
+}
+
+/// The breaks with break `i` kept strictly between its neighbours (as the engine needs them).
+fn between_neighbours(mut breaks: Vec<f32>, i: usize) -> Vec<f32> {
+    let below = i.checked_sub(1).and_then(|j| breaks.get(j)).copied();
+    let above = breaks.get(i + 1).copied();
+    if let Some(b) = breaks.get_mut(i) {
+        // At least the next number past each neighbour, however close they are.
+        if let Some(lo) = below {
+            *b = b.max(lo.next_up());
+        }
+        if let Some(hi) = above {
+            *b = b.min(hi.next_down());
+        }
+    }
+    breaks
 }
 
 /// A bound as a field in the unit shown; the new value in °C when it was changed.
@@ -96,8 +211,10 @@ fn bound(ui: &mut egui::Ui, name: &str, celsius: f32, unit: Unit) -> Option<f32>
     named(r, &format!("Colour scale {}", name.to_lowercase())).changed().then(|| unit.to_celsius(v))
 }
 
-/// The colour bar; dragging and double-clicking it change the range.
-fn bar(ui: &mut egui::Ui, lut: &Lut, (lo, hi): (f32, f32), generation: u64) -> Option<Change> {
+/// The colour bar, and under it a marker for each break; dragging and double-clicking the bar change the range,
+/// dragging a marker moves its break and a right-click removes it.
+fn bar(ui: &mut egui::Ui, lut: &Lut, look: &Look, generation: u64) -> Option<Change> {
+    let (lo, hi) = look.range;
     let t = theme::tokens(ui.ctx());
     ui.add_space(2.0);
     let width = (ui.available_width() - INSET_LEFT - INSET_RIGHT).max(40.0);
@@ -111,11 +228,22 @@ fn bar(ui: &mut egui::Ui, lut: &Lut, (lo, hi): (f32, f32), generation: u64) -> O
         .inner;
     let r = named(r, "Colour bar");
     let rect = area.shrink2(vec2(0.0, HANDLE));
-    let steps = 128usize;
-    for i in 0..steps {
-        let (t0, t1) = (i as f32 / steps as f32, (i + 1) as f32 / steps as f32);
-        let [cr, cg, cb] = lut.get(i * 256 / steps).copied().unwrap_or([0, 0, 0]);
-        let seg = Rect::from_min_max(pos2(rect.left() + rect.width() * t0, rect.top()), pos2(rect.left() + rect.width() * t1 + 0.5, rect.bottom()));
+    // Each sliver of the bar in the colour of the temperature at its middle; the bands' edges exactly at the
+    // breaks.
+    let scale = Scale::new(lut, lo, hi, &look.breaks);
+    let x_of = |c: f32| rect.left() + rect.width() * ((c - lo) / (hi - lo));
+    let mut cuts: Vec<f32> = vec![rect.left(), rect.right()];
+    if look.colours > 0 {
+        cuts.extend(look.breaks.iter().map(|&b| x_of(b)).filter(|x| x.is_finite() && *x > rect.left() && *x < rect.right()));
+    } else {
+        let steps = 128u16;
+        cuts.extend((1..steps).map(|i| rect.left() + rect.width() * f32::from(i) / f32::from(steps)));
+    }
+    cuts.sort_by(f32::total_cmp);
+    for (x0, x1) in cuts.iter().copied().zip(cuts.iter().copied().skip(1)) {
+        let mid = lo + (hi - lo) * (((x0 + x1) / 2.0 - rect.left()) / rect.width());
+        let [cr, cg, cb] = scale.color(mid).unwrap_or([0, 0, 0]);
+        let seg = Rect::from_min_max(pos2(x0, rect.top()), pos2(x1 + 0.5, rect.bottom()));
         ui.painter().rect_filled(seg, 0.0, Color32::from_rgb(cr, cg, cb));
     }
     // An outline, so a palette's pale end stays visible on a light panel; the ends as handles.
@@ -124,6 +252,13 @@ fn bar(ui: &mut egui::Ui, lut: &Lut, (lo, hi): (f32, f32), generation: u64) -> O
         ui.painter().rect_filled(Rect::from_center_size(pos2(x, area.center().y), vec2(4.0, area.height())), 2.0, t.text);
     }
 
+    let markers = if look.colours > 0 { markers(ui, rect, look, generation) } else { None };
+    let range = range_drag(ui, &r, area, rect, (lo, hi), generation);
+    markers.or(range)
+}
+
+/// Dragging and double-clicking the bar (`r`, over `area`; the colours over `rect`).
+fn range_drag(ui: &egui::Ui, r: &egui::Response, area: Rect, rect: Rect, (lo, hi): (f32, f32), generation: u64) -> Option<Change> {
     let part = |x: f32| {
         if x - area.left() < END {
             Part::Low
@@ -147,7 +282,7 @@ fn bar(ui: &mut egui::Ui, lut: &Lut, (lo, hi): (f32, f32), generation: u64) -> O
             _ => CursorIcon::ResizeHorizontal,
         });
     }
-    let r = r.on_hover_text("Drag an end to move that bound, the middle to move both; double-click to fit to the image");
+    let r = r.clone().on_hover_text("Drag an end to move that bound, the middle to move both; double-click to fit to the image");
     if r.double_clicked() {
         return Some(Change::Fit);
     }
@@ -172,6 +307,79 @@ fn bar(ui: &mut egui::Ui, lut: &Lut, (lo, hi): (f32, f32), generation: u64) -> O
     // interaction position any more, so the latest one.
     let x = r.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()))?.x;
     dragged(d, (x - d.x) / rect.width()).filter(|&(a, b)| (a, b) != (lo, hi)).map(|(a, b)| Change::Set(a, b))
+}
+
+/// A marker under the bar for each break inside the range: dragged, it moves its break (kept between its
+/// neighbours); right-clicked, the break goes (while two colours stay).
+fn markers(ui: &mut egui::Ui, rect: Rect, look: &Look, generation: u64) -> Option<Change> {
+    let t = theme::tokens(ui.ctx());
+    let (lo, hi) = look.range;
+    let (row, r) = ui
+        .horizontal(|ui| {
+            ui.add_space(INSET_LEFT);
+            ui.allocate_exact_size(vec2(rect.width(), 10.0), Sense::click_and_drag())
+        })
+        .inner;
+    let r = named(r, "Breaks on the colour bar");
+    let x_of = |c: f32| rect.left() + rect.width() * ((c - lo) / (hi - lo));
+    let shown: Vec<(usize, f32)> = look
+        .breaks
+        .iter()
+        .enumerate()
+        .map(|(i, &b)| (i, x_of(b)))
+        .filter(|(_, x)| x.is_finite() && *x >= rect.left() && *x <= rect.right())
+        .collect();
+    let nearest = |x: f32| {
+        shown.iter().copied().filter(|(_, mx)| (mx - x).abs() <= MARKER).min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map(|(i, _)| i)
+    };
+    let key = r.id.with("marker");
+    let held: Option<(usize, f32, Vec<f32>, u64)> = ui.data(|d| d.get_temp(key)).filter(|h: &(usize, f32, Vec<f32>, u64)| h.3 == generation);
+    for &(i, x) in &shown {
+        let on = held.as_ref().is_some_and(|h| h.0 == i) || r.hover_pos().is_some_and(|p| nearest(p.x) == Some(i));
+        let (w, colour) = if on { (6.0, t.text) } else { (5.0, t.accent) };
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![pos2(x, row.top()), pos2(x - w, row.bottom()), pos2(x + w, row.bottom())],
+            colour,
+            Stroke::NONE,
+        ));
+    }
+    if r.hover_pos().is_some_and(|p| nearest(p.x).is_some()) || held.is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+    }
+    let r = r.on_hover_text("Drag a break to move it; right-click it to remove it");
+    if r.secondary_clicked()
+        && look.breaks.len() > 1
+        && let Some(i) = r.interact_pointer_pos().and_then(|p| nearest(p.x))
+    {
+        let mut breaks = look.breaks.clone();
+        breaks.remove(i);
+        return Some(Change::Breaks(breaks));
+    }
+    if r.drag_started()
+        && let Some(p) = ui.input(|i| i.pointer.press_origin())
+        && let Some(i) = nearest(p.x)
+    {
+        ui.data_mut(|d| d.insert_temp(key, (i, p.x, look.breaks.clone(), generation)));
+    }
+    let stopped = r.drag_stopped();
+    if !r.dragged() && !stopped {
+        // A drag this row never saw end (it was hidden meanwhile) is forgotten.
+        ui.data_mut(|d| d.remove::<(usize, f32, Vec<f32>, u64)>(key));
+        return None;
+    }
+    let held: Option<(usize, f32, Vec<f32>, u64)> = ui.data(|d| d.get_temp(key)).filter(|h: &(usize, f32, Vec<f32>, u64)| h.3 == generation);
+    if stopped {
+        ui.data_mut(|d| d.remove::<(usize, f32, Vec<f32>, u64)>(key));
+    }
+    let (i, x0, start, _) = held?;
+    let x = r.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()))?.x;
+    let mut breaks = start.clone();
+    let b = breaks.get_mut(i)?;
+    *b += (x - x0) / rect.width() * (hi - lo);
+    // Not past the range's ends.
+    *b = b.clamp(lo.min(hi), lo.max(hi));
+    let breaks = between_neighbours(breaks, i);
+    (breaks.iter().all(|b| b.is_finite()) && breaks != look.breaks).then_some(Change::Breaks(breaks))
 }
 
 /// The range after a drag by `share` of the bar's width; `None` if it is no range (not finite).
@@ -224,5 +432,14 @@ mod tests {
         // No range.
         assert_eq!(dragged(drag(Part::Both, f32::MIN, f32::MAX), 0.5), None);
         assert_eq!(dragged(drag(Part::Both, f32::NAN, 1.0), 0.5), None);
+    }
+
+    #[test]
+    fn a_break_stays_between_its_neighbours_however_close_they_are() {
+        assert_eq!(between_neighbours(vec![10.0, 50.0, 30.0], 1), vec![10.0, 30.0f32.next_down(), 30.0]);
+        assert_eq!(between_neighbours(vec![10.0, 0.0, 30.0], 1), vec![10.0, 10.0f32.next_up(), 30.0]);
+        let (a, b) = (1000.0f32, 1000.0f32.next_up().next_up());
+        let moved = between_neighbours(vec![a, 2000.0, b], 1);
+        assert!(moved[0] < moved[1] && moved[1] < moved[2], "{moved:?}");
     }
 }

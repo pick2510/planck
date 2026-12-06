@@ -21,6 +21,8 @@ pub struct Prefs {
     pub palette: Option<String>,
     /// The last unit chosen (`c`, `f` or `k`); `None` until chosen.
     pub unit: Option<String>,
+    /// The palette's colours last chosen (0 smooth, else 2 to 64); `None` until chosen.
+    pub colours: Option<u8>,
     /// The inspector's cards hidden from the View tab, by name; `None` until chosen.
     pub hidden_cards: Option<Vec<String>>,
     /// Everything else in the file, written back as read.
@@ -35,6 +37,7 @@ const INSPECTOR: &str = "inspector";
 const STRIP: &str = "folderStrip";
 const PALETTE: &str = "palette";
 const UNIT: &str = "unit";
+const COLOURS: &str = "colours";
 const HIDDEN_CARDS: &str = "hiddenCards";
 
 /// Largest settings file read; anything bigger is ignored as broken.
@@ -110,9 +113,12 @@ impl Prefs {
         let as_text = |v: Value| v.as_str().map(str::to_owned);
         let palette = take(PALETTE, &|v| v.as_str().and_then(Palette::parse).is_some()).and_then(as_text);
         let unit = take(UNIT, &|v| v.as_str().and_then(Unit::parse).is_some()).and_then(as_text);
+        let colours_ok = |n: u64| n == 0 || (2..=planck_thermogram::palette::MAX_COLOURS as u64).contains(&n);
+        #[allow(clippy::cast_possible_truncation)] // checked: at most 64
+        let colours = take(COLOURS, &|v| v.as_u64().is_some_and(colours_ok)).and_then(|v| v.as_u64()).map(|n| n as u8);
         let hidden_cards = take(HIDDEN_CARDS, &|v| v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
             .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()));
-        Self { theme, ribbon_minimized, inspector, strip, palette, unit, hidden_cards, other, unread: None }
+        Self { theme, ribbon_minimized, inspector, strip, palette, unit, colours, hidden_cards, other, unread: None }
     }
 
     /// The text of the settings file (also what a browser keeps): readable JSON when it fits, compact when only
@@ -134,6 +140,9 @@ impl Prefs {
             if let Some(v) = value {
                 map.insert(key.to_owned(), Value::String(v.clone()));
             }
+        }
+        if let Some(n) = self.colours {
+            map.insert(COLOURS.to_owned(), Value::from(n));
         }
         if let Some(cards) = &self.hidden_cards {
             map.insert(HIDDEN_CARDS.to_owned(), Value::Array(cards.iter().cloned().map(Value::String).collect()));

@@ -92,6 +92,13 @@ enum Command {
         /// Hottest temperature of the palette in °C (default: image maximum).
         #[arg(long, allow_negative_numbers = true, value_parser = parse_finite_f32)]
         max: Option<f32>,
+        /// The palette in this many flat colours (2–64), with even breaks over the range (default: smooth).
+        #[arg(long, value_parser = clap::value_parser!(u8).range(2..=64), conflicts_with = "breaks")]
+        steps: Option<u8>,
+        /// The palette in flat colours with breaks at these temperatures, °C, ascending (e.g. 20,25,30,40: five
+        /// colours).
+        #[arg(long, allow_hyphen_values = true, value_delimiter = ',', value_parser = parse_finite_f32)]
+        breaks: Vec<f32>,
         #[command(flatten)]
         params: Params,
     },
@@ -368,6 +375,18 @@ fn main() -> ExitCode {
         eprintln!("error: --min {lo} must be below --max {hi}");
         return ExitCode::from(2);
     }
+    if let Command::Render { breaks, .. } = &cli.command
+        && !breaks.is_empty()
+    {
+        if breaks.len() >= palette::MAX_COLOURS {
+            eprintln!("error: --breaks takes 1 to {} temperatures", palette::MAX_COLOURS - 1);
+            return ExitCode::from(2);
+        }
+        if breaks.windows(2).any(|w| w.first() >= w.get(1)) {
+            eprintln!("error: --breaks must be ascending, each above the one before");
+            return ExitCode::from(2);
+        }
+    }
     if let Command::Render { file, output, .. }
     | Command::Thumbnail { file, output, .. }
     | Command::Export { file, output, .. }
@@ -485,7 +504,7 @@ fn run(command: Command) -> Result<String, String> {
             planck_thermogram::palette::save_rgba(w, h, rgba, &output).map_err(|e| e.to_string())?;
             Ok(String::new())
         }
-        Command::Render { file, output, palette: pal, mode, edges, smooth, alignment, min, max, params } => {
+        Command::Render { file, output, palette: pal, mode, edges, smooth, alignment, min, max, steps, breaks, params } => {
             let mut s = load(&file, &params)?;
             let d = doc(&s)?;
             let (lo, hi) = match (mode, d.t.stats()) {
@@ -508,6 +527,12 @@ fn run(command: Command) -> Result<String, String> {
             s.set_edges(edges / 100.0)?;
             s.set_interpolate(smooth);
             s.set_range(lo, hi)?;
+            if let Some(n) = steps {
+                s.set_colours(usize::from(n))?;
+            }
+            if !breaks.is_empty() {
+                s.set_breaks(&breaks)?;
+            }
             s.set_auto_align(!alignment.stored_alignment);
             let (dx, dy) = alignment.shift.unwrap_or((0.0, 0.0));
             s.set_shift(dx, dy)?;

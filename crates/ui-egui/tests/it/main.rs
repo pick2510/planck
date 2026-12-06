@@ -1628,3 +1628,86 @@ fn the_last_move_of_a_bar_drag_counts_when_it_comes_with_the_release() {
     assert!((l - lo - shift).abs() < (hi - lo) * 0.02 && (u - hi - shift).abs() < (hi - lo) * 0.02, "{l} {u}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The x of a break on the inspector's colour bar.
+fn break_x(h: &Harness<'_, App>, b: f32) -> f32 {
+    let bar = h.get_by_label("Colour bar").rect();
+    let (lo, hi) = h.state().session().view().range;
+    // The bar's control is as wide as its colours (its handles reach only above and below).
+    bar.left() + bar.width() * (b - lo) / (hi - lo)
+}
+
+#[test]
+fn the_inspector_steps_the_colours_and_moves_and_removes_breaks() {
+    let dir = temp_dir("steps");
+    let prefs = dir.join("prefs.json");
+    let start = || Start { file: Some(radiometric(&dir)), prefs: Some(prefs.clone()), ..Start::default() };
+    let mut h = harness(start());
+    settle(&mut h);
+    h.run_steps(10);
+    let colours = |h: &Harness<'_, App>| h.state().session().view().colours;
+    assert_eq!(colours(&h), 0);
+    assert!(h.query_by_label("Breaks on the colour bar").is_none(), "smooth: no breaks shown");
+    // Switched on: 8 colours, even breaks; − and + change the number.
+    h.get_by_label("Discrete colours").click();
+    h.run_steps(3);
+    assert_eq!(colours(&h), 8);
+    assert_eq!(h.state().session().breaks().len(), 7);
+    h.get_by_label("Fewer colours").click();
+    h.run_steps(2);
+    h.get_by_label("Fewer colours").click();
+    h.run_steps(3);
+    assert_eq!(colours(&h), 6);
+    // A break's field: placed by hand, and Even breaks spreads them again.
+    let even = h.state().session().breaks();
+    h.get_by_label("Break 2").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Break 2").type_text(&format!("{:.1}", even[1] + 1.0));
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().session().breaks_placed());
+    assert!((h.state().session().breaks()[1] - (even[1] + 1.0)).abs() < 0.06);
+    h.get_by_label("Even breaks").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session().breaks(), even);
+    // A marker dragged a quarter of the bar to the right: its break moves, the others stay.
+    h.run_steps(5);
+    let bar = h.get_by_label("Colour bar").rect();
+    let y = h.get_by_label("Breaks on the colour bar").rect().center().y;
+    let x = break_x(&h, even[0]);
+    drag(&mut h, egui::pos2(x, y), egui::pos2(x + bar.width() / 20.0, y));
+    let (lo, hi) = h.state().session().view().range;
+    let moved = h.state().session().breaks();
+    assert!((moved[0] - (even[0] + (hi - lo) / 20.0)).abs() < (hi - lo) * 0.01, "{moved:?} from {even:?}");
+    assert_eq!(moved[1..], even[1..]);
+    // Not past its neighbour.
+    let x = break_x(&h, moved[0]);
+    drag(&mut h, egui::pos2(x, y), egui::pos2(bar.right() + 40.0, y));
+    let past = h.state().session().breaks();
+    assert!(past[0] < past[1] && past[1] == even[1], "{past:?}");
+    // A right-click removes it: one colour fewer.
+    let x = break_x(&h, past[1]);
+    right_click_at(&mut h, egui::pos2(x, y));
+    assert_eq!(colours(&h), 5);
+    assert_eq!(h.state().session().breaks().len(), 4);
+    // The number of colours is kept for the next start; the breaks placed are not.
+    let mut h = harness(start());
+    settle(&mut h);
+    assert_eq!(colours(&h), 5);
+    assert!(!h.state().session().breaks_placed());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_ribbon_chooses_smooth_or_a_number_of_colours() {
+    let dir = temp_dir("ribbon-colours");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), ..Start::default() });
+    settle(&mut h);
+    h.get_by_label("Colours").click();
+    h.run_steps(2);
+    h.get_by_label("12 colours").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session().view().colours, 12);
+    let _ = std::fs::remove_dir_all(&dir);
+}

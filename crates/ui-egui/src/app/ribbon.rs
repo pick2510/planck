@@ -331,6 +331,25 @@ impl App {
                         this.peek = false;
                         this.run("view.unit", &json!({ "unit": unit_id(unit) }));
                     }
+                    // Smooth or stepped; any number on the inspector's colour scale, a few common ones here.
+                    this.record("scale.steps");
+                    let now = usize::from(this.view().colours);
+                    let label = |n: usize| if n == 0 { "Smooth".to_owned() } else { format!("{n} colours") };
+                    let mut n = now;
+                    let r = egui::ComboBox::from_id_salt("colours").selected_text(label(now)).width(96.0).show_ui(ui, |ui| {
+                        for k in [0, 4, 6, 8, 10, 12, 16, 24, 32] {
+                            ui.selectable_value(&mut n, k, label(k));
+                        }
+                        if ![0, 4, 6, 8, 10, 12, 16, 24, 32].contains(&now) {
+                            ui.selectable_value(&mut n, now, label(now));
+                        }
+                    });
+                    named(r.response, "Colours")
+                        .on_hover_text("Smooth, or the palette in flat bands (set any number and the breaks on the inspector's colour scale)");
+                    if n != now {
+                        this.peek = false;
+                        this.run("scale.steps", &json!({ "n": n }));
+                    }
                 });
             });
         });

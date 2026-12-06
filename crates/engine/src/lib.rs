@@ -47,6 +47,8 @@ pub struct View {
     pub mark_extremes: bool,
     /// Smooth the picture between pixels (off: show the pixels).
     pub interpolate: bool,
+    /// Colours of the palette: 0 smooth, else 2 to [`palette::MAX_COLOURS`] flat bands (one more than the breaks).
+    pub colours: u8,
 }
 
 impl Default for View {
@@ -62,6 +64,7 @@ impl Default for View {
             shift: (0.0, 0.0),
             mark_extremes: false,
             interpolate: false,
+            colours: 0,
         }
     }
 }
@@ -178,6 +181,8 @@ pub struct Session {
     resume: Option<(PathBuf, isize)>,
     search: Option<Search>,
     view: View,
+    /// Breaks placed by hand, °C, ascending (`view.colours` is one more); `None`: even over the range.
+    breaks: Option<Vec<f32>>,
     /// Counts the files opened, so a front end can drop state that belonged to the previous one.
     generation: u64,
     /// The last thing that happened, for a status bar; `error: …` for failures.
@@ -213,7 +218,8 @@ impl Session {
             next_open: None,
             #[cfg(test)]
             reads: 0,
-            view: View { edges: view.edges.clamp(0.0, 1.0), ..view },
+            view: View { edges: view.edges.clamp(0.0, 1.0), colours: clamp_colours(view.colours), ..view },
+            breaks: None,
             generation: 0,
             status: String::new(),
         }
@@ -636,6 +642,78 @@ impl Session {
         self.invalidate();
     }
 
+    // ---- Colours ----
+
+    /// Where the colours step, °C, ascending: none when smooth; the breaks placed by hand, else even over the
+    /// range.
+    pub fn breaks(&self) -> Vec<f32> {
+        match (&self.breaks, self.view.colours) {
+            (_, 0) => Vec::new(),
+            (Some(b), _) => b.clone(),
+            (None, n) => palette::even_breaks(self.view.range.0, self.view.range.1, usize::from(n)),
+        }
+    }
+
+    /// Whether the breaks were placed by hand (they stay where they are when the range changes).
+    pub fn breaks_placed(&self) -> bool {
+        self.view.colours > 0 && self.breaks.is_some()
+    }
+
+    /// `n` colours: 0 smooth, else 2 to [`palette::MAX_COLOURS`]. Breaks placed by hand are kept: for each colour
+    /// more the widest band is split at its middle, for each colour fewer the narrowest merges with a neighbour.
+    pub fn set_colours(&mut self, n: usize) -> Result<String, String> {
+        if n == 1 || n > palette::MAX_COLOURS {
+            return Err(format!("{n} colours: use 0 (smooth) or 2 to {}", palette::MAX_COLOURS));
+        }
+        #[allow(clippy::cast_possible_truncation)] // at most 64
+        let n8 = n as u8;
+        if n == 0 {
+            self.breaks = None;
+        } else if let Some(breaks) = self.breaks.as_mut() {
+            let (lo, hi) = (self.view.range.0.min(self.view.range.1), self.view.range.0.max(self.view.range.1));
+            while breaks.len() + 1 < n {
+                split_widest(breaks, lo, hi);
+            }
+            while breaks.len() + 1 > n {
+                merge_narrowest(breaks, lo, hi);
+            }
+        }
+        if n8 != self.view.colours {
+            self.view.colours = n8;
+            self.invalidate();
+        }
+        Ok(String::new())
+    }
+
+    /// Breaks placed by hand, °C (finite, each above the one before; at most [`palette::MAX_COLOURS`]` - 1`): the
+    /// colours become one more. They stay where they are when the range changes.
+    pub fn set_breaks(&mut self, breaks: &[f32]) -> Result<String, String> {
+        if breaks.is_empty() || breaks.len() >= palette::MAX_COLOURS {
+            return Err(format!("give 1 to {} breaks", palette::MAX_COLOURS - 1));
+        }
+        if breaks.iter().any(|b| !b.is_finite()) {
+            return Err("the breaks need to be numbers".to_owned());
+        }
+        if breaks.windows(2).any(|w| w.first() >= w.get(1)) {
+            return Err("each break needs to be above the one before".to_owned());
+        }
+        #[allow(clippy::cast_possible_truncation)] // below 64
+        let n = breaks.len() as u8 + 1;
+        if self.breaks.as_deref() != Some(breaks) || self.view.colours != n {
+            self.breaks = Some(breaks.to_vec());
+            self.view.colours = n;
+            self.invalidate();
+        }
+        Ok(String::new())
+    }
+
+    /// The breaks spread evenly over the range again (and kept so as the range changes).
+    pub fn even_breaks(&mut self) {
+        if self.breaks.take().is_some() && self.view.colours > 0 {
+            self.invalidate();
+        }
+    }
+
     /// A range set by hand, °C. An inverted range (low above high) is allowed: it reverses the palette, as dragging
     /// one field past the other does in the viewer. An empty one (low = high) is refused.
     pub fn set_range(&mut self, lo: f32, hi: f32) -> Result<String, String> {
@@ -760,6 +838,7 @@ impl Session {
     /// returned.
     pub fn update_picture(&mut self) -> Result<bool, String> {
         let geometry = self.geometry();
+        let breaks = self.breaks();
         let View { mode, edges, palette, range, interpolate, .. } = self.view;
         let Some(doc) = self.doc.as_mut() else { return Ok(false) };
         if !doc.stale && doc.composite.is_some() {
@@ -775,6 +854,7 @@ impl Session {
             lut: &lut,
             lo: range.0,
             hi: range.1,
+            breaks: &breaks,
             edges: if mode == Mode::Visible { 0.0 } else { edges },
             geometry,
             edge_plane: doc.edge_plane.as_ref(),
@@ -1176,6 +1256,47 @@ fn kind(shape: &Shape) -> &'static str {
 
 pub fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+}
+
+/// Colours as a [`View`] keeps them: 0 (smooth) or 2 to [`palette::MAX_COLOURS`].
+fn clamp_colours(n: u8) -> u8 {
+    match n {
+        0 => 0,
+        #[allow(clippy::cast_possible_truncation)] // 64
+        n => n.clamp(2, palette::MAX_COLOURS as u8),
+    }
+}
+
+/// The edges of the bands inside `lo..=hi`: the range's ends and the breaks between them.
+fn edges(breaks: &[f32], lo: f32, hi: f32) -> Vec<f32> {
+    std::iter::once(lo).chain(breaks.iter().map(|b| b.clamp(lo, hi))).chain(std::iter::once(hi)).collect()
+}
+
+/// The bands inside `lo..=hi` as (lower edge, upper edge).
+fn bands(breaks: &[f32], lo: f32, hi: f32) -> Vec<(f32, f32)> {
+    let e = edges(breaks, lo, hi);
+    e.iter().copied().zip(e.iter().copied().skip(1)).collect()
+}
+
+/// One break more: the widest band (inside `lo..=hi`) split at its middle.
+fn split_widest(breaks: &mut Vec<f32>, lo: f32, hi: f32) {
+    let widest = bands(breaks, lo, hi).into_iter().max_by(|(a0, a1), (b0, b1)| (a1 - a0).total_cmp(&(b1 - b0)));
+    if let Some((a, b)) = widest {
+        breaks.push((a + b) / 2.0);
+        breaks.sort_by(f32::total_cmp);
+    }
+}
+
+/// One break fewer: the narrowest band (inside `lo..=hi`) merged with a neighbour (the break on its upper side
+/// goes, or the lower one for the top band).
+fn merge_narrowest(breaks: &mut Vec<f32>, lo: f32, hi: f32) {
+    let narrowest =
+        bands(breaks, lo, hi).into_iter().enumerate().min_by(|(_, (a0, a1)), (_, (b0, b1))| (a1 - a0).total_cmp(&(b1 - b0))).map(|(i, _)| i);
+    if let Some(i) = narrowest
+        && !breaks.is_empty()
+    {
+        breaks.remove(i.min(breaks.len() - 1));
+    }
 }
 
 #[cfg(test)]

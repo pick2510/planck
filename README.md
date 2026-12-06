@@ -24,7 +24,11 @@ file, and hovering it says why).*
 
 - **Temperature under the cursor** in °C, °F or K, and the image's minimum, maximum and mean
 - **Palettes:** the camera's own palette stored in the file, plus hot metal, rainbow, turbo, inferno, magma, plasma,
-  viridis, cividis, white hot and black hot
+  viridis, cividis, white hot and black hot; smooth, or in 2 to 64 flat colours (Home tab, or *Discrete colours* on
+  the inspector's colour scale). The breaks between the colours start even over the range and follow it; drag one on
+  the colour bar or type it to place it (the breaks then stay where they are when the range changes, also for the
+  folder's next file), right-click one to remove it, and *Even breaks* spreads them again. Each colour is the palette's at the middle of its band. `planck-cli render --steps N`
+  or `--breaks 20,25,30` does the same
 - **Temperature range** fitted to the image or set by hand, on the Home tab or the inspector's colour scale: type
   the high and low, or drag the colour bar (an end moves that bound, the middle moves both; a double-click fits it
   to the image again)
