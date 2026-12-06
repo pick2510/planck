@@ -99,11 +99,21 @@ pub fn write_csv(t: &Thermogram, path: &Path) -> Result<()> {
 /// decimal point and no header. Each value is the shortest decimal that reads back as the same 32-bit float, so
 /// the text holds the temperatures exactly; a pixel without a temperature is `NaN`. Lines end with `\n`.
 /// [`crate::compare::read_csv`] reads it back.
+///
+/// Refused when the text would be larger than [`crate::MAX_FILE_LEN`] (a hostile file's huge image), rather than
+/// running out of memory.
 pub fn csv_bytes(t: &Thermogram) -> Result<Vec<u8>> {
     use std::fmt::Write;
     let w = t.width();
-    let mut out = String::with_capacity(t.celsius().len().saturating_mul(8));
+    let cap = usize::try_from(crate::MAX_FILE_LEN).unwrap_or(usize::MAX);
+    let too_large = || Error::Unsupported(format!("the temperatures as CSV would be larger than {} MB", crate::MAX_FILE_LEN >> 20));
+    // About 11 bytes a value with its separator; more for unusual values, found as it goes.
+    let mut out = String::new();
+    out.try_reserve(t.celsius().len().saturating_mul(12).min(cap)).map_err(|_| too_large())?;
     for row in t.celsius().chunks(w.max(1)) {
+        if out.len() > cap {
+            return Err(too_large());
+        }
         for (i, c) in row.iter().enumerate() {
             if i > 0 {
                 out.push(',');

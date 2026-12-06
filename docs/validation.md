@@ -22,14 +22,14 @@ planck-cli compare IR_0001.jpg exported.tif --emissivity 0.9      # with other m
 planck-cli compare IR_0001.jpg exported.csv --check --json        # exit 1 unless every target is met
 ```
 
-- **References:** a TIFF (32-bit float °C or 16-bit centikelvin) or 16-bit PNG (centikelvin) in planck's own formats
-  ([formats.md](formats.md)), or a CSV or text file with one image row per line (planck's own CSV export among them). CSV fields are separated by `;`, a
-  tab, `,` or spaces, and may be quoted (except with spaces); a decimal comma is allowed, with `,` separating the
-  fields only in quotes. Header lines before the first all-number line are skipped, as are spacer lines of quoted
-  empty fields (`"";""`) there, and so are lines of separators only; an empty field or `NaN` is a pixel without a
-  temperature. A header line made only of numbers (image dimensions, column numbers) can't be told from data: remove
-  it first. An empty, unquoted last field in the first data line reads as a trailing separator: write a missing last
-  pixel there as `NaN` or `""`.
+- **References:** a TIFF (32-bit float °C or 16-bit centikelvin) or 16-bit PNG (centikelvin) in planck's own
+  formats ([formats.md](formats.md)), or a CSV or text file with one image row per line (planck's own CSV export
+  among them). CSV fields are separated by `;`, a tab, `,` or spaces, and may be quoted (except with spaces); a
+  decimal comma is allowed, with `,` separating the fields only in quotes. Header lines before the first
+  all-number line are skipped, as are spacer lines of quoted empty fields (`"";""`) there, and so are lines of
+  separators only; an empty field or `NaN` is a pixel without a temperature. A header line made only of numbers
+  (image dimensions, column numbers) can't be told from data: remove it first. An empty, unquoted last field in
+  the first data line reads as a trailing separator: write a missing last pixel there as `NaN` or `""`.
 - **Measures**, in kelvin, of FILE − REFERENCE over the pixels with a temperature in both: mean bias, mean
   absolute error, root mean square error, and the largest deviation with its pixel. Pixels with a temperature in
   only one of them are counted, not compared, and a comparison with any such pixel meets no target as a whole

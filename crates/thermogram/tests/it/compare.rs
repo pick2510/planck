@@ -179,7 +179,8 @@ fn hostile_csv_never_panics() {
 fn a_csv_export_reads_back_bit_for_bit() {
     // Awkward values, a first row without temperatures and a missing last pixel: the text holds them exactly.
     let nan = f32::NAN;
-    let celsius = vec![nan, nan, nan, 0.1, -40.123_456, 1e-7, 12_345.678, -0.0, 36.6, f32::MIN_POSITIVE, 999.999_94, nan];
+    // A subnormal, a huge value and -0 too; infinity has no temperature, so it is written NaN.
+    let celsius = vec![nan, nan, nan, 0.1, -40.123_456, 1e-7, 12_345.678, -0.0, f32::from_bits(1), 1e30, f32::INFINITY, nan];
     let t = planck_thermogram::Thermogram::new(3, 4, celsius.clone(), planck_thermogram::SourceFormat::Tiff).unwrap();
     let text = planck_thermogram::plain::csv_bytes(&t).unwrap();
     let s = String::from_utf8(text.clone()).unwrap();
@@ -187,7 +188,7 @@ fn a_csv_export_reads_back_bit_for_bit() {
     assert!(s.starts_with("NaN,NaN,NaN\n0.1,-40.123455,") && s.ends_with(",NaN\n"), "{s}");
     let back = read_csv(&text, Unit::Celsius).unwrap();
     assert_eq!((back.width, back.height), (3, 4));
-    for (a, b) in celsius.iter().zip(&back.celsius) {
-        assert!(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()) || (*a == 0.0 && *b == 0.0), "{a} became {b}");
+    for (a, b) in t.celsius().iter().zip(&back.celsius) {
+        assert!(a.to_bits() == b.to_bits() || (!a.is_finite() && b.is_nan()), "{a} became {b}");
     }
 }
