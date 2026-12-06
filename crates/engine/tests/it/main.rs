@@ -1219,6 +1219,7 @@ fn transparency_thresholds_are_kept_as_numbers_or_null() {
 #[test]
 fn file_compare_reports_the_four_measures_against_a_reference() {
     let dir = temp_dir("compare");
+    let _cleanup = Cleanup(dir.clone());
     let mut s = opened(&flir());
     let same = dir.join("same.tif");
     s.export_temperatures(&same, None).unwrap();
@@ -1247,15 +1248,26 @@ fn file_compare_reports_the_four_measures_against_a_reference() {
 #[test]
 fn a_reference_that_is_not_a_regular_file_is_refused_unread() {
     let dir = temp_dir("compare-fifo");
+    let _cleanup = Cleanup(dir.clone());
     // A pipe without a writer would block a reader forever.
     let fifo = dir.join("ref.csv");
     assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
     let s = opened(&flir());
     assert!(s.compare(&fifo, Unit::Celsius).unwrap_err().contains("not a regular file"));
-    assert!(s.compare(&dir, Unit::Celsius).is_err());
-    // A file past the cap is refused by its size, unread: a sparse file of 1 GiB.
+}
+
+#[test]
+fn a_reference_that_is_a_folder_or_too_large_is_refused_unread() {
+    let dir = temp_dir("compare-limits");
+    let _cleanup = Cleanup(dir.clone());
+    let s = opened(&flir());
+    let folder = dir.join("ref.csv");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(s.compare(&folder, Unit::Celsius).unwrap_err().contains("not a regular file"));
+    // Refused by its size, before reading: the message gives it (a read would stop at the cap). Sparse, so it
+    // takes no space.
     let big = std::fs::File::create(dir.join("big.csv")).unwrap();
     big.set_len(1 << 30).unwrap();
     let e = s.compare(&dir.join("big.csv"), Unit::Celsius).unwrap_err();
-    assert!(e.contains("larger than"), "{e}");
+    assert!(e.ends_with("big.csv: 1073741824 bytes, larger than 536870912 bytes"), "{e}");
 }

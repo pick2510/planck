@@ -1216,22 +1216,23 @@ impl Session {
         // Reading a FIFO or device would block or never end. Checked first by path, as opening a pipe without a
         // writer blocks too, then on the opened file, which is what is read; the read is capped either way.
         if !std::fs::metadata(reference).map_err(io)?.is_file() {
-            return Err(format!("{} is not a regular file", reference.display()));
+            return Err(format!("{}: not a regular file", reference.display()));
         }
-        let too_large = || format!("{}: larger than {} bytes", reference.display(), planck_thermogram::MAX_FILE_LEN);
+        let cap = planck_thermogram::MAX_FILE_LEN;
+        let too_large = |len: String| format!("{}: {len} bytes, larger than {cap} bytes", reference.display());
         let file = std::fs::File::open(reference).map_err(io)?;
         let meta = file.metadata().map_err(io)?;
         if !meta.is_file() {
-            return Err(format!("{} is not a regular file", reference.display()));
+            return Err(format!("{}: not a regular file", reference.display()));
         }
-        if meta.len() > planck_thermogram::MAX_FILE_LEN {
-            return Err(too_large());
+        if meta.len() > cap {
+            return Err(too_large(meta.len().to_string()));
         }
         // Capped also if the file grows meanwhile.
         let mut data = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::Read::take(file, planck_thermogram::MAX_FILE_LEN + 1), &mut data).map_err(io)?;
-        if data.len() as u64 > planck_thermogram::MAX_FILE_LEN {
-            return Err(too_large());
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, cap + 1), &mut data).map_err(io)?;
+        if data.len() as u64 > cap {
+            return Err(too_large("over".to_owned()));
         }
         let raster = read(&data, csv_unit).map_err(|e| format!("{}: {e}", reference.display()))?;
         compare::compare(&compare::Raster::from(&doc.t), &raster).map_err(|e| e.to_string())
