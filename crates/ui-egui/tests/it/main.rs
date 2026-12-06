@@ -1996,6 +1996,10 @@ fn leaving_a_changed_analysis_asks_first() {
     h.state_mut().command("measure.add", &json!({"items": [{"shape": "2,2", "name": "Here"}]})).unwrap();
     h.run_steps(2);
     assert!(h.query_by_label("● unsaved").is_some());
+    // ← at the first file stays on it: nothing to ask.
+    h.key_press(Key::ArrowLeft);
+    h.run_steps(3);
+    assert!(h.query_by_label("Save the analysis?").is_none());
     h.key_press(Key::ArrowRight);
     h.run_steps(2);
     assert!(h.query_by_label("Save the analysis?").is_some());

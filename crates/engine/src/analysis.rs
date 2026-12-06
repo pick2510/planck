@@ -290,7 +290,9 @@ impl Session {
         self.mark_saved();
     }
 
-    /// Saves the analysis to `path`, or next to the thermogram (`<file>.planck.json`). A sidecar there that couldn't
+    /// Saves the analysis to `path` (Save analysis as…: one saved elsewhere is applied with
+    /// [`Session::apply_analysis_file`], it isn't found when the file opens), or next to the thermogram
+    /// (`<file>.planck.json`). A sidecar there that couldn't
     /// be applied when the file opened (another image's, a newer planck's) is kept unless `replace`. Written to a
     /// temporary file first, then renamed over the old one, so a failed save leaves the old one whole.
     pub fn save_analysis(&mut self, path: Option<&Path>, replace: bool) -> Result<String, String> {
@@ -319,9 +321,9 @@ impl Session {
             let _ = std::fs::remove_file(&tmp);
             format!("cannot save {}: {e}", file_name(&target))
         })?;
-        if path.is_none()
-            && let Some(doc) = self.doc.as_mut()
-        {
+        // Written where it is read from (also when that place was chosen by name): what the folder holds now.
+        let beside = path.is_none_or(|p| p == sidecar_path(&doc.path) || planck_thermogram::same_file(p, &sidecar_path(&doc.path)));
+        if beside && let Some(doc) = self.doc.as_mut() {
             doc.sidecar = SidecarState::Applied;
         }
         self.mark_saved();

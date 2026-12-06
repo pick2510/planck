@@ -18,9 +18,14 @@ file back as the camera wrote it.
   - by `planck-cli run FILE --cmd analysis.save`.
 
   When a file with changes not saved is left (another file opened, ←/→, the folder strip, quitting), the viewer
-  asks: Save, Don't save, or Cancel. The header shows *● unsaved* while there are such changes. The sidecar is first
-  written under a temporary name, then renamed over the old one, so a failed save leaves the old sidecar whole. In a
-  browser, saving downloads the sidecar instead.
+  asks: Save, Save as…, Don't save, or Cancel. The header shows *● unsaved* while there are such changes. The
+  sidecar is first written under a temporary name, then renamed over the old one, so a failed save leaves the old
+  sidecar whole. In a browser, saving downloads the sidecar instead.
+- **A folder that can't be written** (a camera card, a read-only share): the save fails with the reason in the
+  status bar (`planck-cli` exits with 1), nothing is written, and the changes stay on screen. *Save analysis as…*
+  (File menu, Ctrl+Shift+S / Cmd+Shift+S, or *Save as…* when the viewer asks before leaving a file) saves it
+  elsewhere; on the command line, `analysis.save` with `"path"`. A sidecar saved elsewhere isn't found when the file
+  opens: apply it with *Apply analysis…*, or `--analysis PATH`.
 - **Opening.** When a thermogram opens, its sidecar is applied, and the status bar says so.
   - *File's own* (Home › File; command `analysis.revert`) goes back to what the file holds. The sidecar stays until
     the next save.

@@ -311,3 +311,30 @@ fn files_given_as_bytes_take_their_sidecar_and_save_as_a_download() {
     assert_eq!(alone.sidecar_state(), SidecarState::None);
     assert!(alone.doc().unwrap().measurements.iter().all(|m| !matches!(m.shape, Shape::Spot { x, .. } if x == 9.0)));
 }
+
+#[test]
+fn an_analysis_saved_elsewhere_is_applied_by_hand() {
+    let dir = temp_dir("analysis-elsewhere");
+    let other = temp_dir("analysis-elsewhere-out");
+    let path = radiometric(&dir, "a.jpg");
+    let mut s = opened(&path);
+    s.run("measure.add", &json!({"items": [{"shape": "9,9", "name": "Here"}]})).unwrap();
+    let saved = state(&s);
+    let to = other.join("kept.planck.json");
+    s.run("analysis.save", &json!({"path": to.to_str().unwrap()})).unwrap();
+    assert!(!s.unsaved(), "saved, if elsewhere");
+    assert!(!sidecar_path(&path).exists(), "nothing written beside the file");
+    // Not found when the file opens; applied by hand.
+    let mut again = opened(&path);
+    assert_eq!(again.sidecar_state(), SidecarState::None);
+    again.run("analysis.apply", &json!({"path": to.to_str().unwrap()})).unwrap();
+    assert_eq!(state(&again), saved);
+
+    // A sidecar that wasn't applied, written over when its place is chosen by name: what the folder holds now.
+    std::fs::write(sidecar_path(&path), "not json").unwrap();
+    let mut s = opened(&path);
+    assert!(matches!(s.sidecar_state(), SidecarState::Refused(_)));
+    s.run("analysis.save", &json!({"path": sidecar_path(&path).to_str().unwrap()})).unwrap();
+    assert_eq!(s.sidecar_state(), SidecarState::Applied);
+    assert_eq!(opened(&path).sidecar_state(), SidecarState::Applied);
+}

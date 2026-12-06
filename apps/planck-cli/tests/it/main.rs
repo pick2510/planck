@@ -466,3 +466,34 @@ fn a_saved_analysis_is_applied_unless_told_not_to() {
     assert!(cli(&["inspect", small.to_str().unwrap(), "--no-analysis"]).status.success());
     assert_eq!(cli(&["inspect", &file, "--analysis", "x.json", "--no-analysis"]).status.code(), Some(2));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cant_be_written_keeps_nothing_and_the_analysis_goes_elsewhere() {
+    use std::os::unix::fs::PermissionsExt;
+    let ro = dir().join("read-only");
+    let _ = std::fs::create_dir_all(&ro);
+    let file = ro.join("a.png");
+    std::fs::copy(thermal_png(), &file).unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Where permissions don't hold (run as root), there is nothing to check.
+    let writable = std::fs::write(ro.join("probe"), b"").is_ok();
+    let file_s = file.to_str().unwrap();
+    let add = r#"measure.add={"items":[{"shape":"1,1","name":"Here"}]}"#;
+    if !writable {
+        let o = cli(&["run", file_s, "--cmd", add, "--cmd", "analysis.save"]);
+        assert_eq!(o.status.code(), Some(1));
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains("cannot save a.png.planck.json"), "{err}");
+        let left: Vec<_> = std::fs::read_dir(&ro).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["a.png"], "no sidecar, no temporary file");
+    }
+    // Saved elsewhere by name, and applied from there.
+    let elsewhere = dir().join("ro-elsewhere.planck.json");
+    let save = format!(r#"analysis.save={{"path":{}}}"#, serde_json::to_string(elsewhere.to_str().unwrap()).unwrap());
+    let o = cli(&["run", file_s, "--cmd", add, "--cmd", &save]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = cli(&["inspect", file_s, "--analysis", elsewhere.to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("measurement Here"));
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+}

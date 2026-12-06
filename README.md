@@ -71,7 +71,8 @@ file, and hovering it says why).*
 - **Save the analysis:** *Save analysis* (Home tab, File menu, Ctrl+S) keeps the measurements, measurement
   parameters, colour scale and photo alignment beside the thermogram, in `<file>.planck.json`. The thermogram is
   never written. When the file opens again, its analysis comes back, and *File's own* returns to what the file holds.
-  Leaving a file with changes not saved asks first. A sidecar saved for another image is reported, not applied. In
+  Leaving a file with changes not saved asks first. Where the folder can't be written, *Save analysis as…*
+  (Ctrl+Shift+S) keeps it elsewhere, to apply with *Apply analysis…*. A sidecar saved for another image is reported, not applied. In
   a browser the analysis downloads; pick or drop it with its thermogram. Format:
   [docs/analysis.md](docs/analysis.md)
 - **Camera information:** model, serial number, lens, capture time, camera range, GPS position with a link to

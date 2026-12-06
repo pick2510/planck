@@ -41,6 +41,8 @@ impl App {
             ("view.mode", "Thermal") => Some("T"),
             ("view.mode", "Overlay") => Some("O"),
             ("view.mode", "Visible photo") => Some("V"),
+            // The same command with a path, from a dialog.
+            ("analysis.save", "Save analysis as…") => Some("Mod+Shift+S"),
             _ => cmd::find(id).map(|c| c.shortcut).or_else(|| UI_COMMANDS.iter().find(|c| c.id == id).map(|c| c.shortcut)).flatten(),
         };
         let name = label.replace('\n', " ");
@@ -265,6 +267,10 @@ impl App {
         if self.button(ui, Size::Small, "analysis.save", Icon::SaveAnalysis, "Save analysis") {
             ui.close();
             self.run("analysis.save", &Value::Null);
+        }
+        if self.button(ui, Size::Small, "analysis.save", Icon::SaveAnalysis, "Save analysis as…") {
+            ui.close();
+            self.save_analysis_as();
         }
         if self.button(ui, Size::Small, "analysis.apply", Icon::ApplyAnalysis, "Apply analysis…") {
             ui.close();
@@ -678,6 +684,8 @@ impl App {
         }
         let name = self.session.doc().map(|d| planck_engine::file_name(&d.path)).unwrap_or_default();
         let (save, discard, cancel) = (if self.browser { "Download" } else { "Save" }, "Don't save", "Cancel");
+        // Elsewhere, when the file's folder can't be written (a browser downloads it anyway).
+        let save_as = (!self.browser).then_some("Save as…");
         let mut chosen = None;
         let modal = egui::Modal::new(egui::Id::unique("unsaved analysis")).show(ctx, |ui| {
             ui.set_max_width(360.0);
@@ -689,8 +697,10 @@ impl App {
             ));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                for (which, label) in [(0, save), (1, discard), (2, cancel)] {
-                    if ui.button(label).clicked() {
+                for (which, label) in [(0, Some(save)), (3, save_as), (1, Some(discard)), (2, Some(cancel))] {
+                    if let Some(label) = label
+                        && ui.button(label).clicked()
+                    {
                         chosen = Some(which);
                     }
                 }
@@ -700,6 +710,13 @@ impl App {
         match chosen {
             Some(0) => {
                 if self.save_then()
+                    && let Some(leave) = self.leave.take()
+                {
+                    self.go(leave);
+                }
+            }
+            Some(3) => {
+                if self.save_analysis_as()
                     && let Some(leave) = self.leave.take()
                 {
                     self.go(leave);
@@ -768,6 +785,7 @@ impl App {
                 for (key, what) in [
                     ("T / O / V", "Thermal, Overlay, Visible photo"),
                     ("PgUp / PgDn", "Previous or next file"),
+                    (if cfg!(target_os = "macos") { "Cmd+Shift+S" } else { "Ctrl+Shift+S" }, "Save analysis as…"),
                     ("=", "Zoom in"),
                     ("Scroll", "Zoom about the pointer"),
                     ("Drag", "Pan, or move a measurement"),

@@ -783,7 +783,16 @@ impl App {
 
     /// Runs an engine command, keeping the window's hold on measurements right when one is removed.
     fn run_engine(&mut self, id: &str, params: &Value) -> Result<String, String> {
-        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open") && self.hold(Leave::Run(id.to_owned(), params.clone())) {
+        // At either end of the folder, ← or → stays on the file: nothing to ask.
+        let at_end = match (id, self.session.position()) {
+            ("file.previous", Some((i, _))) => i == 0,
+            ("file.next", Some((i, n))) => i + 1 >= n,
+            _ => false,
+        };
+        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open")
+            && !at_end
+            && self.hold(Leave::Run(id.to_owned(), params.clone()))
+        {
             return Ok(String::new());
         }
         // In a browser there is no folder to write to: the analysis is downloaded.
@@ -1007,6 +1016,11 @@ impl App {
         self.open_dialog();
     }
 
+    /// Asks where to save the analysis and saves it there, as the File menu's Save analysis as… does.
+    pub fn show_save_analysis_dialog(&mut self) {
+        self.save_analysis_as();
+    }
+
     pub fn busy(&self) -> bool {
         self.session.searching().is_some() || self.session.fit_status() == FitStatus::Running
     }
@@ -1109,6 +1123,38 @@ impl App {
             self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
             self.follow_session();
         }
+    }
+
+    /// Asks where to save the analysis (a folder that can't be written, say), and saves it there; true when saved.
+    /// In a browser it is downloaded, as Save analysis does.
+    pub(super) fn save_analysis_as(&mut self) -> bool {
+        if self.browser {
+            self.save_then()
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            let saved = self.save_analysis_as_native();
+            #[cfg(target_arch = "wasm32")]
+            let saved = false;
+            saved
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_analysis_as_native(&mut self) -> bool {
+        let Some(doc) = self.session.doc() else { return false };
+        let side = planck_engine::analysis::sidecar_path(&doc.path);
+        let mut dialog = rfd::FileDialog::new().add_filter("planck analysis", &["json"]).set_file_name(planck_engine::file_name(&side));
+        if let Some(dir) = doc.path.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else { return false };
+        // The dialog has asked before replacing a file.
+        let r = self.session.save_analysis(Some(&path), true);
+        self.session.status = match &r {
+            Ok(m) => m.clone(),
+            Err(e) => format!("error: {e}"),
+        };
+        r.is_ok()
     }
 
     /// Saves the analysis (or downloads it), then does what was held; true when it was saved.
@@ -1315,7 +1361,8 @@ impl App {
             let k = |key| i.key_pressed(key);
             [
                 i.modifiers.command && k(egui::Key::O),
-                i.modifiers.command && k(egui::Key::S),
+                i.modifiers.command && !i.modifiers.shift && k(egui::Key::S),
+                i.modifiers.command && i.modifiers.shift && k(egui::Key::S),
                 k(egui::Key::ArrowLeft) || k(egui::Key::PageUp),
                 k(egui::Key::ArrowRight) || k(egui::Key::PageDown),
                 k(egui::Key::F),
@@ -1328,7 +1375,7 @@ impl App {
                 k(egui::Key::Backspace),
             ]
         });
-        let [open, save, prev, next, fit, thermal, overlay, visible, smooth, escape, enter, backspace] = keys;
+        let [open, save, save_as, prev, next, fit, thermal, overlay, visible, smooth, escape, enter, backspace] = keys;
         // While drawing: Enter ends it, Backspace takes back a point, Esc cancels it (before anything else).
         let drawing = self.drawing.is_some() && !self.keyboard_busy;
         if drawing && enter {
@@ -1357,6 +1404,9 @@ impl App {
         }
         if save && self.session.doc().is_some() {
             self.run("analysis.save", &Value::Null);
+        }
+        if save_as && self.session.doc().is_some() {
+            self.save_analysis_as();
         }
         if prev && self.session.doc().is_some() {
             self.run("file.previous", &Value::Null);
