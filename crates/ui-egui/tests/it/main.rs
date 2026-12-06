@@ -1526,7 +1526,8 @@ fn scale(h: &Harness<'_, App>) -> (f32, f32, bool) {
 
 #[test]
 fn the_inspector_sets_the_range_with_fields_and_fit() {
-    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    let dir = temp_dir("scale-fields");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), ..Start::default() });
     settle(&mut h);
     let (lo, hi, auto) = scale(&h);
     assert!(auto);
@@ -1541,10 +1542,10 @@ fn the_inspector_sets_the_range_with_fields_and_fit() {
     h.get_by_label("Colour scale low").click();
     h.run_steps(1);
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
-    h.get_by_label("Colour scale low").type_text("10");
+    h.get_by_label("Colour scale low").type_text("15");
     h.key_press(Key::Enter);
     h.run_steps(2);
-    assert_eq!(scale(&h), (10.0, 45.0, false));
+    assert_eq!(scale(&h), (15.0, 45.0, false));
     // As on the ribbon: a high below the low reverses the palette, the low stays.
     h.get_by_label("Colour scale high").click();
     h.run_steps(1);
@@ -1552,7 +1553,7 @@ fn the_inspector_sets_the_range_with_fields_and_fit() {
     h.get_by_label("Colour scale high").type_text("5");
     h.key_press(Key::Enter);
     h.run_steps(2);
-    assert_eq!(scale(&h), (10.0, 5.0, false));
+    assert_eq!(scale(&h), (15.0, 5.0, false));
     // Fit to image fits again; off again keeps the range.
     h.get_by_label("Colour scale fit to image").click();
     h.run_steps(2);
@@ -1560,11 +1561,13 @@ fn the_inspector_sets_the_range_with_fields_and_fit() {
     h.get_by_label("Colour scale fit to image").click();
     h.run_steps(2);
     assert_eq!(scale(&h), (lo, hi, false));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn dragging_the_colour_bar_moves_a_bound_or_both_and_a_double_click_fits() {
-    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    let dir = temp_dir("scale-bar");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), ..Start::default() });
     settle(&mut h);
     // Until the pane's layout has settled (its cards open over a few frames).
     h.run_steps(10);
@@ -1593,4 +1596,35 @@ fn dragging_the_colour_bar_moves_a_bound_or_both_and_a_double_click_fits() {
     double_click_at(&mut h, at);
     h.run_steps(2);
     assert_eq!(scale(&h), (lo, hi, true));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_last_move_of_a_bar_drag_counts_when_it_comes_with_the_release() {
+    let dir = temp_dir("scale-release");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), ..Start::default() });
+    settle(&mut h);
+    h.run_steps(10);
+    let (lo, hi, _) = scale(&h);
+    let bar = h.get_by_label("Colour bar").rect();
+    let (from, mid, to) = (bar.center(), bar.center() + egui::vec2(10.0, 0.0), bar.center() + egui::vec2(bar.width() / 4.0, 0.0));
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    h.run_steps(1);
+    h.hover_at(mid);
+    h.run_steps(1);
+    // The last move and the release in one frame (`event` would give each its own).
+    h.input_mut().events.push(egui::Event::PointerMoved(to));
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    let (l, u, _) = scale(&h);
+    let shift = (hi - lo) / 4.0;
+    assert!((l - lo - shift).abs() < (hi - lo) * 0.02 && (u - hi - shift).abs() < (hi - lo) * 0.02, "{l} {u}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -157,16 +157,20 @@ fn bar(ui: &mut egui::Ui, lut: &Lut, (lo, hi): (f32, f32), generation: u64) -> O
     {
         ui.data_mut(|d| d.insert_temp(key, Drag { part: part(p.x), x: p.x, lo, hi, generation }));
     }
-    if r.drag_stopped() {
+    let stopped = r.drag_stopped();
+    if !r.dragged() && !stopped {
+        return None;
+    }
+    // Another file opened during the drag: it ends there. Released: the last move (maybe in the same frame) still
+    // counts, then the drag is done.
+    let d = ui.data(|d| d.get_temp::<Drag>(key)).filter(|d| d.generation == generation);
+    if stopped {
         ui.data_mut(|d| d.remove::<Drag>(key));
-        return None;
     }
-    if !r.dragged() {
-        return None;
-    }
-    // Another file opened during the drag: it ends there.
-    let d = ui.data(|d| d.get_temp::<Drag>(key)).filter(|d| d.generation == generation)?;
-    let x = r.interact_pointer_pos()?.x;
+    let d = d?;
+    // The pointer where it is; after leaving the window and coming back with the button still held, egui has no
+    // interaction position any more, so the latest one.
+    let x = r.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()))?.x;
     dragged(d, (x - d.x) / rect.width()).filter(|&(a, b)| (a, b) != (lo, hi)).map(|(a, b)| Change::Set(a, b))
 }
 
