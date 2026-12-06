@@ -11,6 +11,8 @@
 - Export › Picture… and Temperatures… on the desktop ask for the format first, as in the browser, then open the
   save dialog with a matching name. Choosing a type in the save dialog left the suggested `.tiff` name, so the
   file was written as TIFF; now the temperatures are written in the format chosen, whatever the name.
+- No export (temperatures, picture, profile CSV, profile plot) writes over a `.json` file: a saved analysis may
+  have any name ending in `.json`, and no export is JSON.
 
 - The analysis can be saved (roadmap P1, project persistence). *Save analysis* (Home › File, the File menu,
   Ctrl+S / Cmd+S; command `analysis.save`) writes the measurements, measurement parameters, colour scale and photo
