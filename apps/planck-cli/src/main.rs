@@ -153,12 +153,12 @@ enum Command {
         /// .tif/.tiff (32-bit float °C or 16-bit centikelvin), .png (16-bit centikelvin), or .csv/.txt (one image
         /// row per line).
         reference: PathBuf,
-        /// Unit of a CSV reference's values.
+        /// Unit of a CSV reference's values (a TIFF or PNG is in its own unit).
         #[arg(long = "csv-unit", default_value = "c", value_parser = parse_unit)]
         csv_unit: Unit,
         #[command(flatten)]
         params: Params,
-        /// Exit 1 unless every target is met.
+        /// Exit 1 unless every target is met and every pixel with a temperature in either image was compared.
         #[arg(long)]
         check: bool,
         #[arg(long)]
@@ -445,11 +445,11 @@ fn main() -> ExitCode {
 /// The comparison as lines of text: the pixels compared, each target, and the pixel that differs most.
 fn comparison_text(c: &planck_thermogram::compare::Comparison) -> String {
     let mut out = format!("compared  {} of {}×{} pixels", c.compared, c.width, c.height);
-    if c.missing > 0 || c.missing_in_reference > 0 {
-        out += &format!(" ({} without a temperature here only, {} in the reference only)", c.missing, c.missing_in_reference);
+    if !c.complete() {
+        out += &format!(" (NOT ALL: {} with a temperature in the reference only, {} here only)", c.only_in_reference, c.only_here);
     }
     for (t, v, ok) in c.against_targets() {
-        let shown = if t.name == "mean bias" { format!("{:+.4}", c.mean_bias_k) } else { format!("{v:.4}") };
+        let shown = if t.name == "mean bias" { format!("{v:+.4}") } else { format!("{v:.4}") };
         let limit = format!("{} K", t.limit_k);
         out += &format!("\n{:<24}{shown:>10} K   target ≤ {limit:<7} {}", t.name, if ok { "met" } else { "NOT MET" });
     }
@@ -679,11 +679,12 @@ fn run(command: Command) -> Result<String, String> {
                     #[serde(flatten)]
                     comparison: &'a planck_thermogram::compare::Comparison,
                     targets: Vec<Target>,
+                    complete: bool,
                     all_met: bool,
                 }
                 let targets =
                     c.against_targets().iter().map(|(t, v, ok)| Target { name: t.name, value_k: *v, limit_k: t.limit_k, met: *ok }).collect();
-                json(&Out { comparison: &c, targets, all_met: c.meets_targets() })?
+                json(&Out { comparison: &c, targets, complete: c.complete(), all_met: c.meets_targets() })?
             } else {
                 comparison_text(&c)
             };

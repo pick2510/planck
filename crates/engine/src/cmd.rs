@@ -533,7 +533,7 @@ static COMMANDS: &[CommandSpec] = &[
         s.export_render(&path(p)?)
     }),
     spec(
-        "file.compare",
+        "measure.compare",
         "Compare with reference",
         "Measure › Compare",
         "path: string (.tif/.tiff/.png in planck's formats, or .csv/.txt), unit?: \"c\" | \"f\" | \"k\" (a CSV's values; default c)",
@@ -545,8 +545,13 @@ static COMMANDS: &[CommandSpec] = &[
                 Some(u) => Unit::parse(u).ok_or_else(|| format!("unknown unit {u:?} (use c, f or k)"))?,
             };
             let c = s.compare(&path(p)?, unit)?;
+            let uncompared = if c.only_in_reference > 0 || c.only_here > 0 {
+                format!(" ({} with a temperature in the reference only, {} here only)", c.only_in_reference, c.only_here)
+            } else {
+                String::new()
+            };
             Ok(format!(
-                "Compared {} pixels: mean bias {:+.4} K, mean absolute error {:.4} K, RMS error {:.4} K, largest deviation {:.4} K ({})",
+                "Compared {} pixels{uncompared}: mean bias {:+.4} K, mean absolute error {:.4} K, RMS error {:.4} K, largest deviation {:.4} K ({})",
                 c.compared,
                 c.mean_bias_k,
                 c.mean_absolute_error_k,

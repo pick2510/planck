@@ -3,7 +3,7 @@
 //!
 //! The reference is a raster of temperatures: a single-band TIFF or 16-bit PNG in planck's own formats
 //! ([`crate::plain`]), or a CSV file as camera makers' programs export it ([`read_csv`]). Pixels without a
-//! temperature in either are left out and counted.
+//! temperature in either are left out and counted; a comparison meets the targets only if there are none.
 
 use serde::Serialize;
 
@@ -57,9 +57,9 @@ pub struct Comparison {
     /// Pixels with a temperature in both.
     pub compared: usize,
     /// Pixels with a temperature in the reference only.
-    pub missing: usize,
+    pub only_in_reference: usize,
     /// Pixels with a temperature in the thermogram only.
-    pub missing_in_reference: usize,
+    pub only_here: usize,
     pub mean_bias_k: f64,
     pub mean_absolute_error_k: f64,
     pub rms_error_k: f64,
@@ -72,17 +72,22 @@ impl Comparison {
     /// Each target with this comparison's value and whether it is met (the bias by its size). With no pixel
     /// compared, none is met.
     pub fn against_targets(&self) -> [(Target, f64, bool); 4] {
-        let values = [self.mean_bias_k.abs(), self.mean_absolute_error_k, self.rms_error_k, self.largest_deviation_k];
+        let values = [self.mean_bias_k, self.mean_absolute_error_k, self.rms_error_k, self.largest_deviation_k];
         let mut out = [(TARGETS[0], 0.0, false); 4];
         for ((slot, target), value) in out.iter_mut().zip(TARGETS).zip(values) {
-            *slot = (target, value, self.compared > 0 && value <= target.limit_k);
+            *slot = (target, value, self.compared > 0 && value.abs() <= target.limit_k);
         }
         out
     }
 
-    /// Whether every target is met.
+    /// Whether every pixel with a temperature in either image has one in both, so all were compared.
+    pub fn complete(&self) -> bool {
+        self.compared > 0 && self.only_in_reference == 0 && self.only_here == 0
+    }
+
+    /// Whether every target is met and the comparison is [complete](Self::complete).
     pub fn meets_targets(&self) -> bool {
-        self.against_targets().iter().all(|(_, _, ok)| *ok)
+        self.complete() && self.against_targets().iter().all(|(_, _, ok)| *ok)
     }
 }
 
@@ -93,6 +98,11 @@ pub fn compare(t: &Raster, reference: &Raster) -> Result<Comparison> {
             "the reference is {}×{} pixels, the thermogram {}×{}",
             reference.width, reference.height, t.width, t.height
         )));
+    }
+    for r in [t, reference] {
+        if r.width.checked_mul(r.height) != Some(r.celsius.len()) {
+            return Err(Error::Malformed(format!("{} temperatures for {}×{} pixels", r.celsius.len(), r.width, r.height)));
+        }
     }
     let (mut n, mut missing, mut missing_ref) = (0usize, 0usize, 0usize);
     let (mut sum, mut sum_abs, mut sum_sq) = (0.0f64, 0.0f64, 0.0f64);
@@ -123,8 +133,8 @@ pub fn compare(t: &Raster, reference: &Raster) -> Result<Comparison> {
         width: t.width,
         height: t.height,
         compared: n,
-        missing,
-        missing_in_reference: missing_ref,
+        only_in_reference: missing,
+        only_here: missing_ref,
         mean_bias_k: mean(sum),
         mean_absolute_error_k: mean(sum_abs),
         rms_error_k: mean(sum_sq).sqrt(),
@@ -136,46 +146,80 @@ pub fn compare(t: &Raster, reference: &Raster) -> Result<Comparison> {
 /// Reads temperatures from a CSV file, in `unit`: one row of the image per line, as camera makers' programs
 /// export them.
 ///
-/// - Separators: `;` (then a decimal comma is allowed), a tab, `,`, or spaces; the first data line decides.
-/// - Lines before the first one that is all numbers are a header and skipped; so are empty lines. After that,
-///   every line has the same number of values.
-/// - An empty field is a pixel without a temperature.
+/// - Separators: `;`, a tab, `,`, or spaces; the first data line decides. Fields may be quoted. A decimal comma is
+///   allowed, with `,` separating the fields only in quotes.
+/// - Lines before the first one that is all numbers are a header and skipped; so are empty lines and lines of
+///   separators only. After that, every line has the same number of values.
+/// - An empty field, or `NaN`, is a pixel without a temperature.
 pub fn read_csv(data: &[u8], unit: Unit) -> Result<Raster> {
     let text = std::str::from_utf8(data).map_err(|_| Error::Malformed("CSV is not UTF-8 text".to_owned()))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut rows: Vec<Vec<f32>> = Vec::new();
+    // All values in one buffer, counted against the cap as they come: a hostile line can't make it grow past it.
+    let mut celsius: Vec<f32> = Vec::new();
+    let mut width = 0usize;
     let mut sep: Option<Sep> = None;
-    let mut cells = 0usize;
     for (number, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
+        let line = line.trim_end_matches('\r');
         let s = sep.unwrap_or_else(|| Sep::of(line));
-        match s.parse(line, unit) {
-            Some(row) => {
-                if let Some(first) = rows.first()
-                    && row.len() != first.len()
-                {
-                    return Err(Error::Malformed(format!("CSV line {} has {} values, the first data line {}", number + 1, row.len(), first.len())));
-                }
-                cells = cells.saturating_add(row.len());
-                if cells > MAX_PIXELS {
-                    return Err(Error::Unsupported(format!("CSV has more than {MAX_PIXELS} values")));
-                }
-                sep = Some(s);
-                rows.push(row);
+        if s.fields(line).all(|f| unquote(f).is_empty()) {
+            continue; // empty, or separators only
+        }
+        let start = celsius.len();
+        let mut row_ok = true;
+        for f in s.fields(line) {
+            if celsius.len() >= MAX_PIXELS {
+                return Err(Error::Unsupported(format!("CSV has more than {MAX_PIXELS} values")));
             }
-            None if rows.is_empty() => {} // a header line
-            None => return Err(Error::Malformed(format!("CSV line {} is not all numbers", number + 1))),
+            match value(f, unit) {
+                Some(v) => celsius.push(v),
+                None => {
+                    row_ok = false;
+                    break;
+                }
+            }
+        }
+        // A trailing separator ends some exports' lines.
+        let mut n = celsius.len().saturating_sub(start);
+        if row_ok && n > 1 && s.fields(line).last().is_some_and(|f| unquote(f).is_empty()) && (width == 0 || n == width + 1) {
+            celsius.pop();
+            n -= 1;
+        }
+        if !row_ok {
+            celsius.truncate(start);
+            if sep.is_none() {
+                continue; // a header line
+            }
+            return Err(Error::Malformed(format!("CSV line {} is not all numbers", number + 1)));
+        }
+        if sep.is_none() {
+            sep = Some(s);
+            width = n;
+        } else if n != width {
+            return Err(Error::Malformed(format!("CSV line {} has {n} values, the first data line {width}", number + 1)));
         }
     }
-    let width = rows.first().map_or(0, Vec::len);
     if width == 0 {
         return Err(Error::Malformed("CSV holds no temperatures".to_owned()));
     }
-    let height = rows.len();
-    Ok(Raster { width, height, celsius: rows.into_iter().flatten().collect() })
+    Ok(Raster { width, height: celsius.len() / width, celsius })
+}
+
+/// A field's value in °C: `NaN` for an empty field or `NaN`; `None` if it is not a number, or not finite once
+/// converted.
+fn value(f: &str, unit: Unit) -> Option<f32> {
+    let f = unquote(f);
+    if f.is_empty() || f.eq_ignore_ascii_case("nan") {
+        return Some(f32::NAN);
+    }
+    // A comma inside a field (with `,` separating fields, only in quotes) is a decimal comma.
+    let v: f32 = if f.contains(',') { f.replace(',', ".").parse().ok()? } else { f.parse().ok()? };
+    Some(unit.to_celsius(v)).filter(|c| c.is_finite())
+}
+
+/// A field without surrounding spaces and quotes.
+fn unquote(f: &str) -> &str {
+    let f = f.trim();
+    f.strip_prefix('"').and_then(|f| f.strip_suffix('"')).unwrap_or(f).trim()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -192,37 +236,31 @@ impl Sep {
             Sep::Semicolon
         } else if line.contains('\t') {
             Sep::Tab
-        } else if line.contains(',') {
+        } else if line.contains(',') && (!line.contains('"') || line.contains("\",")) {
             Sep::Comma
         } else {
             Sep::Space
         }
     }
 
-    /// The line's values in °C; `None` if a field is not a number.
-    fn parse(self, line: &str, unit: Unit) -> Option<Vec<f32>> {
-        let fields: Vec<&str> = match self {
-            Sep::Semicolon => line.split(';').collect(),
-            Sep::Tab => line.split('\t').collect(),
-            Sep::Comma => line.split(',').collect(),
-            Sep::Space => line.split_whitespace().collect(),
-        };
-        // A trailing separator ends some exports' lines.
-        let fields = match fields.split_last() {
-            Some((last, rest)) if last.trim().is_empty() && !rest.is_empty() => rest,
-            _ => fields.as_slice(),
-        };
-        let mut out = Vec::with_capacity(fields.len());
-        for f in fields {
-            let f = f.trim().trim_matches('"').trim();
-            if f.is_empty() {
-                out.push(f32::NAN);
-                continue;
-            }
-            let f = if self == Sep::Semicolon { f.replace(',', ".") } else { f.to_owned() };
-            let v: f32 = f.parse().ok().filter(|v: &f32| v.is_finite())?;
-            out.push(unit.to_celsius(v));
+    fn char(self) -> Option<char> {
+        match self {
+            Sep::Semicolon => Some(';'),
+            Sep::Tab => Some('\t'),
+            Sep::Comma => Some(','),
+            Sep::Space => None,
         }
-        Some(out)
+    }
+
+    /// The line's fields, lazily; a separator inside quotes belongs to the field.
+    fn fields(self, line: &str) -> Box<dyn Iterator<Item = &str> + '_> {
+        let Some(c) = self.char() else { return Box::new(line.split_whitespace()) };
+        let mut quoted = false;
+        Box::new(line.split(move |ch: char| {
+            if ch == '"' {
+                quoted = !quoted;
+            }
+            ch == c && !quoted
+        }))
     }
 }

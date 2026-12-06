@@ -1222,7 +1222,7 @@ fn file_compare_reports_the_four_measures_against_a_reference() {
     let mut s = opened(&flir());
     let same = dir.join("same.tif");
     s.export_temperatures(&same, None).unwrap();
-    let msg = s.run("file.compare", &json!({"path": same.to_string_lossy()})).unwrap();
+    let msg = s.run("measure.compare", &json!({"path": same.to_string_lossy()})).unwrap();
     assert!(msg.starts_with("Compared 4800 pixels: mean bias +0.0000 K") && msg.ends_with("(all targets met)"), "{msg}");
     // 1 K warmer in the reference's CSV, in Fahrenheit: the file reads 1 K colder.
     let t = &s.doc().unwrap().t;
@@ -1232,8 +1232,13 @@ fn file_compare_reports_the_four_measures_against_a_reference() {
     std::fs::write(&csv, rows.join("\n")).unwrap();
     let c = s.compare(&csv, Unit::Fahrenheit).unwrap();
     assert!((c.mean_bias_k + 1.0).abs() < 1e-3 && !c.meets_targets(), "{c:?}");
-    let msg = s.run("file.compare", &json!({"path": csv.to_string_lossy(), "unit": "f"})).unwrap();
+    let msg = s.run("measure.compare", &json!({"path": csv.to_string_lossy(), "unit": "f"})).unwrap();
     assert!(msg.ends_with("(not all targets met)"), "{msg}");
-    assert!(s.run("file.compare", &json!({"path": csv.to_string_lossy(), "unit": "x"})).unwrap_err().contains("unknown unit"));
-    assert!(s.run("file.compare", &json!({"path": dir.join("a.bmp").to_string_lossy()})).is_err());
+    // Pixels compared on one side only are named.
+    let gap = dir.join("gap.csv");
+    std::fs::write(&gap, rows.join("\n").replacen(&rows[0][..rows[0].find(',').unwrap()], "", 1)).unwrap();
+    let msg = s.run("measure.compare", &json!({"path": gap.to_string_lossy(), "unit": "f"})).unwrap();
+    assert!(msg.starts_with("Compared 4799 pixels (0 with a temperature in the reference only, 1 here only)"), "{msg}");
+    assert!(s.run("measure.compare", &json!({"path": csv.to_string_lossy(), "unit": "x"})).unwrap_err().contains("unknown unit"));
+    assert!(s.run("measure.compare", &json!({"path": dir.join("a.bmp").to_string_lossy()})).is_err());
 }

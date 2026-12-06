@@ -37,8 +37,17 @@ fn pixels_without_a_temperature_are_left_out_and_counted() {
     let reference = raster(2, &[1.0, f32::NAN, 3.0, f32::NAN]);
     let file = raster(2, &[1.0, 2.0, f32::NAN, f32::NAN]);
     let c = compare(&file, &reference).unwrap();
-    assert_eq!((c.compared, c.missing, c.missing_in_reference), (1, 1, 1));
+    assert_eq!((c.compared, c.only_in_reference, c.only_here), (1, 1, 1));
     assert_eq!(c.largest_deviation_k, 0.0);
+    // The values agree, but pixels went uncompared: the targets are not met.
+    assert!(c.against_targets().iter().all(|t| t.2) && !c.complete() && !c.meets_targets());
+    // One value in a reference full of gaps doesn't pass either.
+    let mut sparse = vec![f32::NAN; 100];
+    sparse[0] = 5.0;
+    assert!(!compare(&raster(10, &[5.0; 100]), &raster(10, &sparse)).unwrap().meets_targets());
+    // Both without a temperature in the same pixels: complete.
+    let c = compare(&raster(2, &[1.0, f32::NAN]), &raster(2, &[1.0, f32::NAN])).unwrap();
+    assert!(c.complete() && c.meets_targets());
     // Nothing compared meets no target.
     let none = compare(&raster(1, &[f32::NAN]), &raster(1, &[1.0])).unwrap();
     assert_eq!(none.compared, 0);
@@ -64,6 +73,9 @@ fn targets_are_met_up_to_their_limits_and_the_bias_by_its_size() {
 fn images_of_different_sizes_are_refused() {
     let e = compare(&raster(2, &[1.0; 4]), &raster(4, &[1.0; 4])).unwrap_err().to_string();
     assert!(e.contains("2×2") && e.contains("4×1"), "{e}");
+    // Nor are rasters whose values don't fill their size.
+    let short = Raster { width: 2, height: 2, celsius: vec![1.0; 3] };
+    assert!(compare(&short, &raster(2, &[1.0; 4])).is_err() && compare(&raster(2, &[1.0; 4]), &short).is_err());
 }
 
 #[test]
@@ -78,6 +90,10 @@ fn csv_exports_in_their_usual_forms_are_read() {
         ("a header and a blank line", "Temperature [°C]\nImage: test\n\n20.5,21,-3.25\n22,23.5,24\n"),
         ("trailing separators", "20.5;21;-3.25;\n22;23.5;24;\n"),
         ("quotes and a byte-order mark", "\u{feff}\"20.5\",\"21\",\"-3.25\"\n\"22\",\"23.5\",\"24\"\n"),
+        ("quoted decimal commas", "\"20,5\",\"21\",\"-3,25\"\n\"22\",\"23,5\",\"24\"\n"),
+        ("tabs with decimal commas", "20,5\t21\t-3,25\n22\t23,5\t24\n"),
+        ("rows of separators only, as spreadsheets pad", "Title;;\n;;\n20,5;21;-3,25\n22;23,5;24\n;;\n"),
+        ("CR LF and a header in quotes", "\"x\";\"y\";\"z\"\r\n20.5;21;-3.25\r\n22;23.5;24\r\n"),
     ] {
         assert_eq!(read_csv(text.as_bytes(), Unit::Celsius).unwrap(), want, "{what}");
     }
@@ -91,6 +107,15 @@ fn csv_values_are_read_in_their_unit_and_empty_fields_have_no_temperature() {
     assert!((f.celsius[0] - 0.0).abs() < 1e-4 && (f.celsius[1] - 100.0).abs() < 1e-3);
     let gaps = read_csv(b"1,,3\n4,5,6\n", Unit::Celsius).unwrap();
     assert!(gaps.celsius[1].is_nan() && gaps.celsius.iter().filter(|c| c.is_finite()).count() == 5);
+    // NaN, also in the first row, is a pixel without a temperature, not a header.
+    let nan = read_csv(b"1,NaN\n2,3\n", Unit::Celsius).unwrap();
+    assert_eq!((nan.width, nan.height), (2, 2));
+    assert!(nan.celsius[1].is_nan());
+    // A leading empty field keeps its place.
+    let lead = read_csv(b"\t1\t2\n3\t4\t5\n", Unit::Celsius).unwrap();
+    assert!(lead.celsius[0].is_nan() && lead.width == 3);
+    // A value that overflows when converted is refused, not counted as missing.
+    assert!(read_csv(b"1,2\n3,1e38\n", Unit::Fahrenheit).is_err());
 }
 
 #[test]
