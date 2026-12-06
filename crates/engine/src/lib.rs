@@ -1379,7 +1379,7 @@ impl Session {
         }
         // Any saved analysis, by its name: this file's or another's, before it exists, however the path is spelled
         // (relative, through a link, in other case). Its own under another name too, if it exists.
-        let named = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(analysis::SUFFIX));
+        let named = path.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(analysis::SUFFIX));
         let own = self.doc.as_ref().is_some_and(|doc| planck_thermogram::same_file(path, &analysis::sidecar_path(&doc.path)));
         if named || own {
             return Err(format!("refusing to write over a saved analysis ({}); choose another name", analysis::SUFFIX));
