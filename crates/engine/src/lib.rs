@@ -1624,8 +1624,8 @@ mod tests {
     #[test]
     fn a_file_chosen_again_while_it_is_read_takes_the_analysis_shown_then() {
         let (mut s, folder, _dir) = session("again-changed");
-        s.opening.fetch_add(1, Ordering::Relaxed);
         s.open_at(1).unwrap();
+        s.opening.fetch_add(1, Ordering::Relaxed);
         s.run("measure.add", &serde_json::json!({"items": [{"shape": "1,1", "name": "Here"}]})).unwrap();
         // The window asked about the change, and it was let go: b is chosen again.
         s.let_go_of_changes();

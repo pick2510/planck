@@ -69,8 +69,8 @@ file back as the camera wrote it.
 - **Only what reads back.** An analysis the reader would refuse (a range end past 10⁶ °C, an ellipse on a file
   without one, a shape outside the image, parameters that give no temperatures) is not saved; the status bar says
   why, and the changes stay unsaved.
-- **A sidecar not read.** When the file was opened without its sidecar (`--no-analysis`, `--analysis PATH`), or one
-  was written beside it since, a plain save keeps it; *Save analysis as…* to its name, or `"replace": true`,
+- **A sidecar not read.** When the file was opened without its sidecar (`--no-analysis`, or `--analysis` with
+  another file) and it wasn't applied since, or one was written beside it since, a plain save keeps it; *Save analysis as…* to its name, or `"replace": true`,
   writes over it. *File's own* asks first too when there are changes not saved.
 
 ## Which image a sidecar belongs to

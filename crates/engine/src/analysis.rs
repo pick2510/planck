@@ -445,6 +445,12 @@ impl Session {
     pub fn apply_analysis_file(&mut self, path: &Path) -> Result<String, String> {
         let text = read_capped(path)?.ok_or_else(|| format!("{} does not exist", file_name(path)))?;
         self.apply_analysis(&text).map_err(|e| format!("{}: {e}", file_name(path)))?;
+        // The file's own sidecar, applied by hand: read now, so a plain save may write over it.
+        if let Some(doc) = self.doc.as_mut()
+            && planck_thermogram::same_file(path, &sidecar_path(&doc.path))
+        {
+            doc.sidecar = SidecarState::Applied;
+        }
         Ok(format!("Applied the analysis from {}", file_name(path)))
     }
 

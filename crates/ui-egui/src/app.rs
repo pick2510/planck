@@ -1191,7 +1191,7 @@ impl App {
         }
         let Some(path) = dialog.save_file() else { return false };
         // Not over the analysis about to be applied (it would be lost before it is read).
-        if self.pending_analysis().is_some_and(|p| p == path) {
+        if self.pending_analysis().is_some_and(|p| p == path || planck_thermogram::same_file(&p, &path)) {
             self.session.status = format!("error: {} is the analysis about to be applied: save elsewhere", planck_engine::file_name(&path));
             return false;
         }

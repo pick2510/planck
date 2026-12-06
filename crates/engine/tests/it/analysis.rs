@@ -562,6 +562,13 @@ fn what_planck_could_not_read_back_or_must_not_replace_is_not_saved() {
     assert_eq!(std::fs::read_to_string(sidecar_path(&a)).unwrap(), "{}");
     s.run("analysis.save", &json!({"replace": true})).unwrap();
     assert_eq!(opened(&a).sidecar_state(), SidecarState::Applied);
+    // Its own sidecar applied by hand counts as read.
+    let mut s = Session::default();
+    s.set_read_sidecars(false);
+    s.open(&a, false).unwrap();
+    s.run("analysis.apply", &json!({"path": sidecar_path(&a).to_str().unwrap()})).unwrap();
+    s.run("measure.add", &json!({"items": [{"shape": "4,4"}]})).unwrap();
+    s.run("analysis.save", &Value::Null).unwrap();
 }
 
 #[test]
