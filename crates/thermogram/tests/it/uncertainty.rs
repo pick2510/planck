@@ -275,7 +275,48 @@ fn a_pixel_one_way_leaves_without_a_temperature_takes_the_other_way() {
 fn a_tiny_assumed_uncertainty_does_not_read_as_none() {
     assert_eq!(Input::Emissivity.format(0.02), "±0.02");
     assert_eq!(Input::Emissivity.format(0.00004), "±0.00004");
+    assert_eq!(Input::Emissivity.format(0.00005), "±0.00005");
+    assert_eq!(Input::Emissivity.format(0.00012), "±0.00012");
     assert_eq!(Input::Reflected.format(2.0), "±2 K");
     assert_eq!(Input::Humidity.format(0.05), "±5 % points");
     assert_eq!(Input::Humidity.format(0.0000001), "±0.00001 % points");
+}
+
+/// A one-pixel float TIFF (20.5 °C) whose ImageDescription claims `count` bytes it doesn't have.
+fn tiff_claiming_a_description(count: u32) -> Vec<u8> {
+    let entries: [(u16, u16, u32, u32); 11] = [
+        (256, 3, 1, 1),     // width
+        (257, 3, 1, 1),     // height
+        (258, 3, 1, 32),    // bits per sample
+        (259, 3, 1, 1),     // no compression
+        (262, 3, 1, 1),     // black is zero
+        (270, 2, count, 0), // ImageDescription, ASCII, `count` bytes at offset 0
+        (273, 4, 1, 146),   // strip offset: after the header and the directory
+        (277, 3, 1, 1),     // samples per pixel
+        (278, 3, 1, 1),     // rows per strip
+        (279, 4, 1, 4),     // strip byte count
+        (339, 3, 1, 3),     // float samples
+    ];
+    let mut b = b"II*\0".to_vec();
+    b.extend(8u32.to_le_bytes());
+    b.extend(u16::try_from(entries.len()).unwrap().to_le_bytes());
+    for (tag, kind, n, value) in entries {
+        b.extend(tag.to_le_bytes());
+        b.extend(kind.to_le_bytes());
+        b.extend(n.to_le_bytes());
+        b.extend(value.to_le_bytes());
+    }
+    b.extend(0u32.to_le_bytes());
+    assert_eq!(b.len(), 146);
+    b.extend(20.5f32.to_le_bytes());
+    b
+}
+
+#[test]
+fn a_tiff_claiming_a_huge_description_reads_without_reading_it() {
+    for count in [500_000_000, u32::MAX] {
+        let t = planck_thermogram::plain::read_tiff(&tiff_claiming_a_description(count)).unwrap();
+        assert_eq!(t.at(0, 0), Some(20.5), "{count}");
+        assert!(planck_thermogram::plain::read_uncertainty_tiff(&tiff_claiming_a_description(count)).is_err());
+    }
 }

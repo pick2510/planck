@@ -661,6 +661,13 @@ fn uncertainties_given_come_back_with_the_temperatures() {
     let o = cli(&[&["export", &file, "-o", &out, "--uncertainty"], &u[..]].concat());
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(std::fs::metadata(&*out).unwrap().len() > 80 * 60 * 4);
+    // Never taken for temperatures: refused when opened or compared against.
+    let o = cli(&["inspect", &out]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("uncertainty map"));
+    let o = cli(&["compare", &file, &out]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("uncertainty map"));
     // Usage errors, told before the file is read: no uncertainties given, or not a TIFF.
     assert_eq!(cli(&["export", &file, "-o", &out, "--uncertainty"]).status.code(), Some(2));
     let png = dir().join("u.png");

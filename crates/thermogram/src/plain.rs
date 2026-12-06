@@ -42,7 +42,13 @@ fn decode_tiff(data: &[u8], uncertainty: bool) -> Result<Thermogram> {
     let mut limits = Limits::default();
     limits.decoding_buffer_size = usize::try_from(MAX_FILE_LEN).unwrap_or(usize::MAX);
     let mut decoder = Decoder::new(Cursor::new(data)).map_err(tiff_err)?.with_limits(limits);
-    let is_uncertainty = decoder.get_tag_ascii_string(Tag::ImageDescription).is_ok_and(|d| d == UNCERTAINTY_DESCRIPTION);
+    // The description's length first: a hostile one could claim hundreds of megabytes.
+    let fits = decoder
+        .image_ifd()
+        .find_entry(Tag::ImageDescription)
+        .is_some_and(|e| e.count() <= u64::try_from(UNCERTAINTY_DESCRIPTION.len() + 8).unwrap_or(u64::MAX));
+    let is_uncertainty =
+        fits && decoder.get_tag_ascii_string(Tag::ImageDescription).is_ok_and(|d| d.trim_end_matches('\0') == UNCERTAINTY_DESCRIPTION);
     if is_uncertainty != uncertainty {
         return Err(Error::NotThermal(if is_uncertainty {
             "this TIFF is planck's uncertainty map (standard uncertainties in kelvin), not temperatures".to_owned()
