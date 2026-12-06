@@ -575,7 +575,14 @@ impl Session {
             if !t.measurements.iter().any(|m| m.shape == shape) && !touches(&shape, w, h) {
                 return Err(format!("{} lies outside the {}×{} image", short(name), t.width(), t.height()));
             }
-            let label = measure::check_name(name)?;
+            // A name the file itself shows is taken as the file has it (a camera's label may be longer than one
+            // typed may be).
+            let label =
+                match t.measurements.iter().find(|f| f.display_label() == name && std::mem::discriminant(&f.shape) == std::mem::discriminant(&shape))
+                {
+                    Some(f) => f.label.clone(),
+                    None => measure::check_name(name)?,
+                };
             let m = Measurement { label, shape };
             let shown = m.display_label();
             let lower = shown.to_lowercase();

@@ -486,6 +486,8 @@ fn render_keeps_the_saved_scale_where_no_option_says_otherwise() {
     // A saved range running downwards renders, as the viewer shows it.
     run(&["run", &file, "--cmd", r#"range.set={"low":40,"high":20}"#, "--cmd", "analysis.save"]);
     run(&["render", &file, "-o", saved.to_str().unwrap()]);
+    // Given by an option, the range rises.
+    assert_eq!(cli(&["render", &file, "--min", "25", "-o", saved.to_str().unwrap()]).status.code(), Some(1));
 }
 
 #[cfg(unix)]
