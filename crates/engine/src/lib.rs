@@ -123,9 +123,10 @@ pub struct Doc {
     file_state: Option<analysis::Snapshot>,
     /// What became of its sidecar.
     sidecar: analysis::SidecarState,
-    /// A saved analysis was applied to it (its sidecar or one chosen), and not gone back from: its colour scale is
-    /// the analysis's, not the session's, and doesn't go on to the next file.
-    analysis_applied: bool,
+    /// A saved analysis was applied to it (its sidecar or one chosen), and not gone back from: the settings before
+    /// the first one, and as the last one left them. What the analysis set and nobody changed since is its file's,
+    /// not the session's, and doesn't go on to the next file.
+    applied: Option<(analysis::Snapshot, analysis::Snapshot)>,
     fit: FitJob,
     edge_plane: Option<Plane>,
     composite: Option<Composite>,
@@ -151,7 +152,7 @@ impl Doc {
             baseline: None,
             file_state: None,
             sidecar: analysis::SidecarState::None,
-            analysis_applied: false,
+            applied: None,
             fit: FitJob::NotNeeded,
             edge_plane: None,
             composite: None,

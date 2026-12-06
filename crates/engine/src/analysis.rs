@@ -169,7 +169,7 @@ fn params_json(r: &Radiometry) -> Map<String, Value> {
 /// A fraction as the percentage that gives it back exactly when divided by 100 (as `params.set` does), and the
 /// shortest such: 0.37 → 37, not 37.00000000000001. A humidity set in percent always has one near `f × 100`; for
 /// the rare fraction with none, `f × 100`.
-fn percent(f: f64) -> f64 {
+pub(crate) fn percent(f: f64) -> f64 {
     let p = f * 100.0;
     let (mut up, mut down) = (p, p);
     let mut near = vec![p];
@@ -383,8 +383,12 @@ impl Session {
             self.restore(before);
             return Err(e);
         }
-        if let Some(doc) = self.doc.as_mut() {
-            doc.analysis_applied = true;
+        let after = self.snapshot();
+        if let Some(doc) = self.doc.as_mut()
+            && let Some(after) = after
+        {
+            let first = doc.applied.take().map_or(before, |(first, _)| first);
+            doc.applied = Some((first, after));
         }
         self.mark_saved();
         Ok(String::new())
@@ -403,24 +407,37 @@ impl Session {
         let s = self.doc.as_ref().ok_or("no file is open")?.file_state.clone().ok_or("no file is open")?;
         self.restore(s);
         if let Some(doc) = self.doc.as_mut() {
-            doc.analysis_applied = false;
+            doc.applied = None;
         }
         Ok("Back to the file's own measurements and settings".to_owned())
     }
 
-    /// Before another file is shown: the colour scale and alignment setting an applied analysis brought go back to
-    /// the session's (what they were before it), so they don't go on to the next file.
+    /// Before another file is shown: each setting of the colour scale and alignment that an applied analysis set,
+    /// and that wasn't changed since, goes back to what it was before (so it doesn't go on to the next file). One
+    /// chosen after the analysis was applied stays, as any choice goes on with the folder's next file.
     pub(crate) fn leave_analysis(&mut self) {
-        let Some(s) = self.doc.as_ref().filter(|d| d.analysis_applied).and_then(|d| d.file_state.clone()) else { return };
-        self.set_palette(s.palette);
-        self.view.palette = s.palette;
-        self.view.auto_range = s.auto_range;
-        self.view.range = s.range;
-        self.view.colours = s.colours;
-        self.view.below = s.below;
-        self.view.above = s.above;
-        self.view.auto_align = s.auto_align;
-        self.breaks = s.breaks;
+        let Some((before, after)) = self.doc.as_ref().and_then(|d| d.applied.clone()) else { return };
+        let v = self.view;
+        if v.palette == after.palette {
+            self.set_palette(before.palette);
+        }
+        if (v.auto_range, v.range) == (after.auto_range, after.range) {
+            self.view.auto_range = before.auto_range;
+            self.view.range = before.range;
+        }
+        if (v.colours, &self.breaks) == (after.colours, &after.breaks) {
+            self.view.colours = before.colours;
+            self.breaks = before.breaks;
+        }
+        if v.below == after.below {
+            self.view.below = before.below;
+        }
+        if v.above == after.above {
+            self.view.above = before.above;
+        }
+        if v.auto_align == after.auto_align {
+            self.view.auto_align = before.auto_align;
+        }
     }
 
     pub(crate) fn snapshot(&self) -> Option<Snapshot> {

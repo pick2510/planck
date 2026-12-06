@@ -42,8 +42,8 @@ file back as the camera wrote it.
   - `planck-cli` applies the sidecar in every command that opens a file, except `thumbnail`, which shows the file as
     the folder strip does. `--analysis PATH` applies another sidecar instead; `--no-analysis` ignores it.
   - The colour scale and the alignment setting an analysis brings belong to its file. Going on to the next file,
-    they return to what they were before it was applied (as the range set by hand otherwise goes on with the
-    folder's next file).
+    each that wasn't changed since returns to what it was before the analysis was applied; one chosen after it goes
+    on with the folder's next file, as any choice does.
   - A file asked for is read in the background. If the analysis shown changes while it is read, the file read is
     not shown, so the change isn't lost; the status bar says so.
 - **Refused sidecars.** A sidecar is applied whole or not at all. One that can't be applied is reported (status bar;
@@ -127,5 +127,6 @@ pixel.
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that isn't finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`)
 that isn't finite or reaches 10⁶ °C; parameters that `params.set` refuses; a sidecar over 16 MiB. A refusal quotes
-at most 40 characters of the sidecar. A later version that changes the meaning of a key gets a new `version`. This planck refuses a version it
+at most 40 characters of any text or value from the sidecar (a parameter's number is shown as `params.set` shows
+it). A later version that changes the meaning of a key gets a new `version`. This planck refuses a version it
 doesn't know, rather than guessing.

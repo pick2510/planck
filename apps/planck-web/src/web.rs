@@ -174,7 +174,8 @@ impl eframe::App for WebApp {
             self.app.report(format!("error: {}", problems.join("; ")));
         }
         self.app.ui(ui, frame);
-        self.unsaved.set(self.app.unsaved());
+        // Asked after the frame, so a change made in it counts (a reload may come before the next one).
+        self.unsaved.set(self.app.session().unsaved());
         if self.app.take_open_request()
             && let Err(e) = self.pick()
         {

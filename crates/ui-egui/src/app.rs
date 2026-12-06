@@ -1328,11 +1328,11 @@ impl App {
     fn handle_input(&mut self, ctx: &egui::Context) {
         // A file dropped on the desktop is a path (its folder is listed). In a browser it is only a name, read by
         // the page and handed over through `open_files`.
+        // Of several, a thermogram before an analysis (its own sidecar then comes with it).
         let dropped = ctx.input(|i| {
-            i.raw.dropped_files.iter().find_map(|f| {
-                let p = f.path();
-                (!p.as_os_str().is_empty()).then(|| p.to_path_buf())
-            })
+            let paths: Vec<PathBuf> = i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect();
+            let sidecar = |p: &PathBuf| planck_engine::analysis::may_be_sidecar(&p.to_string_lossy());
+            paths.iter().find(|p| !sidecar(p)).or_else(|| paths.first()).cloned()
         });
         if let Some(path) = dropped.filter(|_| !self.browser) {
             // A saved analysis dropped is applied to the file shown, which stays.

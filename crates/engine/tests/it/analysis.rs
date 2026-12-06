@@ -395,6 +395,14 @@ fn an_analysis_stays_with_its_file() {
     assert!(s.view().auto_range && s.view().colours == 0, "{:?}", s.view());
     s.run("analysis.revert", &Value::Null).unwrap();
     assert!(s.view().auto_range && s.view().colours == 0);
+    // A choice made after the analysis was applied goes on to the next file; what it set and nobody changed
+    // doesn't.
+    let mut s = opened(&a);
+    s.run("view.palette", &json!({"palette": "inferno"})).unwrap();
+    s.run("file.next", &Value::Null).unwrap();
+    super::settle(&mut s);
+    assert_eq!(format!("{:?}", s.view().palette), "Inferno");
+    assert!(s.view().auto_range && s.view().colours == 0);
 }
 
 #[test]
