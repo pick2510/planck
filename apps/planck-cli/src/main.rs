@@ -573,9 +573,10 @@ struct MeasurementReport {
     label: String,
     shape: planck_thermogram::Shape,
     celsius: Option<planck_thermogram::measure::Reading>,
-    /// With --u-…: the reading's standard uncertainties (k = 1), propagated from the uncertainties given.
+    /// With --u-…: the reading's standard uncertainties (k = 1), propagated from the uncertainties given; `null`
+    /// where unknown (a moved parameter leaves a pixel it reads without a temperature both ways).
     #[serde(skip_serializing_if = "Option::is_none")]
-    uncertainty: Option<ReadingBudget>,
+    uncertainty: Option<Option<ReadingBudget>>,
 }
 
 fn run(command: Command) -> Result<String, String> {
@@ -609,7 +610,7 @@ fn run(command: Command) -> Result<String, String> {
                         label: m.display_label(),
                         shape: m.shape.clone(),
                         celsius: m.read(t),
-                        uncertainty: s.reading_uncertainty(i),
+                        uncertainty: s.doc().and_then(|d| d.propagation.as_ref()).filter(|_| m.read(t).is_some()).map(|_| s.reading_uncertainty(i)),
                     })
                     .collect(),
                 uncertainties: u.uncertainties(),
@@ -899,7 +900,8 @@ fn run(command: Command) -> Result<String, String> {
 fn plus_minus(kelvin: f64, unit: Unit) -> String {
     #[allow(clippy::cast_possible_truncation)] // uncertainties fit f32
     let v = unit.span_from_celsius(kelvin as f32);
-    format!("± {v:.2} {}", if unit == Unit::Fahrenheit { "°F" } else { "K" })
+    let d = planck_thermogram::uncertainty::decimals(f64::from(v));
+    format!("± {v:.d$} {}", if unit == Unit::Fahrenheit { "°F" } else { "K" })
 }
 
 /// Where an uncertainty comes from, on one line.
@@ -957,7 +959,12 @@ fn inspect_text(s: &Session) -> String {
     for (i, meas) in measurements.iter().enumerate() {
         let r = meas.read(t);
         let u = s.reading_uncertainty(i);
-        let pm = |b: Option<&Budget>| b.map(|b| format!(" {}", plus_minus(b.combined_k, Unit::Celsius))).unwrap_or_default();
+        let unknown = u.is_none() && d.propagation.is_some();
+        let pm = |b: Option<&Budget>| match b {
+            Some(b) => format!(" {}", plus_minus(b.combined_k, Unit::Celsius)),
+            None if unknown => " ± unknown".to_owned(),
+            None => String::new(),
+        };
         let v = match (&meas.shape, r) {
             (_, None) => "no temperature".to_owned(),
             (planck_thermogram::Shape::Spot { .. }, Some(r)) => format!("{}{}", c(r.mean), pm(u.as_ref().map(|u| &u.mean))),

@@ -2109,7 +2109,8 @@ fn span_symbol(unit: Unit) -> &'static str {
 fn plus_minus(kelvin: f64, unit: Unit) -> String {
     #[allow(clippy::cast_possible_truncation)] // uncertainties fit f32
     let v = unit.span_from_celsius(kelvin as f32);
-    format!("± {v:.2} {}", span_symbol(unit))
+    let d = planck_thermogram::uncertainty::decimals(f64::from(v));
+    format!("± {v:.d$} {}", span_symbol(unit))
 }
 
 /// A standard uncertainty's field, `value · scale` shown, 0 shown as "–" (none given). The new value when changed.

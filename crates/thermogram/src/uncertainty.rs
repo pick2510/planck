@@ -112,12 +112,10 @@ impl Input {
     fn moved(self, r: &Radiometry, delta: f64) -> Option<Radiometry> {
         let mut m = *r;
         let v = self.slot(&mut m);
-        let original = *v;
         *v += delta;
-        // A file's own value outside the range (the transmission clamps it) is not held against the step.
         let inside = match self {
-            Input::Distance => *v >= 0.0 || original < 0.0,
-            Input::Humidity => (0.0..=1.0).contains(v) || !(0.0..=1.0).contains(&original),
+            Input::Distance => *v >= 0.0,
+            Input::Humidity => (0.0..=1.0).contains(v),
             _ => true, // the rest is what `problem` checks
         };
         (inside && m.problem().is_none()).then_some(m)
@@ -178,7 +176,7 @@ pub struct ReadingBudget {
 
 /// The propagated uncertainties of one thermogram under one set of parameters and uncertainties. The contributions
 /// depend on a pixel's raw value alone, so they are kept per raw value (at most 65 536, whatever the image's size).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Propagation {
     /// The inputs given that act on this file, with their uncertainties.
     inputs: Vec<(Input, f64)>,
@@ -205,7 +203,15 @@ pub fn propagate(t: &Thermogram, u: &Uncertainties) -> Result<Option<Propagation
     if let Some(p) = r.problem() {
         return Err(Error::Unsupported(format!("no temperatures to propagate to: {p}")));
     }
-    let inputs: Vec<(Input, f64)> = u.given().into_iter().filter(|(i, _)| i.matters(&r)).collect();
+    let given = u.given();
+    let inputs: Vec<(Input, f64)> = given.iter().copied().filter(|(i, _)| i.matters(&r)).collect();
+    if inputs.is_empty() {
+        let names: Vec<&str> = given.iter().map(|(i, _)| i.label()).collect();
+        return Err(Error::Unsupported(format!(
+            "the {} changes nothing in this file (no atmosphere model, or no window): give an uncertainty that acts on it",
+            names.join(", ")
+        )));
+    }
     let base = r.converter();
     let mut steps = Vec::with_capacity(inputs.len());
     for &(input, ui) in &inputs {
@@ -249,13 +255,15 @@ pub fn propagate(t: &Thermogram, u: &Uncertainties) -> Result<Option<Propagation
                 (None, Some(b)) => t0 - b,
                 (None, None) => f64::NAN,
             };
+            // Beyond f32 (hostile calibrations) counts as unknown.
+            let c = if (c as f32).is_finite() { c } else { f64::NAN };
             sum += c * c;
             if let Some(slot) = table.get_mut(v) {
                 *slot = c as f32;
             }
         }
         if let Some(slot) = combined.get_mut(v) {
-            *slot = sum.sqrt() as f32;
+            *slot = if (sum.sqrt() as f32).is_finite() { sum.sqrt() as f32 } else { f32::NAN };
         }
     }
     Ok(Some(Propagation { inputs, tables, combined }))
@@ -344,4 +352,15 @@ impl Propagation {
         let mean: Vec<f64> = sum.iter().map(|s| s / n as f64).collect();
         Some(ReadingBudget { min: self.budget(&self.signed(coldest?.1))?, max: self.budget(&self.signed(hottest?.1))?, mean: self.budget(&mean)? })
     }
+}
+
+/// Decimals to show an uncertainty `v` with: two, or as many as give it two significant digits when it is smaller
+/// (so a small uncertainty doesn't read as none).
+pub fn decimals(v: f64) -> usize {
+    if v == 0.0 || !v.is_finite() || v.abs() >= 0.005 {
+        return 2;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // small, positive
+    let d = (1.0 - v.abs().log10().floor()).clamp(2.0, 12.0) as usize;
+    d
 }

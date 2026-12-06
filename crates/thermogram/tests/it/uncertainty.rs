@@ -195,6 +195,10 @@ fn inputs_the_file_does_not_use_contribute_nothing() {
     assert_eq!(acting, [Input::Emissivity, Input::Reflected, Input::WindowTransmission]);
     let b = p.at(&t, 2, 2).unwrap();
     assert!(b.contributions.iter().all(|c| c.kelvin > 0.0), "{b:?}");
+    // Given only inputs that change nothing: refused, not a propagated ± 0.
+    let none_act = Uncertainties { distance_m: 1.0, humidity: 0.05, window_k: 2.0, ..Default::default() };
+    let e = propagate(&t, &none_act).unwrap_err().to_string();
+    assert!(e.contains("distance, relative humidity, window temperature changes nothing"), "{e}");
 }
 
 #[test]

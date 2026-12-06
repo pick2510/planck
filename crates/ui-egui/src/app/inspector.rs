@@ -116,8 +116,10 @@ impl App {
                         let mean_pm = budget.as_ref().map(|b| {
                             #[allow(clippy::cast_possible_truncation)] // uncertainties fit f32
                             let v = unit.span_from_celsius(b.mean.combined_k as f32);
-                            format!(" ±{v:.2}")
+                            let d = planck_thermogram::uncertainty::decimals(f64::from(v));
+                            format!(" ±{v:.d$}")
                         });
+                        let mean_pm = mean_pm.or_else(|| unknown.then(|| " ± unknown".to_owned()));
                         let short = format!(
                             "max {}  min {}  mean {}{} {}",
                             bare(r.max),

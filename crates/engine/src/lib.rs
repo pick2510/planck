@@ -968,11 +968,16 @@ impl Session {
         }
         self.invalidate();
         let given = u.given();
+        let acting = self.doc.as_ref().and_then(|d| d.propagation.as_ref()).map_or_else(|| given.clone(), |p| p.inputs().to_vec());
         Ok(if given.is_empty() {
             "No uncertainties: temperatures are shown without".to_owned()
         } else {
-            let names: Vec<&str> = given.iter().map(|(i, _)| i.label()).collect();
-            format!("Uncertainties propagated from the assumed uncertainty of the {}", names.join(", "))
+            let names: Vec<&str> = acting.iter().map(|(i, _)| i.label()).collect();
+            let mut msg = format!("Uncertainties propagated from the assumed uncertainty of the {}", names.join(", "));
+            if acting.len() < given.len() {
+                msg += " (the others change nothing in this file)";
+            }
+            msg
         })
     }
 

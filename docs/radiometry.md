@@ -213,8 +213,9 @@ where both do, its uncertainty is unknown, and so is that of every measurement r
 
 A pixel's contributions depend on its raw value alone, since all pixels share the parameters. They are computed
 once for each raw value the image holds, at most 65 536, whatever the image's size. Inputs the file does not use
-(the atmosphere's without an atmosphere model, the window's temperature without a window) are left out. The
-inputs are:
+(the atmosphere's without an atmosphere model, the window's temperature without a window) are left out; given only
+such inputs, the uncertainties are refused rather than shown as ± 0. Results show two decimals, or two significant
+digits where an uncertainty is smaller than that. The inputs are:
 
 | Input | Unit of its uncertainty | Acts where |
 |---|---|---|
@@ -255,7 +256,7 @@ is first order: a moved input may make another pixel the coldest or hottest.
 | Range ends | emissivity 1, humidity 1, a short distance and no window: the one-sided difference | 10⁻⁵ K |
 | Inputs the file does not use | left out of the budget | exact |
 | A pixel one way left without a temperature | every pixel of a scene at emissivity 0.3 under a ±15 K reflected temperature: the one-sided difference where one way has none, unknown where both have none | 10⁻⁵, relative |
-| Refusals | negative, infinite or not-a-number uncertainties; an uncertainty past its range both ways; a file of temperatures | as stated |
+| Refusals | negative, infinite or not-a-number uncertainties; an uncertainty past its range both ways; only inputs the file does not use; a file of temperatures | as stated |
 
 ## References
 
