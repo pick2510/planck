@@ -64,7 +64,7 @@ pub(crate) struct Snapshot {
 }
 
 /// A number as JSON, as short as the f32 it is (0.1, not 0.10000000149011612); it reads back as the same f32.
-fn num(v: f32) -> Value {
+pub(crate) fn num(v: f32) -> Value {
     format!("{v}").parse::<f64>().ok().filter(|v| v.is_finite()).map_or(Value::Null, Value::from)
 }
 
@@ -74,7 +74,7 @@ fn point(x: f32, y: f32) -> Value {
 
 /// A shape as saved: `[x, y]` a spot, `[x, y, w, h]` a box, `[[x, y], …]` a line (two points) or polyline,
 /// `{"ellipse": [x1, y1, x2, y2]}` an ellipse. Exactly as held, so a camera's box drawn backwards stays so.
-fn shape_json(shape: &Shape) -> Value {
+pub(crate) fn shape_json(shape: &Shape) -> Value {
     match shape {
         &Shape::Spot { x, y } => point(x, y),
         &Shape::Area { x, y, w, h } => json!([num(x), num(y), num(w), num(h)]),
@@ -153,7 +153,7 @@ fn touches(shape: &Shape, w: f32, h: f32) -> bool {
 }
 
 /// The parameters as saved (radiometric files only): as `params.set` takes them, humidity in percent.
-fn params_json(r: &Radiometry) -> Map<String, Value> {
+pub(crate) fn params_json(r: &Radiometry) -> Map<String, Value> {
     let mut p = Map::new();
     p.insert("emissivity".to_owned(), json!(r.emissivity));
     if r.models_atmosphere() {

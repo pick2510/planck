@@ -11,6 +11,7 @@ pub mod clip;
 pub mod cmd;
 pub mod folder;
 pub mod prefs;
+pub mod stats;
 pub mod thumbs;
 
 pub use prefs::Prefs;
@@ -1556,18 +1557,17 @@ impl Session {
         // Any saved analysis, by its name: a .json file (this file's or another's, saved beside it or elsewhere by
         // Save Analysis As), before it exists, however the path is spelled (relative, in other case), and also when
         // the name given is a link, or a chain of links, to one (the write would follow them, and create it if it is
-        // missing). No export is JSON. Its own under another name too, if it exists.
-        let json = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(".json"));
-        let mut named = json(path) || std::fs::canonicalize(path).is_ok_and(|p| json(&p));
-        let mut hop = path.to_path_buf();
-        for _ in 0..40 {
-            let Ok(target) = std::fs::read_link(&hop) else { break };
-            hop = hop.parent().map_or_else(|| target.clone(), |dir| dir.join(&target));
-            named |= json(&hop);
-        }
+        // missing). No other export is JSON (the measurements' statistics, which may be, check their own way:
+        // [`Session::refuse_for_json`]). Its own under another name too, if it exists.
+        let named =
+            destination_names(path).iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(".json")));
         let own = self.doc.as_ref().is_some_and(|doc| planck_thermogram::same_file(path, &analysis::sidecar_path(&doc.path)));
         if named || own {
             return Err("refusing to write over a .json file (a saved analysis); choose another name".to_owned());
+        }
+        // A saved analysis under any other name (Save Analysis As takes one without .json too), by what it holds.
+        if holds_analysis(path) {
+            return Err("refusing to write over a saved analysis; choose another name".to_owned());
         }
         Ok(())
     }
@@ -1666,6 +1666,36 @@ fn kind(shape: &Shape) -> &'static str {
         Shape::Line { .. } => "line",
         Shape::Polyline { .. } => "polyline",
     }
+}
+
+/// The file at `path` (through links) is a saved analysis: JSON with `"planck": "analysis"`. Only a file small
+/// enough to be one (a save stops at 16 MiB) and starting like JSON is read through.
+pub(crate) fn holds_analysis(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !meta.is_file() || meta.len() > 17 << 20 {
+        return false;
+    }
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut bytes = Vec::new();
+    if f.read_to_end(&mut bytes).is_err() || bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|v| v.get("planck").and_then(serde_json::Value::as_str) == Some("analysis"))
+}
+
+/// The names a write to `path` may land under: the path itself, what it resolves to, and each link on the way when
+/// it is a link, or a chain of links (the write follows them, and creates the last if it is missing).
+pub(crate) fn destination_names(path: &Path) -> Vec<PathBuf> {
+    let mut names = vec![path.to_path_buf()];
+    names.extend(std::fs::canonicalize(path));
+    let mut hop = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(target) = std::fs::read_link(&hop) else { break };
+        hop = hop.parent().map_or_else(|| target.clone(), |dir| dir.join(&target));
+        names.push(hop.clone());
+    }
+    names
 }
 
 pub fn file_name(path: &Path) -> String {

@@ -160,6 +160,9 @@ pub struct Reading {
     pub min: f32,
     pub max: f32,
     pub mean: f32,
+    /// How many temperatures were read: the pixels inside an area with one, a line's or polyline's samples along
+    /// it (a pixel may be sampled more than once), 1 for a spot.
+    pub pixels: usize,
 }
 
 impl Measurement {
@@ -249,7 +252,7 @@ impl Acc {
 
     fn finish(self) -> Option<Reading> {
         #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-        (self.n > 0).then(|| Reading { min: self.min, max: self.max, mean: (self.sum / self.n as f64) as f32 })
+        (self.n > 0).then(|| Reading { min: self.min, max: self.max, mean: (self.sum / self.n as f64) as f32, pixels: self.n })
     }
 }
 

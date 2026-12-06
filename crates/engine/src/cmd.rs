@@ -641,6 +641,31 @@ static COMMANDS: &[CommandSpec] = &[
         |s, p| s.export_uncertainty(&path(p)?),
     ),
     spec(
+        "export.measurements",
+        "Save measurement statistics…",
+        "Export › Measurements",
+        "path: string, format?: \"csv\" | \"json\" (default: by extension, .csv or .json), separator?: \"comma\" (decimal point, default) | \"semicolon\" (decimal comma) | \"tab\" (CSV only)",
+        &["path", "format", "separator"],
+        need_measurement,
+        |s, p| {
+            use crate::stats::StatsFormat;
+            let separator = csv_separator(p)?;
+            let format = match text(p, "format")? {
+                Some("csv") => Some(StatsFormat::Csv(separator.unwrap_or_default())),
+                Some("json") => Some(StatsFormat::Json),
+                Some(f) => return Err(format!("unknown format {f:?} (use csv or json)")),
+                None => StatsFormat::by_name(&path(p)?).map(|f| match f {
+                    StatsFormat::Csv(_) => StatsFormat::Csv(separator.unwrap_or_default()),
+                    json => json,
+                }),
+            };
+            if separator.is_some() && !matches!(format, Some(StatsFormat::Csv(_))) {
+                return Err("separator: only for CSV (format \"csv\" or a .csv path)".to_owned());
+            }
+            s.export_measurements(&path(p)?, format)
+        },
+    ),
+    spec(
         "export.temperatures",
         "Save temperatures…",
         "Export › Temperatures",
@@ -648,13 +673,7 @@ static COMMANDS: &[CommandSpec] = &[
         &["path", "format", "separator"],
         need_file,
         |s, p| {
-            let separator = match text(p, "separator")? {
-                None => None,
-                Some(id) => Some(
-                    planck_thermogram::plain::CsvSeparator::parse(id)
-                        .ok_or_else(|| format!("unknown separator {id:?} (use comma, semicolon or tab)"))?,
-                ),
-            };
+            let separator = csv_separator(p)?;
             let csv = |sep: Option<_>| TemperatureFormat::Csv(sep.unwrap_or_default());
             let format = match text(p, "format")? {
                 Some("tiff") => Some(TemperatureFormat::Tiff),
@@ -674,6 +693,13 @@ static COMMANDS: &[CommandSpec] = &[
         },
     ),
 ];
+
+/// The `separator` parameter, if given.
+fn csv_separator(p: &Map<String, Value>) -> Result<Option<planck_thermogram::plain::CsvSeparator>, String> {
+    text(p, "separator")?
+        .map(|id| planck_thermogram::plain::CsvSeparator::parse(id).ok_or_else(|| format!("unknown separator {id:?} (use comma, semicolon or tab)")))
+        .transpose()
+}
 
 /// A palette's id in commands (`hot-metal`).
 pub fn palette_id(p: Palette) -> String {

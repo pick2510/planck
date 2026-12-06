@@ -1,0 +1,231 @@
+//! The measurements' statistics as a table: one row per measurement, written as CSV (for a spreadsheet) or JSON
+//! (for a program), with the image's name and the parameters they were read under.
+//!
+//! The numbers are the ones the viewer shows (minimum, maximum and mean in °C, from [`Measurement::read`]), at full
+//! precision: each written as the shortest text that reads back as the same 32-bit float. With the parameters'
+//! uncertainties given, each reading's propagated standard uncertainty (k = 1, kelvin) is written beside it.
+
+use std::path::Path;
+
+use planck_thermogram::measure::Measurement;
+use planck_thermogram::plain::CsvSeparator;
+use serde_json::{Map, Value, json};
+
+use crate::analysis::{self, num, params_json, shape_json};
+use crate::{Session, file_name, kind};
+
+/// What a JSON export says it is (`"planck": "measurements"`), and the version of its layout.
+pub const JSON_KIND: &str = "measurements";
+pub const JSON_VERSION: u64 = 1;
+
+/// The largest existing file looked into before writing a JSON export over it (an export is far smaller).
+const MAX_PEEK: u64 = 64 << 20;
+
+/// How the statistics are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatsFormat {
+    /// One row per measurement, separated so, with a header row.
+    Csv(CsvSeparator),
+    /// One object, its measurements in an array.
+    Json,
+}
+
+impl StatsFormat {
+    /// The format a path's extension names: `.csv` (comma) or `.json`.
+    pub fn by_name(path: &Path) -> Option<Self> {
+        match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+            Some("csv") => Some(StatsFormat::Csv(CsvSeparator::Comma)),
+            Some("json") => Some(StatsFormat::Json),
+            _ => None,
+        }
+    }
+}
+
+/// One measurement's row.
+struct Row<'a> {
+    m: &'a Measurement,
+    /// As the camera stored it (one moved or renamed here is one's own), as a saved analysis tells.
+    camera: bool,
+    reading: Option<planck_thermogram::measure::Reading>,
+    /// The minimum's, maximum's and mean's standard uncertainties, kelvin.
+    uncertainty: Option<[f64; 3]>,
+}
+
+impl Session {
+    fn stats_rows(&self) -> Result<Vec<Row<'_>>, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        if doc.measurements.is_empty() {
+            return Err("there are no measurements".to_owned());
+        }
+        let t = &doc.t;
+        Ok(doc
+            .measurements
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let reading = m.read(t);
+                Row {
+                    m,
+                    camera: t.measurements.iter().any(|f| f.shape == m.shape && f.display_label() == m.display_label()),
+                    reading,
+                    uncertainty: reading.and_then(|_| self.reading_uncertainty(i)).map(|b| [b.min.combined_k, b.max.combined_k, b.mean.combined_k]),
+                }
+            })
+            .collect())
+    }
+
+    /// The measurements' statistics encoded as `format`: the bytes [`Session::export_measurements`] writes.
+    pub fn measurements_bytes(&self, format: StatsFormat) -> Result<Vec<u8>, String> {
+        let rows = self.stats_rows()?;
+        let uncertain = self.doc.as_ref().is_some_and(|d| d.propagation.is_some());
+        Ok(match format {
+            StatsFormat::Csv(sep) => csv(&rows, sep, uncertain).into_bytes(),
+            StatsFormat::Json => {
+                let v = self.stats_json(&rows, uncertain)?;
+                let mut out = serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?;
+                out.push(b'\n');
+                out
+            }
+        })
+    }
+
+    fn stats_json(&self, rows: &[Row<'_>], uncertain: bool) -> Result<Value, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let t = &doc.t;
+        // As short as the 32-bit float it rounds to: an uncertainty needs no more digits than a temperature.
+        #[allow(clippy::cast_possible_truncation)]
+        let k = |v: f64| num(v as f32);
+        let measurements: Vec<Value> = rows
+            .iter()
+            .map(|r| {
+                let mut o = Map::new();
+                o.insert("name".to_owned(), Value::String(r.m.display_label()));
+                o.insert("kind".to_owned(), Value::String(kind(&r.m.shape).to_owned()));
+                o.insert("camera".to_owned(), Value::Bool(r.camera));
+                o.insert("shape".to_owned(), shape_json(&r.m.shape));
+                o.insert("pixels".to_owned(), json!(r.reading.map_or(0, |r| r.pixels)));
+                o.insert("min".to_owned(), r.reading.map_or(Value::Null, |r| num(r.min)));
+                o.insert("max".to_owned(), r.reading.map_or(Value::Null, |r| num(r.max)));
+                o.insert("mean".to_owned(), r.reading.map_or(Value::Null, |r| num(r.mean)));
+                if uncertain {
+                    o.insert(
+                        "uncertainty".to_owned(),
+                        r.uncertainty.map_or(Value::Null, |[min, max, mean]| json!({ "min": k(min), "max": k(max), "mean": k(mean) })),
+                    );
+                }
+                Value::Object(o)
+            })
+            .collect();
+        let mut o = Map::new();
+        o.insert("planck".to_owned(), Value::String(JSON_KIND.to_owned()));
+        o.insert("version".to_owned(), json!(JSON_VERSION));
+        o.insert("savedBy".to_owned(), Value::String(format!("planck {}", env!("CARGO_PKG_VERSION"))));
+        o.insert("file".to_owned(), json!({ "name": file_name(&doc.path), "width": t.width(), "height": t.height() }));
+        o.insert("unit".to_owned(), json!({ "temperature": "celsius", "uncertainty": "kelvin, standard (k = 1)" }));
+        o.insert(
+            "parameters".to_owned(),
+            t.metadata.radiometry.filter(|_| t.is_radiometric()).map_or(Value::Null, |r| Value::Object(params_json(&r))),
+        );
+        o.insert("measurements".to_owned(), Value::Array(measurements));
+        Ok(Value::Object(o))
+    }
+
+    /// Writes the measurements' statistics to `path`, as `format` or by its extension (`.csv`, `.json`).
+    pub fn export_measurements(&self, path: &Path, format: Option<StatsFormat>) -> Result<String, String> {
+        let format = format.or_else(|| StatsFormat::by_name(path)).ok_or("measurements are exported as .csv or .json")?;
+        if format == StatsFormat::Json {
+            self.refuse_for_json(path)?;
+        } else {
+            self.refuse_input(path)?;
+        }
+        let bytes = self.measurements_bytes(format)?;
+        std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(format!("Saved {}", path.display()))
+    }
+
+    /// [`Session::refuse_input`] for a JSON export, which may be named `.json`: still never the open thermogram or
+    /// its saved analysis, nor any `….planck.json`; an existing `.json` file only if it is such an export already
+    /// (another JSON file may be a saved analysis under another name, or anything else).
+    pub fn refuse_for_json(&self, path: &Path) -> Result<(), String> {
+        let names = crate::destination_names(path);
+        let lower = |p: &std::path::PathBuf| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
+        if names.iter().filter_map(lower).any(|n| n.ends_with(analysis::SUFFIX)) {
+            return Err("refusing to write over a saved analysis (….planck.json); choose another name".to_owned());
+        }
+        if !names.iter().filter_map(lower).any(|n| n.ends_with(".json")) {
+            return self.refuse_input(path);
+        }
+        // Named .json, but a link on to a thermogram's name (one not there yet would be made, holding JSON).
+        let thermogram = |n: &String| n.rsplit_once('.').is_some_and(|(_, e)| planck_thermogram::EXTENSIONS.contains(&e));
+        if names.iter().filter_map(lower).any(|n| thermogram(&n)) {
+            return Err("refusing to write a JSON export under a thermogram's name; choose another name".to_owned());
+        }
+        if let Some(doc) = self.doc.as_ref() {
+            if planck_thermogram::same_file(path, &doc.path) {
+                return Err("refusing to overwrite the open thermogram; choose another name".to_owned());
+            }
+            if planck_thermogram::same_file(path, &analysis::sidecar_path(&doc.path)) {
+                return Err("refusing to write over a .json file (a saved analysis); choose another name".to_owned());
+            }
+        }
+        match std::fs::metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Ok(m) if m.is_file() && m.len() <= MAX_PEEK && is_export(path) => Ok(()),
+            Ok(m) if m.is_dir() => Err(format!("{} is a folder", path.display())),
+            _ => Err("refusing to write over a .json file that is not a planck measurements export; choose another name".to_owned()),
+        }
+    }
+}
+
+/// The file holds a JSON measurements export (`"planck": "measurements"`).
+fn is_export(path: &Path) -> bool {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .is_some_and(|v| v.get("planck").and_then(Value::as_str) == Some(JSON_KIND))
+}
+
+/// The table as CSV: a header row, then one row per measurement. Temperatures in °C and uncertainties in kelvin, each
+/// as the shortest text that reads back as the same float (a decimal comma with `;`); empty where there is none.
+fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool) -> String {
+    let s = match sep {
+        CsvSeparator::Comma => ',',
+        CsvSeparator::Semicolon => ';',
+        CsvSeparator::Tab => '\t',
+    };
+    let decimal = |v: String| if sep == CsvSeparator::Semicolon { v.replace('.', ",") } else { v };
+    let f32_cell = |v: Option<f32>| v.filter(|v| v.is_finite()).map(|v| decimal(format!("{v}"))).unwrap_or_default();
+    #[allow(clippy::cast_possible_truncation)]
+    let f64_cell = |v: Option<f64>| f32_cell(v.map(|v| v as f32));
+    let mut header = vec!["name", "kind", "camera", "pixels", "min_celsius", "max_celsius", "mean_celsius"];
+    if uncertain {
+        header.extend(["u_min_k", "u_max_k", "u_mean_k"]);
+    }
+    let mut out = header.join(&s.to_string());
+    out.push_str("\r\n");
+    for r in rows {
+        let mut cells = vec![
+            text_cell(&r.m.display_label(), s),
+            kind(&r.m.shape).to_owned(),
+            r.camera.to_string(),
+            r.reading.map_or(0, |r| r.pixels).to_string(),
+            f32_cell(r.reading.map(|r| r.min)),
+            f32_cell(r.reading.map(|r| r.max)),
+            f32_cell(r.reading.map(|r| r.mean)),
+        ];
+        if uncertain {
+            let [min, max, mean] = r.uncertainty.map_or([None; 3], |u| u.map(Some));
+            cells.extend([min, max, mean].map(f64_cell));
+        }
+        out.push_str(&cells.join(&s.to_string()));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// A name as a CSV cell: one starting like a formula (a file's name can be anything) gets an apostrophe first, so a
+/// spreadsheet takes it as text; one holding the separator, a quote or a line break is quoted, its quotes doubled.
+fn text_cell(name: &str, sep: char) -> String {
+    let name = if name.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{name}") } else { name.to_owned() };
+    if name.contains([sep, '"', '\n', '\r']) { format!("\"{}\"", name.replace('"', "\"\"")) } else { name }
+}
