@@ -1011,6 +1011,14 @@ fn in_a_browser_files_come_as_bytes_and_leave_as_downloads() {
     assert!(desktop.query_by_role_and_label(Role::Button, "Save…").is_none(), "Escape closes it");
     desktop.get_by_role_and_label(Role::Button, "Temperatures…").click();
     desktop.run_steps(2);
+    // Escape on the open separator list closes the list, not the chooser.
+    desktop.get_by_role_and_label(Role::RadioButton, "CSV, °C (text, for spreadsheets)").click();
+    desktop.run_steps(1);
+    desktop.get_by_label("Separator").click();
+    desktop.run_steps(2);
+    desktop.key_press(egui::Key::Escape);
+    desktop.run_steps(2);
+    assert!(desktop.query_by_role_and_label(Role::Button, "Save…").is_some(), "the chooser stays");
     desktop.get_by_role_and_label(Role::Button, "Cancel").click();
     desktop.run_steps(2);
     assert!(desktop.query_by_role_and_label(Role::Button, "Save…").is_none(), "and so does Cancel");

@@ -1513,6 +1513,8 @@ impl App {
         // Esc cancels a drawing, then closes the shortcuts, About, format or profile window, then stops a search.
         if escape && drawing {
             self.cancel_drawing();
+        } else if escape && egui::Popup::is_any_open(ctx) {
+            // The popup (a list opened in a window) closes, not the window under it.
         } else if escape && (self.show_shortcuts || self.show_about || self.export_choice.is_some()) {
             self.show_shortcuts = false;
             self.show_about = false;

@@ -680,7 +680,6 @@ impl App {
         });
     }
 
-    /// Asks what to do with an analysis not saved before leaving its file: save it, let it go, or stay.
     /// The format of an export: a list to pick from (with the CSV's separator under it), then Save… asks where
     /// (a browser downloads it).
     fn export_window(&mut self, ctx: &egui::Context, what: Export) {
@@ -740,7 +739,8 @@ impl App {
         }
         if save {
             let format = if csv(picked) { ExportFormat::Temperatures(TemperatureFormat::Csv(self.csv_separator)) } else { picked };
-            // Closed first: the desktop's save dialog waits for its answer.
+            // The chooser goes with the next frame; the desktop's save dialog blocks until answered, with this
+            // frame's chooser still drawn behind it.
             self.export_choice = None;
             self.save_export(format);
         } else if cancel || modal.should_close() {
@@ -748,6 +748,7 @@ impl App {
         }
     }
 
+    /// Asks what to do with an analysis not saved before leaving its file: save it, let it go, or stay.
     fn leave_window(&mut self, ctx: &egui::Context) {
         if self.leave.is_none() {
             return;

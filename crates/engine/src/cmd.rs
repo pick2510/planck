@@ -592,7 +592,7 @@ static COMMANDS: &[CommandSpec] = &[
         "export.temperatures",
         "Save temperatures…",
         "Export › Temperatures",
-        "path: string, format?: \"tiff\" (32-bit float °C) | \"png16\" (16-bit centikelvin) | \"csv\" (text, °C) (default: by extension), separator?: \"comma\" (decimal point, default) | \"semicolon\" (decimal comma) | \"tab\" (CSV only)",
+        "path: string, format?: \"tiff\" (32-bit float °C) | \"png16\" (16-bit centikelvin) | \"csv\" (text, °C) (default: by extension), separator?: \"comma\" (decimal point, default) | \"semicolon\" (decimal comma) | \"tab\" (CSV only: format csv or a .csv path)",
         &["path", "format", "separator"],
         need_file,
         |s, p| {
@@ -609,8 +609,11 @@ static COMMANDS: &[CommandSpec] = &[
                 Some("png16") => Some(TemperatureFormat::Png16),
                 Some("csv") => Some(csv(separator)),
                 Some(f) => return Err(format!("unknown format {f:?} (use tiff, png16 or csv)")),
-                // A separator says CSV.
-                None => separator.map(|s| csv(Some(s))),
+                // A separator says CSV, for a .csv name (as `planck-cli export --separator`).
+                None => {
+                    let named_csv = path(p)?.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csv"));
+                    separator.filter(|_| named_csv).map(|s| csv(Some(s)))
+                }
             };
             if separator.is_some() && !matches!(format, Some(TemperatureFormat::Csv(_))) {
                 return Err("separator: only for CSV".to_owned());

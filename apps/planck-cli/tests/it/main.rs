@@ -642,7 +642,10 @@ fn a_csv_export_compares_back_exactly() {
     let o = cli(&["compare", &file, semi.to_str().unwrap(), "--json", "--check"]);
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!((v["compared"].as_u64(), v["largest_deviation_k"].as_f64()), (Some(32), Some(0.0)), "{v}");
-    let cmd = format!(r#"export.temperatures={{"path":{},"separator":"semicolon"}}"#, serde_json::to_string(named.to_str().unwrap()).unwrap());
+    let cmd = format!(
+        r#"export.temperatures={{"path":{},"format":"csv","separator":"semicolon"}}"#,
+        serde_json::to_string(named.to_str().unwrap()).unwrap()
+    );
     assert!(cli(&["run", &file, "--cmd", &cmd]).status.success());
     assert_eq!(std::fs::read(&named).unwrap(), std::fs::read(&semi).unwrap());
     // A separator is for CSV only.
@@ -652,4 +655,9 @@ fn a_csv_export_compares_back_exactly() {
         format!(r#"export.temperatures={{"path":{},"format":"tiff","separator":"tab"}}"#, serde_json::to_string(named.to_str().unwrap()).unwrap());
     let o = cli(&["run", &file, "--cmd", &cmd]);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("separator: only for CSV"), "{}", String::from_utf8_lossy(&o.stderr));
+    // Without a format, the name must be .csv, as on the command line.
+    let tiff = dir().join("sep.tiff");
+    let cmd = format!(r#"export.temperatures={{"path":{},"separator":"tab"}}"#, serde_json::to_string(tiff.to_str().unwrap()).unwrap());
+    let o = cli(&["run", &file, "--cmd", &cmd]);
+    assert!(!o.status.success() && !tiff.exists(), "{}", String::from_utf8_lossy(&o.stderr));
 }
