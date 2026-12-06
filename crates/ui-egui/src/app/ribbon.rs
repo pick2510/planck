@@ -73,7 +73,10 @@ impl App {
             "ui.quit" if self.browser => Some("In a browser, close the tab to leave planck"),
             "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" => file,
             "ui.rename" => file.or_else(|| self.session.disabled_reason("measure.remove")).or_else(|| self.selected.is_none().then_some(SELECT)),
-            "ui.parameters" => self.session.disabled_reason("params.set"),
+            "ui.parameters" | "ui.uncertainties" => self.session.disabled_reason("params.set"),
+            "params.uncertaintyClear" => {
+                self.session.disabled_reason(id).or_else(|| self.session.uncertainties().is_empty().then_some("No uncertainties are given"))
+            }
             // Drawn on the thermal image, as spots are added.
             "ui.drawLine" | "ui.drawPolyline" => self.session.disabled_reason("measure.addSpot"),
             "ui.profile" => file.or_else(|| {
@@ -515,6 +518,20 @@ impl App {
                 }
             });
         });
+        self.group(ui, "Uncertainty", |this, ui| {
+            let on = this.view().uncertainty_map;
+            if this.toggle(ui, Size::Big, "view.uncertaintyMap", Icon::Uncertainty, "Uncertainty\nmap", on) {
+                this.run("view.uncertaintyMap", &json!({ "on": !on }));
+            }
+            widgets::stack(ui, |ui| {
+                if this.button(ui, Size::Small, "ui.uncertainties", Icon::Params, "Uncertainties…") {
+                    this.run_ui("ui.uncertainties", &Value::Null);
+                }
+                if this.button(ui, Size::Small, "params.uncertaintyClear", Icon::Remove, "No uncertainties") {
+                    this.run("params.uncertaintyClear", &Value::Null);
+                }
+            });
+        });
     }
 
     fn photo(&mut self, ui: &mut egui::Ui) {
@@ -613,6 +630,11 @@ impl App {
                 this.export_dialog(Export::Temperatures);
             }
         });
+        self.group(ui, "Uncertainty", |this, ui| {
+            if this.button(ui, Size::Big, "export.uncertainty", Icon::ExportUncertainty, "Uncertainty\nmap…") {
+                this.export_dialog(Export::Uncertainty);
+            }
+        });
     }
 
     fn view_tab(&mut self, ui: &mut egui::Ui) {
@@ -687,6 +709,7 @@ impl App {
         let (title, mut picked) = match what {
             Export::Picture => ("Save the picture", self.picture_format),
             Export::Temperatures => ("Save the temperatures", self.temperature_format),
+            Export::Uncertainty => ("Save the uncertainty map", ExportFormat::Uncertainty),
         };
         let csv = |f: ExportFormat| matches!(f, ExportFormat::Temperatures(TemperatureFormat::Csv(_)));
         let mut save = false;
@@ -736,6 +759,7 @@ impl App {
         match what {
             Export::Picture => self.picture_format = picked,
             Export::Temperatures => self.temperature_format = picked,
+            Export::Uncertainty => {}
         }
         if save {
             let format = if csv(picked) { ExportFormat::Temperatures(TemperatureFormat::Csv(self.csv_separator)) } else { picked };

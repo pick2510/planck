@@ -27,6 +27,7 @@ pub mod palette;
 pub mod plain;
 pub mod radiometry;
 pub mod testo;
+pub mod uncertainty;
 pub mod units;
 
 use std::path::Path;
@@ -372,7 +373,11 @@ fn probe_reader<R: std::io::Read + std::io::Seek>(mut f: R, len: u64, bmt: bool)
     let mut head = [0u8; 26];
     let Ok(n) = f.read(&mut head) else { return false };
     let head = head.get(..n).unwrap_or_default();
-    if head.starts_with(b"FFF\0") || head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") || head.starts_with(infratec::MAGIC) {
+    if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
+        // planck's uncertainty map is passed over like an ordinary image: it holds no temperatures.
+        return !plain::is_uncertainty_map(f);
+    }
+    if head.starts_with(b"FFF\0") || head.starts_with(infratec::MAGIC) {
         return true;
     }
     if head.starts_with(b"\x89PNG\r\n\x1a\n") {

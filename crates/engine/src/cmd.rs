@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use planck_thermogram::compose::Mode;
 use planck_thermogram::measure::{self, Shape};
+use planck_thermogram::uncertainty::Uncertainties;
 use planck_thermogram::{Palette, Unit};
 use serde_json::{Map, Value};
 
@@ -80,6 +81,15 @@ fn need_measurement(s: &Session) -> Option<&'static str> {
 fn need_radiometric(s: &Session) -> Option<&'static str> {
     need_file(s).or_else(|| {
         s.doc().is_some_and(|d| !d.t.is_radiometric()).then_some("This file holds temperatures, not raw sensor values: its parameters can't change")
+    })
+}
+
+fn need_propagation(s: &Session) -> Option<&'static str> {
+    need_radiometric(s).or_else(|| {
+        s.doc().filter(|d| d.propagation.is_none()).map(|d| match d.uncertainty_problem {
+            Some(_) => "The uncertainties given can't be propagated for this file (params.uncertainty says why)",
+            None => "Give the parameters' uncertainties first (Measure › Parameters)",
+        })
     })
 }
 
@@ -484,6 +494,39 @@ static COMMANDS: &[CommandSpec] = &[
         },
     ),
     spec("params.reset", "Reset to the file's values", "Measure › Parameters", "", &[], need_radiometric, |s, _| s.reset_params()),
+    spec(
+        "params.uncertainty",
+        "Uncertainties of the parameters",
+        "Measure › Uncertainty",
+        "standard uncertainties (k = 1), each 0 or more, 0 for none; those left out stay: emissivity?, distance? (m), \
+         reflected? (K), air? (K), humidity? (% points), window? (transmission), windowTemperature? (K): numbers",
+        &["emissivity", "distance", "reflected", "air", "humidity", "window", "windowTemperature"],
+        need_radiometric,
+        |s, p| {
+            let mut u = *s.uncertainties();
+            let set = |key: &str, slot: &mut f64, scale: f64| -> Result<(), String> {
+                if let Some(v) = number(p, key)? {
+                    *slot = v * scale;
+                }
+                Ok(())
+            };
+            set("emissivity", &mut u.emissivity, 1.0)?;
+            set("distance", &mut u.distance_m, 1.0)?;
+            set("reflected", &mut u.reflected_k, 1.0)?;
+            set("air", &mut u.atmosphere_k, 1.0)?;
+            set("humidity", &mut u.humidity, 0.01)?;
+            set("window", &mut u.window_transmission, 1.0)?;
+            set("windowTemperature", &mut u.window_k, 1.0)?;
+            s.set_uncertainties(u)
+        },
+    ),
+    spec("params.uncertaintyClear", "No uncertainties", "Measure › Uncertainty", "", &[], need_file, |s, _| {
+        s.set_uncertainties(Uncertainties::default())
+    }),
+    spec("view.uncertaintyMap", "Uncertainty map", "Measure › Uncertainty", "on?: bool (default: toggle)", &["on"], need_propagation, |s, p| {
+        let on = toggle(p, s.view().uncertainty_map)?;
+        s.set_uncertainty_map(on)
+    }),
     spec("align.auto", "Correct parallax automatically", "Photo › Alignment", "on?: bool (default: toggle)", &["on"], need_photo, |s, p| {
         let on = toggle(p, s.view().auto_align)?;
         s.set_auto_align(on);
@@ -587,6 +630,15 @@ static COMMANDS: &[CommandSpec] = &[
                 if c.meets_targets() { "all targets met" } else { "not all targets met" }
             ))
         },
+    ),
+    spec(
+        "export.uncertainty",
+        "Save uncertainty map…",
+        "Export › Uncertainty",
+        "path: string (.tif or .tiff; 32-bit float, kelvin)",
+        &["path"],
+        need_propagation,
+        |s, p| s.export_uncertainty(&path(p)?),
     ),
     spec(
         "export.temperatures",

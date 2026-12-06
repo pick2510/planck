@@ -1,0 +1,14 @@
+# Uncertainties assumed for the FLIR sample's parameters, dark theme: the Parameters card with its ± column, the
+# readings with their uncertainty, then the uncertainty map.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "measure.add", "params": {"items": [{"shape": [40, 30], "name": "Wall"}, {"shape": [10, 35, 25, 15]}]}}
+{"cmd": "params.uncertainty", "params": {"emissivity": 0.02, "reflected": 2, "humidity": 5}}
+{"click": "Measure", "role": "tab"}
+{"hover": [500, 400]}
+{"shot": "uncertainty-readings-dark.png"}
+{"click": "Uncertainties…"}
+{"shot": "uncertainty-params-dark.png"}
+{"cmd": "view.uncertaintyMap", "params": {"on": true}}
+{"hover": [500, 400]}
+{"shot": "uncertainty-map-dark.png"}

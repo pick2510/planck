@@ -25,6 +25,7 @@ use planck_thermogram::align::{self, Fit, Geometry, Plane};
 use planck_thermogram::compare;
 use planck_thermogram::compose::{self, Composite, Mode};
 use planck_thermogram::measure::{self, Measurement, Shape};
+use planck_thermogram::uncertainty::{self, Propagation, ReadingBudget, Uncertainties};
 use planck_thermogram::{Palette, Radiometry, Stats, Thermogram, Unit, palette, plain};
 
 pub use cmd::{CommandSpec, commands};
@@ -55,6 +56,9 @@ pub struct View {
     /// Thermal view. `None`: off.
     pub below: Option<f32>,
     pub above: Option<f32>,
+    /// The Thermal view shows each pixel's propagated uncertainty instead of its temperature (only while
+    /// uncertainties are given).
+    pub uncertainty_map: bool,
 }
 
 impl Default for View {
@@ -73,6 +77,7 @@ impl Default for View {
             colours: 0,
             below: None,
             above: None,
+            uncertainty_map: false,
         }
     }
 }
@@ -116,6 +121,10 @@ pub struct Doc {
     /// Working copy of the measurements (starts as the file's; never written back to it).
     pub measurements: Vec<Measurement>,
     pub stored_geometry: Option<Geometry>,
+    /// The temperatures' uncertainties from the session's [`Uncertainties`], if any are given.
+    pub propagation: Option<Propagation>,
+    /// Why the given uncertainties can't be propagated for this file.
+    pub uncertainty_problem: Option<String>,
     /// [`Thermogram::fingerprint`] of the image as read.
     pub fingerprint: u64,
     /// The analysis as last opened, applied or saved (see [`Session::unsaved`]).
@@ -149,6 +158,8 @@ impl Doc {
             extremes: None,
             measurements,
             stored_geometry,
+            propagation: None,
+            uncertainty_problem: None,
             fingerprint,
             baseline: None,
             file_state: None,
@@ -225,6 +236,9 @@ pub struct Session {
     background: [u8; 3],
     /// Counts the files opened, so a front end can drop state that belonged to the previous one.
     generation: u64,
+    /// Standard uncertainties of the measurement parameters, assumed by the user (none at first); kept while
+    /// browsing, for every file.
+    uncertainties: Uncertainties,
     /// Counts the times the measurements were replaced whole (an analysis applied or gone back from), so a front end
     /// can drop what it held for one of them (a name being edited, the selection).
     replaced: u64,
@@ -269,6 +283,7 @@ impl Session {
             breaks: None,
             background: [0, 0, 0],
             generation: 0,
+            uncertainties: Uncertainties::default(),
             replaced: 0,
             status: String::new(),
         }
@@ -479,7 +494,7 @@ impl Session {
             }
             let text = std::str::from_utf8(data).map_err(|_| format!("{}: not a planck analysis (not UTF-8 text)", file_name(name)))?;
             self.apply_analysis(text).map_err(|e| format!("{}: {e}", file_name(name)))?;
-            return Ok(format!("Applied the analysis from {}", file_name(name)));
+            return Ok(format!("Applied the analysis from {}{}", file_name(name), self.uncertainty_note()));
         }
         let names: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
         let sidecars = analysis::Given::new(sidecars, &names);
@@ -516,7 +531,13 @@ impl Session {
         let mut failed = 0;
         for (path, data) in list.iter() {
             if !planck_thermogram::probe_bytes(&path.to_string_lossy(), data) {
-                first_error.get_or_insert_with(|| format!("{}: not a thermogram planck reads", path.display()));
+                // An uncertainty map is passed over, but named for what it is.
+                let why = if plain::is_uncertainty_map(std::io::Cursor::new(&data[..])) {
+                    "planck's uncertainty map (standard uncertainties in kelvin), not temperatures"
+                } else {
+                    "not a thermogram planck reads"
+                };
+                first_error.get_or_insert_with(|| format!("{}: {why}", path.display()));
                 continue;
             }
             if failed == folder::MAX_FAILED_OPENS {
@@ -556,6 +577,9 @@ impl Session {
             None => format!("Opened {}: no temperatures in this file", file_name(&doc.path)),
         };
         self.doc = Some(doc);
+        // The map as chosen: the file's own parameters may not take the uncertainties where its sidecar's do.
+        let map = self.view.uncertainty_map;
+        self.repropagate();
         self.folder = folder;
         self.thumbs.set_files(&self.files, &self.folder);
         self.resume = None;
@@ -576,7 +600,17 @@ impl Session {
         if self.sidecar_state() != analysis::SidecarState::Applied {
             self.mark_saved();
         }
-        msg + &applied
+        // After the sidecar: its parameters may decide whether the uncertainties propagate.
+        if map && self.view.mode == Mode::Thermal && self.doc.as_ref().is_some_and(|d| d.propagation.is_some()) {
+            self.view.uncertainty_map = true;
+            self.invalidate();
+        }
+        msg + &applied + &self.uncertainty_note()
+    }
+
+    /// " (no uncertainties: …)" where the uncertainties given can't be propagated for the open file; else empty.
+    pub(crate) fn uncertainty_note(&self) -> String {
+        self.doc.as_ref().and_then(|d| d.uncertainty_problem.as_ref()).map(|p| format!(" (no uncertainties: {p})")).unwrap_or_default()
     }
 
     /// Starts a background search for the next (`delta` = 1) or previous (-1) thermogram in the folder; the result
@@ -694,8 +728,10 @@ impl Session {
 
     pub fn set_mode(&mut self, mode: Mode) -> Result<String, String> {
         self.mode_available(mode)?;
-        if mode != self.view.mode {
+        // The uncertainty map shows in the Thermal view only: another view shows temperatures again.
+        if mode != self.view.mode || (mode != Mode::Thermal && self.view.uncertainty_map) {
             self.view.mode = mode;
+            self.view.uncertainty_map &= mode == Mode::Thermal;
             self.invalidate();
         }
         Ok(String::new())
@@ -1003,6 +1039,110 @@ impl Session {
         };
     }
 
+    // ---- Uncertainty ----
+
+    /// The standard uncertainties assumed for the measurement parameters.
+    pub fn uncertainties(&self) -> &Uncertainties {
+        &self.uncertainties
+    }
+
+    /// Assumes these standard uncertainties for the measurement parameters, for this file and the next; all 0
+    /// gives none. Refused, and nothing changes, if they can't be propagated for the open file.
+    pub fn set_uncertainties(&mut self, u: Uncertainties) -> Result<String, String> {
+        if let Some(p) = u.problem() {
+            return Err(p);
+        }
+        // Propagated once: refused as a whole, or installed.
+        let propagation = match self.doc.as_ref() {
+            Some(doc) => uncertainty::propagate(&doc.t, &u).map_err(|e| problem_text(&e))?,
+            None => None,
+        };
+        self.uncertainties = u;
+        if let Some(doc) = self.doc.as_mut() {
+            (doc.propagation, doc.uncertainty_problem) = (propagation, None);
+            if doc.propagation.is_none() {
+                self.view.uncertainty_map = false;
+            }
+        }
+        self.invalidate();
+        let given = u.given();
+        let acting = self.doc.as_ref().and_then(|d| d.propagation.as_ref()).map_or_else(|| given.clone(), |p| p.inputs().to_vec());
+        Ok(if given.is_empty() {
+            "No uncertainties: temperatures are shown without".to_owned()
+        } else {
+            let names: Vec<&str> = acting.iter().map(|(i, _)| i.label()).collect();
+            let mut msg = format!("Uncertainties propagated from the assumed uncertainty of the {}", names.join(", "));
+            if acting.len() < given.len() {
+                msg += " (the others change nothing in this file)";
+            }
+            msg
+        })
+    }
+
+    /// Propagates the session's uncertainties to the open file's temperatures again.
+    fn repropagate(&mut self) {
+        let u = self.uncertainties;
+        if let Some(doc) = self.doc.as_mut() {
+            (doc.propagation, doc.uncertainty_problem) = match uncertainty::propagate(&doc.t, &u) {
+                Ok(p) => (p, None),
+                Err(e) => (None, Some(problem_text(&e))),
+            };
+            if doc.propagation.is_none() {
+                self.view.uncertainty_map = false;
+            }
+        }
+        self.invalidate();
+    }
+
+    /// The uncertainties of measurement `index`'s reading, where uncertainties are given.
+    pub fn reading_uncertainty(&self, index: usize) -> Option<ReadingBudget> {
+        let doc = self.doc.as_ref()?;
+        doc.propagation.as_ref()?.reading(doc.measurements.get(index)?, &doc.t)
+    }
+
+    /// Shows the uncertainty map in the Thermal view, or the temperatures again.
+    pub fn set_uncertainty_map(&mut self, on: bool) -> Result<String, String> {
+        if on && self.doc.as_ref().is_none_or(|d| d.propagation.is_none()) {
+            return Err("give the parameters' uncertainties first (params.uncertainty)".to_owned());
+        }
+        self.view.uncertainty_map = on;
+        if on {
+            self.view.mode = Mode::Thermal;
+        }
+        self.invalidate();
+        Ok(if on { "Showing each pixel's propagated uncertainty".to_owned() } else { "Showing temperatures".to_owned() })
+    }
+
+    /// The span the uncertainty map's colours cover, kelvin: 0 to the largest uncertainty.
+    pub fn uncertainty_map_range(&self) -> Option<(f32, f32)> {
+        let p = self.doc.as_ref()?.propagation.as_ref()?;
+        Some((0.0, map_top(p)))
+    }
+
+    /// Saves each pixel's propagated standard uncertainty (k = 1, kelvin) as a 32-bit float TIFF; `NaN` where
+    /// there is no temperature.
+    pub fn export_uncertainty(&mut self, path: &Path) -> Result<String, String> {
+        self.refuse_input(path)?;
+        match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+            Some("tif" | "tiff") => {}
+            _ => return Err("the uncertainty map is saved as .tif or .tiff".to_owned()),
+        }
+        let bytes = self.uncertainty_bytes()?;
+        std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        Ok(format!("Saved {}", path.display()))
+    }
+
+    /// The uncertainty map as a 32-bit float TIFF's bytes, as [`Session::export_uncertainty`] writes it.
+    pub fn uncertainty_bytes(&self) -> Result<Vec<u8>, String> {
+        plain::uncertainty_tiff_bytes(&self.uncertainty_raster()?).map_err(|e| e.to_string())
+    }
+
+    fn uncertainty_raster(&self) -> Result<Thermogram, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let p = doc.propagation.as_ref().ok_or("no uncertainties are given (params.uncertainty)")?;
+        Thermogram::new(doc.t.width(), doc.t.height(), p.map(&doc.t), planck_thermogram::SourceFormat::Tiff).map_err(|e| e.to_string())
+    }
+
     // ---- Picture ----
 
     /// Composes the picture again if the settings changed since the last one. `Ok(true)`: a new picture is ready.
@@ -1021,20 +1161,49 @@ impl Session {
             doc.edge_plane = doc.t.visible.as_deref().map(align::edges);
         }
         let lut = palette.lut_for(&doc.t);
-        let opts = compose::Options {
-            mode,
-            lut: &lut,
-            lo: range.0,
-            hi: range.1,
-            breaks: &breaks,
-            below: self.view.below,
-            above: self.view.above,
-            edges: if mode == Mode::Visible { 0.0 } else { edges },
-            geometry,
-            edge_plane: doc.edge_plane.as_ref(),
-            interpolate,
+        // The uncertainty map: the same palette over 0 to the largest uncertainty, in the Thermal view alone.
+        let map = match (&doc.propagation, self.view.uncertainty_map) {
+            (Some(p), true) => {
+                Some((Thermogram::new(doc.t.width(), doc.t.height(), p.map(&doc.t), planck_thermogram::SourceFormat::Tiff), map_top(p)))
+            }
+            _ => None,
         };
-        match compose::compose(&doc.t, &opts) {
+        let map_hi = map.as_ref().map_or(1e-3, |m| m.1);
+        let map = map.map(|m| m.0);
+        let opts = match map {
+            Some(_) => compose::Options {
+                mode: Mode::Thermal,
+                lut: &lut,
+                lo: 0.0,
+                hi: map_hi,
+                breaks: &[],
+                below: None,
+                above: None,
+                edges: 0.0,
+                geometry: None,
+                edge_plane: None,
+                interpolate,
+            },
+            None => compose::Options {
+                mode,
+                lut: &lut,
+                lo: range.0,
+                hi: range.1,
+                breaks: &breaks,
+                below: self.view.below,
+                above: self.view.above,
+                edges: if mode == Mode::Visible { 0.0 } else { edges },
+                geometry,
+                edge_plane: doc.edge_plane.as_ref(),
+                interpolate,
+            },
+        };
+        let composed = match &map {
+            Some(Ok(m)) => compose::compose(m, &opts),
+            Some(Err(e)) => Err(planck_thermogram::Error::Unsupported(e.to_string())),
+            None => compose::compose(&doc.t, &opts),
+        };
+        match composed {
             Ok(c) => {
                 doc.composite = Some(c);
                 Ok(true)
@@ -1237,18 +1406,25 @@ impl Session {
             doc.t.set_radiometry(r);
             doc.refresh_stats();
         }
+        self.repropagate();
         if self.view.auto_range {
             self.fit_range();
         }
         self.invalidate();
         // Pixels outside a calibration table have none under any parameters; the file's notes name them.
         let without = self.doc.as_ref().map_or(0, |d| d.t.without_temperature().saturating_sub(d.t.outside_calibration()));
-        match r.problem() {
+        let mut msg = match r.problem() {
             None if without == 0 => "Temperatures recomputed".to_owned(),
             None if without == 1 => "Temperatures recomputed (1 pixel has none with these parameters)".to_owned(),
             None => format!("Temperatures recomputed ({without} pixels have none with these parameters)"),
             Some(p) => format!("No temperatures: {p}"),
+        };
+        if r.problem().is_none()
+            && let Some(p) = self.doc.as_ref().and_then(|d| d.uncertainty_problem.as_ref())
+        {
+            msg += &format!(" (no uncertainties: {p})");
         }
+        msg
     }
 
     // ---- Export ----
@@ -1544,6 +1720,19 @@ fn merge_narrowest(breaks: &mut Vec<f32>, lo: f32, hi: f32) {
     {
         breaks.remove(i.min(breaks.len() - 1));
     }
+}
+
+/// An uncertainty refusal as a sentence for the status bar, without the error kind's prefix.
+fn problem_text(e: &planck_thermogram::Error) -> String {
+    match e {
+        planck_thermogram::Error::Unsupported(m) => m.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The top of the uncertainty map's colour span, kelvin: its largest uncertainty, at least a millikelvin.
+fn map_top(p: &Propagation) -> f32 {
+    p.max().max(1e-3)
 }
 
 #[cfg(test)]

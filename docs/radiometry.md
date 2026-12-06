@@ -1,9 +1,10 @@
 # Radiometry: from raw values to temperatures
 
 This page states every equation planck uses to turn a camera's raw values into object temperatures, where each one
-comes from, what it assumes, how it behaves at its limits, and how it is verified. The code is
-`crates/thermogram/src/radiometry.rs`; the tests are `crates/thermogram/tests/it/radiometry.rs`. Where a file
-format stores the constants is in [formats.md](formats.md). References in brackets are listed at the end.
+comes from, what it assumes, how it behaves at its limits, how it is verified, and how uncertain parameters make a
+temperature uncertain (section 8). The code is `crates/thermogram/src/radiometry.rs`; the tests are
+`crates/thermogram/tests/it/radiometry.rs`. Where a file format stores the constants is in [formats.md](formats.md).
+References in brackets are listed at the end.
 
 **What this page does not claim.** The equations below are verified as mathematics: planck computes what they
 say, to within a thousandth of a kelvin. No camera model is validated physically against a calibrated black-body
@@ -194,6 +195,69 @@ The table is computed by a test, which fails if it differs from what planck comp
 These run in `cargo xtask ci`. The roadmap's provisional target for the analytic round trip, 0.001 K, is met.
 Comparisons with camera makers' software and physical validation are separate steps of the roadmap (P0).
 
+## 8. Uncertainty propagated from assumed input uncertainties
+
+The parameters of the measurement equation are rarely known exactly: an emissivity from a table, a reflected
+temperature guessed. When the user states a **standard uncertainty** (k = 1) for some of them, planck propagates
+these to every temperature. Nothing is propagated when none is given (the default).
+
+**Method.** First-order propagation for uncorrelated inputs, the GUM's law of propagation of uncertainty [8, eq.
+10]: `u(T)² = Σᵢ (∂T/∂xᵢ · u(xᵢ))²`. Each contribution `∂T/∂xᵢ · u(xᵢ)` is found by finite differences over the
+uncertainty itself, a central-difference variant of Kragten's technique [9] (his moves each input one way only):
+the temperature is converted again with input `xᵢ` moved by `+u(xᵢ)` and by `−u(xᵢ)`, and the contribution is half
+the difference. Where one direction leaves the input's range (an emissivity of 1 cannot rise, a humidity of 0
+cannot fall, a distance not below 0), the one-sided difference is used; where both do, the uncertainty is refused.
+Where one direction leaves a pixel without a temperature (a low emissivity and a warmer surrounding can leave a
+cold pixel's signal below what the surroundings alone reflect), that pixel takes the one-sided difference too;
+where both do, its uncertainty is unknown, and so is that of every measurement reading it.
+
+A pixel's contributions depend on its raw value alone, since all pixels share the parameters. They are computed
+once for each raw value the image holds, at most 65 536, whatever the image's size. Inputs the file does not use
+(the atmosphere's without an atmosphere model, the window's temperature without a window) are left out; given only
+such inputs, the uncertainties are refused rather than shown as ± 0. Results show two decimals, or two significant
+digits where an uncertainty is smaller than that. The inputs are:
+
+| Input | Unit of its uncertainty | Acts where |
+|---|---|---|
+| Emissivity `ε` | – | always |
+| Reflected temperature `T_refl` | K | always |
+| Air temperature `T_atm` | K | the file models the atmosphere |
+| Distance `d` | m | the file models the atmosphere |
+| Relative humidity `ω` | percentage points | the file models the atmosphere |
+| Window transmission `w` | – | always |
+| Window temperature `T_win` | K | behind a window (`w` < 1) |
+
+**Measurements.** All pixels share the same parameters, so an input moves every pixel at once. The uncertainty of a
+measurement's mean takes each input's contribution as the mean of its pixels' signed contributions. That is how far
+the mean moves, and it is smaller than the mean of the sizes where pixels move opposite ways, for example on either
+side of the reflected temperature. The minimum's and maximum's are those of the coldest and hottest pixel. That too
+is first order: a moved input may make another pixel the coldest or hottest.
+
+**What it is, and what it is not.**
+
+- It is the spread the temperature has *if the inputs are as uncertain as assumed*: a statement about the
+  assumptions, labelled as such wherever it is shown. It is not the camera's accuracy.
+- It leaves out what is given no uncertainty. That includes the calibration constants, for which the makers
+  publish none, the camera's noise, the detector's non-uniformity, and the reading of the raw value.
+- Inputs are taken as uncorrelated. Minkina and Dudzik show by simulation that correlations between the inputs,
+  for example between the reflected and the air temperature, change the combined uncertainty [7, chapter 5].
+  Where they matter, this estimate is not enough.
+- It is first order. Uncertainties large enough to bend the measurement equation (very low emissivity, very long
+  distances) are where it is least exact; the one-sided differences at the ends of a range are only an
+  approximation there.
+
+**Verification** (`crates/thermogram/tests/it/uncertainty.rs`):
+
+| What | How | Tolerance |
+|---|---|---|
+| Each contribution | against `\|∂T/∂x\|·u` with the derivative taken by central differences a thousand times finer, all seven inputs, at three pixels of a scene at 20 m in humid air behind a window | 1 % |
+| Combined uncertainty | against a Monte Carlo simulation: 20 000 draws of all seven inputs from normal distributions with the stated uncertainties, as GUM Supplement 1 [10] describes, at three pixels | 3 % of the simulated standard deviation |
+| Measurements | the mean's contributions against how far the mean of a box moves when each input moves; the minimum and maximum against their pixels; spots and lines | 10⁻⁴ K |
+| Range ends | emissivity 1, humidity 1, a short distance and no window: the one-sided difference | 10⁻⁵ K |
+| Inputs the file does not use | left out of the budget | exact |
+| A pixel one way left without a temperature | every pixel of a scene at emissivity 0.3 under a ±15 K reflected temperature: the one-sided difference where one way has none, unknown where both have none | 10⁻⁵, relative |
+| Refusals | negative, infinite or not-a-number uncertainties; an uncertainty past its range both ways; only inputs the file does not use; a file of temperatures | as stated |
+
 ## References
 
 1. R. Usamentiaga, P. Venegas, J. Guerediaga, L. Vega, J. Molleda, F. G. Bulnes: *Infrared Thermography for
@@ -219,6 +283,15 @@ Comparisons with camera makers' software and physical validation are separate st
    [doi:10.1002/9780470682234](https://doi.org/10.1002/9780470682234). Read: chapter 3 (measurement model, eq.
    3.11 to 3.19, including the window, and the statement that the atmosphere model is not published), chapter 4
    (calibration curve, eq. 4.3 to 4.5) and chapter 5.
+
+8. JCGM 100:2008, *Evaluation of measurement data – Guide to the expression of uncertainty in measurement* (GUM).
+   Section 5.1, eq. 10: the law of propagation of uncertainty for uncorrelated input quantities.
+   [doi:10.59161/JCGM100-2008E](https://doi.org/10.59161/JCGM100-2008E) (free from the BIPM).
+9. J. Kragten: *Calculating standard deviations and confidence intervals with a universally applicable spreadsheet
+   technique.* The Analyst 119 (1994) 2161–2165. [doi:10.1039/AN9941902161](https://doi.org/10.1039/AN9941902161).
+   The contribution of each input as the change of the result when the input moves by its uncertainty.
+10. JCGM 101:2008, *Evaluation of measurement data – Supplement 1 to the GUM – Propagation of distributions using a
+    Monte Carlo method.* [doi:10.59161/JCGM101-2008](https://doi.org/10.59161/JCGM101-2008) (free from the BIPM).
 
 File-format sources, as in [formats.md](formats.md):
 
