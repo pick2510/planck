@@ -402,7 +402,7 @@ fn exports_write_new_files_and_never_the_open_one() {
     }
     assert_eq!(std::fs::read(&sidecar).unwrap(), saved);
     // Nor over another file's, or any spelled otherwise.
-    for name in ["other.jpg.planck.json", "X.PLANCK.JSON"] {
+    for name in ["other.jpg.planck.json", "X.PLANCK.JSON", "site-visit.json"] {
         let p = dir.join(name);
         assert!(s.run("export.temperatures", &json!({ "path": p, "format": "csv" })).unwrap_err().contains("saved analysis"), "{name}");
         assert!(!p.exists());
