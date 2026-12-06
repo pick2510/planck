@@ -185,6 +185,10 @@ pub struct App {
     unsaved: Vec<(Pref, Option<String>)>,
     /// The settings file as this window last read or wrote it (`None` until it could be read).
     last_read: Option<Prefs>,
+    /// Transparency thresholds changed and not yet saved (saved once the pointer is let go).
+    transparent_to_save: bool,
+    /// A pointer button was held in this frame (a drag goes on).
+    pointer_down: bool,
     /// Picture pixels per pixel of what is shown (edges enlarge the thermal image): the zoom shown and 1:1 count
     /// the image's own pixels.
     detail: f32,
@@ -216,6 +220,8 @@ enum Pref {
     Palette,
     Unit,
     Colours,
+    /// Both transparency thresholds.
+    Transparent,
     Card(Card),
 }
 
@@ -383,7 +389,10 @@ impl App {
         let palette = start.palette.or_else(|| prefs.palette.as_deref().and_then(Palette::parse)).unwrap_or(Palette::Camera);
         let unit = prefs.unit.as_deref().and_then(Unit::parse).unwrap_or(View::default().unit);
         let colours = prefs.colours.unwrap_or(0);
-        let view = View { mode: start.mode, edges: start.edges, palette, unit, interpolate: start.interpolate, colours, ..View::default() };
+        // (A pair that would leave nothing was dropped when read.)
+        let (below, above) = (prefs.transparent_below.flatten(), prefs.transparent_above.flatten());
+        let view =
+            View { mode: start.mode, edges: start.edges, palette, unit, interpolate: start.interpolate, colours, below, above, ..View::default() };
         let mut session = Session::new(view);
         session.status = "Open a thermogram (Ctrl+O) or drop one on the window".to_owned();
         let mut app = Self {
@@ -428,6 +437,8 @@ impl App {
             quit: false,
             unsaved: Vec::new(),
             last_read,
+            transparent_to_save: false,
+            pointer_down: false,
             hidden_cards: prefs.hidden_cards.clone().unwrap_or_default().into_iter().filter_map(|c| Card::parse(&c)).collect(),
             detail: 1.0,
             drawing: None,
@@ -698,6 +709,7 @@ impl App {
             Pref::Palette => format!("{:?}", p.palette),
             Pref::Unit => format!("{:?}", p.unit),
             Pref::Colours => format!("{:?}", p.colours),
+            Pref::Transparent => format!("{:?} {:?}", p.transparent_below, p.transparent_above),
             // Hidden or not: another card's change, or a list written for the first time, doesn't count.
             Pref::Card(card) => p.hidden_cards.as_ref().is_some_and(|h| h.iter().any(|c| Card::parse(c) == Some(card))).to_string(),
         }
@@ -714,6 +726,7 @@ impl App {
             Pref::Palette => p.palette = Some(planck_engine::cmd::palette_id(view.palette)),
             Pref::Unit => p.unit = Some(planck_engine::cmd::unit_id(view.unit).to_owned()),
             Pref::Colours => p.colours = Some(view.colours),
+            Pref::Transparent => (p.transparent_below, p.transparent_above) = (Some(view.below), Some(view.above)),
             // Only this card changes in the file: another window's choices stay as it saved them.
             Pref::Card(card) => {
                 let hide = self.hidden_cards.contains(&card);
@@ -758,6 +771,7 @@ impl App {
         // Which one goes, resolved as the engine resolves it.
         let removing = (id == "measure.remove").then(|| planck_engine::cmd::measurement_target(&self.session, params).ok()).flatten();
         let colours_before = self.session.view().colours;
+        let transparent_before = (self.session.view().below, self.session.view().above);
         let r = self.session.run(id, params);
         // Copied text goes to the clipboard, not the status bar.
         if id == "edit.copy" {
@@ -773,12 +787,24 @@ impl App {
         }
         // The palette, unit and colours chosen are kept for the next start (breaks placed by hand are not); a failed
         // save is the command's error (the window shows the choice all the same).
+        // The number of colours and the thresholds whatever changed them (a paste of a colour scale too). Breaks moved
+        // (each frame of a drag) change no setting; one removed changes the number of colours.
         let pref = match id {
             "view.palette" => Some(Pref::Palette),
             "view.unit" => Some(Pref::Unit),
-            // Breaks moved (each frame of a drag) change no setting; one removed changes the number of colours.
-            "scale.steps" | "scale.breaks" if self.session.view().colours != colours_before => Some(Pref::Colours),
+            _ if self.session.view().colours != colours_before => Some(Pref::Colours),
             _ => None,
+        };
+        let transparent_changed = (self.session.view().below, self.session.view().above) != transparent_before;
+        // Thresholds come every frame of a field's drag: then saved once the pointer is let go (see `frame`).
+        let transparent_now = transparent_changed && r.is_ok() && !self.pointer_down;
+        if transparent_changed && self.pointer_down {
+            self.transparent_to_save = true;
+        }
+        let pref = match (pref, transparent_now) {
+            (Some(p), true) => return r.and_then(|msg| self.save_prefs(&[p, Pref::Transparent]).map(|_| msg).map_err(|e| format!("shown, but {e}"))),
+            (None, true) => Some(Pref::Transparent),
+            (p, false) => p,
         };
         match (r, pref) {
             (Ok(msg), Some(pref)) => self.save_pref(pref).map(|_| msg).map_err(|e| format!("shown, but {e}")),
@@ -788,6 +814,17 @@ impl App {
                 self.save_prefs(&[]).map(|_| msg).map_err(|e| format!("shown, but {e}"))
             }
             (r, _) => r,
+        }
+    }
+
+    /// Saves the transparency thresholds changed by [`App::run_engine`] once no pointer button is held (not on every
+    /// frame of a drag); a failed save shows in the status bar.
+    fn save_transparent_when_let_go(&mut self, ctx: &egui::Context) {
+        if self.transparent_to_save && !ctx.input(|i| i.pointer.any_down()) {
+            self.transparent_to_save = false;
+            if let Err(e) = self.save_pref(Pref::Transparent) {
+                self.session.status = format!("error: transparency shown, but {e}");
+            }
         }
     }
 
@@ -1044,7 +1081,11 @@ impl App {
             self.themed = true;
         }
         let t = theme::tokens(&ctx);
+        // A saved JPEG has no transparency: the transparent parts show the canvas, as on screen.
+        self.session.set_background([t.canvas.r(), t.canvas.g(), t.canvas.b()]);
+        self.pointer_down = ctx.input(|i| i.pointer.any_down());
         self.handle_input(&ctx);
+        self.save_transparent_when_let_go(&ctx);
         if self.session.poll() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -1073,6 +1114,10 @@ impl App {
         self.windows(&ctx);
         self.profile_window(&ctx);
         if std::mem::take(&mut self.quit) {
+            // Thresholds still to be saved go before the window does.
+            if std::mem::take(&mut self.transparent_to_save) {
+                let _ = self.save_pref(Pref::Transparent);
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas)).show(root, |ui| self.canvas(ui));

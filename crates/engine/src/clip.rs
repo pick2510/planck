@@ -1,8 +1,9 @@
 //! Copying values as text, and pasting them back onto the open file.
 //!
-//! Parameters, measurements and the range are copied as one line of JSON, the command that sets them again:
-//! `{"cmd":"params.set","params":{…}}`, `{"cmd":"measure.add",…}` or `{"cmd":"range.set",…}`. Pasting runs that
-//! command on the open file, and only one of these three. Readings and a temperature are copied as text for a
+//! Parameters, measurements and the colour scale are copied as one line of JSON, the command that sets them again:
+//! `{"cmd":"params.set","params":{…}}`, `{"cmd":"measure.add",…}` or `{"cmd":"scale.set",…}` (the range with its
+//! colours, breaks and transparency; a `range.set` copied by an earlier planck still pastes). Pasting runs that
+//! command on the open file, and only one of these. Readings and a temperature are copied as text for a
 //! spreadsheet or a report: they have nothing to paste back.
 
 use planck_thermogram::measure::{self, Measurement, Shape};
@@ -19,7 +20,7 @@ pub enum CopyWhat {
     Parameters,
     /// One measurement, or all.
     Measurements(Option<usize>),
-    /// The colour scale's low and high.
+    /// The colour scale: its low and high, colours or breaks, and transparency.
     Range,
     /// One measurement's readings, or all, as tab-separated text with a header.
     Readings(Option<usize>),
@@ -40,7 +41,7 @@ fn what(cmd: &str) -> &'static str {
     }
 }
 
-const PASTABLE: [&str; 3] = ["params.set", "measure.add", "range.set"];
+const PASTABLE: [&str; 4] = ["params.set", "measure.add", "range.set", "scale.set"];
 
 /// The command a copied text holds, and its parameters.
 fn parse(text: &str) -> Result<(&'static str, Map<String, Value>), String> {
@@ -119,8 +120,18 @@ impl Session {
                 Ok(json!({ "cmd": "measure.add", "params": { "items": items } }).to_string())
             }
             CopyWhat::Range => {
-                let (lo, hi) = self.view.range;
-                Ok(json!({ "cmd": "range.set", "params": { "low": num(lo), "high": num(hi) } }).to_string())
+                let v = self.view;
+                let mut p = Map::new();
+                p.insert("low".to_owned(), num(v.range.0));
+                p.insert("high".to_owned(), num(v.range.1));
+                if self.breaks_placed() {
+                    p.insert("breaks".to_owned(), Value::Array(self.breaks().into_iter().map(num).collect()));
+                } else {
+                    p.insert("colours".to_owned(), json!(v.colours));
+                }
+                p.insert("below".to_owned(), v.below.map_or(Value::Null, num));
+                p.insert("above".to_owned(), v.above.map_or(Value::Null, num));
+                Ok(json!({ "cmd": "scale.set", "params": p }).to_string())
             }
             CopyWhat::Readings(index) => {
                 let ms = pick(index)?;

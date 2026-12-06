@@ -402,3 +402,32 @@ fn render_steps_the_palette_evenly_or_at_breaks() {
     // Below zero, as written (not taken for an option).
     assert_eq!(colours(&["--breaks", "-5,25"]).len(), 2);
 }
+
+#[test]
+fn render_leaves_temperatures_past_a_threshold_transparent() {
+    // 8 × 4 pixels from 20 °C to 34 °C, 2 °C apart across.
+    let path = dir().join("ramp-clear.png");
+    let ck = |c: f32| ((c + 273.15) * 100.0).round() as u16;
+    image::ImageBuffer::<image::Luma<u16>, _>::from_fn(8, 4, |x, _| image::Luma([ck(20.0 + 2.0 * x as f32)])).save(&path).unwrap();
+    let input = path.to_string_lossy().into_owned();
+    let render = |name: &str, extra: &[&str]| {
+        let out = dir().join(name);
+        let o = cli(&[&["render", input.as_str(), "-o", out.to_str().unwrap()], extra].concat());
+        (o, out)
+    };
+    // 20 22 | 24 … 30 | 32 34: the ends clear in a PNG.
+    let (o, out) = render("clear.png", &["--transparent-below", "23", "--transparent-above", "31"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let img = image::open(&out).unwrap().to_rgba8();
+    let alpha: Vec<u8> = (0..8).map(|x| img.get_pixel(x, 0).0[3]).collect();
+    assert_eq!(alpha, [0, 0, 255, 255, 255, 255, 0, 0]);
+    // Below zero, as written; in a JPEG, black.
+    let (o, out) = render("clear.jpg", &["--transparent-below", "-5", "--transparent-above", "31"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let img = image::open(&out).unwrap().to_rgb8();
+    assert!(img.get_pixel(7, 0).0.iter().all(|&c| c < 30), "{:?}", img.get_pixel(7, 0));
+    // Thresholds that would leave nothing: a usage error, before the file is read.
+    let (o, _) = render("none.png", &["--transparent-below", "30", "--transparent-above", "20"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--transparent-below"));
+}

@@ -53,6 +53,10 @@ pub struct Options<'a> {
     pub hi: f32,
     /// Where the colours step, °C (none: smooth); see [`Scale`].
     pub breaks: &'a [f32],
+    /// Temperatures below / above these (°C) are left transparent: the photo shows through in Overlay, nothing in
+    /// Thermal mode. `None`: off.
+    pub below: Option<f32>,
+    pub above: Option<f32>,
     /// Edge strength 0..1 (0 = off).
     pub edges: f32,
     /// Where the thermal image lies on the photo (stored or corrected).
@@ -137,7 +141,7 @@ pub fn compose(t: &Thermogram, opts: &Options<'_>) -> Result<Composite> {
     let edges = if opts.edges > 0.0 { opts.geometry.zip(opts.edge_plane) } else { None };
     let strength = opts.edges.clamp(0.0, 1.0) * EDGE_GAIN;
     let full = [0.0, 0.0, t.width() as f32, t.height() as f32];
-    let scale = Scale::new(opts.lut, opts.lo, opts.hi, opts.breaks);
+    let scale = Scale::new(opts.lut, opts.lo, opts.hi, opts.breaks).with_transparent(opts.below, opts.above);
     match opts.mode {
         Mode::Thermal => {
             let Some((g, plane)) = edges else {

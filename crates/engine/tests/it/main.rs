@@ -1105,3 +1105,108 @@ fn colours_too_many_for_a_narrow_range_are_refused_and_extreme_ranges_split() {
     assert!(b.iter().all(|v| v.is_finite()) && b.windows(2).all(|w| w[0] < w[1]), "{b:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn transparency_thresholds_are_set_checked_copied_and_pasted_with_the_whole_scale() {
+    let dir = temp_dir("transparent");
+    let a = dir.join("a.tiff");
+    tiff(&a, 40, 4, 0.0); // 0 … 39 °C across
+    let mut s = opened(&a);
+    let clear = |s: &mut Session| colours_shown(s).iter().any(|px| px[3] == 0);
+    assert!(!clear(&mut s), "off by default");
+    // Left out: unchanged; null: off.
+    s.run("scale.transparent", &json!({"below": 10})).unwrap();
+    s.run("scale.transparent", &json!({"above": 30.5})).unwrap();
+    assert_eq!((s.view().below, s.view().above), (Some(10.0), Some(30.5)));
+    assert!(clear(&mut s));
+    s.update_picture().unwrap();
+    let c = s.doc().unwrap().composite().unwrap();
+    // Row 0: x °C at x; 9 and 31 clear, 10 and 30 coloured.
+    let alpha = |x: usize| c.rgba[x * 4 + 3];
+    assert_eq!((alpha(9), alpha(10), alpha(30), alpha(31)), (0, 255, 255, 0));
+    // Refused, nothing changed: below not under above, or not a number.
+    for bad in [json!({"below": 31}), json!({"above": 10}), json!({"below": "cold"}), json!({"above": 1e39})] {
+        assert!(s.run("scale.transparent", &bad).is_err(), "{bad}");
+        assert_eq!((s.view().below, s.view().above), (Some(10.0), Some(30.5)));
+    }
+    // A saved JPEG shows the background there, a PNG keeps it transparent.
+    s.set_background([0, 255, 0]);
+    s.export_render(&dir.join("r.jpg")).unwrap();
+    let jpg = image::open(dir.join("r.jpg")).unwrap().to_rgb8();
+    assert!(jpg.get_pixel(0, 0).0[1] > 200 && jpg.get_pixel(0, 0).0[0] < 60, "{:?}", jpg.get_pixel(0, 0));
+    s.export_render(&dir.join("r.png")).unwrap();
+    assert_eq!(image::open(dir.join("r.png")).unwrap().to_rgba8().get_pixel(0, 0).0[3], 0);
+
+    // Copied with the range and breaks; pasted, the whole scale comes back.
+    s.run("range.set", &json!({"low": 5, "high": 35})).unwrap();
+    s.run("scale.breaks", &json!({"breaks": [12.5, 20]})).unwrap();
+    let copied = s.run("edit.copy", &json!({"what": "range"})).unwrap();
+    assert!(copied.starts_with(r#"{"cmd":"scale.set""#), "{copied}");
+    s.run("range.fit", &Value::Null).unwrap();
+    s.run("scale.steps", &json!({"n": 0})).unwrap();
+    s.run("scale.transparent", &json!({"below": null, "above": null})).unwrap();
+    assert_eq!(s.run("edit.paste", &json!({ "text": copied })).unwrap(), "Pasted range");
+    let v = s.view();
+    assert_eq!(
+        (v.range, v.colours, v.below, v.above, s.breaks(), s.breaks_placed()),
+        ((5.0, 35.0), 3, Some(10.0), Some(30.5), vec![12.5, 20.0], true)
+    );
+    // Even colours copy as a count, thresholds off as null.
+    s.run("scale.steps", &json!({"n": 0})).unwrap();
+    s.run("scale.steps", &json!({"n": 5})).unwrap();
+    s.run("scale.transparent", &json!({"below": null, "above": null})).unwrap();
+    let copied = s.run("edit.copy", &json!({"what": "range"})).unwrap();
+    assert!(copied.contains(r#""colours":5"#) && copied.contains(r#""below":null"#), "{copied}");
+    s.run("scale.steps", &json!({"n": 0})).unwrap();
+    s.run("edit.paste", &json!({ "text": copied })).unwrap();
+    assert_eq!((s.view().colours, s.breaks_placed(), s.view().below), (5, false, None));
+    // Placed breaks replaced by even ones of the same count: the picture changes too.
+    s.run("scale.set", &json!({"low": 0, "high": 40, "breaks": [5, 30]})).unwrap();
+    let placed = colours_shown(&mut s);
+    s.run("scale.set", &json!({"low": 0, "high": 40, "colours": 3})).unwrap();
+    assert!(!s.breaks_placed());
+    assert_ne!(colours_shown(&mut s), placed);
+    s.run("scale.set", &json!({"low": 0, "high": 40, "colours": 5, "breaks": null})).unwrap();
+    // A range copied by an earlier planck still pastes, and changes only the range.
+    s.run("edit.paste", &json!({ "text": r#"{"cmd":"range.set","params":{"low":1,"high":2}}"# })).unwrap();
+    assert_eq!((s.view().range, s.view().colours), ((1.0, 2.0), 5));
+    // All or nothing: a part refused (thresholds that leave nothing, breaks out of order, both colours and breaks)
+    // leaves the scale as it was.
+    let before = (*s.view(), s.breaks());
+    for bad in [
+        json!({"low": 0, "high": 40, "colours": 4, "below": 30, "above": 20}),
+        json!({"low": 0, "high": 40, "breaks": [20, 10]}),
+        json!({"low": 0, "high": 40, "colours": 4, "breaks": [20]}),
+        json!({"low": 3, "high": 3}),
+    ] {
+        assert!(s.run("scale.set", &bad).is_err(), "{bad}");
+        assert_eq!((*s.view(), s.breaks()), before, "{bad}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn transparency_thresholds_are_kept_as_numbers_or_null() {
+    use planck_engine::Prefs;
+    let dir = temp_dir("prefs-transparent");
+    let path = dir.join("prefs.json");
+    std::fs::write(&path, r#"{"transparentBelow": 12.5, "transparentAbove": null}"#).unwrap();
+    let mut p = Prefs::load(&path);
+    assert_eq!((p.transparent_below, p.transparent_above), (Some(Some(12.5)), Some(None)));
+    p.transparent_below = Some(Some(15.1));
+    p.transparent_above = Some(Some(40.0));
+    p.save(&path).unwrap();
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(back, json!({"transparentBelow": 15.1, "transparentAbove": 40.0}));
+    // Never chosen: not written. Not understood, or a pair that leaves nothing: kept as it was, not used.
+    assert_eq!(Prefs::load(&dir.join("none.json")).transparent_below, None);
+    for bad in [r#"{"transparentBelow": "cold"}"#, r#"{"transparentBelow": 30, "transparentAbove": 20}"#] {
+        std::fs::write(&path, bad).unwrap();
+        let p = Prefs::load(&path);
+        assert_eq!((p.transparent_below, p.transparent_above), (None, None), "{bad}");
+        p.save(&path).unwrap();
+        let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back, serde_json::from_str::<Value>(bad).unwrap(), "kept: {bad}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

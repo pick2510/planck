@@ -23,6 +23,9 @@ pub struct Prefs {
     pub unit: Option<String>,
     /// The palette's colours last chosen (0 smooth, else 2 to 64); `None` until chosen.
     pub colours: Option<u8>,
+    /// Temperatures below / above these (°C) transparent, `Some(None)` off; `None` until chosen.
+    pub transparent_below: Option<Option<f32>>,
+    pub transparent_above: Option<Option<f32>>,
     /// The inspector's cards hidden from the View tab, by name; `None` until chosen.
     pub hidden_cards: Option<Vec<String>>,
     /// Everything else in the file, written back as read.
@@ -39,6 +42,8 @@ const PALETTE: &str = "palette";
 const UNIT: &str = "unit";
 const COLOURS: &str = "colours";
 const HIDDEN_CARDS: &str = "hiddenCards";
+const TRANSPARENT_BELOW: &str = "transparentBelow";
+const TRANSPARENT_ABOVE: &str = "transparentAbove";
 
 /// Largest settings file read; anything bigger is ignored as broken.
 pub const MAX_BYTES: u64 = 64 * 1024;
@@ -116,9 +121,37 @@ impl Prefs {
         let colours_ok = |n: u64| n == 0 || (2..=planck_thermogram::palette::MAX_COLOURS as u64).contains(&n);
         #[allow(clippy::cast_possible_truncation)] // checked: at most 64
         let colours = take(COLOURS, &|v| v.as_u64().is_some_and(colours_ok)).and_then(|v| v.as_u64()).map(|n| n as u8);
+        // Both or one, as the view takes them: a pair that would leave nothing is dropped (kept in the file).
+        #[allow(clippy::cast_possible_truncation)] // a temperature; too large becomes infinite and is refused
+        let temperature = |v: &Value| v.as_f64().map(|v| v as f32).filter(|v| v.is_finite());
+        // A temperature, or null for off.
+        let below = take(TRANSPARENT_BELOW, &|v| v.is_null() || temperature(v).is_some());
+        let above = take(TRANSPARENT_ABOVE, &|v| v.is_null() || temperature(v).is_some());
         let hidden_cards = take(HIDDEN_CARDS, &|v| v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
             .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()));
-        Self { theme, ribbon_minimized, inspector, strip, palette, unit, colours, hidden_cards, other, unread: None }
+        let read = |v: &Option<Value>| v.as_ref().map(temperature);
+        let (mut transparent_below, mut transparent_above) = (read(&below), read(&above));
+        if let (Some(Some(b)), Some(Some(a)), Some(vb), Some(va)) = (transparent_below, transparent_above, below, above)
+            && b >= a
+        {
+            other.insert(TRANSPARENT_BELOW.to_owned(), vb);
+            other.insert(TRANSPARENT_ABOVE.to_owned(), va);
+            (transparent_below, transparent_above) = (None, None);
+        }
+        Self {
+            theme,
+            ribbon_minimized,
+            inspector,
+            strip,
+            palette,
+            unit,
+            colours,
+            transparent_below,
+            transparent_above,
+            hidden_cards,
+            other,
+            unread: None,
+        }
     }
 
     /// The text of the settings file (also what a browser keeps): readable JSON when it fits, compact when only
@@ -143,6 +176,12 @@ impl Prefs {
         }
         if let Some(n) = self.colours {
             map.insert(COLOURS.to_owned(), Value::from(n));
+        }
+        for (key, value) in [(TRANSPARENT_BELOW, self.transparent_below), (TRANSPARENT_ABOVE, self.transparent_above)] {
+            // As short as the f32 it is (15.1, not 15.100000381469727); null for off.
+            if let Some(v) = value {
+                map.insert(key.to_owned(), v.and_then(|v| format!("{v}").parse::<f64>().ok()).map_or(Value::Null, Value::from));
+            }
         }
         if let Some(cards) = &self.hidden_cards {
             map.insert(HIDDEN_CARDS.to_owned(), Value::Array(cards.iter().cloned().map(Value::String).collect()));

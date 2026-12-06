@@ -11,7 +11,7 @@ use planck_thermogram::{Palette, Unit};
 use serde_json::{Map, Value};
 
 use crate::clip::CopyWhat;
-use crate::{NOT_ON_THERMAL, ParamsChange, Session, TemperatureFormat};
+use crate::{NOT_ON_THERMAL, ParamsChange, Session, Steps, TemperatureFormat};
 
 /// A command: what it is called, where the viewer offers it, and what it does.
 pub struct CommandSpec {
@@ -98,6 +98,25 @@ fn number(p: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_f64().filter(|v| v.is_finite()).map(Some).ok_or_else(|| format!("{key}: a number, not {v}")),
     }
+}
+
+/// A transparency threshold: left out, `unchanged`; null, off; else the temperature (°C).
+fn threshold(p: &Map<String, Value>, key: &str, unchanged: Option<f32>) -> Result<Option<f32>, String> {
+    match p.get(key) {
+        None => Ok(unchanged),
+        Some(Value::Null) => Ok(None),
+        Some(_) => number32(p, key),
+    }
+}
+
+/// The breaks in `p` (°C), as many as a scale can have at most.
+fn breaks(p: &Map<String, Value>) -> Result<Vec<f32>, String> {
+    let Some(Value::Array(list)) = p.get("breaks") else { return Err("breaks: a list of numbers is required".to_owned()) };
+    if list.len() >= planck_thermogram::palette::MAX_COLOURS {
+        return Err(format!("give 1 to {} breaks", planck_thermogram::palette::MAX_COLOURS - 1));
+    }
+    #[allow(clippy::cast_possible_truncation)] // temperatures fit f32; too large becomes infinite and is refused
+    list.iter().map(|v| v.as_f64().map(|v| v as f32).ok_or_else(|| format!("breaks: numbers, not {v}"))).collect()
 }
 
 fn required(p: &Map<String, Value>, key: &str) -> Result<f64, String> {
@@ -301,23 +320,51 @@ static COMMANDS: &[CommandSpec] = &[
         "breaks: [number] (°C, ascending; 1 to 63: the colours are one more)",
         &["breaks"],
         always,
-        |s, p| {
-            let Some(Value::Array(list)) = p.get("breaks") else { return Err("breaks: a list of numbers is required".to_owned()) };
-            if list.len() >= planck_thermogram::palette::MAX_COLOURS {
-                return Err(format!("give 1 to {} breaks", planck_thermogram::palette::MAX_COLOURS - 1));
-            }
-            #[allow(clippy::cast_possible_truncation)] // temperatures fit f32; too large becomes infinite and is refused
-            let breaks = list
-                .iter()
-                .map(|v| v.as_f64().map(|v| v as f32).ok_or_else(|| format!("breaks: numbers, not {v}")))
-                .collect::<Result<Vec<f32>, String>>()?;
-            s.set_breaks(&breaks)
-        },
+        |s, p| s.set_breaks(&breaks(p)?),
     ),
     spec("scale.even", "Even breaks", "Inspector › Image › Breaks", "", &[], always, |s, _| {
         s.even_breaks();
         Ok(String::new())
     }),
+    spec(
+        "scale.transparent",
+        "Transparent",
+        "Inspector › Image › Transparent",
+        "below?: number | null, above?: number | null (°C; null: off; left out: unchanged)",
+        &["below", "above"],
+        always,
+        |s, p| {
+            let v = s.view();
+            let (below, above) = (threshold(p, "below", v.below)?, threshold(p, "above", v.above)?);
+            s.set_transparent(below, above)
+        },
+    ),
+    spec(
+        "scale.set",
+        "Set colour scale",
+        "Inspector › Image",
+        "low: number, high: number (°C), colours?: number (0 smooth, else 2 to 64, even; left out: smooth) | breaks?: [number], below?: number | null, above?: number | null (left out or null: off)",
+        &["low", "high", "colours", "breaks", "below", "above"],
+        always,
+        |s, p| {
+            #[allow(clippy::cast_possible_truncation)] // temperatures fit f32
+            let range = (required(p, "low")? as f32, required(p, "high")? as f32);
+            let steps = match (p.get("breaks").filter(|b| !b.is_null()), number(p, "colours")?) {
+                (Some(_), Some(_)) => return Err("give colours or breaks, not both".to_owned()),
+                (Some(_), None) => Steps::Placed(breaks(p)?),
+                (None, n) => {
+                    let n = n.unwrap_or(0.0);
+                    if n.fract() != 0.0 || !(0.0..=1000.0).contains(&n) {
+                        return Err(format!("colours: a whole number, not {n}"));
+                    }
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // whole, 0..=1000
+                    Steps::Even(n as usize)
+                }
+            };
+            // Left out: off (a copied scale says what it has).
+            s.set_scale(range, steps, threshold(p, "below", None)?, threshold(p, "above", None)?)
+        },
+    ),
     spec(
         "measure.add",
         "Add measurements",

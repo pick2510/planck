@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Transparency: temperatures below or above a threshold get no colour (Transparent below and Transparent above on
+  the inspector's colour scale, each switched on and off). The photo shows through in the Overlay view, the
+  background in the Thermal view; the colour bar shows those parts as a checkerboard with a line at each threshold.
+  A saved PNG keeps them transparent; a saved JPEG shows the window's background in the Thermal view and the photo
+  in the Overlay view. The thresholds are kept for the next start (saved once a drag of a field ends). Command
+  `scale.transparent`; `planck-cli render --transparent-below` and `--transparent-above`.
+  Changed defaults: a JPEG saved from the viewer shows the window's background wherever the picture has no colour,
+  also pixels without a temperature when no threshold is set (before: black; the dark theme's background is near
+  black).
+
+- Copy range copies the whole colour scale: the range with the number of colours or the breaks placed by hand, and
+  the transparency (`scale.set`, all or nothing). A range copied by an earlier planck still pastes. The number of
+  colours and the thresholds pasted are kept for the next start, as when chosen.
+  Changed defaults: a copied range is pasted with its colours, breaks and transparency (before: the range only).
+
 - Discrete colours: the palette in 2 to 64 flat bands instead of a smooth gradient (Home › Colours, or Discrete
   colours on the inspector's colour scale, with − and + or any number). The breaks between the bands start even
   over the range and follow it. Once one is dragged on the colour bar (its markers) or typed in its field, the

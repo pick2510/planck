@@ -99,6 +99,13 @@ enum Command {
         /// colours).
         #[arg(long, allow_hyphen_values = true, value_delimiter = ',', value_parser = parse_finite_f32)]
         breaks: Vec<f32>,
+        /// Leave temperatures below this (°C) without colour: transparent in a PNG; in a JPEG, black in thermal
+        /// view and the photo in overlay.
+        #[arg(long, allow_negative_numbers = true, value_parser = parse_finite_f32)]
+        transparent_below: Option<f32>,
+        /// Leave temperatures above this (°C) without colour (see --transparent-below).
+        #[arg(long, allow_negative_numbers = true, value_parser = parse_finite_f32)]
+        transparent_above: Option<f32>,
         #[command(flatten)]
         params: Params,
     },
@@ -375,6 +382,12 @@ fn main() -> ExitCode {
         eprintln!("error: --min {lo} must be below --max {hi}");
         return ExitCode::from(2);
     }
+    if let Command::Render { transparent_below: Some(b), transparent_above: Some(a), .. } = &cli.command
+        && b >= a
+    {
+        eprintln!("error: --transparent-below {b} must be below --transparent-above {a}");
+        return ExitCode::from(2);
+    }
     if let Command::Render { breaks, .. } = &cli.command
         && !breaks.is_empty()
     {
@@ -504,7 +517,22 @@ fn run(command: Command) -> Result<String, String> {
             planck_thermogram::palette::save_rgba(w, h, rgba, &output).map_err(|e| e.to_string())?;
             Ok(String::new())
         }
-        Command::Render { file, output, palette: pal, mode, edges, smooth, alignment, min, max, steps, breaks, params } => {
+        Command::Render {
+            file,
+            output,
+            palette: pal,
+            mode,
+            edges,
+            smooth,
+            alignment,
+            min,
+            max,
+            steps,
+            breaks,
+            transparent_below,
+            transparent_above,
+            params,
+        } => {
             let mut s = load(&file, &params)?;
             let d = doc(&s)?;
             let (lo, hi) = match (mode, d.t.stats()) {
@@ -533,6 +561,7 @@ fn run(command: Command) -> Result<String, String> {
             if !breaks.is_empty() {
                 s.set_breaks(&breaks)?;
             }
+            s.set_transparent(transparent_below, transparent_above)?;
             s.set_auto_align(!alignment.stored_alignment);
             let (dx, dy) = alignment.shift.unwrap_or((0.0, 0.0));
             s.set_shift(dx, dy)?;

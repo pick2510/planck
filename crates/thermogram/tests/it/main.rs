@@ -10,6 +10,7 @@ use planck_thermogram::Radiometry;
 use planck_thermogram::align::{self, Geometry};
 use planck_thermogram::compose::{self, Mode};
 use planck_thermogram::measure::{self, Measurement, Shape};
+use planck_thermogram::palette::{self, RenderFormat, Scale};
 use planck_thermogram::{Palette, SourceFormat, Thermogram, Unit, plain};
 
 fn temp_path(name: &str) -> std::path::PathBuf {
@@ -492,6 +493,8 @@ fn overlay_maps_thermal_points_onto_the_photo_and_back() {
         lo: 0.0,
         hi: 50.0,
         breaks: &[],
+        below: None,
+        above: None,
         edges: 0.0,
         geometry: Geometry::stored(&t),
         edge_plane: None,
@@ -519,6 +522,8 @@ fn edges_in_thermal_mode_upscale_and_change_the_picture() {
         lo: 0.0,
         hi: 50.0,
         breaks: &[],
+        below: None,
+        above: None,
         edges,
         geometry: Geometry::stored(&t),
         edge_plane: Some(&plane),
@@ -547,6 +552,8 @@ fn without_smoothing_each_thermal_pixel_is_a_block() {
         lo: 0.0,
         hi: 63.0,
         breaks: &[],
+        below: None,
+        above: None,
         edges: 1.0,
         geometry: Geometry::stored(&t),
         edge_plane: Some(&flat),
@@ -960,6 +967,8 @@ fn hostile_input_sweep_never_panics() {
                             lo: 0.0,
                             hi: 1.0,
                             breaks: &[],
+                            below: None,
+                            above: None,
                             edges: 0.5,
                             geometry: Some(g),
                             edge_plane: None,
@@ -1148,4 +1157,83 @@ fn a_stepped_scale_gives_each_band_the_palette_colour_at_its_middle() {
     assert_eq!(x.color(2.9e38), color_of(&lut, 2.75e38, 2e38, 3e38));
     assert_eq!(even_breaks(0.0, 1.0, 1000).len(), MAX_COLOURS - 1);
     assert_eq!(Scale::new(&lut, 0.0, 1.0, &(0..200).map(|i| i as f32).collect::<Vec<_>>()).breaks().len(), MAX_COLOURS - 1);
+}
+
+#[test]
+fn temperatures_past_a_threshold_have_no_colour_and_show_what_lies_behind() {
+    let lut = Palette::Turbo.lut();
+    // The scale: past a threshold no colour; on it, its colour; smooth and stepped alike; not finite: off.
+    for breaks in [&[][..], &[20.0][..]] {
+        let plain = Scale::new(&lut, 0.0, 40.0, breaks);
+        let s = Scale::new(&lut, 0.0, 40.0, breaks).with_transparent(Some(10.0), Some(30.0));
+        assert_eq!((s.color(9.9), s.color(30.1)), (None, None));
+        for c in [10.0, 20.0, 30.0] {
+            assert_eq!(s.color(c), plain.color(c));
+        }
+        let off = Scale::new(&lut, 0.0, 40.0, breaks).with_transparent(Some(f32::NAN), Some(f32::INFINITY));
+        assert_eq!(off.color(-50.0), plain.color(-50.0));
+    }
+
+    let b = Builder::pattern_with_photo(64, 48, 2.0, (0.0, 0.0));
+    let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let stats = t.stats().unwrap();
+    let cut = (stats.min + stats.max) / 2.0;
+    let opts = |mode, below| compose::Options {
+        mode,
+        lut: &lut,
+        lo: stats.min,
+        hi: stats.max,
+        breaks: &[],
+        below,
+        above: None,
+        edges: 0.0,
+        geometry: Geometry::stored(&t),
+        edge_plane: None,
+        interpolate: false,
+    };
+    // Thermal: no colour (alpha 0) exactly where it is colder than the threshold.
+    let c = compose::compose(&t, &opts(Mode::Thermal, Some(cut))).unwrap();
+    let (mut clear, mut shown) = (0, 0);
+    for (px, &celsius) in c.rgba.as_chunks::<4>().0.iter().zip(t.celsius()) {
+        if celsius < cut {
+            assert_eq!(px[3], 0);
+            clear += 1;
+        } else {
+            assert_eq!(px[3], 255);
+            shown += 1;
+        }
+    }
+    assert!(clear > 0 && shown > 0);
+    // Overlay: the photo shows where the thermal image has no colour; elsewhere as without a threshold.
+    let photo = compose::compose(&t, &opts(Mode::Visible, None)).unwrap().rgba;
+    let plain = compose::compose(&t, &opts(Mode::Overlay, None)).unwrap();
+    let cut_overlay = compose::compose(&t, &opts(Mode::Overlay, Some(cut))).unwrap();
+    let map = plain.thermal.unwrap();
+    let (mut photo_px, mut coloured) = (0, 0);
+    for (i, ((a, b), p)) in cut_overlay.rgba.as_chunks::<4>().0.iter().zip(plain.rgba.as_chunks::<4>().0).zip(photo.as_chunks::<4>().0).enumerate() {
+        let (x, y) = ((i % plain.width) as f32 + 0.5, (i / plain.width) as f32 + 0.5);
+        let colder = map.to_thermal(x, y).and_then(|(tx, ty)| t.at(tx as usize, ty as usize)).is_some_and(|c| c < cut);
+        if colder {
+            assert_eq!(a, p, "the photo at {x}, {y}");
+            photo_px += 1;
+        } else {
+            assert_eq!(a, b);
+            coloured += usize::from(a != p);
+        }
+    }
+    assert!(photo_px > 0 && coloured > 0);
+}
+
+#[test]
+fn a_jpeg_shows_its_background_where_the_picture_is_transparent() {
+    let rgba = vec![200, 10, 10, 255, 0, 0, 0, 0];
+    let jpeg = palette::encode_rgba_on(2, 1, rgba.clone(), RenderFormat::Jpeg, [40, 200, 40]).unwrap();
+    let img = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+    let near = |a: &[u8], b: [u8; 3]| a.iter().zip(b).all(|(&x, y)| x.abs_diff(y) < 40);
+    assert!(near(&img.get_pixel(1, 0).0, [40, 200, 40]), "{:?}", img.get_pixel(1, 0));
+    // As before: black unless asked; a PNG keeps the transparency.
+    let black = image::load_from_memory(&palette::encode_rgba(2, 1, rgba.clone(), RenderFormat::Jpeg).unwrap()).unwrap().to_rgb8();
+    assert!(near(&black.get_pixel(1, 0).0, [0, 0, 0]));
+    let png = image::load_from_memory(&palette::encode_rgba_on(2, 1, rgba, RenderFormat::Png, [40, 200, 40]).unwrap()).unwrap().to_rgba8();
+    assert_eq!(png.get_pixel(1, 0).0[3], 0);
 }
