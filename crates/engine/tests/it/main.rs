@@ -1520,6 +1520,44 @@ fn a_json_export_never_writes_over_a_saved_analysis_or_other_json() {
         assert!(export(&mut s, &link).unwrap_err().contains("thermogram's name"));
         assert!(!dir.join("missing.BMT").exists());
     }
+    // Nor a JSON export under another name linked on to a thermogram.
+    #[cfg(unix)]
+    {
+        let other = dir.join("other.BMT");
+        std::fs::write(&other, b"a thermogram").unwrap();
+        let alias = dir.join("alias.txt");
+        std::os::unix::fs::symlink(&other, &alias).unwrap();
+        assert!(s.run("export.measurements", &json!({ "path": alias, "format": "json" })).unwrap_err().contains("thermogram's name"));
+        assert_eq!(std::fs::read(&other).unwrap(), b"a thermogram");
+    }
+    // A file there that can't be read can't be told from a saved analysis: refused, by every export.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.join("locked.csv");
+        std::fs::write(&locked, &kept).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o200)).unwrap();
+        // (Unless the tests run with the rights to read it anyway.)
+        if std::fs::read(&locked).is_err() {
+            let locked_json = dir.join("locked.json");
+            std::fs::write(&locked_json, b"{}").unwrap();
+            std::fs::set_permissions(&locked_json, std::fs::Permissions::from_mode(0o200)).unwrap();
+            for (id, params) in [
+                ("export.measurements", json!({ "path": locked })),
+                ("export.temperatures", json!({ "path": locked })),
+                ("export.measurements", json!({ "path": locked_json, "format": "json" })),
+            ] {
+                assert!(s.run(id, &params).unwrap_err().contains("cannot read"), "{id}");
+            }
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read(&locked).unwrap(), kept);
+    }
+    // Ordinary destinations stay writable: a large file (past what a saved analysis can be) is not read through.
+    let big = dir.join("big.tif");
+    std::fs::File::create(&big).unwrap().set_len(18 << 20).unwrap();
+    s.run("export.temperatures", &json!({ "path": big })).unwrap();
+    assert!(std::fs::metadata(&big).unwrap().len() < 18 << 20);
     // A CSV export still refuses every .json name.
     assert!(s.run("export.measurements", &json!({ "path": out, "format": "csv" })).unwrap_err().contains("saved analysis"));
 }

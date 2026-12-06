@@ -1566,10 +1566,7 @@ impl Session {
             return Err("refusing to write over a .json file (a saved analysis); choose another name".to_owned());
         }
         // A saved analysis under any other name (Save Analysis As takes one without .json too), by what it holds.
-        if holds_analysis(path) {
-            return Err("refusing to write over a saved analysis; choose another name".to_owned());
-        }
-        Ok(())
+        refuse_analysis(path)
     }
 }
 
@@ -1668,20 +1665,68 @@ fn kind(shape: &Shape) -> &'static str {
     }
 }
 
-/// The file at `path` (through links) is a saved analysis: JSON with `"planck": "analysis"`. Only a file small
-/// enough to be one (a save stops at 16 MiB) and starting like JSON is read through.
-pub(crate) fn holds_analysis(path: &Path) -> bool {
+/// What an existing destination holds, for the checks before writing over it.
+pub(crate) enum Peek {
+    /// Nothing there: it may be made.
+    Missing,
+    /// A folder, pipe or device: not a file that could hold anything to protect (the write fails or goes past it).
+    NotFile,
+    /// Larger than asked about.
+    TooLarge,
+    /// There, but it can't be read, so what it holds is unknown.
+    Unreadable(String),
+    Bytes(Vec<u8>),
+}
+
+/// Reads the destination `path` (through links) if it is a plain file of at most `cap` bytes: opened without
+/// waiting (a pipe put there since the check would block the open), checked again once open, and read no further
+/// than `cap`.
+pub(crate) fn peek(path: &Path, cap: u64) -> Peek {
     use std::io::Read;
-    let Ok(meta) = std::fs::metadata(path) else { return false };
-    if !meta.is_file() || meta.len() > 17 << 20 {
-        return false;
+    let unreadable = |e: std::io::Error| Peek::Unreadable(format!("cannot read {} to check it: {e}; choose another name", path.display()));
+    match std::fs::metadata(path) {
+        Ok(m) if !m.is_file() => return Peek::NotFile,
+        Ok(m) if m.len() > cap => return Peek::TooLarge,
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Peek::Missing,
+        Err(e) => return unreadable(e),
     }
-    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = match options.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Peek::Missing,
+        Err(e) => return unreadable(e),
+    };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Peek::NotFile;
+    }
     let mut bytes = Vec::new();
-    if f.read_to_end(&mut bytes).is_err() || bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-        return false;
+    if let Err(e) = file.take(cap.saturating_add(1)).read_to_end(&mut bytes) {
+        return unreadable(e);
     }
-    serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|v| v.get("planck").and_then(serde_json::Value::as_str) == Some("analysis"))
+    if bytes.len() as u64 > cap { Peek::TooLarge } else { Peek::Bytes(bytes) }
+}
+
+/// The file at `path` (through links) is not a saved analysis: an error if it is JSON with `"planck": "analysis"`,
+/// or if it is there but can't be read to tell. One larger than a save can be (16 MiB) is none.
+pub(crate) fn refuse_analysis(path: &Path) -> Result<(), String> {
+    let bytes = match peek(path, 17 << 20) {
+        Peek::Missing | Peek::NotFile | Peek::TooLarge => return Ok(()),
+        Peek::Unreadable(e) => return Err(e),
+        Peek::Bytes(b) => b,
+    };
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Ok(());
+    }
+    let analysis =
+        serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|v| v.get("planck").and_then(serde_json::Value::as_str) == Some("analysis"));
+    if analysis { Err("refusing to write over a saved analysis; choose another name".to_owned()) } else { Ok(()) }
 }
 
 /// The names a write to `path` may land under: the path itself, what it resolves to, and each link on the way when

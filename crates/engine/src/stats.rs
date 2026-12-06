@@ -152,13 +152,14 @@ impl Session {
         if names.iter().filter_map(lower).any(|n| n.ends_with(analysis::SUFFIX)) {
             return Err("refusing to write over a saved analysis (….planck.json); choose another name".to_owned());
         }
-        if !names.iter().filter_map(lower).any(|n| n.ends_with(".json")) {
-            return self.refuse_input(path);
-        }
-        // Named .json, but a link on to a thermogram's name (one not there yet would be made, holding JSON).
+        // A thermogram's name, given or through a link (another thermogram; one not there yet would be made, holding
+        // JSON).
         let thermogram = |n: &String| n.rsplit_once('.').is_some_and(|(_, e)| planck_thermogram::EXTENSIONS.contains(&e));
         if names.iter().filter_map(lower).any(|n| thermogram(&n)) {
             return Err("refusing to write a JSON export under a thermogram's name; choose another name".to_owned());
+        }
+        if !names.iter().filter_map(lower).any(|n| n.ends_with(".json")) {
+            return self.refuse_input(path);
         }
         if let Some(doc) = self.doc.as_ref() {
             if planck_thermogram::same_file(path, &doc.path) {
@@ -168,21 +169,20 @@ impl Session {
                 return Err("refusing to write over a .json file (a saved analysis); choose another name".to_owned());
             }
         }
-        match std::fs::metadata(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Ok(m) if m.is_file() && m.len() <= MAX_PEEK && is_export(path) => Ok(()),
-            Ok(m) if m.is_dir() => Err(format!("{} is a folder", path.display())),
-            _ => Err("refusing to write over a .json file that is not a planck measurements export; choose another name".to_owned()),
+        let not_export = || "refusing to write over a .json file that is not a planck measurements export; choose another name".to_owned();
+        match crate::peek(path, MAX_PEEK) {
+            crate::Peek::Missing => Ok(()),
+            crate::Peek::Bytes(b) if is_export(&b) => Ok(()),
+            crate::Peek::Unreadable(e) => Err(e),
+            crate::Peek::NotFile => Err(format!("{} is not a file", path.display())),
+            crate::Peek::TooLarge | crate::Peek::Bytes(_) => Err(not_export()),
         }
     }
 }
 
-/// The file holds a JSON measurements export (`"planck": "measurements"`).
-fn is_export(path: &Path) -> bool {
-    std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .is_some_and(|v| v.get("planck").and_then(Value::as_str) == Some(JSON_KIND))
+/// The bytes are a JSON measurements export (`"planck": "measurements"`).
+fn is_export(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v.get("planck").and_then(Value::as_str) == Some(JSON_KIND))
 }
 
 /// The table as CSV: a header row, then one row per measurement. Temperatures in °C and uncertainties in kelvin, each
