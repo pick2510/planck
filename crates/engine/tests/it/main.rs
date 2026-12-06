@@ -386,6 +386,18 @@ fn exports_write_new_files_and_never_the_open_one() {
     assert_eq!(Thermogram::open(&dir.join("named")).unwrap().celsius(), back.celsius());
     assert_eq!(Thermogram::open(&dir.join("x.tiff")).unwrap().format, SourceFormat::Png16);
     assert_eq!(std::fs::read(&file).unwrap(), original);
+    // Nor over its saved analysis, whatever format is chosen.
+    let sidecar = planck_engine::analysis::sidecar_path(&file);
+    s.run("analysis.save", &json!({})).unwrap();
+    let saved = std::fs::read(&sidecar).unwrap();
+    for (id, params) in [
+        ("export.temperatures", json!({ "path": sidecar, "format": "csv" })),
+        ("export.temperatures", json!({ "path": sidecar, "format": "tiff" })),
+        ("export.render", json!({ "path": sidecar })),
+    ] {
+        assert!(s.run(id, &params).unwrap_err().contains("saved analysis"), "{id} {params}");
+    }
+    assert_eq!(std::fs::read(&sidecar).unwrap(), saved);
 }
 
 #[test]

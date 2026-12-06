@@ -1369,11 +1369,20 @@ impl Session {
         .map_err(|e| e.to_string())
     }
 
-    /// Never write over the thermogram being viewed.
+    /// Never write over the thermogram being viewed, or its saved analysis.
     fn refuse_input(&self, path: &Path) -> Result<(), String> {
         match self.doc.as_ref() {
             Some(doc) if planck_thermogram::same_file(path, &doc.path) => {
                 Err("refusing to overwrite the open thermogram; choose another name".to_owned())
+            }
+            // Its saved analysis too: an export there would leave it unreadable.
+            Some(doc)
+                if {
+                    let sidecar = analysis::sidecar_path(&doc.path);
+                    path == sidecar || planck_thermogram::same_file(path, &sidecar)
+                } =>
+            {
+                Err("refusing to overwrite the open thermogram's saved analysis; choose another name".to_owned())
             }
             _ => Ok(()),
         }
