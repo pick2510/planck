@@ -69,8 +69,8 @@ file back as the camera wrote it.
   extension, or over any file that begins as a thermogram or an image does, whatever its name (also with
   `"replace": true`). The temporary file it writes first has a new name of its own, so no file already there is
   touched.
-- **Only what reads back.** An analysis the reader would refuse (a range end past 10⁶ °C, an ellipse on a file
-  without one, a shape outside the image, parameters that give no temperatures) is not saved; the status bar says
+- **Only what reads back.** An analysis the reader would refuse (a range end past 10⁶ °C, a shape outside the
+  image, parameters that give no temperatures) is not saved; the status bar says
   why, and the changes stay unsaved.
 - **A sidecar not read.** When the file was opened without its sidecar (`--no-analysis`, or `--analysis` with
   another file) and it wasn't applied since, or one was written beside it since, a plain save keeps it; *Save
@@ -104,7 +104,8 @@ image.
     { "name": "Sp1", "shape": [160.0, 120.0], "camera": true },
     { "name": "Door", "shape": [10.0, 10.0, 20.0, 15.0] },
     { "name": "Li1", "shape": [[1.0, 1.0], [30.0, 20.0]] },
-    { "name": "El1", "shape": { "ellipse": [5.0, 5.0, 25.0, 15.0] }, "camera": true }
+    { "name": "El1", "shape": { "ellipse": [5.0, 5.0, 25.0, 15.0] }, "camera": true },
+    { "name": "Roof", "shape": { "polygon": [[30.0, 4.0], [60.0, 6.0], [45.0, 25.0]] } }
   ],
   "parameters": { "emissivity": 0.8, "distance": 3.0, "reflected": 20.0, "air": 20.0, "humidity": 50.0, "window": 1.0 },
   "scale": { "palette": "inferno", "auto": false, "low": 5.5, "high": 33.25, "breaks": [10.0, 15.5, 30.0],
@@ -123,13 +124,17 @@ pixel.
     - `[x, y]`: a spot;
     - `[x, y, w, h]`: a box;
     - `[[x, y], …]`: a line (two points) or a polyline (up to 1000 points);
-    - `{"ellipse": [x1, y1, x2, y2]}`: an ellipse, only in a file that holds one (planck draws none, but one
-      may be moved).
+    - `{"ellipse": [x1, y1, x2, y2]}`: an ellipse, by two opposite corners of the box around it;
+    - `{"polygon": [[x, y], …]}`: a polygon, three to 1000 corners.
+
+    Which pixels each shape reads: [`measurements.md`](measurements.md).
   - `camera`: `true` while the measurement is exactly as the camera stored it (the file's own name and shape).
 
   At most 500 measurements. Names are unique, ignoring case, except a name the file itself uses more than once (a
   camera may name two alike), which may be used as often. Each shape must touch the image, unless it is the camera's
-  own: a spot lies on it, a box or an ellipse overlaps it, and a line or polyline has one of its points on it.
+  own: a spot lies on it, a box or an ellipse overlaps it, a line or polyline has one of its points on it, and the box
+  around a polygon's corners overlaps it. An ellipse or polygon that isn't the file's own must hold a pixel's centre,
+  and an ellipse needs a width and a height (unless the file holds an ellipse without one).
 - **`parameters`**: as the command `params.set` takes them, humidity in percent. `null` for files that hold finished
   temperatures. Only parameters that differ from the file's are applied, so unchanged temperatures stay bit for bit
   the file's.

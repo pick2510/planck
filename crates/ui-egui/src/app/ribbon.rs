@@ -78,7 +78,7 @@ impl App {
                 self.session.disabled_reason(id).or_else(|| self.session.uncertainties().is_empty().then_some("No uncertainties are given"))
             }
             // Drawn on the thermal image, as spots are added.
-            "ui.drawLine" | "ui.drawPolyline" => self.session.disabled_reason("measure.addSpot"),
+            "ui.drawLine" | "ui.drawPolyline" | "ui.drawPolygon" => self.session.disabled_reason("measure.addSpot"),
             "ui.profile" => file.or_else(|| {
                 let path = self.selected.and_then(|i| self.session.doc()?.measurements.get(i)).is_some_and(|m| super::profile::is_path(&m.shape));
                 (!path).then_some("Select a line or polyline first: click it on the image or in the inspector")
@@ -479,7 +479,13 @@ impl App {
             if this.button(ui, Size::Big, "measure.addBox", Icon::Box, "Box") {
                 this.run("measure.addBox", &Value::Null);
             }
+            if this.button(ui, Size::Big, "measure.addEllipse", Icon::Ellipse, "Ellipse") {
+                this.run("measure.addEllipse", &Value::Null);
+            }
             let drawing = this.drawing.as_ref().map(|d| d.kind);
+            if this.toggle(ui, Size::Big, "ui.drawPolygon", Icon::Polygon, "Polygon", drawing == Some(super::profile::PathKind::Polygon)) {
+                this.run_ui("ui.drawPolygon", &Value::Null);
+            }
             if this.toggle(ui, Size::Big, "ui.drawLine", Icon::Line, "Line", drawing == Some(super::profile::PathKind::Line)) {
                 this.run_ui("ui.drawLine", &Value::Null);
             }
@@ -873,6 +879,7 @@ impl App {
                     ("Scroll", "Zoom about the pointer"),
                     ("Drag", "Pan, or move a measurement"),
                     ("Shift+drag", "Draw a box"),
+                    (if cfg!(target_os = "macos") { "Cmd+Shift+drag" } else { "Ctrl+Shift+drag" }, "Draw an ellipse"),
                     ("Double-click", "Add a spot"),
                     ("Right-click", "Copy values, paste them"),
                     ("Double-click a tab", "Minimise or expand the ribbon"),

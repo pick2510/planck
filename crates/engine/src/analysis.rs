@@ -73,7 +73,7 @@ fn point(x: f32, y: f32) -> Value {
 }
 
 /// A shape as saved: `[x, y]` a spot, `[x, y, w, h]` a box, `[[x, y], …]` a line (two points) or polyline,
-/// `{"ellipse": [x1, y1, x2, y2]}` an ellipse. Exactly as held, so a camera's box drawn backwards stays so.
+/// `{"ellipse": [x1, y1, x2, y2]}` an ellipse, `{"polygon": [[x, y], …]}` a polygon. Exactly as held, so a camera's box drawn backwards stays so.
 fn shape_json(shape: &Shape) -> Value {
     match shape {
         &Shape::Spot { x, y } => point(x, y),
@@ -81,11 +81,12 @@ fn shape_json(shape: &Shape) -> Value {
         &Shape::Ellipse { x1, y1, x2, y2 } => json!({ "ellipse": [num(x1), num(y1), num(x2), num(y2)] }),
         &Shape::Line { x1, y1, x2, y2 } => json!([point(x1, y1), point(x2, y2)]),
         Shape::Polyline { points } => Value::Array(points.iter().map(|&(x, y)| point(x, y)).collect()),
+        Shape::Polygon { points } => json!({ "polygon": points.iter().map(|&(x, y)| point(x, y)).collect::<Vec<_>>() }),
     }
 }
 
 /// Part of a sidecar quoted in a message: at most 40 characters (a hostile sidecar may hold megabytes in one).
-fn short(v: impl std::fmt::Display) -> String {
+pub(crate) fn short(v: impl std::fmt::Display) -> String {
     let text = v.to_string();
     match text.char_indices().nth(40) {
         Some((at, _)) => format!("{}…", text.get(..at).unwrap_or_default()),
@@ -125,10 +126,25 @@ fn parse_shape(v: &Value) -> Result<Shape, String> {
             [x, y, w, h] => Ok(Shape::Area { x: coord(x)?, y: coord(y)?, w: coord(w)?, h: coord(h)? }),
             _ => Err(format!("{} is not a shape", short(v))),
         },
-        Value::Object(o) if o.len() == 1 => match o.get("ellipse").and_then(Value::as_array).map(Vec::as_slice) {
-            Some([x1, y1, x2, y2]) => Ok(Shape::Ellipse { x1: coord(x1)?, y1: coord(y1)?, x2: coord(x2)?, y2: coord(y2)? }),
-            _ => Err(format!("{} is not a shape", short(v))),
-        },
+        Value::Object(o) if o.len() == 1 => {
+            match (o.get("ellipse").and_then(Value::as_array).map(Vec::as_slice), o.get("polygon").and_then(Value::as_array)) {
+                (Some([x1, y1, x2, y2]), None) => Ok(Shape::Ellipse { x1: coord(x1)?, y1: coord(y1)?, x2: coord(x2)?, y2: coord(y2)? }),
+                (None, Some(a)) => {
+                    if a.len() > measure::MAX_POINTS {
+                        return Err(format!("a polygon has at most {} corners", measure::MAX_POINTS));
+                    }
+                    let corners = a
+                        .iter()
+                        .map(|p| match p.as_array().map(Vec::as_slice) {
+                            Some([x, y]) => Ok((coord(x)?, coord(y)?)),
+                            _ => Err(format!("{} is not a point [x, y]", short(p))),
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    measure::polygon_shape(corners)
+                }
+                _ => Err(format!("{} is not a shape", short(v))),
+            }
+        }
         _ => Err(format!("{} is not a shape", short(v))),
     }
 }
@@ -149,6 +165,14 @@ fn touches(shape: &Shape, w: f32, h: f32) -> bool {
         }
         Shape::Line { x1, y1, x2, y2 } => on(x1, y1) || on(x2, y2),
         Shape::Polyline { ref points } => points.iter().any(|&(x, y)| on(x, y)),
+        // Some of its corners' box on the image (a polygon around the image touches it too).
+        Shape::Polygon { ref points } => {
+            let (lx, ly, hx, hy) =
+                points.iter().fold((f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY), |(a, b, c, d), &(x, y)| {
+                    (a.min(x), b.min(y), c.max(x), d.max(y))
+                });
+            lx < w && ly < h && hx > 0.0 && hy > 0.0
+        }
     }
 }
 
@@ -317,8 +341,8 @@ impl Session {
         if text.len() as u64 >= MAX_LEN {
             return Err(format!("the analysis is too large to save (over {} MiB): remove some measurements", MAX_LEN >> 20));
         }
-        // Saved only as it would be read back: a value the reader refuses (a range end past its bounds, an ellipse
-        // on a file without one) or parameters that give no temperatures would make the whole sidecar refused.
+        // Saved only as it would be read back: a value the reader refuses (a range end past its bounds, a shape off
+        // the image) or parameters that give no temperatures would make the whole sidecar refused.
         self.parse_analysis(&text).map_err(|e| format!("planck couldn't read this analysis back ({e}); change that before saving"))?;
         if let Some(doc) = self.doc.as_ref()
             && let Some(r) = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric())
@@ -603,9 +627,19 @@ impl Session {
                 return Err("camera: true, or left out".to_owned());
             }
             let shape = parse_shape(it.get("shape").ok_or("each measurement needs a shape")?)?;
-            // Ellipses come from the camera (planck draws none, but one may be moved).
-            if matches!(shape, Shape::Ellipse { .. }) && !t.measurements.iter().any(|m| matches!(m.shape, Shape::Ellipse { .. })) {
-                return Err("an ellipse, but the file has none".to_owned());
+            // An ellipse without width or height (unless the file holds one: a camera's, moved, stays so), and an
+            // ellipse or polygon that holds no pixel's centre (unless it is the file's own): as measure.add refuses
+            // them.
+            let flat = |s: &Shape| matches!(*s, Shape::Ellipse { x1, y1, x2, y2 } if x1 == x2 || y1 == y2);
+            if flat(&shape) && !t.measurements.iter().any(|m| flat(&m.shape)) {
+                return Err(format!("{} is an ellipse without width or height", short(name)));
+            }
+            if matches!(shape, Shape::Ellipse { .. } | Shape::Polygon { .. }) && !t.measurements.iter().any(|m| m.shape == shape) {
+                let mut any = false;
+                Measurement { label: String::new(), shape: shape.clone() }.for_each_pixel(t, |_, _| any = true);
+                if !any {
+                    return Err(format!("{} holds no pixel's centre", short(name)));
+                }
             }
             if !t.measurements.iter().any(|m| m.shape == shape) && !touches(&shape, w, h) {
                 return Err(format!("{} lies outside the {}×{} image", short(name), t.width(), t.height()));

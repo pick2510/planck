@@ -157,8 +157,8 @@ software.
 
 ### Measurement tools
 
-- [ ] Elliptical measurement regions (drawn by hand; the cameras' own are shown already)
-- [ ] Polygon measurement regions
+- [x] Elliptical measurement regions, drawn by hand as well as the cameras' own
+- [x] Polygon measurement regions (which pixels each shape reads: `docs/measurements.md`)
 - [ ] Temperature difference (delta) measurements
 - [ ] Custom measurement formulas
 - [ ] Automatic detection of local hot and cold spots as measurement regions (the image's hottest and coldest

@@ -80,14 +80,15 @@ impl App {
         let mut select: Option<usize> = None;
         let mut add_spot = false;
         let mut add_box = false;
+        let mut add_ellipse = false;
         let renaming = &mut self.renaming;
         let typing = renaming.is_some();
         let shown = card(ui, "Measurements", hidden, typing, |ui| {
             // One row per measurement at the pane's width: long values are cut (whole on hover) rather than
             // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
+            let readings = self.session.readings();
             for (i, m) in doc.measurements.iter().enumerate() {
-                let reading = m.read(t);
-                let budget = self.session.reading_uncertainty(i);
+                let (reading, budget) = readings.get(i).cloned().unwrap_or_default();
                 // Uncertainties given, but a moved parameter leaves a pixel it reads without a temperature both ways.
                 let unknown = budget.is_none() && doc.propagation.is_some();
                 let pm = |b: Option<&planck_thermogram::uncertainty::Budget>| match b {
@@ -139,7 +140,9 @@ impl App {
                             sources.clone().unwrap_or_default()
                         );
                         let full = match shape {
-                            Shape::Area { w, h, .. } => format!("{full}\n{w} × {h} px"),
+                            Shape::Area { w, h, .. } => format!("{full}\n{} × {} px", w.abs(), h.abs()),
+                            Shape::Ellipse { x1, y1, x2, y2 } => format!("{full}\n{} × {} px across", (x2 - x1).abs(), (y2 - y1).abs()),
+                            Shape::Polygon { points } => format!("{full}\n{} corners", points.len()),
                             Shape::Line { .. } | Shape::Polyline { .. } => match shape.path().map(|p| measure::path_length(&p)) {
                                 Some(len) => format!("{full}\n{len:.1} px long; click to see the profile"),
                                 None => full,
@@ -243,6 +246,15 @@ impl App {
                 add_box = ui
                     .add_enabled(can_add, egui::Button::new("+ Box"))
                     .on_hover_text("Add a box in the middle (or Shift+drag on the image); drag its border to move it, a corner to resize it")
+                    .on_disabled_hover_text(off)
+                    .clicked();
+                add_ellipse = ui
+                    .add_enabled(can_add, egui::Button::new("+ Ellipse"))
+                    .on_hover_text(if cfg!(target_os = "macos") {
+                        "Add an ellipse in the middle (or Cmd+Shift+drag on the image); drag its outline to move it, a corner of its box to resize it"
+                    } else {
+                        "Add an ellipse in the middle (or Ctrl+Shift+drag on the image); drag its outline to move it, a corner of its box to resize it"
+                    })
                     .on_disabled_hover_text(off)
                     .clicked();
             });
@@ -483,6 +495,9 @@ impl App {
         }
         if add_box {
             self.run("measure.addBox", &Value::Null);
+        }
+        if add_ellipse {
+            self.run("measure.addEllipse", &Value::Null);
         }
         if reset {
             self.run("params.reset", &Value::Null);

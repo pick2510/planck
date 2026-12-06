@@ -1,5 +1,6 @@
-//! Measurements: spots, boxes, ellipses, lines and polylines on the thermal image, from the file or added by the
-//! user. A line or a polyline is a profile: it gives its temperatures along its length ([`profile`]).
+//! Measurements: spots, boxes, ellipses, polygons, lines and polylines on the thermal image, from the file or added
+//! by the user. A line or a polyline is a profile: it gives its temperatures along its length ([`profile`]). Which
+//! pixels each shape reads: `docs/measurements.md`.
 //!
 //! The camera stores its measurement tools in the measurement record. Each tool has a type (spot, area,
 //! ellipse, line), coordinates in thermal pixels and a label. Record layout and evidence: `docs/formats.md`.
@@ -40,9 +41,13 @@ pub enum Shape {
     Polyline {
         points: Vec<(f32, f32)>,
     },
+    /// A closed region with three or more corners (at most [`MAX_POINTS`]), the last joined to the first.
+    Polygon {
+        points: Vec<(f32, f32)>,
+    },
 }
 
-/// Most points a polyline has.
+/// Most points a polyline or polygon has.
 pub const MAX_POINTS: usize = 1000;
 /// Most samples taken along a line or polyline (one per pixel step).
 pub const MAX_SAMPLES: usize = 100_000;
@@ -125,6 +130,25 @@ impl Shape {
             Shape::Ellipse { .. } => "El",
             Shape::Line { .. } => "Li",
             Shape::Polyline { .. } => "Pl",
+            Shape::Polygon { .. } => "Pg",
+        }
+    }
+
+    /// The points a line, polyline or polygon is made of (thermal pixels); `None` for other shapes.
+    pub fn points(&self) -> Option<Vec<(f32, f32)>> {
+        match self {
+            Shape::Polygon { points } => Some(points.clone()),
+            other => other.path(),
+        }
+    }
+
+    /// The same kind of shape (line, polyline or polygon) through other points; `None` for other shapes, or points
+    /// that don't make one.
+    pub fn with_points(&self, points: Vec<(f32, f32)>) -> Option<Shape> {
+        match self {
+            Shape::Polygon { .. } => polygon_shape(points).ok(),
+            Shape::Line { .. } | Shape::Polyline { .. } => path_shape(points).ok(),
+            _ => None,
         }
     }
 
@@ -143,7 +167,7 @@ impl Shape {
             Shape::Spot { x, y } => x.is_finite() && y.is_finite(),
             Shape::Area { x, y, w, h } => [x, y, w, h].iter().all(|v| v.is_finite()),
             Shape::Ellipse { x1, y1, x2, y2 } | Shape::Line { x1, y1, x2, y2 } => [x1, y1, x2, y2].iter().all(|v| v.is_finite()),
-            Shape::Polyline { points } => points.iter().all(|(x, y)| x.is_finite() && y.is_finite()),
+            Shape::Polyline { points } | Shape::Polygon { points } => points.iter().all(|(x, y)| x.is_finite() && y.is_finite()),
         }
     }
 }
@@ -172,7 +196,8 @@ impl Measurement {
 
     /// Calls `f` with each pixel the measurement reads, in order; a line's or polyline's pixels once per sample
     /// along it (so some more than once), and points outside the image as they are (`t.at` gives none there).
-    /// Nothing for a shape with a coordinate that is negative or not finite.
+    /// A box or ellipse is clamped to the image; a box stored backwards is read the right way round. Nothing for a
+    /// coordinate that isn't finite.
     pub fn for_each_pixel(&self, t: &Thermogram, mut f: impl FnMut(usize, usize)) {
         let px = |v: f32| -> Option<usize> {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked non-negative and finite
@@ -184,7 +209,9 @@ impl Measurement {
                     f(x, y);
                 }
             }
-            &Shape::Area { x, y, w, h } => {
+            Shape::Area { .. } => {
+                // A box a camera stores backwards (negative width or height) is read the right way round.
+                let Shape::Area { x, y, w, h } = self.shape.normalized() else { return };
                 let (Some(x0), Some(y0)) = (px(x.max(0.0)), px(y.max(0.0))) else { return };
                 let (Some(x1), Some(y1)) = (px((x + w).min(t.width() as f32)), px((y + h).min(t.height() as f32))) else { return };
                 for yy in y0..y1 {
@@ -196,8 +223,11 @@ impl Measurement {
             &Shape::Ellipse { x1, y1, x2, y2 } => {
                 let (cx, cy) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0);
                 let (rx, ry) = (((x2 - x1) / 2.0).abs().max(0.5), ((y2 - y1) / 2.0).abs().max(0.5));
-                let (Some(ya), Some(yb)) = (px((cy - ry).max(0.0)), px((cy + ry).min(t.height() as f32))) else { return };
-                let (Some(xa), Some(xb)) = (px((cx - rx).max(0.0)), px((cx + rx).min(t.width() as f32))) else { return };
+                // Rows and columns whose centre may lie inside: from ⌈lo − ½⌉ to ⌊hi − ½⌋, clamped to the image.
+                let first = |lo: f32| px((lo - 0.5).ceil().max(0.0));
+                let end = |hi: f32, n: usize| px(((hi - 0.5).floor() + 1.0).clamp(0.0, n as f32));
+                let (Some(ya), Some(yb)) = (first(cy - ry), end(cy + ry, t.height())) else { return };
+                let (Some(xa), Some(xb)) = (first(cx - rx), end(cx + rx, t.width())) else { return };
                 for yy in ya..yb {
                     for xx in xa..xb {
                         let dx = (xx as f32 + 0.5 - cx) / rx;
@@ -208,6 +238,7 @@ impl Measurement {
                     }
                 }
             }
+            Shape::Polygon { points } => polygon_pixels(points, t.width(), t.height(), f),
             shape @ (Shape::Line { .. } | Shape::Polyline { .. }) => {
                 for s in profile(t, &shape.path().unwrap_or_default()) {
                     if let (Some(x), Some(y)) = (px(s.x), px(s.y)) {
@@ -224,6 +255,86 @@ impl Measurement {
         let l = self.label.trim();
         if l.is_empty() { self.shape.prefix().to_owned() } else { l.to_owned() }
     }
+}
+
+/// Calls `f` with each pixel of a `width × height` image whose centre lies inside the polygon through `points`
+/// (even-odd rule: a pixel inside two overlapping loops of a self-crossing polygon is outside), row by row. A centre
+/// exactly on a left edge is inside, on a right edge outside, so polygons sharing an edge share no pixel.
+fn polygon_pixels(points: &[(f32, f32)], width: usize, height: usize, mut f: impl FnMut(usize, usize)) {
+    if points.len() < 3 || points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+        return;
+    }
+    // In double precision: the differences of the largest f32 coordinates stay finite.
+    let points: Vec<(f64, f64)> = points.iter().map(|&(x, y)| (f64::from(x), f64::from(y))).collect();
+    // All corners on one line: no area, so no pixel (rounding could otherwise let a crossing pair through).
+    if on_one_line(&points) {
+        return;
+    }
+    let (lo, hi) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(_, y)| (lo.min(y), hi.max(y)));
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)] // clamped to the image
+    let (y0, y1) = ((lo - 0.5).ceil().clamp(0.0, height as f64) as usize, ((hi - 0.5).floor() + 1.0).clamp(0.0, height as f64) as usize);
+    let mut crossings: Vec<f64> = Vec::new();
+    for y in y0..y1 {
+        #[allow(clippy::cast_precision_loss)] // image rows are far below 2^52
+        let cy = y as f64 + 0.5;
+        crossings.clear();
+        let edges = points.iter().zip(points.iter().cycle().skip(1));
+        for (&a, &b) in edges {
+            // Each edge counts for the rows whose centre lies in [lower end, upper end): a corner is counted once.
+            // Taken from its upper end (smaller y) whichever way the polygon runs, so an edge two polygons share
+            // gives both the same crossing.
+            let ((xa, ya), (xb, yb)) = if a.1 <= b.1 { (a, b) } else { (b, a) };
+            if ya <= cy && cy < yb {
+                crossings.push(xa + (cy - ya) / (yb - ya) * (xb - xa));
+            }
+        }
+        crossings.sort_by(f64::total_cmp);
+        for [a, b] in crossings.as_chunks::<2>().0 {
+            // Pixels whose centre x + 0.5 lies in [a, b).
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)] // clamped
+            let (xa, xb) = ((a - 0.5).ceil().clamp(0.0, width as f64) as usize, (b - 0.5).ceil().clamp(0.0, width as f64) as usize);
+            for x in xa..xb {
+                f(x, y);
+            }
+        }
+    }
+}
+
+/// Whether all `points` (f32 coordinates, held as f64) lie exactly on one line. The orientation of corners a, b, c,
+/// (bx − ax)(cy − ay) − (by − ay)(cx − ax), is expanded into six products of coordinates. Each is exact in f64 (two
+/// 24-bit significands, exponents well inside f64's range), and their sum is tested for zero exactly, so the answer
+/// never depends on rounding or on which corner comes first.
+fn on_one_line(points: &[(f64, f64)]) -> bool {
+    let Some(&a) = points.first() else { return true };
+    let Some(&b) = points.iter().find(|&&p| p != a) else { return true };
+    points.iter().all(|&c| {
+        let (ax, ay, bx, by, cx, cy) = (a.0, a.1, b.0, b.1, c.0, c.1);
+        exactly_zero(&[bx * cy, -(bx * ay), -(ax * cy), -(by * cx), by * ax, ay * cx])
+    })
+}
+
+/// Whether the exact sum of `terms` (each exact, finite) is zero. They are summed into parts that add up exactly to
+/// the sum, each addition's rounding error kept as a part of its own (Shewchuk's growing expansion). The parts don't
+/// overlap, so the largest nonzero one outweighs all smaller ones: the sum is zero exactly when every part is.
+fn exactly_zero(terms: &[f64]) -> bool {
+    let mut parts: Vec<f64> = Vec::with_capacity(terms.len());
+    for &t in terms {
+        let mut q = t;
+        let mut kept = Vec::with_capacity(parts.len() + 1);
+        for &e in &parts {
+            // TwoSum: s + err == q + e exactly.
+            let s = q + e;
+            let bv = s - q;
+            let err = (q - (s - bv)) + (e - bv);
+            if err != 0.0 {
+                kept.push(err);
+            }
+            q = s;
+        }
+        kept.push(q);
+        parts = kept;
+    }
+    parts.iter().all(|&p| p == 0.0)
 }
 
 #[derive(Default)]
@@ -335,6 +446,53 @@ fn pixel(v: f32, len: usize) -> Option<f32> {
     v.is_finite().then(|| v.floor().clamp(0.0, last))
 }
 
+/// The ellipse inside the box `x, y, w, h` (thermal pixels), as typed: `X,Y,W,H` with a width and height above 0.
+pub fn parse_ellipse(s: &str) -> std::result::Result<Shape, String> {
+    const HOW: &str = "an ellipse is X,Y,W,H: the top-left corner, and a width and height above 0, of the box around it";
+    let n: Vec<&str> = s.split(',').collect();
+    if n.len() != 4 {
+        return Err(HOW.to_owned());
+    }
+    match parse_shape(s) {
+        Ok(Shape::Area { x, y, w, h }) => Ok(Shape::Ellipse { x1: x, y1: y, x2: x + w, y2: y + h }),
+        _ => Err(HOW.to_owned()),
+    }
+}
+
+/// The polygon through `X,Y;X,Y;X,Y;…` (three or more corners), as typed.
+pub fn parse_polygon(s: &str) -> std::result::Result<Shape, String> {
+    let points = s
+        .split(';')
+        .map(|p| match parse_shape(p)? {
+            Shape::Spot { x, y } => Ok((x, y)),
+            _ => Err(format!("{:?} is not a point X,Y", p.trim())),
+        })
+        .collect::<std::result::Result<Vec<_>, String>>()?;
+    polygon_shape(points)
+}
+
+/// The polygon through `points` (three or more, at most [`MAX_POINTS`], all finite).
+pub fn polygon_shape(points: Vec<(f32, f32)>) -> std::result::Result<Shape, String> {
+    if points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+        return Err("a polygon's corners are numbers".to_owned());
+    }
+    if points.len() < 3 {
+        return Err("a polygon needs three corners or more".to_owned());
+    }
+    if points.len() > MAX_POINTS {
+        return Err(format!("a polygon has at most {MAX_POINTS} corners"));
+    }
+    Ok(Shape::Polygon { points })
+}
+
+/// The ellipse in the box [`box_between`] gives for two points.
+pub fn ellipse_between(a: (f32, f32), b: (f32, f32), width: usize, height: usize) -> Option<Shape> {
+    match box_between(a, b, width, height)? {
+        Shape::Area { x, y, w, h } => Some(Shape::Ellipse { x1: x, y1: y, x2: x + w, y2: y + h }),
+        _ => None,
+    }
+}
+
 /// The box covering the pixels under two points (thermal coordinates) and every pixel between them, clamped to a
 /// `width × height` image. `None` if the image is empty or a coordinate is not a number.
 pub fn box_between(a: (f32, f32), b: (f32, f32), width: usize, height: usize) -> Option<Shape> {
@@ -344,11 +502,12 @@ pub fn box_between(a: (f32, f32), b: (f32, f32), width: usize, height: usize) ->
 }
 
 impl Shape {
-    /// A box with a negative width or height (a file may store one) as the same box with positive ones; other
-    /// shapes unchanged.
+    /// A box with a negative width or height (a file may store one) as the same box with positive ones, an ellipse
+    /// with its corners top-left first; other shapes unchanged.
     pub fn normalized(&self) -> Shape {
         match *self {
             Shape::Area { x, y, w, h } => Shape::Area { x: x.min(x + w), y: y.min(y + h), w: w.abs(), h: h.abs() },
+            Shape::Ellipse { x1, y1, x2, y2 } => Shape::Ellipse { x1: x1.min(x2), y1: y1.min(y2), x2: x1.max(x2), y2: y1.max(y2) },
             ref other => other.clone(),
         }
     }
@@ -372,6 +531,10 @@ impl Shape {
                 let (fx, fy) = points.first().copied().unwrap_or((x, y));
                 Shape::Polyline { points: points.iter().map(|(px, py)| (px - fx + x, py - fy + y)).collect() }
             }
+            Shape::Polygon { points } => {
+                let (fx, fy) = points.first().copied().unwrap_or((x, y));
+                Shape::Polygon { points: points.iter().map(|(px, py)| (px - fx + x, py - fy + y)).collect() }
+            }
             Shape::Spot { .. } => Shape::Spot { x, y },
             Shape::Area { w, h, .. } => Shape::Area { x: place(x, w, x0, x1), y: place(y, h, y0, y1), w, h },
             Shape::Ellipse { x1, y1, x2, y2 } => Shape::Ellipse { x1: x, y1: y, x2: x + (x2 - x1), y2: y + (y2 - y1) },
@@ -379,12 +542,22 @@ impl Shape {
         }
     }
 
-    /// As [`Shape::moved_to`], but a line or polyline keeps its shape and stays within `within` (end excluded) where it
-    /// fits, as a dragged one does; where it doesn't, its top-left stays at its start.
+    /// As [`Shape::moved_to`], but a line, polyline or polygon keeps its shape and stays within `within` (end
+    /// excluded) where it fits, as a dragged one does; where it doesn't, its top-left stays at its start. An ellipse
+    /// stays within it as a box does.
     pub fn moved_within(&self, x: f32, y: f32, within: [f32; 4]) -> Shape {
-        let Some(path) = self.path() else { return self.moved_to(x, y, within) };
-        let (fx, fy) = path.first().copied().unwrap_or((x, y));
-        path_shape(shift_within(&path, x - fx, y - fy, within)).unwrap_or_else(|_| self.clone())
+        if let Shape::Ellipse { .. } = self {
+            return match self.normalized() {
+                Shape::Ellipse { x1, y1, x2, y2 } => match (Shape::Area { x: x1, y: y1, w: x2 - x1, h: y2 - y1 }).moved_to(x, y, within) {
+                    Shape::Area { x, y, w, h } => Shape::Ellipse { x1: x, y1: y, x2: x + w, y2: y + h },
+                    _ => self.clone(),
+                },
+                _ => self.clone(),
+            };
+        }
+        let Some(points) = self.points() else { return self.moved_to(x, y, within) };
+        let (fx, fy) = points.first().copied().unwrap_or((x, y));
+        self.with_points(shift_within(&points, x - fx, y - fy, within)).unwrap_or_else(|| self.clone())
     }
 }
 

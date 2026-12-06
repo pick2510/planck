@@ -64,16 +64,18 @@ fn num(v: f32) -> Value {
     format!("{v}").parse::<f64>().ok().filter(|v| v.is_finite()).map_or(Value::Null, Value::from)
 }
 
-/// A shape as `measure.add` takes it (a box with its corner at the top left, as a camera's box drawn backwards is
-/// shown); `None` for an ellipse, which can't be added.
-fn shape_json(shape: &Shape) -> Option<Value> {
-    let shape = &shape.normalized();
-    Some(match shape {
+/// A shape as `measure.add` takes it (a box or ellipse with its corner at the top left, as a camera's one drawn
+/// backwards is shown).
+fn shape_json(shape: &Shape) -> Value {
+    let points = |ps: &[(f32, f32)]| Value::Array(ps.iter().map(|&(x, y)| json!([num(x), num(y)])).collect());
+    match &shape.normalized() {
         &Shape::Spot { x, y } => json!([num(x), num(y)]),
         &Shape::Area { x, y, w, h } => json!([num(x), num(y), num(w), num(h)]),
-        Shape::Ellipse { .. } => return None,
-        Shape::Line { .. } | Shape::Polyline { .. } => Value::Array(shape.path()?.into_iter().map(|(x, y)| json!([num(x), num(y)])).collect()),
-    })
+        &Shape::Ellipse { x1, y1, x2, y2 } => json!({ "ellipse": [num(x1), num(y1), num(x2), num(y2)] }),
+        &Shape::Line { x1, y1, x2, y2 } => points(&[(x1, y1), (x2, y2)]),
+        Shape::Polyline { points: ps } => points(ps),
+        Shape::Polygon { points: ps } => json!({ "polygon": points(ps) }),
+    }
 }
 
 impl Session {
@@ -112,11 +114,7 @@ impl Session {
                 if ms.is_empty() {
                     return Err("there are no measurements".to_owned());
                 }
-                let items: Vec<Value> =
-                    ms.iter().filter_map(|m| shape_json(&m.shape).map(|s| json!({ "shape": s, "name": m.display_label() }))).collect();
-                if items.is_empty() {
-                    return Err("the camera's ellipses can't be copied (they can't be added to a file)".to_owned());
-                }
+                let items: Vec<Value> = ms.iter().map(|m| json!({ "shape": shape_json(&m.shape), "name": m.display_label() })).collect();
                 Ok(json!({ "cmd": "measure.add", "params": { "items": items } }).to_string())
             }
             CopyWhat::Range => {

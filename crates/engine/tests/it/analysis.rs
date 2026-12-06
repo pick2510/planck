@@ -241,7 +241,17 @@ fn hostile_sidecars_are_refused_without_a_crash() {
         set("/measurements/0/shape", json!([1e300, 2, 3, 4])),
         set("/measurements/0/shape", json!(["NaN", 1])),
         set("/measurements/0/shape", json!([500, 500])),
-        set("/measurements/0/shape", json!({"ellipse": [1, 1, 5, 5]})),
+        set("/measurements/0/shape", json!({"ellipse": [500, 500, 505, 505]})),
+        set("/measurements/0/shape", json!({"ellipse": [1, 1, 5]})),
+        set("/measurements/0/shape", json!({"ellipse": [5, 5, 5, 10]})),
+        set("/measurements/0/shape", json!({"ellipse": [-0.25, -0.25, 0.25, 0.25]})),
+        set("/measurements/0/shape", json!({"polygon": [[1, 1], [5, 1], [3, 1]]})),
+        set("/measurements/0/shape", json!({"ellipse": [1, 1, 5, 5], "polygon": [[1, 1], [5, 1], [3, 4]]})),
+        set("/measurements/0/shape", json!({"polygon": [[1, 1], [5, 1]]})),
+        set("/measurements/0/shape", json!({"polygon": [[1, 1], [5, 1], ["x", 4]]})),
+        set("/measurements/0/shape", json!({"polygon": [[500, 500], [505, 500], [503, 504]]})),
+        set("/measurements/0/shape", json!({"polygon": Value::Array((0..5000).map(|i| json!([i % 30, 1 + i % 3])).collect())})),
+        set("/measurements/0/shape", json!({"circle": [1, 1, 5]})),
         set("/measurements/0/name", json!("")),
         set("/measurements/0/name", json!("A\u{0}B")),
         set("/measurements/1/name", good["measurements"][0]["name"].clone()),
@@ -667,4 +677,80 @@ fn the_uncertainty_map_stays_on_when_a_sidecar_makes_the_uncertainties_apply() {
     let msg = s.run("analysis.revert", &Value::Null).unwrap();
     assert!(msg.contains("no uncertainties: the window temperature changes nothing"), "{msg}");
     assert!(!s.view().uncertainty_map && s.doc().unwrap().propagation.is_none());
+}
+
+#[test]
+fn drawn_ellipses_and_polygons_are_added_moved_saved_and_copied() {
+    let dir = temp_dir("analysis-drawn-shapes");
+    let path = radiometric(&dir, "d.jpg");
+    let mut s = opened(&path);
+    let shapes = |s: &Session| s.doc().unwrap().measurements.iter().map(|m| format!("{} {:?}", m.display_label(), m.shape)).collect::<Vec<_>>();
+    let before = s.doc().unwrap().measurements.len();
+    s.run(
+        "measure.add",
+        &json!({"items": [
+            {"shape": {"ellipse": [4, 4, 20, 14]}},
+            {"shape": {"polygon": [[22, 3], [36, 5], [30, 20]]}, "name": "Roof"},
+        ]}),
+    )
+    .unwrap();
+    s.run("measure.addEllipse", &Value::Null).unwrap();
+    let d = s.doc().unwrap();
+    let names: Vec<String> = d.measurements.iter().skip(before).map(|m| m.display_label()).collect();
+    assert_eq!(names, ["El1", "Roof", "El2"]);
+    assert!(d.measurements.iter().skip(before).all(|m| m.read(&d.t).is_some()), "each reads pixels");
+    // Off the image, or holding no pixel's centre: refused.
+    for bad in [
+        json!({"ellipse": [30, 20, 45, 25]}),
+        json!({"ellipse": [3.6, 3.6, 4.4, 4.4]}),
+        json!({"ellipse": [5, 5, 5, 10]}),
+        json!({"polygon": [[1, 1], [39, 1], [20, 40]]}),
+        json!({"polygon": [[1.6, 1.6], [2.4, 1.6], [2.0, 2.4]]}),
+        json!({"polygon": [[1, 1], [5, 1]]}),
+        json!({"ellipse": [1, 1, 5, 5], "polygon": [[1, 1], [5, 1], [3, 3]]}),
+    ] {
+        assert!(s.run("measure.add", &json!({"items": [{"shape": bad}]})).is_err(), "{bad}");
+    }
+    // A corner dragged onto the line of the others: refused, the polygon stays.
+    let roof = s.doc().unwrap().measurements.iter().position(|m| m.display_label() == "Roof").unwrap();
+    let held = s.doc().unwrap().measurements[roof].shape.clone();
+    assert!(s.drag_shape(roof, Shape::Polygon { points: vec![(0.0, 10.0), (0.0, 20.0), (0.0, 25.0)] }).is_err());
+    assert_eq!(s.doc().unwrap().measurements[roof].shape, held);
+    // An ellipse moved where it holds no pixel's centre: refused too.
+    s.run("measure.add", &json!({"items": [{"shape": {"ellipse": [4.4, 4.4, 4.6, 4.6]}, "name": "Dot"}]})).unwrap();
+    let dot = s.doc().unwrap().measurements.len() - 1;
+    assert!(s.drag_shape(dot, Shape::Ellipse { x1: 5.0, y1: 5.0, x2: 5.2, y2: 5.2 }).is_err());
+    // Or made flat, though its half-pixel radius still holds a centre: a saved analysis would refuse it.
+    assert!(s.drag_shape(dot, Shape::Ellipse { x1: 5.5, y1: 4.0, x2: 5.5, y2: 7.0 }).unwrap_err().contains("width and a height"));
+    s.run("measure.remove", &json!({"name": "Dot"})).unwrap();
+    // The readings follow a change of shape and of parameters.
+    let before = s.readings()[roof].0;
+    s.drag_shape(roof, Shape::Polygon { points: vec![(2.0, 2.0), (10.0, 2.0), (6.0, 9.0)] }).unwrap();
+    let moved = s.readings()[roof].0;
+    assert_ne!(before, moved);
+    assert_eq!(moved, s.doc().unwrap().measurements[roof].read(&s.doc().unwrap().t));
+    s.run("params.set", &json!({"emissivity": 0.5})).unwrap();
+    assert_eq!(s.readings()[roof].0, s.doc().unwrap().measurements[roof].read(&s.doc().unwrap().t));
+    assert_ne!(s.readings()[roof].0, moved);
+    s.run("params.reset", &Value::Null).unwrap();
+    s.drag_shape(roof, held).unwrap();
+    // Moved or reshaped, staying what it is.
+    s.run("measure.setShape", &json!({"name": "Roof", "shape": {"polygon": [[20, 3], [34, 5], [28, 20], [21, 12]]}})).unwrap();
+    assert!(s.run("measure.setShape", &json!({"name": "Roof", "shape": {"ellipse": [4, 4, 8, 8]}})).unwrap_err().contains("is a polygon"));
+    // Saved and read back as they are.
+    let shown = shapes(&s);
+    s.run("analysis.save", &Value::Null).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(sidecar_path(&path)).unwrap()).unwrap();
+    let roof = saved["measurements"].as_array().unwrap().iter().find(|m| m["name"] == "Roof").unwrap();
+    assert_eq!(roof["shape"], json!({"polygon": [[20.0, 3.0], [34.0, 5.0], [28.0, 20.0], [21.0, 12.0]]}));
+    let back = opened(&path);
+    assert_eq!(back.sidecar_state(), SidecarState::Applied, "{}", back.status);
+    assert_eq!(shapes(&back), shown);
+    // Copied and pasted onto another file: the same shapes, renamed where taken.
+    let text = s.run("edit.copy", &json!({"what": "measurements"})).unwrap();
+    let other = radiometric(&dir, "e.jpg");
+    let mut t = opened(&other);
+    t.run("edit.paste", &json!({"text": text})).unwrap();
+    let pasted: Vec<String> = shapes(&t).into_iter().filter(|m| m.contains("Ellipse") || m.contains("Polygon")).collect();
+    assert_eq!(pasted, shown.into_iter().filter(|m| m.contains("Ellipse") || m.contains("Polygon")).collect::<Vec<_>>());
 }

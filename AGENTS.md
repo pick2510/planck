@@ -55,7 +55,7 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   and keys in the viewer and `planck-cli run --cmd` run commands by id; `planck-cli commands` lists them. A
   command never opens a dialog: paths and names come in its parameters. A continuous gesture (dragging a
   measurement) may call a `Session` method made for it (`drag_shape`: the gesture keeps the shape on the image, so
-  it skips the placement check `measure.setShape` makes). Open and Export with a path the user chose in a dialog
+  it skips the placement check `measure.setShape` makes; it still refuses an ellipse or polygon, moved or reshaped, that holds no pixel's centre). Open and Export with a path the user chose in a dialog
   or dropped on the window call the method the command runs (`open`, `export_*`): a command's parameters are JSON,
   which can't carry a file name that isn't valid UTF-8.
 - **Ids are stable:** renaming or moving a control never changes its command's id or parameters.

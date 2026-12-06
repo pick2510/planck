@@ -85,6 +85,31 @@ fn at_reads_the_temperature_of_a_pixel_in_any_unit() {
 }
 
 #[test]
+fn inspect_measures_added_ellipses_and_polygons() {
+    // 20 °C on the left half (x < 4), 30 °C on the right, 8×4 pixels.
+    let out = cli(&["inspect", &thermal_png(), "--json", "--ellipse", "0,0,4,4", "--polygon", "Wedge=2,0;8,0;8,4", "--ellipse", "Right=4,0,4,4"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let m = v["measurements"].as_array().unwrap();
+    let labels: Vec<&str> = m.iter().map(|m| m["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["El1", "Right", "Wedge"], "ellipses, then polygons");
+    let c = |i: usize, k: &str| m[i]["celsius"][k].as_f64().unwrap();
+    assert!((c(0, "max") - 20.0).abs() < 0.01 && (c(1, "min") - 30.0).abs() < 0.01, "each ellipse in its half");
+    assert!(c(2, "min") < 21.0 && c(2, "max") > 29.0, "the wedge spans both halves");
+    let text = String::from_utf8(cli(&["inspect", &thermal_png(), "--polygon", "0,0;8,0;0,4"]).stdout).unwrap();
+    assert!(text.lines().any(|l| l.starts_with("measurement Pg1: min ")), "{text}");
+    // Off the image, or holding no pixel's centre: a failure.
+    for bad in [["--ellipse", "6,0,4,4"], ["--polygon", "0,0;9,0;0,4"], ["--ellipse", "1.6,1.6,0.6,0.6"], ["--polygon", "1.6,1.6;2.4,1.6;2,2.4"]] {
+        let o = cli(&["inspect", &thermal_png(), bad[0], bad[1]]);
+        assert_eq!(o.status.code(), Some(1), "{bad:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    // Malformed: a usage error.
+    for bad in [["--ellipse", "1,1"], ["--ellipse", "1,1,0,2"], ["--polygon", "1,1;2,2"], ["--polygon", "1,1;2,2;x,3"]] {
+        assert_eq!(cli(&["inspect", &thermal_png(), bad[0], bad[1]]).status.code(), Some(2), "{bad:?}");
+    }
+}
+
+#[test]
 fn inspect_measures_added_spots_and_boxes() {
     // 20 °C on the left half, 30 °C on the right: a box across the middle spans both.
     let out = cli(&["inspect", &thermal_png(), "--json", "--spot", "1,1", "--box", "2,0,4,2", "--box", "6,2,2,2"]);

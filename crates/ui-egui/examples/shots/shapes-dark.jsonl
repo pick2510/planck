@@ -1,0 +1,15 @@
+# Ellipses and polygons on the FLIR sample, dark theme: one of each (the polygon under the pointer, its corners
+# lit), then a polygon being drawn, the pointer on its first corner to close it.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "measure.add", "params": {"items": [{"shape": {"ellipse": [8, 30, 30, 50]}, "name": "Socket"}, {"shape": {"polygon": [[44, 8], [70, 12], [74, 40], [58, 52], [40, 34]]}, "name": "Panel"}]}}
+{"click": "Measure", "role": "tab"}
+{"hover": [771, 380]}
+{"shot": "shapes-dark.png"}
+{"cmd": "measure.remove", "params": {"name": "Panel"}}
+{"cmd": "ui.drawPolygon"}
+{"clickAt": [540, 230]}
+{"clickAt": [760, 290]}
+{"clickAt": [690, 520]}
+{"hover": [543, 232]}
+{"shot": "shapes-drawing-dark.png"}

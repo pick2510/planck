@@ -163,8 +163,12 @@ fn path(p: &Map<String, Value>) -> Result<PathBuf, String> {
     text(p, "path")?.filter(|s| !s.is_empty()).map(PathBuf::from).ok_or_else(|| "path is required".to_owned())
 }
 
-/// A shape as `"X,Y"` / `"X,Y,W,H"` / `"X,Y;X,Y;…"` or `[x, y]` / `[x, y, w, h]` / `[[x, y], [x, y], …]` (thermal
-/// pixels): a spot, a box, a line (two points) or a polyline (three or more).
+/// The shapes [`shape`] takes, for messages.
+const SHAPES: &str = "a shape is \"X,Y\" (spot), \"X,Y,W,H\" (box), \"X,Y;X,Y\" (line), \"X,Y;X,Y;X,Y…\" (polyline), {\"ellipse\": [x1, y1, x2, y2]} or {\"polygon\": [[x, y], …]}";
+
+/// A shape as `"X,Y"` / `"X,Y,W,H"` / `"X,Y;X,Y;…"`, `[x, y]` / `[x, y, w, h]` / `[[x, y], [x, y], …]`, or
+/// `{"ellipse": [x1, y1, x2, y2]}` / `{"polygon": [[x, y], …]}` (thermal pixels): a spot, a box, a line (two points),
+/// a polyline (three or more), an ellipse (by two opposite corners of its box) or a polygon (three corners or more).
 pub(crate) fn shape(v: &Value) -> Result<Shape, String> {
     match v {
         Value::String(s) => measure::parse_shape(s),
@@ -176,8 +180,11 @@ pub(crate) fn shape(v: &Value) -> Result<Shape, String> {
                 let n = |v: Option<&Value>| v.and_then(Value::as_f64).filter(|v| v.is_finite() && v.abs() < 1e9);
                 match p.as_array().map(Vec::as_slice) {
                     #[allow(clippy::cast_possible_truncation)] // bounded above
-                    Some([x, y]) => n(Some(x)).zip(n(Some(y))).map(|(x, y)| (x as f32, y as f32)).ok_or_else(|| format!("{p} is not a point [x, y]")),
-                    _ => Err(format!("{p} is not a point [x, y]")),
+                    Some([x, y]) => n(Some(x))
+                        .zip(n(Some(y)))
+                        .map(|(x, y)| (x as f32, y as f32))
+                        .ok_or_else(|| format!("{} is not a point [x, y]", crate::analysis::short(p))),
+                    _ => Err(format!("{} is not a point [x, y]", crate::analysis::short(p))),
                 }
             };
             measure::path_shape(a.iter().map(point).collect::<Result<_, _>>()?)
@@ -185,11 +192,51 @@ pub(crate) fn shape(v: &Value) -> Result<Shape, String> {
         Value::Array(a) => {
             let n: Vec<String> = a
                 .iter()
-                .map(|v| v.as_f64().filter(|v| v.is_finite()).map(|v| v.to_string()).ok_or_else(|| format!("{v} is not a number")))
+                .map(|v| {
+                    v.as_f64()
+                        .filter(|v| v.is_finite())
+                        .map(|v| v.to_string())
+                        .ok_or_else(|| format!("{} is not a number", crate::analysis::short(v)))
+                })
                 .collect::<Result<_, _>>()?;
             measure::parse_shape(&n.join(","))
         }
-        _ => Err("a shape is \"X,Y\" (spot), \"X,Y,W,H\" (box), \"X,Y;X,Y\" (line) or \"X,Y;X,Y;X,Y…\" (polyline)".to_owned()),
+        Value::Object(o) if o.len() == 1 => {
+            #[allow(clippy::cast_possible_truncation)] // bounded
+            let numbers = |v: &Value| -> Result<Vec<f32>, String> {
+                v.as_array()
+                    .ok_or_else(|| format!("{} is not a list", crate::analysis::short(v)))?
+                    .iter()
+                    .map(|n| {
+                        n.as_f64()
+                            .filter(|v| v.is_finite() && v.abs() < 1e9)
+                            .map(|v| v as f32)
+                            .ok_or_else(|| format!("{} is not a number", crate::analysis::short(n)))
+                    })
+                    .collect()
+            };
+            match (o.get("ellipse"), o.get("polygon")) {
+                (Some(e), None) => match numbers(e)?.as_slice() {
+                    &[x1, y1, x2, y2] => Ok(Shape::Ellipse { x1, y1, x2, y2 }),
+                    _ => Err("an ellipse is {\"ellipse\": [x1, y1, x2, y2]}: two opposite corners of the box around it".to_owned()),
+                },
+                (None, Some(Value::Array(a))) => {
+                    if a.len() > measure::MAX_POINTS {
+                        return Err(format!("a polygon has at most {} corners", measure::MAX_POINTS));
+                    }
+                    let corners = a
+                        .iter()
+                        .map(|p| match numbers(p)?.as_slice() {
+                            &[x, y] => Ok((x, y)),
+                            _ => Err(format!("{} is not a point [x, y]", crate::analysis::short(p))),
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    measure::polygon_shape(corners)
+                }
+                _ => Err(format!("{} is not a shape", crate::analysis::short(v))),
+            }
+        }
+        _ => Err(SHAPES.to_owned()),
     }
 }
 
@@ -405,7 +452,7 @@ static COMMANDS: &[CommandSpec] = &[
         "measure.add",
         "Add measurements",
         "Measure › Add",
-        "items: [{shape: \"X,Y\" | \"X,Y,W,H\" | \"X,Y;X,Y\" (line) | \"X,Y;X,Y;X,Y…\" (polyline) | [x, y] | [x, y, w, h] | [[x, y], …], name?: string}]",
+        "items: [{shape: \"X,Y\" | \"X,Y,W,H\" | \"X,Y;X,Y\" (line) | \"X,Y;X,Y;X,Y…\" (polyline) | [x, y] | [x, y, w, h] | [[x, y], …] | {ellipse: [x1, y1, x2, y2]} | {polygon: [[x, y], …]}, name?: string}]",
         &["items"],
         need_file,
         |s, p| {
@@ -418,9 +465,6 @@ static COMMANDS: &[CommandSpec] = &[
                         return Err(format!("unknown item key {k:?} (an item takes shape and name)"));
                     }
                     let shape = shape(it.get("shape").ok_or("each item needs a shape")?)?;
-                    if matches!(shape, Shape::Ellipse { .. }) {
-                        return Err("spots, boxes, lines and polylines can be added, not ellipses".to_owned());
-                    }
                     let name = match it.get("name") {
                         None | Some(Value::Null) => None,
                         Some(Value::String(n)) => Some(measure::check_name(n)?),
@@ -434,6 +478,7 @@ static COMMANDS: &[CommandSpec] = &[
     ),
     spec("measure.addSpot", "Spot", "Measure › Add", "", &[], need_thermal, |s, _| s.add_spot_in_view()),
     spec("measure.addBox", "Box", "Measure › Add", "", &[], need_thermal, |s, _| s.add_box_in_view()),
+    spec("measure.addEllipse", "Ellipse", "Measure › Add", "", &[], need_thermal, |s, _| s.add_ellipse_in_view()),
     spec(
         "measure.setShape",
         "Move or resize",
@@ -551,7 +596,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Copy",
         "Right-click › Copy",
         "what: \"parameters\" | \"measurements\" | \"range\" | \"readings\" | \"temperature\", index?: number | name?: string \
-         (measurements, readings: one; default all; a camera's ellipses are left out of measurements), x, y: numbers \
+         (measurements, readings: one; default all), x, y: numbers \
          (temperature: a thermal pixel)",
         &["what", "index", "name", "x", "y"],
         need_file,
