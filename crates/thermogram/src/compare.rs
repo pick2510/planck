@@ -146,10 +146,11 @@ pub fn compare(t: &Raster, reference: &Raster) -> Result<Comparison> {
 /// Reads temperatures from a CSV file, in `unit`: one row of the image per line, as camera makers' programs
 /// export them.
 ///
-/// - Separators: `;`, a tab, `,`, or spaces; the first data line decides. Fields may be quoted. A decimal comma is
-///   allowed, with `,` separating the fields only in quotes.
+/// - Separators: `;`, a tab, `,`, or spaces; the first data line decides. Fields may be quoted (not with spaces
+///   separating them). A decimal comma is allowed, with `,` separating the fields only in quotes.
 /// - Lines before the first one that is all numbers are a header and skipped; so are empty lines and lines of
-///   separators only. After that, every line has the same number of values.
+///   separators only, and before the data lines of quoted empty fields (`"";""`). After that, every line has the
+///   same number of values.
 /// - An empty field, or `NaN`, is a pixel without a temperature. A line's last field, if empty and unquoted, is
 ///   taken as a trailing separator where that makes the line as long as the others (or in the first data line);
 ///   a missing last pixel there is written `NaN` or `""`.
@@ -163,8 +164,9 @@ pub fn read_csv(data: &[u8], unit: Unit) -> Result<Raster> {
     for (number, line) in text.lines().enumerate() {
         let line = line.trim_end_matches('\r');
         let s = sep.unwrap_or_else(|| Sep::of(line));
-        if s.fields(line).all(|f| f.trim().is_empty()) {
-            continue; // empty, or separators only
+        // Empty, or separators only; before the data also quoted empty fields, a spacer some exports write.
+        if s.fields(line).all(|f| f.trim().is_empty() || (sep.is_none() && unquote(f).is_empty())) {
+            continue;
         }
         let start = celsius.len();
         let mut row_ok = true;

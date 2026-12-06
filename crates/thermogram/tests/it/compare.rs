@@ -120,6 +120,9 @@ fn csv_values_are_read_in_their_unit_and_empty_fields_have_no_temperature() {
     // A row of quoted empty fields is a row of pixels without a temperature, not padding.
     let r = read_csv(b"1;2\n\"\";\"\"\n", Unit::Celsius).unwrap();
     assert!(r.height == 2 && r.celsius[2..].iter().all(|c| c.is_nan()));
+    // Before the data, such a row is a spacer and skipped.
+    let r = read_csv(b"\"\";\"\";\"\"\n1;2;3\n4;5;6\n", Unit::Celsius).unwrap();
+    assert_eq!((r.width, r.height), (3, 2));
     // A leading empty field keeps its place.
     let lead = read_csv(b"\t1\t2\n3\t4\t5\n", Unit::Celsius).unwrap();
     assert!(lead.celsius[0].is_nan() && lead.width == 3);

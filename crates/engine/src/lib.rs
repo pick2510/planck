@@ -1212,15 +1212,21 @@ impl Session {
             Some("csv" | "txt") => compare::read_csv,
             _ => return Err("a reference is a .tif, .tiff, .png, .csv or .txt file".to_owned()),
         };
-        let meta = std::fs::metadata(reference).map_err(|e| format!("{}: {e}", reference.display()))?;
-        // Reading a FIFO or device would block or never end.
-        if !meta.is_file() {
+        let io = |e: std::io::Error| format!("{}: {e}", reference.display());
+        // Reading a FIFO or device would block or never end. Checked first by path, as opening a pipe without a
+        // writer blocks too, then on the opened file, which is what is read; the read is capped either way.
+        if !std::fs::metadata(reference).map_err(io)?.is_file() {
             return Err(format!("{} is not a regular file", reference.display()));
         }
-        if meta.len() > planck_thermogram::MAX_FILE_LEN {
+        let file = std::fs::File::open(reference).map_err(io)?;
+        if !file.metadata().map_err(io)?.is_file() {
+            return Err(format!("{} is not a regular file", reference.display()));
+        }
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, planck_thermogram::MAX_FILE_LEN + 1), &mut data).map_err(io)?;
+        if data.len() as u64 > planck_thermogram::MAX_FILE_LEN {
             return Err(format!("{}: larger than {} bytes", reference.display(), planck_thermogram::MAX_FILE_LEN));
         }
-        let data = std::fs::read(reference).map_err(|e| format!("{}: {e}", reference.display()))?;
         let raster = read(&data, csv_unit).map_err(|e| format!("{}: {e}", reference.display()))?;
         compare::compare(&compare::Raster::from(&doc.t), &raster).map_err(|e| e.to_string())
     }
