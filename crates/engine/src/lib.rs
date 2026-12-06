@@ -566,15 +566,12 @@ impl Session {
         }
         self.next_open = None;
         let doc = Doc::new(path, t);
-        let mut msg = match &doc.stats {
+        let msg = match &doc.stats {
             Some(_) => format!("Opened {}", file_name(&doc.path)),
             None => format!("Opened {}: no temperatures in this file", file_name(&doc.path)),
         };
         self.doc = Some(doc);
         self.repropagate();
-        if let Some(p) = self.doc.as_ref().and_then(|d| d.uncertainty_problem.as_ref()) {
-            msg += &format!(" (no uncertainties: {p})");
-        }
         self.folder = folder;
         self.thumbs.set_files(&self.files, &self.folder);
         self.resume = None;
@@ -595,7 +592,13 @@ impl Session {
         if self.sidecar_state() != analysis::SidecarState::Applied {
             self.mark_saved();
         }
-        msg + &applied
+        // After the sidecar: its parameters may decide whether the uncertainties propagate.
+        msg + &applied + &self.uncertainty_note()
+    }
+
+    /// " (no uncertainties: …)" where the uncertainties given can't be propagated for the open file; else empty.
+    pub(crate) fn uncertainty_note(&self) -> String {
+        self.doc.as_ref().and_then(|d| d.uncertainty_problem.as_ref()).map(|p| format!(" (no uncertainties: {p})")).unwrap_or_default()
     }
 
     /// Starts a background search for the next (`delta` = 1) or previous (-1) thermogram in the folder; the result

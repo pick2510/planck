@@ -425,8 +425,14 @@ impl Session {
     pub fn apply_analysis(&mut self, text: &str) -> Result<String, String> {
         let parsed = self.parse_analysis(text)?;
         let before = self.snapshot().ok_or("no file is open")?;
+        let map = self.view.uncertainty_map;
         if let Err(e) = self.apply_parsed(parsed) {
             self.restore(before);
+            // All or nothing: parameters that left no temperatures on the way turned the uncertainty map off.
+            if map && self.doc.as_ref().is_some_and(|d| d.propagation.is_some()) && self.view.mode == planck_thermogram::compose::Mode::Thermal {
+                self.view.uncertainty_map = true;
+                self.invalidate();
+            }
             return Err(e);
         }
         let after = self.snapshot();
@@ -451,7 +457,7 @@ impl Session {
         {
             doc.sidecar = SidecarState::Applied;
         }
-        Ok(format!("Applied the analysis from {}", file_name(path)))
+        Ok(format!("Applied the analysis from {}{}", file_name(path), self.uncertainty_note()))
     }
 
     /// Back to the file's own measurements, parameters, colour scale and alignment, as they were before its

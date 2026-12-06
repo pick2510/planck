@@ -51,6 +51,7 @@
   - A sidecar that can't be applied makes `planck-cli` exit with an error, except in `run`, which warns on stderr
     and goes on without it.
   - The viewer asks before leaving a file with changes not saved. Before, the changes were dropped silently.
+
 - Compare with other software (roadmap P0): `planck-cli compare FILE REFERENCE` compares the temperatures pixel by
   pixel with a reference image of the same size (TIFF, 16-bit PNG, or a CSV export as camera makers' programs write
   it) and reports mean bias, mean absolute error, RMS error and the largest deviation with its pixel, each against
