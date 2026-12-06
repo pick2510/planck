@@ -12,12 +12,12 @@ Written in Rust with [egui](https://github.com/emilk/egui). Runs on Linux, Windo
 
 <img src="assets/icon/planck-256.png" width="96" alt="planck icon">
 
-![planck with a testo thermogram: ribbon, measurements, inspector and the folder strip of
+![planck with a BMT thermogram: ribbon, measurements, inspector and the folder strip of
 thumbnails](docs/images/main.png)
 
-*A testo file with the camera's measurements (centre, hot and cold spot, a box) and an added spot "Pipe".
+*A BMT file with the camera's measurements (centre, hot and cold spot, a box) and an added spot "Pipe".
 The inspector on the right shows the image's range and every measurement; the folder strip at the bottom shows the
-folder's other thermograms (click one to open it; "–" marks a file planck cannot read, here a compressed IRBIS
+folder's other thermograms (click one to open it; "–" marks a file planck cannot read, here a compressed IRB
 file, and hovering it says why).*
 
 ## Features
@@ -50,8 +50,8 @@ file, and hovering it says why).*
   checks it in the background by matching edge directions in both images and uses its own fit when that agrees
   clearly better (≥ 30 %). Fine-tune by hand with the X/Y shift.
 - **Measurement parameters:** change emissivity, distance, reflected and air temperature, humidity and IR window
-  transmission, and the temperatures are recomputed from the raw sensor values (FLIR and InfraTec files; testo files
-  store finished temperatures, so theirs stay as the camera computed them)
+  transmission, and the temperatures are recomputed from the raw sensor values (radiometric JPEG, FFF and IRB files;
+  BMT files store finished temperatures, so theirs stay as the camera computed them)
 - **Copy and paste values:** right-click the image, a measurement, or the inspector's Measurements or Parameters
   card. Copy a temperature or readings (maximum, minimum, mean) as text for a spreadsheet; copy measurements, the
   measurement parameters or the range, and paste them onto another image (the next file in the folder, say;
@@ -79,21 +79,21 @@ file, and hovering it says why).*
 
 ## In pictures
 
-![The FLIR sample in the Overlay view, light theme, with a spot and a box](docs/images/overlay.png)
+![The radiometric JPEG sample in the Overlay view, light theme, with a spot and a box](docs/images/overlay.png)
 
 *Overlay (Photo tab): the camera's photo with the thermal image placed where the camera sees it, the photo's edges
 blended in at 40 %, and the parallax between both cameras checked automatically ("Camera alignment kept" in the
 status bar). Spots and boxes work on the thermal part. Light theme.*
 
-![A polyline across a testo image and its profile window](docs/images/profile.png)
+![A polyline across a BMT image and its profile window](docs/images/profile.png)
 
 *A profile: the temperature along a polyline drawn on the image, with its maximum, minimum, mean and length. The
 pointer on the line marks the same point in the plot (219 px along it, 41.2 °C). Save it as CSV or as PNG.*
 
-![An InfraTec image in hot metal with changed measurement parameters](docs/images/params.png)
+![An IRB image in hot metal with changed measurement parameters](docs/images/params.png)
 
 *Measurement parameters: emissivity 0.900 and reflected temperature 5 °C set in the inspector, and every
-temperature on screen recomputed from the camera's raw values (InfraTec and FLIR files). Hot-metal palette, the
+temperature on screen recomputed from the camera's raw values (IRB and radiometric JPEG files). Hot-metal palette, the
 hottest and coldest pixels marked.*
 
 ## File formats
@@ -108,8 +108,8 @@ hottest and coldest pixels marked.*
 
 Tested with files from a FLIR Edge Pro, a testo 883 and an InfraTec VarioSCAN hr (temperatures spot-checked against
 InfraTec's IRBIS: 8 points on one long-wave file). IRB files saved by IRBIS are compressed in a way planck cannot
-read yet. Other cameras that write the same formats should work; please report files that don't. Fluke, HTI and
-InfiRay files are planned ([ROADMAP.md](ROADMAP.md)).
+read yet. Other cameras that write the same formats should work; please report files that don't. More formats,
+such as IS2 and IRG, are planned ([ROADMAP.md](ROADMAP.md)).
 
 ## Install
 

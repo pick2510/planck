@@ -1,36 +1,483 @@
-# Roadmap
+# planck – development roadmap
 
-## Done (0.1)
+The roadmap is a sequence of milestones, each with completion criteria, rather than a list of features. Scientific
+reliability is a requirement throughout, and clean-room development applies to the whole project. It sets no dates
+or version numbers: those depend on the development resources available. It also tells clean-room feasibility
+apart from scientific feasibility: an algorithm implemented independently may still need calibration information
+that isn't available, or experimental validation.
 
-- FLIR radiometric JPEG and FFF: temperatures, visible photo, camera info, measurements, camera palette, GPS,
-  picture-in-picture alignment
-- testo BMT (temperatures, visible photo, measurements, palette) and InfraTec IRB from VarioSCAN cameras
-- Single-band TIFF and 16-bit PNG import and export
-- Thermal, Overlay and Visible views; edges from the photo; automatic parallax correction with manual fine-tuning
-- Measurements: spots, boxes, lines and polylines, added, moved, resized and renamed; recomputing temperatures with
-  other measurement parameters (FLIR and InfraTec files)
-- Profiles: the temperature along a line or polyline, plotted, saved as CSV or PNG
-- Ribbon with planck's own icons, an inspector pane, light and dark theme; the last palette, unit, theme and pane
-  choices kept for the next start
-- In the browser: the same viewer as a web page (GitHub Pages), files read locally and saved as downloads
-- `planck-cli`: inspect, at, render, export, align, profile, and every viewer action by id (`run`, `commands`)
-- Builds: Linux AppImage (self-updating), Windows zip, macOS app, web app
+## Where planck stands
 
-## Done (0.2)
+- **Formats:** radiometric JPEG and FFF, BMT and IRB read; single-band TIFF and 16-bit PNG read and written
+  (details and provenance in [docs/formats.md](docs/formats.md)).
+- **Read from the files:** temperatures, the visible photo, the camera's measurements (spots, boxes, ellipses,
+  lines), its palette, camera information and GPS position, as far as each format stores them.
+- **Radiometry:** temperatures recomputed from raw sensor values with other measurement parameters (emissivity,
+  reflected temperature, window transmission, and where the format models the atmosphere distance, air temperature
+  and humidity), for the formats that store raw values.
+- **Views:** thermal, the visible photo, and the photo with the thermal image inset, with automatic parallax
+  correction, fine-tuning by hand and the photo's edges blended in; the hottest and coldest pixels marked.
+- **Measurements:** spots, boxes, lines and polylines added, moved and renamed; temperature profiles along lines and
+  polylines, saved as CSV or PNG.
+- **Folders:** a strip of the folder's thermograms as thumbnails, to browse them.
+- **Export:** the view as PNG or JPEG, the temperatures as single-band TIFF or 16-bit PNG.
+- **Colour scale:** palettes, and the range set on the ribbon or by dragging the inspector's colour bar.
+- **Copy and paste:** measurements, measurement parameters and the range copied from one image to another; readings
+  copied as text for a spreadsheet.
+- **Everywhere:** the same viewer on the desktop and in the browser, a command line for every action, settings kept
+  for the next start, and headless tests and screenshots.
 
-- Folder strip: thumbnails of the folder's thermograms above the status bar, made in the background
+## Project vision
 
-## Next
+planck aims to become an open-source, cross-platform and manufacturer-independent application for quantitative
+thermography, scientific thermal image analysis and building diagnostics.
 
-- Layout manager for exported images: arrange the thermal image, the photo, the colour bar, the measurements' table,
-  profiles and notes on a page, and export it as one picture (a report page)
-- Copy and paste measurement parameters (emissivity, distance, reflected and air temperature, humidity, window
-  transmission) from one thermogram to a series of others, e.g. all the files of a folder or those picked together
-- More camera formats: Fluke `.is2`, HTI / ToolTop, InfiRay IRG (reading, and writing where the format allows)
-- InfraTec IRB as saved by IRBIS (compressed images); recomputing testo temperatures with other parameters;
-  aligning the testo photo with the thermal image
-- Confirm areas, ellipses and lines, and cropped picture-in-picture insets, with real files (only spots and
-  full-frame insets are confirmed; see `docs/formats.md`)
-- Remember the window size between sessions
-- Translations
-- Thumbnails for file managers
+The project prioritises:
+
+- Scientifically accurate radiometric calculations
+- Reproducible and transparent analysis
+- Manufacturer-independent file format support
+- Cross-platform compatibility
+- Interactive and programmatic workflows
+- Interoperability with scientific software
+- Clean-room implementation of proprietary functionality
+
+The objective is a competitive alternative to the analysis software camera makers supply with their cameras,
+with particular strengths in scientific applications and automation.
+
+## Development principles
+
+### Scientific integrity
+
+- Base physical calculations on published scientific literature and documented equations.
+- Distinguish mathematical verification, software equivalence and physical measurement validation.
+- Document assumptions, numerical limitations and unsupported functionality.
+- Preserve radiometric data throughout processing.
+- Distinguish measured, reconstructed and interpolated temperatures.
+- Never apply unsupported radiometric corrections silently.
+
+### Clean-room implementation
+
+- Use publicly documented specifications, scientific literature and independently acquired data.
+- Use manufacturer software only as a black-box reference, where legally permitted.
+- Do not copy or translate proprietary source code or decompiled implementations.
+- Document the provenance of algorithms, format specifications and test datasets.
+- Verify redistribution rights for all test fixtures and reference data.
+- Review the applicable licences before using proprietary SDKs or investigating undocumented formats.
+- Where necessary, separate format investigation from implementation through independently written
+  specifications.
+- Clearly identify features that need proprietary calibration information.
+
+### Software architecture
+
+- Keep radiometric processing, file decoding, analysis and presentation separate.
+- Share core functionality between the desktop, the command line and the browser where technically feasible.
+- Keep scientific calculations independent of the GUI.
+- Preserve reproducibility through explicit analysis parameters.
+- Keep project formats backward-compatible where possible.
+- Provide automated tests for all scientific functionality.
+- Prefer open, documented data formats.
+
+---
+
+## P0 – Scientific foundation and validation
+
+**Objective:** trustworthy and reproducible radiometric calculations.
+
+### Mathematical verification
+
+- [ ] Document all radiometric equations and their scientific references
+- [ ] Generate synthetic radiometric reference datasets
+- [ ] Validate the forward and inverse Planck transformations
+- [ ] Validate numerical stability and physical parameter bounds
+- [ ] Test the emissivity correction
+- [ ] Test the reflected temperature correction
+- [ ] Test the atmospheric transmission correction
+- [ ] Test the external optics correction
+- [ ] Analyse the sensitivity to the radiometric parameters
+
+### Independent software validation
+
+- [ ] Establish a reference thermogram collection
+- [ ] Compare temperature fields against the camera makers' software
+- [ ] Compare pixel by pixel
+- [ ] Validate across camera models
+- [ ] Validate across manufacturers
+- [ ] Validate across temperature ranges
+- [ ] Validate under varying radiometric correction parameters
+- [ ] Document the reference software's versions and settings
+- [ ] Confirm every measurement shape (areas, ellipses, lines) and cropped picture-in-picture insets with real
+  files; so far only spots and full-frame insets are confirmed ([docs/formats.md](docs/formats.md))
+
+### Physical validation
+
+- [ ] Establish controlled experimental validation procedures
+- [ ] Validate against calibrated black-body radiation sources
+- [ ] Investigate camera-specific measurement uncertainties
+- [ ] Propagate temperature uncertainty
+- [ ] Document the limitations that unavailable calibration information causes
+
+### Quality assurance
+
+- [ ] Automated radiometric regression tests
+- [ ] Reference tests in continuous integration
+- [ ] A camera compatibility and validation matrix
+- [ ] Published validation methodology and results
+
+### Initial numerical verification targets
+
+| Quantity | Target |
+|---|---|
+| Absolute mean temperature bias | ≤ 0.05 K |
+| Pixel-wise mean absolute error | ≤ 0.1 K |
+| Pixel-wise root mean square error | ≤ 0.15 K |
+| Maximum absolute deviation | ≤ 0.5 K |
+| Analytical round-trip error | ≤ 0.001 K |
+
+These are provisional software verification targets, not physical camera accuracy specifications. Camera-specific
+tolerances must allow for calibration uncertainty, export precision and numerical representation.
+
+**Completion criteria:** the supported radiometric calculations are documented, reproducible and covered by
+automated validation tests. The physically validated camera models are clearly identified.
+
+---
+
+## P1 – Core thermal image analysis
+
+**Objective:** comprehensive static thermogram analysis, comparable to the standard editions of the camera makers'
+software.
+
+### Measurement tools
+
+- [ ] Elliptical measurement regions (drawn by hand; the cameras' own are shown already)
+- [ ] Polygon measurement regions
+- [ ] Temperature difference (delta) measurements
+- [ ] Custom measurement formulas
+- [ ] Automatic detection of local hot and cold spots as measurement regions (the image's hottest and coldest
+  pixels are marked already)
+- [ ] Temperature-based magic wand selection
+- [ ] Physical distance measurements using calibrated image geometry
+- [ ] Physical area measurements using calibrated image geometry
+
+### Statistical analysis
+
+- [ ] Global temperature histograms
+- [ ] Regional temperature histograms
+- [ ] Median temperature
+- [ ] Temperature percentiles
+- [ ] Standard deviation and variance
+- [ ] Temperature distribution visualisation
+- [ ] Isotherms
+- [ ] Configurable temperature thresholds
+
+### Radiometric analysis
+
+- [ ] Per-region emissivity correction
+- [ ] Pixel-wise emissivity correction
+- [ ] Emissivity masks
+- [ ] Explicit handling of overlapping measurement regions
+- [ ] Radiometric parameter provenance
+
+Radiometric corrections are only enabled when sufficient underlying radiometric information is available.
+
+### Project persistence and export
+
+- [ ] Persistent analysis projects
+- [ ] Non-destructive sidecar files
+- [ ] Measurement region serialisation
+- [ ] Analysis parameter serialisation
+- [ ] Temperature matrix CSV export
+- [ ] Measurement statistics export (readings can be copied as text, and the command line prints them as JSON)
+- [ ] Reproducible analysis configuration
+
+**Completion criteria:** users can perform, save, reopen and reproduce comprehensive quantitative analysis of
+individual thermograms.
+
+---
+
+## P2 – Advanced scientific and building physics analysis
+
+**Objective:** specialised capabilities that set planck apart from conventional thermography software.
+
+### Building diagnostics
+
+- [ ] Dew-point temperature calculations
+- [ ] Surface relative humidity maps
+- [ ] Condensation risk maps
+- [ ] Insulation alarms
+- [ ] Surface temperature factor (fRsi) maps
+- [ ] Configurable building diagnostic thresholds
+- [ ] Automatic standardised temperature scaling
+- [ ] Integration of data from external environmental sensors
+
+### Comparative image analysis
+
+- [ ] Synchronised side-by-side comparison
+- [ ] Synchronised zooming and panning
+- [ ] Common temperature scaling across images
+- [ ] Before and after comparison
+- [ ] Thermal image registration
+- [ ] Pixel-wise temperature difference maps
+
+### Advanced spatial analysis
+
+- [ ] Radiometric panorama stitching
+- [ ] Radiometric image mosaics
+- [ ] Interactive 3D temperature surface visualisation
+- [ ] Spatial temperature gradient maps
+- [ ] Measurement uncertainty propagated into derived quantities
+
+**Completion criteria:** planck supports reproducible building diagnostics, comparative thermography and advanced
+spatial temperature analysis.
+
+---
+
+## P3 – Image processing and productivity
+
+**Objective:** efficient processing of large thermal image datasets.
+
+### Batch processing
+
+- [ ] Graphical batch processing
+- [ ] Batch radiometric parameter correction (for example the measurement parameters of one thermogram applied to
+  all the files of a folder, or to those picked together)
+- [ ] Batch measurement region assignment
+- [ ] Batch temperature data export
+- [ ] Batch graph export
+- [ ] Batch image rendering
+- [ ] Reusable batch processing configurations
+- [ ] The same batch workflows in the GUI and on the command line
+
+### Visualisation
+
+- [ ] Custom colour palette editor
+- [ ] Histogram equalisation
+- [ ] Temperature-dependent blending of the thermal image and the photo
+- [x] Picture-in-picture visualisation
+- [ ] Image annotations
+
+### Radiometric image processing
+
+- [ ] Radiometric image cropping
+- [ ] Radiometric image rotation
+- [ ] Export of modified radiometric images
+- [ ] Non-destructive geometric transformations
+- [ ] Radiometric super-resolution from several frames
+- [ ] Explicit distinction between measured and interpolated temperatures
+
+### Desktop integration
+
+- [ ] The window's size and place kept between sessions
+- [ ] Thumbnails for file managers
+- [ ] Translations
+
+**Completion criteria:** large thermal image collections can be processed reproducibly, both in the GUI and in
+automated workflows.
+
+---
+
+## P4 – Manufacturer independence and interoperability
+
+**Objective:** wider camera compatibility, making planck a universal thermography application.
+
+### Formats already read
+
+- [ ] Wider camera compatibility for radiometric JPEG and FFF
+- [ ] BMT: temperatures recomputed with other measurement parameters, where feasible (the files store finished
+  temperatures)
+- [ ] BMT: the visible photo aligned with the thermal image
+- [ ] Compressed IRB files
+- [ ] Compatibility with further versions of each format
+- [ ] Documented radiometric capabilities for each format
+
+### Further manufacturers
+
+- [ ] IS2, reading and, where the format allows, writing
+- [ ] IRG, reading and, where the format allows, writing
+- [ ] Radiometric JPEG from drone cameras (R-JPEG)
+- [ ] Further radiometric formats, prioritised by the sample files and documentation available
+
+### Scientific interoperability
+
+- [ ] Universal temperature raster import and export
+- [ ] NetCDF export
+- [ ] HDF5 export
+- [ ] A standardised representation of radiometric metadata
+- [ ] An open radiometric exchange format
+- [ ] A documented programmatic analysis API
+
+### Requirements for every new format
+
+- Documented provenance of the specification
+- Clean-room implementation where required
+- Legally distributable test fixtures
+- Automated parser tests
+- Malformed input tests
+- Numerical temperature validation
+- An explicit declaration of its radiometric capabilities
+- Its camera-specific limitations
+
+**Completion criteria:** each supported format has a documented compatibility level, validation status and
+radiometric capability profile.
+
+---
+
+## P5 – Temporal analysis and radiometric video
+
+**Objective:** dynamic thermography and transient heat transfer experiments.
+
+### Offline temporal analysis
+
+- [ ] Radiometric image sequence import
+- [ ] Radiometric video playback
+- [ ] Radiometric video analysis
+- [ ] Temperature time-series analysis
+- [ ] Temporal temperature profiles
+- [ ] Temporal temperature statistics
+- [ ] Temperature trend analysis
+- [ ] Hot and cold spots tracked across sequences
+- [ ] Image sequence registration
+- [ ] Video segmentation
+- [ ] Measurement regions tracked over time
+- [ ] Time-series data export
+- [ ] Non-radiometric video export
+
+### Live acquisition
+
+- [ ] Live radiometric camera streaming
+- [ ] Radiometric video recording
+- [ ] Simultaneous thermal and visible streaming
+- [ ] Multi-camera acquisition
+- [ ] Synchronisation with external sensors
+- [ ] Remote camera control
+
+### Acquisition requirements
+
+- Preserve the original radiometric measurements.
+- Keep accurate timestamps.
+- Document dropped frames and acquisition limitations.
+- Keep hardware-specific integrations apart from the analysis core.
+- Prefer documented interfaces and SDKs with compatible licences.
+
+**Completion criteria:** users can analyse transient thermal processes and export reproducible spatiotemporal
+temperature datasets.
+
+---
+
+## P6 – Reporting and documentation
+
+**Objective:** professional thermographic surveys and scientific documentation.
+
+- [ ] Report pages laid out from the thermal image, the photo, the colour bar, the measurements' table, profiles and
+  notes, exported as one picture
+- [ ] PDF reports
+- [ ] Custom report templates
+- [ ] Automatic measurement tables
+- [ ] Embedded temperature profiles
+- [ ] Embedded histograms
+- [ ] Embedded temperature uncertainty
+- [ ] Text annotations
+- [ ] Voice annotations
+- [ ] Before and after comparison reports
+- [ ] Batch report generation
+- [ ] The radiometric parameters included automatically
+- [ ] The analysis provenance included automatically
+
+**Completion criteria:** analysis projects can be turned into reproducible scientific and professional inspection
+reports.
+
+---
+
+## P7 – Industrial inspection and connectivity
+
+**Objective:** professional industrial inspection workflows.
+
+- [ ] Inspection routes
+- [ ] Asset management
+- [ ] Recognition of measurement sites
+- [ ] Automatic defect classification
+- [ ] Wireless camera connectivity
+- [ ] Automated inspection workflows
+- [ ] Historical asset temperature analysis
+- [ ] Configurable inspection alarms
+
+**Completion criteria:** planck supports repeatable inspection workflows and long-term asset monitoring.
+
+---
+
+## Continuous requirements
+
+These apply to every milestone:
+
+- Scientific correctness
+- Clean-room compliance
+- Automated unit and integration tests
+- Numerical regression tests
+- Robust file parsers, with fuzz testing
+- Memory safety
+- Performance benchmarks
+- Cross-platform compatibility
+- The same features on the desktop, the command line and in the browser where feasible
+- An accessible user interface
+- User and developer documentation
+- Dependency and licence audits
+- Reproducible builds
+- Backward-compatible project serialisation
+
+## Milestone dependencies
+
+- P0 is the scientific foundation of every later milestone.
+- P1 builds the measurement and project infrastructure that P2, P3 and P6 need.
+- P2 builds the advanced scientific workflows.
+- P3 extends single-image analysis into reproducible batch workflows.
+- P4 can run in parallel with P1 to P3, subject to each format's validation.
+- P5 builds on the validated radiometric and measurement infrastructure.
+- P6 can start once project persistence and measurement serialisation are stable.
+- P7 builds on acquisition, reporting and the project infrastructure.
+
+P0 validation continues as cameras, formats and algorithms are added.
+
+## Feasibility classes
+
+Each development issue gets one of these classes:
+
+| Class | Meaning |
+|---|---|
+| Open | Implementable from published equations, open specifications or standard algorithms |
+| Black-box | Needs independently obtained reference outputs or lawful behavioural analysis |
+| Experimental | Needs physical measurements or laboratory validation |
+| Format-dependent | Needs further file format investigation |
+| Hardware-dependent | Needs access to specific cameras or acquisition devices |
+| SDK-dependent | Needs an external manufacturer SDK or documented interface |
+| Blocked | The information needed is unavailable, or licensing prevents implementation |
+
+No feature is presented as fully supported before its technical and scientific limitations are known.
+
+## Release strategy
+
+| Release | Contents |
+|---|---|
+| A – Validated scientific core | P0 mathematical and software validation; P1's essential measurement and statistical tools; first project persistence |
+| B – Scientific thermography workstation | All of P1; P2 advanced scientific analysis; P3 batch processing; first physical validation |
+| C – Universal thermography platform | P4 wider manufacturer support; scientific interoperability; wider physical validation; P6 reporting |
+| D – Dynamic thermography platform | P5 temporal analysis; radiometric video; live acquisition; experimental workflows |
+| E – Professional inspection platform | P7 industrial inspection; asset management; automated inspection workflows |
+
+## Priorities
+
+| Milestone | Scientific value | Effort | Priority |
+|---|---|---|---|
+| P0 – Validation | Critical | Medium to high | Essential |
+| P1 – Core analysis | Very high | Medium | Essential |
+| P2 – Scientific analysis | Very high | High | High |
+| P3 – Productivity | High | Medium | High |
+| P4 – Compatibility | Very high | High | High, in parallel |
+| P5 – Video | High | Very high | Medium |
+| P6 – Reporting | Medium | Medium | Medium |
+| P7 – Industrial inspection | Low to medium | High | Optional |
+
+## Long-term objective
+
+planck aims to exceed proprietary thermography software in scientific transparency, reproducibility,
+interoperability, manufacturer independence and programmability, rather than merely to replicate proprietary
+feature sets.
