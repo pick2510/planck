@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Radiometry documented and verified (roadmap P0, mathematical verification): `docs/radiometry.md` states every
-  equation from raw value to object temperature with its published source, its assumptions and its bounds, and a
+  equation from raw value to object temperature with its published source (the atmosphere model now included), its assumptions and its bounds, and a
   table of how much each parameter moves the result. Tests check planck against worked examples computed
   independently (`docs/radiometry-reference.py`), round trips over 1 620 synthetic scenes per calibration to within
   0.001 K, every pixel of generated files, and the behaviour at the limits.

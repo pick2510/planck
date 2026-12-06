@@ -33,7 +33,8 @@ signal a black body at temperature `T` gives. planck knows two kinds.
     W(T) = R1 / (R2 · (exp(B / T) − F)) − O          T(W) = B / ln(R1 / (R2 · (W + O)) + F)
 
 This is the Planck-shaped calibration curve of infrared cameras, `V = R / (exp(B / T) − F) + O`, with `R`, `B`,
-`F` and `O` fitted to black-body measurements [2, eq. 10 and 11; after 3]. `B` plays the part of `c₂/λ` at the
+`F` and `O` fitted to black-body measurements [2, eq. 10 and 11; after 3]. The form with `R1`, `R2` and `−O`,
+as the file stores it, is printed in [6, eq. 5 and 8]. `B` plays the part of `c₂/λ` at the
 band's effective wavelength [2, eq. 12]. The file splits `R` into `R1 / R2` and stores `O` with the opposite sign
 [F1]. Raw values are this signal directly.
 
@@ -93,11 +94,12 @@ two-band model, with `t` the air temperature in °C:
     h = RH · exp(1.5587 + 0.06939·t − 0.00027816·t² + 0.00000068455·t³)
     τ(d) = X · exp(−√d · (α1 + β1·√h)) + (1 − X) · exp(−√d · (α2 + β2·√h))
 
-`h` is the water-vapour content of the air. **Not checked against a primary source.** FLIR cameras do compute
-the transmission from humidity, distance and air temperature with empirically fitted coefficients, but the maker
-does not publish the model's explicit form [5]; planck's form is the one in common use with these constants, and
-the size of its effect in the maintainer's files is in [formats.md](formats.md). Files without these constants
-have all of them zero, which gives `τ = 1` at every distance.
+`h` is the water-vapour concentration in g/m³. Both equations are printed in [6, eq. 6 and 7], which takes them
+from Minkina and Dudzik's monograph [7]; [6] adds that `X, α1, α2, β1, β2` come from curve fits to LOWTRAN
+simulations and are stored in each image's header. The camera maker does not publish the model itself [5], so
+whether a given camera computes exactly this is not confirmed; the size of its effect in the maintainer's files is
+in [formats.md](formats.md). Files without these constants have all of them zero, which gives `τ = 1` at every
+distance.
 
 **Range.** With typical constants (`X = 1.9`, so the second band enters with a negative weight, and negative
 `β`), `τ` falls with distance and stays within 0..1 up to 500 m from −20 to 40 °C at any humidity. Further away
@@ -197,6 +199,14 @@ Comparisons with camera makers' software and physical validation are separate st
    measurements.* J. Sens. Sens. Syst. 5 (2016) 17–23.
    [doi:10.5194/jsss-5-17-2016](https://doi.org/10.5194/jsss-5-17-2016) (open access). Section 3: the model FLIR
    cameras use depends on humidity, distance and air temperature; its explicit form is not published.
+6. D. M. Aubrecht, B. R. Helliker, M. L. Goulden, D. A. Roberts, C. J. Still, A. D. Richardson: *Continuous,
+   long-term, high-frequency thermal imaging of vegetation: Uncertainties and recommended best practices.*
+   Agricultural and Forest Meteorology 228–229 (2016) 315–326.
+   [doi:10.1016/j.agrformet.2016.07.017](https://doi.org/10.1016/j.agrformet.2016.07.017). Section 3.2, eq. 5 to
+   8: the calibration curve, water vapour and transmission as planck uses them. Read in the authors' copy,
+   <https://harvardforest1.fas.harvard.edu/publications/pdfs/Aubrecht_AgrForMeteor_2016.pdf>.
+7. W. Minkina, S. Dudzik: *Infrared Thermography: Errors and Uncertainties.* Wiley, Chichester 2009. Cited by
+   [6] for the atmosphere model; not read for planck.
 
 File-format sources, as in [formats.md](formats.md):
 
