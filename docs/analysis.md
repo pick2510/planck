@@ -133,7 +133,8 @@ pixel.
   At most 500 measurements. Names are unique, ignoring case, except a name the file itself uses more than once (a
   camera may name two alike), which may be used as often. Each shape must touch the image, unless it is the camera's
   own: a spot lies on it, a box or an ellipse overlaps it, a line or polyline has one of its points on it, and the box
-  around a polygon's corners overlaps it.
+  around a polygon's corners overlaps it. An ellipse or polygon that isn't the file's own must hold a pixel's centre,
+  and an ellipse needs a width and a height (unless the file holds an ellipse without one).
 - **`parameters`**: as the command `params.set` takes them, humidity in percent. `null` for files that hold finished
   temperatures. Only parameters that differ from the file's are applied, so unchanged temperatures stay bit for bit
   the file's.

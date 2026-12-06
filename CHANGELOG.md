@@ -15,7 +15,9 @@
   polygon that holds no pixel's centre, or an ellipse without width or height, is refused. An ellipse not on whole
   pixels (as some cameras store them) reads every pixel whose centre lies inside it, where those on its right and
   bottom edge were missed. Pasting all measurements fails, as with a box, when one of the camera's ellipses that
-  reaches past its image doesn't fit on the other image.
+  reaches past its image doesn't fit on the other image. A box a camera stores backwards (negative width or height)
+  reads its pixels, where it showed no temperature. Ctrl+Shift+drag (Cmd+Shift+drag) draws an ellipse, where it drew
+  a box as Shift+drag still does.
 
 - Uncertainty (roadmap P0): give the measurement parameters' standard uncertainties as you assume them (emissivity,
   reflected and air temperature, distance, humidity, window transmission and temperature) and planck propagates

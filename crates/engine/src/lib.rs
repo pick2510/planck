@@ -218,6 +218,19 @@ struct Search {
     analysis: Option<analysis::Seen>,
 }
 
+/// What a measurement's reading depends on: the file opened, its parameters, the measurements, and the
+/// uncertainties propagated.
+type ReadingsKey = (u64, Option<Radiometry>, Vec<Measurement>, Option<Vec<(uncertainty::Input, f64)>>);
+
+/// Each measurement's reading and the uncertainties of it, for [`Session::readings`].
+pub type Readings = Arc<[(Option<measure::Reading>, Option<ReadingBudget>)]>;
+
+#[derive(Default)]
+struct ReadingsCache {
+    key: Option<ReadingsKey>,
+    readings: Option<Readings>,
+}
+
 /// The open thermogram, its folder, and how it is shown and measured.
 pub struct Session {
     doc: Option<Doc>,
@@ -257,6 +270,9 @@ pub struct Session {
     /// Reads started by [`Session::open_at`] (for tests).
     #[cfg(test)]
     reads: usize,
+    /// The measurements' readings and their uncertainties, kept until what they depend on changes (the viewer asks
+    /// for them every frame; a large polygon costs a scan of its edges).
+    readings: std::cell::RefCell<ReadingsCache>,
 }
 
 impl Default for Session {
@@ -286,6 +302,7 @@ impl Session {
             uncertainties: Uncertainties::default(),
             replaced: 0,
             status: String::new(),
+            readings: std::cell::RefCell::default(),
         }
     }
 
@@ -1094,6 +1111,24 @@ impl Session {
         self.invalidate();
     }
 
+    /// Each measurement's reading, and its uncertainties when they are propagated, in the order shown; worked out
+    /// again only when the file, its parameters, the measurements or the uncertainties change.
+    pub fn readings(&self) -> Readings {
+        let Some(doc) = self.doc.as_ref() else { return Readings::from([]) };
+        let key: ReadingsKey =
+            (self.generation, doc.t.metadata.radiometry, doc.measurements.clone(), doc.propagation.as_ref().map(|p| p.inputs().to_vec()));
+        let mut cache = self.readings.borrow_mut();
+        if let (Some(k), Some(r)) = (&cache.key, &cache.readings)
+            && *k == key
+        {
+            return Arc::clone(r);
+        }
+        let readings: Readings =
+            doc.measurements.iter().map(|m| (m.read(&doc.t), doc.propagation.as_ref().and_then(|p| p.reading(m, &doc.t)))).collect();
+        *cache = ReadingsCache { key: Some(key), readings: Some(Arc::clone(&readings)) };
+        readings
+    }
+
     /// The uncertainties of measurement `index`'s reading, where uncertainties are given.
     pub fn reading_uncertainty(&self, index: usize) -> Option<ReadingBudget> {
         let doc = self.doc.as_ref()?;
@@ -1336,6 +1371,16 @@ impl Session {
         let m = doc.measurements.get_mut(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?;
         if std::mem::discriminant(&m.shape) != std::mem::discriminant(&shape) {
             return Err(format!("{} is a {}, not a {}", m.display_label(), kind(&m.shape), kind(&shape)));
+        }
+        // A polygon moved or reshaped so that it holds no pixel's centre (its corners on one line, say) is not taken:
+        // it would read nothing, and a saved analysis holding it would be refused. Polygons are never the camera's,
+        // so none reaches past the image.
+        if let Shape::Polygon { .. } = shape {
+            let mut any = false;
+            Measurement { label: String::new(), shape: shape.clone() }.for_each_pixel(&doc.t, |_, _| any = true);
+            if !any {
+                return Err("a polygon needs to hold a pixel's centre".to_owned());
+            }
         }
         m.shape = shape;
         Ok(String::new())

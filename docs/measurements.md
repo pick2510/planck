@@ -76,6 +76,8 @@ sample. A profile has at most 100 000 samples.
   reads nothing is refused rather than shown empty.
 - A camera's own shapes are read as stored, even where they reach past the image: they read the pixels that lie on
   it.
+- A polygon dragged (whole, or by a corner) so that it holds no pixel's centre (its corners on one line, say) is
+  not taken: the polygon stays where it was.
 
 ## Drawing them in the viewer
 

@@ -196,7 +196,8 @@ impl Measurement {
 
     /// Calls `f` with each pixel the measurement reads, in order; a line's or polyline's pixels once per sample
     /// along it (so some more than once), and points outside the image as they are (`t.at` gives none there).
-    /// Nothing for a shape with a coordinate that is negative or not finite.
+    /// A box or ellipse is clamped to the image; a box stored backwards is read the right way round. Nothing for a
+    /// coordinate that isn't finite.
     pub fn for_each_pixel(&self, t: &Thermogram, mut f: impl FnMut(usize, usize)) {
         let px = |v: f32| -> Option<usize> {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked non-negative and finite
@@ -208,7 +209,9 @@ impl Measurement {
                     f(x, y);
                 }
             }
-            &Shape::Area { x, y, w, h } => {
+            Shape::Area { .. } => {
+                // A box a camera stores backwards (negative width or height) is read the right way round.
+                let Shape::Area { x, y, w, h } = self.shape.normalized() else { return };
                 let (Some(x0), Some(y0)) = (px(x.max(0.0)), px(y.max(0.0))) else { return };
                 let (Some(x1), Some(y1)) = (px((x + w).min(t.width() as f32)), px((y + h).min(t.height() as f32))) else { return };
                 for yy in y0..y1 {
@@ -263,6 +266,18 @@ fn polygon_pixels(points: &[(f32, f32)], width: usize, height: usize, mut f: imp
     }
     // In double precision: the differences of the largest f32 coordinates stay finite.
     let points: Vec<(f64, f64)> = points.iter().map(|&(x, y)| (f64::from(x), f64::from(y))).collect();
+    // All corners on one line: no area, so no pixel (rounding could otherwise let a crossing pair through). For
+    // coordinates of sensible size the differences and products are exact in f64, so corners truly on one line are
+    // caught; a sliver flagged by rounding holds no pixel's centre anyway.
+    let Some(&(x0, y0)) = points.first() else { return };
+    if let Some(&(xq, yq)) = points.iter().find(|&&p| p != (x0, y0))
+        && points.iter().all(|&(x, y)| (xq - x0) * (y - y0) == (yq - y0) * (x - x0))
+    {
+        return;
+    }
+    if points.iter().all(|&p| p == (x0, y0)) {
+        return;
+    }
     let (lo, hi) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(_, y)| (lo.min(y), hi.max(y)));
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)] // clamped to the image
     let (y0, y1) = ((lo - 0.5).ceil().clamp(0.0, height as f64) as usize, ((hi - 0.5).floor() + 1.0).clamp(0.0, height as f64) as usize);
@@ -272,9 +287,12 @@ fn polygon_pixels(points: &[(f32, f32)], width: usize, height: usize, mut f: imp
         let cy = y as f64 + 0.5;
         crossings.clear();
         let edges = points.iter().zip(points.iter().cycle().skip(1));
-        for (&(xa, ya), &(xb, yb)) in edges {
+        for (&a, &b) in edges {
             // Each edge counts for the rows whose centre lies in [lower end, upper end): a corner is counted once.
-            if (ya <= cy && cy < yb) || (yb <= cy && cy < ya) {
+            // Taken from its upper end (smaller y) whichever way the polygon runs, so an edge two polygons share
+            // gives both the same crossing.
+            let ((xa, ya), (xb, yb)) = if a.1 <= b.1 { (a, b) } else { (b, a) };
+            if ya <= cy && cy < yb {
                 crossings.push(xa + (cy - ya) / (yb - ya) * (xb - xa));
             }
         }

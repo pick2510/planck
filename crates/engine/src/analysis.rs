@@ -627,6 +627,20 @@ impl Session {
                 return Err("camera: true, or left out".to_owned());
             }
             let shape = parse_shape(it.get("shape").ok_or("each measurement needs a shape")?)?;
+            // An ellipse without width or height (unless the file holds one: a camera's, moved, stays so), and an
+            // ellipse or polygon that holds no pixel's centre (unless it is the file's own): as measure.add refuses
+            // them.
+            let flat = |s: &Shape| matches!(*s, Shape::Ellipse { x1, y1, x2, y2 } if x1 == x2 || y1 == y2);
+            if flat(&shape) && !t.measurements.iter().any(|m| flat(&m.shape)) {
+                return Err(format!("{} is an ellipse without width or height", short(name)));
+            }
+            if matches!(shape, Shape::Ellipse { .. } | Shape::Polygon { .. }) && !t.measurements.iter().any(|m| m.shape == shape) {
+                let mut any = false;
+                Measurement { label: String::new(), shape: shape.clone() }.for_each_pixel(t, |_, _| any = true);
+                if !any {
+                    return Err(format!("{} holds no pixel's centre", short(name)));
+                }
+            }
             if !t.measurements.iter().any(|m| m.shape == shape) && !touches(&shape, w, h) {
                 return Err(format!("{} lies outside the {}×{} image", short(name), t.width(), t.height()));
             }

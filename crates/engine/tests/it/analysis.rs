@@ -243,6 +243,9 @@ fn hostile_sidecars_are_refused_without_a_crash() {
         set("/measurements/0/shape", json!([500, 500])),
         set("/measurements/0/shape", json!({"ellipse": [500, 500, 505, 505]})),
         set("/measurements/0/shape", json!({"ellipse": [1, 1, 5]})),
+        set("/measurements/0/shape", json!({"ellipse": [5, 5, 5, 10]})),
+        set("/measurements/0/shape", json!({"ellipse": [-0.25, -0.25, 0.25, 0.25]})),
+        set("/measurements/0/shape", json!({"polygon": [[1, 1], [5, 1], [3, 1]]})),
         set("/measurements/0/shape", json!({"ellipse": [1, 1, 5, 5], "polygon": [[1, 1], [5, 1], [3, 4]]})),
         set("/measurements/0/shape", json!({"polygon": [[1, 1], [5, 1]]})),
         set("/measurements/0/shape", json!({"polygon": [[1, 1], [5, 1], ["x", 4]]})),
@@ -708,6 +711,22 @@ fn drawn_ellipses_and_polygons_are_added_moved_saved_and_copied() {
     ] {
         assert!(s.run("measure.add", &json!({"items": [{"shape": bad}]})).is_err(), "{bad}");
     }
+    // A corner dragged onto the line of the others: refused, the polygon stays.
+    let roof = s.doc().unwrap().measurements.iter().position(|m| m.display_label() == "Roof").unwrap();
+    let held = s.doc().unwrap().measurements[roof].shape.clone();
+    assert!(s.drag_shape(roof, Shape::Polygon { points: vec![(0.0, 10.0), (0.0, 20.0), (0.0, 25.0)] }).is_err());
+    assert_eq!(s.doc().unwrap().measurements[roof].shape, held);
+    // The readings follow a change of shape and of parameters.
+    let before = s.readings()[roof].0;
+    s.drag_shape(roof, Shape::Polygon { points: vec![(2.0, 2.0), (10.0, 2.0), (6.0, 9.0)] }).unwrap();
+    let moved = s.readings()[roof].0;
+    assert_ne!(before, moved);
+    assert_eq!(moved, s.doc().unwrap().measurements[roof].read(&s.doc().unwrap().t));
+    s.run("params.set", &json!({"emissivity": 0.5})).unwrap();
+    assert_eq!(s.readings()[roof].0, s.doc().unwrap().measurements[roof].read(&s.doc().unwrap().t));
+    assert_ne!(s.readings()[roof].0, moved);
+    s.run("params.reset", &Value::Null).unwrap();
+    s.drag_shape(roof, held).unwrap();
     // Moved or reshaped, staying what it is.
     s.run("measure.setShape", &json!({"name": "Roof", "shape": {"polygon": [[20, 3], [34, 5], [28, 20], [21, 12]]}})).unwrap();
     assert!(s.run("measure.setShape", &json!({"name": "Roof", "shape": {"ellipse": [4, 4, 8, 8]}})).unwrap_err().contains("is a polygon"));

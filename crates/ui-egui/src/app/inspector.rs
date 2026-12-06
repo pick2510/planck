@@ -86,9 +86,9 @@ impl App {
         let shown = card(ui, "Measurements", hidden, typing, |ui| {
             // One row per measurement at the pane's width: long values are cut (whole on hover) rather than
             // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
+            let readings = self.session.readings();
             for (i, m) in doc.measurements.iter().enumerate() {
-                let reading = m.read(t);
-                let budget = self.session.reading_uncertainty(i);
+                let (reading, budget) = readings.get(i).cloned().unwrap_or_default();
                 // Uncertainties given, but a moved parameter leaves a pixel it reads without a temperature both ways.
                 let unknown = budget.is_none() && doc.propagation.is_some();
                 let pm = |b: Option<&planck_thermogram::uncertainty::Budget>| match b {
@@ -140,7 +140,7 @@ impl App {
                             sources.clone().unwrap_or_default()
                         );
                         let full = match shape {
-                            Shape::Area { w, h, .. } => format!("{full}\n{w} × {h} px"),
+                            Shape::Area { w, h, .. } => format!("{full}\n{} × {} px", w.abs(), h.abs()),
                             Shape::Ellipse { x1, y1, x2, y2 } => format!("{full}\n{} × {} px across", (x2 - x1).abs(), (y2 - y1).abs()),
                             Shape::Polygon { points } => format!("{full}\n{} corners", points.len()),
                             Shape::Line { .. } | Shape::Polyline { .. } => match shape.path().map(|p| measure::path_length(&p)) {

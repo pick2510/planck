@@ -178,3 +178,33 @@ fn a_polygon_with_the_largest_coordinates_still_reads_its_rows() {
     let rows: std::collections::BTreeSet<usize> = pixels(huge, &t).into_iter().map(|(_, y)| y).collect();
     assert!(!rows.is_empty(), "the rows it covers");
 }
+
+#[test]
+fn a_shared_edge_is_read_once_whichever_way_the_corners_run() {
+    let t = numbered(12, 12);
+    let a = vec![(0.0, 0.0), (11.0, 11.0), (11.0, 0.0)];
+    let b = vec![(11.0, 11.0), (0.0, 0.0), (0.0, 11.0)];
+    let rev = |mut p: Vec<(f32, f32)>| {
+        p.reverse();
+        p
+    };
+    let whole = pixels(Shape::Polygon { points: vec![(0.0, 0.0), (11.0, 0.0), (11.0, 11.0), (0.0, 11.0)] }, &t);
+    for (pa, pb) in [(a.clone(), b.clone()), (rev(a.clone()), rev(b.clone())), (a.clone(), rev(b.clone())), (rev(a), b)] {
+        let (ra, rb) = (pixels(Shape::Polygon { points: pa }, &t), pixels(Shape::Polygon { points: pb }, &t));
+        assert!(ra.iter().all(|p| !rb.contains(p)), "no pixel in both");
+        let mut both: Vec<_> = ra.into_iter().chain(rb).collect();
+        both.sort_by_key(|&(x, y)| (y, x));
+        assert_eq!(both, whole);
+    }
+}
+
+#[test]
+fn corners_on_one_line_read_nothing_and_a_backwards_box_reads_as_drawn_forwards() {
+    let t = numbered(20, 10);
+    for points in [vec![(5.0, 6.0), (10.625, 2.625), (14.375, 0.375)], vec![(2.0, 2.0); 3], vec![(1.0, 1.0), (9.0, 1.0), (4.0, 1.0), (1.0, 1.0)]] {
+        assert!(pixels(Shape::Polygon { points: points.clone() }, &t).is_empty(), "{points:?}");
+    }
+    let forwards = pixels(Shape::Area { x: 2.0, y: 1.0, w: 5.0, h: 3.0 }, &t);
+    assert_eq!(pixels(Shape::Area { x: 7.0, y: 4.0, w: -5.0, h: -3.0 }, &t), forwards);
+    assert_eq!(forwards.len(), 15);
+}

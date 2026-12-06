@@ -1787,7 +1787,7 @@ impl App {
             [x0.max(0.0), y0.max(0.0), x1.min(width as f32), y1.min(height as f32)]
         });
         // Each measurement read once per frame (a box walks its pixels), for the labels, hit-testing and drawing.
-        let readings: Vec<_> = doc.measurements.iter().map(|m| m.read(t_ref)).collect();
+        let readings = self.session.readings();
 
         // Which measurement the pointer would grab, and how; the last drawn (on top) first.
         let hover = response.hover_pos();
@@ -1827,7 +1827,7 @@ impl App {
                         r.expand(GRAB_RADIUS / 2.0).contains(p) && !r.shrink(GRAB_RADIUS / 2.0).contains(p)
                     };
                     let on_label =
-                        box_label_rect(painter, r, &m.display_label(), &box_value(readings.get(i).copied().flatten(), unit), area).contains(p);
+                        box_label_rect(painter, r, &m.display_label(), &box_value(readings.get(i).and_then(|r| r.0), unit), area).contains(p);
                     (on_border || on_label).then_some((i, Handle::Move { dx: x - tx, dy: y - ty }))
                 }
                 // A line, polyline or polygon: by a point (moves it), or along it or by a polygon's label (moves all
@@ -1850,7 +1850,7 @@ impl App {
                             painter,
                             Rect::from_points(&screen),
                             &m.display_label(),
-                            &box_value(readings.get(i).copied().flatten(), unit),
+                            &box_value(readings.get(i).and_then(|r| r.0), unit),
                             area,
                         )
                         .contains(p);
@@ -2022,7 +2022,7 @@ impl App {
         // Measurements.
         let t = &doc.t;
         for (i, m) in doc.measurements.iter().enumerate() {
-            let reading = readings.get(i).copied().flatten();
+            let reading = readings.get(i).and_then(|r| r.0);
             let lit = active.is_some_and(|(a, _)| a == i) || self.selected == Some(i);
             draw_measurement(painter, m, reading, unit, &to_screen, &shown, area, lit);
         }
