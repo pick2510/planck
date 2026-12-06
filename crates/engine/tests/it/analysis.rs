@@ -403,6 +403,25 @@ fn an_analysis_stays_with_its_file() {
     super::settle(&mut s);
     assert_eq!(format!("{:?}", s.view().palette), "Inferno");
     assert!(s.view().auto_range && s.view().colours == 0);
+
+    // A range set by hand, then a file whose analysis follows the image, whose range then moves with new
+    // parameters: the range by hand comes back on the next file.
+    let r = radiometric(&dir, "r.jpg");
+    let mut s = opened(&r);
+    s.run("analysis.save", &Value::Null).unwrap();
+    let mut s = opened(&b);
+    s.run("range.set", &json!({"low": 20, "high": 30})).unwrap();
+    s.run("file.open", &json!({"path": r.to_str().unwrap()})).unwrap();
+    super::settle(&mut s);
+    assert!(s.view().auto_range, "the analysis follows the image");
+    s.run("params.set", &json!({"emissivity": 0.5})).unwrap();
+    s.run("file.open", &json!({"path": a.to_str().unwrap()})).unwrap();
+    super::settle(&mut s);
+    s.run("analysis.revert", &Value::Null).unwrap();
+    s.run("file.next", &Value::Null).unwrap();
+    super::settle(&mut s);
+    assert_eq!(planck_engine::file_name(&s.doc().unwrap().path), "b.tiff");
+    assert!(!s.view().auto_range && s.view().range == (20.0, 30.0), "{:?}", s.view());
 }
 
 #[test]

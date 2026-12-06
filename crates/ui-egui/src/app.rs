@@ -1331,8 +1331,11 @@ impl App {
         // Of several, a thermogram before an analysis (its own sidecar then comes with it).
         let dropped = ctx.input(|i| {
             let paths: Vec<PathBuf> = i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect();
-            let sidecar = |p: &PathBuf| planck_engine::analysis::may_be_sidecar(&p.to_string_lossy());
-            paths.iter().find(|p| !sidecar(p)).or_else(|| paths.first()).cloned()
+            let thermogram = |p: &&PathBuf| {
+                let ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+                planck_thermogram::EXTENSIONS.contains(&ext.as_str())
+            };
+            paths.iter().find(thermogram).or_else(|| paths.first()).cloned()
         });
         if let Some(path) = dropped.filter(|_| !self.browser) {
             // A saved analysis dropped is applied to the file shown, which stays.

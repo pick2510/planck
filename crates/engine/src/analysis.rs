@@ -421,7 +421,9 @@ impl Session {
         if v.palette == after.palette {
             self.set_palette(before.palette);
         }
-        if (v.auto_range, v.range) == (after.auto_range, after.range) {
+        // A range following the image moves with it (new parameters): only whether it follows counts then.
+        let range_kept = if after.auto_range { v.auto_range } else { (v.auto_range, v.range) == (false, after.range) };
+        if range_kept {
             self.view.auto_range = before.auto_range;
             self.view.range = before.range;
         }
