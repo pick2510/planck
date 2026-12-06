@@ -388,6 +388,9 @@ fn exports_write_new_files_and_never_the_open_one() {
     assert_eq!(std::fs::read(&file).unwrap(), original);
     // Nor over its saved analysis, whatever format is chosen.
     let sidecar = planck_engine::analysis::sidecar_path(&file);
+    // Also before it exists.
+    assert!(s.refuse_input(&sidecar).unwrap_err().contains("saved analysis"));
+    assert!(!sidecar.exists());
     s.run("analysis.save", &json!({})).unwrap();
     let saved = std::fs::read(&sidecar).unwrap();
     for (id, params) in [
