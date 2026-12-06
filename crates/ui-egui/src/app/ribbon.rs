@@ -689,7 +689,10 @@ impl App {
         // Elsewhere, when the file's folder can't be written (a browser downloads it anyway).
         let save_as = (!self.browser).then_some("Save as…");
         // Applying the file's own sidecar (back to what was saved): Save would first write over it.
-        let own = matches!((&self.leave, self.session.doc()), (Some(super::Leave::Apply(p)), Some(d)) if *p == planck_engine::analysis::sidecar_path(&d.path));
+        let own = match (self.pending_analysis(), self.session.doc()) {
+            (Some(p), Some(d)) => p == planck_engine::analysis::sidecar_path(&d.path),
+            _ => false,
+        };
         let mut chosen = None;
         let modal = egui::Modal::new(egui::Id::unique("unsaved analysis")).show(ctx, |ui| {
             ui.set_max_width(360.0);

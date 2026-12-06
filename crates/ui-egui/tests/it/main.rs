@@ -2131,4 +2131,12 @@ fn applying_an_analysis_over_changes_asks_first() {
     h.run_steps(3);
     assert_eq!(spots(&h), before, "{}", h.state().session().status);
     assert!(!h.state().session().unsaved());
+    // Back to the file's own asks too.
+    h.state_mut().command("measure.add", &json!({"items": [{"shape": "1,1", "name": "Mine"}]})).unwrap();
+    h.state_mut().command("analysis.revert", &json!(null)).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Save the analysis?").is_some());
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+    assert_eq!(spots(&h), before + 1);
 }

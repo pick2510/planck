@@ -798,7 +798,7 @@ impl App {
             ("file.openAt", Some((i, _))) => params.get("index").and_then(Value::as_u64) == Some(i as u64),
             _ => false,
         };
-        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open" | "analysis.apply")
+        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open" | "analysis.apply" | "analysis.revert")
             && !at_end
             && self.hold(Leave::Run(id.to_owned(), params.clone()))
         {
@@ -1151,6 +1151,15 @@ impl App {
         }
     }
 
+    /// The saved analysis a held action would apply (Apply analysis…, a drop, the `analysis.apply` command).
+    pub(super) fn pending_analysis(&self) -> Option<PathBuf> {
+        match self.leave.as_ref()? {
+            Leave::Apply(p) => Some(p.clone()),
+            Leave::Run(id, params) if id == "analysis.apply" => params.get("path").and_then(Value::as_str).map(PathBuf::from),
+            _ => None,
+        }
+    }
+
     /// Applies the saved analysis at `path` to the file shown.
     fn apply_analysis_path(&mut self, path: &Path) {
         let r = self.session.apply_analysis_file(path);
@@ -1181,6 +1190,11 @@ impl App {
             dialog = dialog.set_directory(dir);
         }
         let Some(path) = dialog.save_file() else { return false };
+        // Not over the analysis about to be applied (it would be lost before it is read).
+        if self.pending_analysis().is_some_and(|p| p == path) {
+            self.session.status = format!("error: {} is the analysis about to be applied: save elsewhere", planck_engine::file_name(&path));
+            return false;
+        }
         // The dialog has asked before replacing a file.
         let r = self.session.save_analysis(Some(&path), true);
         self.session.status = match &r {

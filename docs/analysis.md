@@ -62,8 +62,16 @@ file back as the camera wrote it.
 
   Such a sidecar is not written over by a plain save. *Save analysis as…* to its name, or the command
   `analysis.save` with `"replace": true`, replaces it.
-- **Never a thermogram.** planck refuses to save an analysis to the open file, or to any name with a thermogram's
-  extension. The temporary file it writes first has a new name of its own, so no file already there is touched.
+- **Never a thermogram.** planck refuses to save an analysis to the open file, to any name with a thermogram's
+  extension, or over any file that begins as a thermogram or an image does, whatever its name (also with
+  `"replace": true`). The temporary file it writes first has a new name of its own, so no file already there is
+  touched.
+- **Only what reads back.** An analysis the reader would refuse (a range end past 10⁶ °C, an ellipse on a file
+  without one, a shape outside the image, parameters that give no temperatures) is not saved; the status bar says
+  why, and the changes stay unsaved.
+- **A sidecar not read.** When the file was opened without its sidecar (`--no-analysis`, `--analysis PATH`), or one
+  was written beside it since, a plain save keeps it; *Save analysis as…* to its name, or `"replace": true`,
+  writes over it. *File's own* asks first too when there are changes not saved.
 
 ## Which image a sidecar belongs to
 
@@ -131,8 +139,8 @@ pixel.
 
   The unit, the view mode, edges, smoothing and the theme are preferences of the viewer, not of the analysis, so
   they are not saved.
-- **`alignment`**: whether the photo alignment fit is used (`auto`), and the shift by hand (`shift`). `null` for
-  files without a photo alignment.
+- **`alignment`**: whether the photo alignment fit is used (`auto`), and the shift by hand (`shift`, in photo
+  pixels, not thermal ones). `null` for files without a photo alignment.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that isn't finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`) that

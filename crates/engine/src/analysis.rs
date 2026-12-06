@@ -317,6 +317,16 @@ impl Session {
         if text.len() as u64 >= MAX_LEN {
             return Err(format!("the analysis is too large to save (over {} MiB): remove some measurements", MAX_LEN >> 20));
         }
+        // Saved only as it would be read back: a value the reader refuses (a range end past its bounds, an ellipse
+        // on a file without one) or parameters that give no temperatures would make the whole sidecar refused.
+        self.parse_analysis(&text).map_err(|e| format!("planck couldn't read this analysis back ({e}); change that before saving"))?;
+        if let Some(doc) = self.doc.as_ref()
+            && let Some(r) = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric())
+            && doc.file_state.as_ref().is_some_and(|s| s.radiometry != Some(r))
+            && let Some(p) = r.problem()
+        {
+            return Err(format!("the parameters give no temperatures ({p}); change them before saving"));
+        }
         Ok(text + "\n")
     }
 
@@ -371,6 +381,14 @@ impl Session {
                 file_name(&target)
             ));
         }
+        // A sidecar there that this session never read (opened without sidecars, or written by another program
+        // since): kept unless asked to replace it.
+        if path.is_none() && !replace && doc.sidecar == SidecarState::None && std::fs::symlink_metadata(&target).is_ok() {
+            return Err(format!(
+                "{} is there, and this file was opened without it; planck keeps it: Save analysis as… to that name, or analysis.save with replace, writes over it",
+                file_name(&target)
+            ));
+        }
         if planck_thermogram::same_file(&target, &doc.path) {
             return Err("refusing to write the analysis over the thermogram".to_owned());
         }
@@ -378,6 +396,10 @@ impl Session {
         let ext = target.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
         if planck_thermogram::EXTENSIONS.contains(&ext.as_str()) {
             return Err(format!("refusing to write the analysis to {}: that is a thermogram's name", file_name(&target)));
+        }
+        // A file already there is replaced only when it is a sidecar (JSON): never a thermogram under any name.
+        if let Some(why) = not_a_sidecar(&target) {
+            return Err(format!("refusing to write the analysis over {}: {why}", file_name(&target)));
         }
         let text = self.analysis_text()?;
         write_replacing(&target, text.as_bytes()).map_err(|e| format!("cannot save {}: {e}", file_name(&target)))?;
@@ -833,6 +855,25 @@ fn write_replacing(target: &Path, data: &[u8]) -> std::io::Result<()> {
         return r;
     }
     Err(last.unwrap_or_else(|| std::io::Error::other("no free temporary name")))
+}
+
+/// Why the file at `path`, when there is one, must not be replaced by an analysis: it isn't a plain file, or it
+/// begins as a thermogram or an image does, whatever its name. `None` when there is none, or it may be replaced
+/// (a sidecar, a damaged one, other text).
+fn not_a_sidecar(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let meta = if meta.file_type().is_symlink() { std::fs::metadata(path).ok()? } else { meta };
+    if !meta.is_file() {
+        return Some("it is not a file".to_owned());
+    }
+    let mut start = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut start));
+    match read {
+        Err(e) => Some(format!("it can't be read ({e})")),
+        Ok(_) if planck_thermogram::Thermogram::looks_like_one(&start) => Some("it is a thermogram or an image".to_owned()),
+        Ok(_) => None,
+    }
 }
 
 /// A sidecar's text: `None` when there is no such file; refused when larger than [`MAX_LEN`] or not text.

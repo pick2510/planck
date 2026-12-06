@@ -532,6 +532,39 @@ fn a_sidecar_that_is_no_file_is_refused_without_waiting() {
 }
 
 #[test]
+fn what_planck_could_not_read_back_or_must_not_replace_is_not_saved() {
+    let dir = temp_dir("analysis-not-saved");
+    let (a, b) = (dir.join("a.tiff"), dir.join("b.tiff"));
+    super::tiff(&a, 20, 10, 10.0);
+    super::tiff(&b, 20, 10, 15.0);
+    // A range end the reader refuses: not saved, still unsaved.
+    let mut s = opened(&a);
+    s.run("range.set", &json!({"low": 0, "high": 1_000_000})).unwrap();
+    let e = s.run("analysis.save", &Value::Null).unwrap_err();
+    assert!(e.contains("couldn't read this analysis back"), "{e}");
+    assert!(s.unsaved() && !sidecar_path(&a).exists());
+    // Another thermogram under a sidecar's kind of name is never replaced, even when asked to.
+    let disguised = dir.join("archive.json");
+    std::fs::copy(&b, &disguised).unwrap();
+    let mut s = opened(&a);
+    s.run("measure.add", &json!({"items": [{"shape": "3,3"}]})).unwrap();
+    let e = s.run("analysis.save", &json!({"path": disguised.to_str().unwrap(), "replace": true})).unwrap_err();
+    assert!(e.contains("thermogram"), "{e}");
+    assert_eq!(std::fs::read(&disguised).unwrap(), std::fs::read(&b).unwrap());
+    // A sidecar this session never read (opened without sidecars) is kept by a plain save; replace writes it.
+    std::fs::write(sidecar_path(&a), "{}").unwrap();
+    let mut s = Session::default();
+    s.set_read_sidecars(false);
+    s.open(&a, false).unwrap();
+    s.run("measure.add", &json!({"items": [{"shape": "3,3"}]})).unwrap();
+    let e = s.run("analysis.save", &Value::Null).unwrap_err();
+    assert!(e.contains("opened without it"), "{e}");
+    assert_eq!(std::fs::read_to_string(sidecar_path(&a)).unwrap(), "{}");
+    s.run("analysis.save", &json!({"replace": true})).unwrap();
+    assert_eq!(opened(&a).sidecar_state(), SidecarState::Applied);
+}
+
+#[test]
 fn a_refusal_quotes_little_of_a_sidecar() {
     let dir = temp_dir("analysis-quote");
     let path = radiometric(&dir, "a.jpg");

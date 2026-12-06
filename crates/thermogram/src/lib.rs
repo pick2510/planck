@@ -287,6 +287,12 @@ impl Thermogram {
         Self::from_bytes(&data)
     }
 
+    /// Whether a file starting with `start` is of a kind planck reads thermograms from (by its first bytes, as
+    /// [`Thermogram::from_bytes`] chooses its reader): FLIR FFF, JPEG, TIFF, PNG or InfraTec IRB.
+    pub fn looks_like_one(start: &[u8]) -> bool {
+        [&b"FFF\0"[..], &[0xFF, 0xD8], b"II*\0", b"MM\0*", b"\x89PNG\r\n\x1a\n", infratec::MAGIC].iter().any(|m| start.starts_with(m))
+    }
+
     /// Reads a thermogram from the bytes of a file.
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
         if data.starts_with(b"FFF\0") {

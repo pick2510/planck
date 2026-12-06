@@ -333,6 +333,11 @@ impl Session {
         // The file being read: it stays the choice.
         if self.search.as_ref().and_then(|s| s.opening.as_ref()) == Some(&path) {
             self.next_open = None;
+            // Chosen again (after the window asked about the changes): what is shown now is what counts.
+            let state = self.analysis_state();
+            if let Some(s) = self.search.as_mut() {
+                s.analysis = state;
+            }
             return Ok(String::new());
         }
         // The file shown: it stays, and a read for another choice is dropped.
@@ -1614,6 +1619,20 @@ mod tests {
         settle(&mut s);
         assert_eq!(s.doc().unwrap().path, folder[0], "{}", s.status);
         assert!(s.unsaved());
+    }
+
+    #[test]
+    fn a_file_chosen_again_while_it_is_read_takes_the_analysis_shown_then() {
+        let (mut s, folder, _dir) = session("again-changed");
+        s.opening.fetch_add(1, Ordering::Relaxed);
+        s.open_at(1).unwrap();
+        s.run("measure.add", &serde_json::json!({"items": [{"shape": "1,1", "name": "Here"}]})).unwrap();
+        // The window asked about the change, and it was let go: b is chosen again.
+        s.let_go_of_changes();
+        s.open_at(1).unwrap();
+        s.opening.fetch_sub(1, Ordering::Relaxed);
+        settle(&mut s);
+        assert_eq!(s.doc().unwrap().path, folder[1], "{}", s.status);
     }
 
     #[test]
