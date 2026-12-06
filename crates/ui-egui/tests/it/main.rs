@@ -1000,6 +1000,18 @@ fn in_a_browser_files_come_as_bytes_and_leave_as_downloads() {
         assert_eq!(downloads[0].bytes, std::fs::read(dir.join("s.csv")).unwrap());
         assert!(!downloads[0].bytes.contains(&b'.'));
     }
+    // The uncertainty map: a chooser of one entry, then the bytes the desktop's command writes.
+    for s in [&mut h, &mut desktop] {
+        s.state_mut().command("params.uncertainty", &json!({ "emissivity": 0.02 })).unwrap();
+    }
+    h.get_by_role_and_label(Role::Button, "Uncertainty\nmap…").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Download").click();
+    h.run_steps(2);
+    let downloads = h.state_mut().take_downloads();
+    assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r-uncertainty.tiff"]);
+    desktop.state_mut().command("export.uncertainty", &json!({ "path": dir.join("u.tiff") })).unwrap();
+    assert_eq!(downloads[0].bytes, std::fs::read(dir.join("u.tiff")).unwrap());
     // The desktop chooses the format first too, then asks where (its dialog isn't opened here).
     desktop.get_by_role_and_label(Role::Tab, "Export").click();
     desktop.run_steps(2);

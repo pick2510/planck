@@ -650,7 +650,8 @@ fn a_csv_export_compares_back_exactly() {
     assert_eq!(std::fs::read(&named).unwrap(), std::fs::read(&semi).unwrap());
     // A separator is for CSV only.
     let o = cli(&["export", &file, "-o", dir().join("x.tiff").to_str().unwrap(), "--separator", "tab"]);
-    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("--separator is for a .csv output"));
+    assert_eq!(o.status.code(), Some(2), "a usage error");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--separator is for a .csv output"));
     let cmd =
         format!(r#"export.temperatures={{"path":{},"format":"tiff","separator":"tab"}}"#, serde_json::to_string(named.to_str().unwrap()).unwrap());
     let o = cli(&["run", &file, "--cmd", &cmd]);
@@ -719,6 +720,7 @@ fn uncertainties_given_come_back_with_the_temperatures() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("uncertainty map"));
     // Usage errors, told before the file is read: no uncertainties given, or not a TIFF.
     assert_eq!(cli(&["export", &file, "-o", &out, "--uncertainty"]).status.code(), Some(2));
+    assert_eq!(cli(&[&["export", &file, "-o", &out, "--uncertainty", "--separator", "tab"], &u[..]].concat()).status.code(), Some(2));
     let png = dir().join("u.png");
     assert_eq!(cli(&["export", &file, "-o", &png.to_string_lossy(), "--uncertainty", "--u-emissivity", "0.02"]).status.code(), Some(2));
     // Only where temperatures are read out: not on render, profile or compare.

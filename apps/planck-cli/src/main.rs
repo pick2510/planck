@@ -515,7 +515,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    if let Command::Export { output, uncertainty, u, .. } = &cli.command {
+    if let Command::Export { output, uncertainty, u, separator, .. } = &cli.command {
+        if separator.is_some() && (*uncertainty || !output.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csv"))) {
+            eprintln!("error: --separator is for a .csv output of the temperatures (not with --uncertainty)");
+            return ExitCode::from(2);
+        }
         if *uncertainty && u.uncertainties().is_none() {
             eprintln!("error: --uncertainty needs the parameters' uncertainties (--u-emissivity, --u-reflected, …)");
             return ExitCode::from(2);
@@ -871,10 +875,6 @@ fn run(command: Command) -> Result<String, String> {
             Ok(out)
         }
         Command::Export { file, output, separator, uncertainty, params, u } => {
-            let csv = output.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csv"));
-            if separator.is_some() && (!csv || uncertainty) {
-                return Err("--separator is for a .csv output of the temperatures".to_owned());
-            }
             let mut s = load(&file, &params)?;
             u.apply(&mut s)?;
             if uncertainty {
