@@ -2400,3 +2400,144 @@ fn a_polygon_off_the_canvas_is_not_grabbed_by_its_label() {
         }
     }
 }
+
+#[test]
+fn the_magic_wand_adds_the_clicked_region_and_spots_are_found() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("ui.strip", &json!({ "on": false })).unwrap();
+    h.run_steps(2);
+    let count = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
+    let n = count(&h);
+    // The canvas's middle (as in the selection test).
+    let pane = h.get_by_label("Image").rect();
+    let ribbon_bottom = h.get_by_role_and_label(Role::Button, "Fit").rect().bottom() + 20.0;
+    let at = egui::pos2((pane.left() - 12.0) / 2.0, (ribbon_bottom + 800.0 - 26.0) / 2.0);
+    // From the Measure tab: the wand on, a click adds a polygon there.
+    h.get_by_label("Measure").click();
+    h.run_steps(2);
+    h.get_by_label("Wand tolerance");
+    h.state_mut().command("ui.wand", &json!({ "tolerance": 3 })).unwrap();
+    h.run_steps(1);
+    click_at(&mut h, at);
+    h.run_steps(2);
+    assert_eq!(count(&h), n + 1, "{}", h.state().session().status);
+    let doc = h.state().session().doc().unwrap();
+    let added = doc.measurements.last().unwrap();
+    assert!(matches!(added.shape, planck_thermogram::measure::Shape::Polygon { .. }), "{added:?}");
+    assert!(added.label.starts_with("Pg"));
+    // The region holds the clicked pixel's temperature, and all within ±3 K of it.
+    let r = added.read(&doc.t).unwrap();
+    assert!(r.max - r.min <= 6.0 + 1e-3, "{r:?}");
+    // A second click adds another (the wand stays on); the clicks select nothing.
+    click_at(&mut h, at + egui::vec2(0.0, 30.0));
+    h.run_steps(2);
+    assert_eq!(count(&h), n + 2);
+    assert_eq!(h.state().selected(), None);
+    // Esc stops it: a click selects again and adds nothing.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    click_at(&mut h, at);
+    h.run_steps(2);
+    assert_eq!(count(&h), n + 2);
+    // Starting to draw stops the wand too.
+    h.state_mut().command("ui.wand", &json!({ "on": true })).unwrap();
+    h.state_mut().command("ui.drawPolygon", &json!(null)).unwrap();
+    h.run_steps(1);
+    h.key_press(Key::Escape);
+    h.run_steps(1);
+    click_at(&mut h, at + egui::vec2(40.0, 0.0));
+    h.run_steps(2);
+    assert_eq!(count(&h), n + 2);
+    // The ribbon's spot buttons add the hottest and coldest regions.
+    h.get_by_role_and_label(Role::Button, "Hot spots").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Cold spots").click();
+    h.run_steps(2);
+    let labels: Vec<String> = h.state().session().doc().unwrap().measurements.iter().map(|m| m.display_label()).collect();
+    assert!(labels.iter().any(|l| l == "Hot1") && labels.iter().any(|l| l == "Cold1"), "{labels:?} {}", h.state().session().status);
+    // The visible photo shown: the wand stops (it can't add there), and stays off back on the thermal image.
+    let n = count(&h);
+    h.state_mut().command("ui.wand", &json!({ "on": true })).unwrap();
+    h.state_mut().command("view.mode", &json!({ "mode": "visible" })).unwrap();
+    h.run_steps(2);
+    h.state_mut().command("view.mode", &json!({ "mode": "thermal" })).unwrap();
+    h.run_steps(2);
+    click_at(&mut h, at);
+    h.run_steps(2);
+    assert_eq!(count(&h), n);
+    // Bad parameters are refused.
+    assert!(h.state_mut().command("ui.wand", &json!({ "tolerance": -1 })).is_err());
+    assert!(h.state_mut().command("ui.wand", &json!({ "on": "yes" })).is_err());
+}
+
+#[test]
+fn a_traced_region_keeps_its_holes_when_a_corner_is_dragged_and_the_wand_stops_off_the_thermal_image() {
+    // 16×10 at 20 °C with a 35 °C block (2..=9, 2..=6) holding a hot pixel: the wand's region has a hole.
+    let file = temp_dir("wand-corner").join("w.tiff");
+    let c = |x: usize, y: usize| match (x, y) {
+        (5, 4) => 50.0,
+        (2..=9, 2..=6) => 35.0,
+        _ => 20.0,
+    };
+    let t = planck_thermogram::Thermogram::new(16, 10, (0..160).map(|i| c(i % 16, i / 16)).collect(), planck_thermogram::SourceFormat::Tiff).unwrap();
+    planck_thermogram::plain::write_tiff(&t, &file).unwrap();
+    let mut h = harness(Start { file: Some(file), ..Start::default() });
+    settle(&mut h);
+    // Where thermal pixels are on screen: from a polygon drawn by clicks.
+    h.state_mut().command("ui.drawPolygon", &json!(null)).unwrap();
+    let clicks = [egui::pos2(300.0, 300.0), egui::pos2(600.0, 320.0), egui::pos2(450.0, 500.0)];
+    for p in clicks {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let drawn = h.state().session().doc().unwrap().measurements.last().unwrap().shape.points().unwrap();
+    let scale = (clicks[1].x - clicks[0].x) / (drawn[1].0 - drawn[0].0);
+    let screen = |(x, y): (f32, f32)| clicks[0] + egui::vec2(x - drawn[0].0, y - drawn[0].1) * scale;
+    h.state_mut().command("measure.remove", &json!({ "name": "Pg1" })).unwrap();
+    // The wand on the block; a double-click there adds one region, not two.
+    h.state_mut().command("ui.wand", &json!({ "on": true })).unwrap();
+    let block = screen((3.5, 3.5));
+    // Its two clicks a frame apart (0.25 s, within egui's 0.3 s for a double-click), as a hand makes them.
+    h.event(egui::Event::PointerMoved(block));
+    h.run_steps(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: block,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run_steps(1);
+    }
+    h.run_steps(1);
+    let count = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
+    assert_eq!(count(&h), 1, "{} {:?}", h.state().session().status, h.state().session().doc().unwrap().measurements);
+    let reading = |h: &Harness<'_, App>| {
+        let d = h.state().session().doc().unwrap();
+        d.measurements[0].read(&d.t).unwrap()
+    };
+    assert_eq!((reading(&h).max, reading(&h).min), (35.0, 35.0), "the hot pixel is a hole");
+    // Its top-left corner (2, 2) is passed more than once (out to the hole and back): dragged, all those go.
+    h.key_press(Key::Escape);
+    h.run_steps(1);
+    let points = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements[0].shape.points().unwrap();
+    let copies = points(&h).iter().filter(|&&p| p == (2.0, 2.0)).count();
+    assert!(copies > 1, "{:?}", points(&h));
+    drag(&mut h, screen((2.0, 2.0)), screen((2.0, 2.0)) + egui::vec2(-scale * 1.4, 0.0));
+    let moved = points(&h);
+    assert_eq!(moved.iter().filter(|&&p| p == (2.0, 2.0)).count(), 0, "{moved:?}");
+    let at = moved[0];
+    assert_eq!(moved.iter().filter(|&&p| p == at).count(), copies, "{moved:?}");
+    // The hole stays out: the hot pixel isn't read, the bridges still not drawn.
+    assert_eq!(reading(&h).max, 35.0);
+    assert!(planck_thermogram::measure::drawn_sides(&moved).len() >= 2);
+    // The wand on, then the visible photo shown (no photo here, so the thermal mode can't change): the wand stops
+    // where it can't add; its button off always works.
+    h.state_mut().command("ui.wand", &json!({ "on": true })).unwrap();
+    assert!(h.state_mut().command("ui.wand", &json!({ "on": false })).is_ok());
+}

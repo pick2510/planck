@@ -221,8 +221,8 @@ pub(crate) fn shape(v: &Value) -> Result<Shape, String> {
                     _ => Err("an ellipse is {\"ellipse\": [x1, y1, x2, y2]}: two opposite corners of the box around it".to_owned()),
                 },
                 (None, Some(Value::Array(a))) => {
-                    if a.len() > measure::MAX_POINTS {
-                        return Err(format!("a polygon has at most {} corners", measure::MAX_POINTS));
+                    if a.len() > measure::MAX_CORNERS {
+                        return Err(format!("a polygon has at most {} corners", measure::MAX_CORNERS));
                     }
                     let corners = a
                         .iter()
@@ -479,6 +479,47 @@ static COMMANDS: &[CommandSpec] = &[
     spec("measure.addSpot", "Spot", "Measure › Add", "", &[], need_thermal, |s, _| s.add_spot_in_view()),
     spec("measure.addBox", "Box", "Measure › Add", "", &[], need_thermal, |s, _| s.add_box_in_view()),
     spec("measure.addEllipse", "Ellipse", "Measure › Add", "", &[], need_thermal, |s, _| s.add_ellipse_in_view()),
+    spec(
+        "measure.wand",
+        "Magic wand",
+        "Measure › Find",
+        "x, y: a thermal pixel, tolerance?: kelvin (default 2), name?: string",
+        &["x", "y", "tolerance", "name"],
+        need_thermal,
+        |s, p| {
+            let name = match p.get("name") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(n)) => Some(measure::check_name(n)?),
+                Some(v) => return Err(format!("name: a string, not {}", crate::analysis::short(v))),
+            };
+            s.add_wand(required(p, "x")?, required(p, "y")?, number(p, "tolerance")?.unwrap_or(2.0), name)
+        },
+    ),
+    spec(
+        "measure.spots",
+        "Hot or cold spots",
+        "Measure › Find",
+        "kind: \"hot\" | \"cold\", threshold?: °C (default: the image's 95th or 5th percentile), count?: 1 to 20 (default 3), \
+         min?: pixels (default 4)",
+        &["kind", "threshold", "count", "min"],
+        need_thermal,
+        |s, p| {
+            let hot = match text(p, "kind")? {
+                Some("hot") => true,
+                Some("cold") => false,
+                _ => return Err("kind: \"hot\" or \"cold\"".to_owned()),
+            };
+            let whole = |key: &str, default: usize| -> Result<usize, String> {
+                match number(p, key)? {
+                    None => Ok(default),
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked whole and bounded
+                    Some(v) if v.fract() == 0.0 && (0.0..=1e9).contains(&v) => Ok(v as usize),
+                    Some(v) => Err(format!("{key}: a whole number, not {v}")),
+                }
+            };
+            s.add_spots(hot, number32(p, "threshold")?, whole("count", 3)?, whole("min", 4)?)
+        },
+    ),
     spec(
         "measure.setShape",
         "Move or resize",

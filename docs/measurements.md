@@ -38,7 +38,8 @@ planck alike.
 
 ## Polygon `X,Y;X,Y;X,Y…`
 
-A closed region through three or more corners, at most 1000. The last corner joins the first. It reads every
+A closed region through three or more corners, at most 20 000 (one drawn by clicking, at most 1000). The last
+corner joins the first. It reads every
 pixel whose **centre** lies inside it, by the **even-odd rule**:
 
 - A pixel is inside when a ray from its centre to the right crosses the polygon's edges an odd number of times.
@@ -52,6 +53,27 @@ pixel whose **centre** lies inside it, by the **even-odd rule**:
 
 A polygon whose corners lie on pixel edges and whose sides are horizontal or vertical reads exactly what the box
 with those edges reads.
+
+## Regions found by temperature: the magic wand and hot and cold spots
+
+Both find a **region**: pixels connected by their sides (not only by a corner), and add it as a polygon that reads
+exactly those pixels.
+
+- **Magic wand** (`measure.wand`, Measure › **Magic wand**, then click the image): the pixels connected to the
+  clicked one whose temperature lies within the **tolerance** of its own, both ends included (default ±2 K). Pixels
+  inside the region that are warmer or colder are left out, as holes.
+- **Hot and cold spots** (`measure.spots`, Measure › **Hot spots** or **Cold spots**): the regions of pixels at or
+  above (at or below) a **threshold**, of at least a **minimum** number of pixels (default 4), the hottest
+  (coldest) first by the hottest (coldest) pixel in each, at most a **count** (default 3, at most 20). They are
+  named `Hot1`, `Hot2`, … and `Cold1`, …. Without a threshold, it is the image's 95th percentile (5th for cold
+  spots): the lowest temperature that at least 95 % of the pixels don't exceed (nearest rank).
+
+The polygon runs along the pixels' edges and turns only at their corners. Holes, and parts that touch only at a
+corner, are joined to the outline by a line out and back along the same path: the even-odd rule counts it twice,
+so it changes nothing. A region whose outline would need more than 20 000 corners is refused (another tolerance or
+pixel may give a simpler one); a hot or cold spot left out for that is named in the status. Once added, the polygon
+is like any other: moved, edited and saved as one. Dragging a corner moves every pass of the outline through that
+place together, so the lines out to holes and back stay matched.
 
 ## Line and polyline
 
@@ -89,6 +111,7 @@ sample. A profile has at most 100 000 samples.
 | Ellipse | Measure › **Ellipse** (in the middle), or Ctrl+Shift+drag (Cmd+Shift+drag on a Mac) | drag its outline or label to move it; drag a corner of its box to resize it |
 | Polygon | Measure › **Polygon**, then click its corners. Clicking the first corner again, a double-click, or Enter closes it; Backspace takes back a corner, Esc cancels | drag a corner to move it; drag an edge or the label to move the whole polygon |
 | Line, polyline | Measure › **Line** or **Polyline**, then click its points | drag a point, or drag along it |
+| Region | Measure › **Magic wand**, then click the image (each click adds one; the button again or Esc stops), its tolerance in the field beside it; or Measure › **Hot spots** / **Cold spots** | as a polygon |
 
 Boxes and ellipses drawn or resized by hand snap to whole pixels. Polygon corners and line points stay where they
 are clicked.

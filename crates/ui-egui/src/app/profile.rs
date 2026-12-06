@@ -69,6 +69,7 @@ pub(super) fn is_path(shape: &Shape) -> bool {
 impl App {
     /// Starts drawing a line, polyline or polygon; clicks on the thermal image add its points.
     pub(super) fn start_drawing(&mut self, kind: PathKind) -> String {
+        self.wand = false;
         self.drawing = Some(Drawing { kind, points: Vec::new() });
         match kind {
             PathKind::Line => "Click the line's start and end on the image (Esc cancels)".to_owned(),

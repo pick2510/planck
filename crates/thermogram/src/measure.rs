@@ -41,7 +41,7 @@ pub enum Shape {
     Polyline {
         points: Vec<(f32, f32)>,
     },
-    /// A closed region with three or more corners (at most [`MAX_POINTS`]), the last joined to the first.
+    /// A closed region with three or more corners (at most [`MAX_CORNERS`]), the last joined to the first.
     Polygon {
         points: Vec<(f32, f32)>,
     },
@@ -49,6 +49,8 @@ pub enum Shape {
 
 /// Most points a polyline or polygon has.
 pub const MAX_POINTS: usize = 1000;
+/// Most corners a polygon has (a region the magic wand traces may have many).
+pub const MAX_CORNERS: usize = 20_000;
 /// Most samples taken along a line or polyline (one per pixel step).
 pub const MAX_SAMPLES: usize = 100_000;
 
@@ -471,7 +473,40 @@ pub fn parse_polygon(s: &str) -> std::result::Result<Shape, String> {
     polygon_shape(points)
 }
 
-/// The polygon through `points` (three or more, at most [`MAX_POINTS`], all finite).
+/// A polygon's sides as they are drawn: runs of corner indices (each run a path through them, the last wrapping to
+/// the start where it closes the polygon), leaving out each side that the polygon also runs along the other way. Such
+/// a pair (the line that joins a hole to the outline and back, as [`crate::region::outline`] makes) adds nothing to
+/// what the polygon reads (the even-odd rule counts it twice), so it isn't part of its outline.
+pub fn drawn_sides(points: &[(f32, f32)]) -> Vec<Vec<usize>> {
+    let n = points.len();
+    let key = |i: usize| points.get(i % n.max(1)).map(|&(x, y)| (x.to_bits(), y.to_bits()));
+    let mut sides: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
+    for i in 0..n {
+        *sides.entry((key(i), key(i + 1))).or_default() += 1;
+    }
+    let shown = |i: usize| !sides.contains_key(&(key(i + 1), key(i)));
+    // Start after a hidden side, so a run doesn't break at the wrap.
+    let start = (0..n).find(|&i| !shown(i)).map_or(0, |i| i + 1);
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    let mut run: Vec<usize> = Vec::new();
+    for k in 0..n {
+        let i = (start + k) % n;
+        if shown(i) {
+            if run.is_empty() {
+                run.push(i);
+            }
+            run.push((i + 1) % n);
+        } else if !run.is_empty() {
+            runs.push(std::mem::take(&mut run));
+        }
+    }
+    if !run.is_empty() {
+        runs.push(run);
+    }
+    runs
+}
+
+/// The polygon through `points` (three or more, at most [`MAX_CORNERS`], all finite).
 pub fn polygon_shape(points: Vec<(f32, f32)>) -> std::result::Result<Shape, String> {
     if points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
         return Err("a polygon's corners are numbers".to_owned());
@@ -479,8 +514,8 @@ pub fn polygon_shape(points: Vec<(f32, f32)>) -> std::result::Result<Shape, Stri
     if points.len() < 3 {
         return Err("a polygon needs three corners or more".to_owned());
     }
-    if points.len() > MAX_POINTS {
-        return Err(format!("a polygon has at most {MAX_POINTS} corners"));
+    if points.len() > MAX_CORNERS {
+        return Err(format!("a polygon has at most {MAX_CORNERS} corners"));
     }
     Ok(Shape::Polygon { points })
 }

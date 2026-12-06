@@ -125,7 +125,7 @@ pixel.
     - `[x, y, w, h]`: a box;
     - `[[x, y], …]`: a line (two points) or a polyline (up to 1000 points);
     - `{"ellipse": [x1, y1, x2, y2]}`: an ellipse, by two opposite corners of the box around it;
-    - `{"polygon": [[x, y], …]}`: a polygon, three to 1000 corners.
+    - `{"polygon": [[x, y], …]}`: a polygon, three to 20 000 corners.
 
     Which pixels each shape reads: [`measurements.md`](measurements.md).
   - `camera`: `true` while the measurement is exactly as the camera stored it (the file's own name and shape).

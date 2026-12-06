@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Magic wand and hot and cold spots (roadmap P1): Measure › Magic wand, then a click on the image adds the pixels
+  connected to it within a tolerance (±2 K unless set beside the button) as a polygon; each click adds one, Esc or
+  the button again stops. Measure › Hot spots and Cold spots add up to three regions of 4 pixels or more at or
+  above the image's 95th (at or below its 5th) percentile, hottest (coldest) first, named `Hot1`, … and `Cold1`, …. The polygons
+  read exactly the region's pixels (`docs/measurements.md`). Commands `measure.wand` (`x`, `y`, `tolerance`,
+  `name`), `measure.spots` (`kind`, `threshold`, `count`, `min`) and `ui.wand`.
+  Dragging a corner of a polygon moves every corner at that place with it (a traced region passes some twice).
+  Changed defaults: a polygon given by a command or a saved analysis may have up to 20 000 corners (it was 1000;
+  one drawn by clicking still stops at 1000).
 - Ellipses and polygons (roadmap P1): draw your own ellipses and polygon regions. Measure › Ellipse adds an ellipse
   in the middle of the view, or Ctrl+Shift+drag (Cmd+Shift+drag on a Mac) draws one; drag its outline to move it, a
   corner of its box to resize it. Measure › Polygon: click the corners; clicking the first again, a double-click or

@@ -26,7 +26,7 @@ use planck_thermogram::compare;
 use planck_thermogram::compose::{self, Composite, Mode};
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::uncertainty::{self, Propagation, ReadingBudget, Uncertainties};
-use planck_thermogram::{Palette, Radiometry, Stats, Thermogram, Unit, palette, plain};
+use planck_thermogram::{Palette, Radiometry, Stats, Thermogram, Unit, palette, plain, region};
 
 pub use cmd::{CommandSpec, commands};
 
@@ -1340,6 +1340,74 @@ impl Session {
         self.add_measurements(&[(None, shape)])
     }
 
+    /// Adds the magic wand's region from thermal pixel `(x, y)`: the pixels connected to it by sides within
+    /// `tolerance` kelvin of its temperature, as a polygon reading exactly them (`docs/measurements.md`).
+    pub fn add_wand(&mut self, x: f64, y: f64, tolerance: f64, name: Option<String>) -> Result<String, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        if !(0.0..=MAX_TOLERANCE).contains(&tolerance) {
+            return Err(format!("tolerance: 0 to {MAX_TOLERANCE} K"));
+        }
+        let (w, h) = (doc.t.width(), doc.t.height());
+        #[allow(clippy::cast_precision_loss)] // image sizes
+        if !(x.is_finite() && y.is_finite() && (0.0..w as f64).contains(&x) && (0.0..h as f64).contains(&y)) {
+            return Err(format!("pixel {x},{y} is not on the {w}×{h} image"));
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // on the image
+        let (px, py) = (x.floor() as usize, y.floor() as usize);
+        #[allow(clippy::cast_possible_truncation)] // bounded above
+        let mask = region::wand(&doc.t, px, py, tolerance as f32).ok_or_else(|| format!("pixel {px},{py} has no temperature"))?;
+        let n = mask.count();
+        let shape = region::outline(&mask)
+            .ok_or_else(|| format!("this region's outline has more than {} corners: try another tolerance or pixel", measure::MAX_CORNERS))?;
+        let done = self.add_measurements(&[(name, shape)])?;
+        // Rounded: a tolerance typed in a field (f32) reaches here with float noise.
+        let shown = (tolerance * 1000.0).round() / 1000.0;
+        Ok(format!("{done}: {n} pixels within ±{shown} K of pixel {px},{py}"))
+    }
+
+    /// Adds hot (or cold) spots: the regions of pixels connected by sides at or above (at or below) `threshold`
+    /// (°C; by default the image's 95th, or 5th, percentile), of `min_pixels` or more, hottest (coldest) first, at
+    /// most `count`; each a polygon named `Hot1`, `Hot2`, … (`Cold1`, …).
+    pub fn add_spots(&mut self, hot: bool, threshold: Option<f32>, count: usize, min_pixels: usize) -> Result<String, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        if !(1..=MAX_SPOTS).contains(&count) {
+            return Err(format!("count: 1 to {MAX_SPOTS}"));
+        }
+        let threshold = match threshold {
+            Some(t) if t.is_finite() => t,
+            Some(_) => return Err("threshold: a number".to_owned()),
+            None => region::percentile(&doc.t, if hot { 0.95 } else { 0.05 }).ok_or("this image has no temperatures")?,
+        };
+        let what = if hot { "hot" } else { "cold" };
+        let masks = region::spots(&doc.t, hot, threshold, min_pixels, count);
+        if masks.is_empty() {
+            let side = if hot { "at or above" } else { "at or below" };
+            return Err(format!("no {what} spot of {} pixels or more {side} {threshold:.2} °C", min_pixels.max(1)));
+        }
+        let prefix = if hot { "Hot" } else { "Cold" };
+        let mut named = doc.measurements.clone();
+        let mut added = Vec::new();
+        let mut too_jagged = 0usize;
+        for m in &masks {
+            let Some(shape) = region::outline(m) else {
+                too_jagged += 1;
+                continue;
+            };
+            let label = measure::next_label(&named, prefix);
+            named.push(Measurement { label: label.clone(), shape: shape.clone() });
+            added.push((Some(label), shape));
+        }
+        if added.is_empty() {
+            return Err(format!("the {what} spots' outlines have more than {} corners", measure::MAX_CORNERS));
+        }
+        let done = self.add_measurements(&added)?;
+        let skipped = match too_jagged {
+            0 => String::new(),
+            n => format!("; {n} more left out: their outlines have more than {} corners", measure::MAX_CORNERS),
+        };
+        Ok(format!("{done} ({what} spots: {threshold:.2} °C or {}{skipped})", if hot { "above" } else { "below" }))
+    }
+
     /// Adds an ellipse in the middle of the shown area, as [`Session::add_box_in_view`] adds a box.
     pub fn add_ellipse_in_view(&mut self) -> Result<String, String> {
         let [x0, y0, x1, y1] = self.current_shown_area()?;
@@ -1715,6 +1783,11 @@ fn check_placed(t: &Thermogram, shape: &Shape) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Largest magic wand tolerance, kelvin.
+pub const MAX_TOLERANCE: f64 = 1000.0;
+/// Most hot or cold spots added at once.
+pub const MAX_SPOTS: usize = 20;
 
 /// Why measurements can't be added: they go on the thermal image.
 pub const NOT_ON_THERMAL: &str = "Measurements are placed on the thermal image: switch to Thermal or Overlay";

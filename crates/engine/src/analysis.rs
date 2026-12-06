@@ -19,7 +19,8 @@ use crate::{MAX_MEASUREMENTS, ParamsChange, Session, View, file_name};
 pub const SUFFIX: &str = ".planck.json";
 /// The schema version this planck writes and reads.
 pub const VERSION: u64 = 1;
-/// A sidecar larger than this is refused unread (500 polylines of 1000 points stay well under it).
+/// A sidecar larger than this is refused unread (500 polylines of 1000 points stay well under it; it may hold some
+/// hundred traced polygons of 20 000 corners, slow to read and draw but bounded).
 pub const MAX_LEN: u64 = 16 << 20;
 
 /// A name given with thermograms (a browser's pick or drop) that may be an analysis: `<file>.planck.json`, or any
@@ -130,8 +131,8 @@ fn parse_shape(v: &Value) -> Result<Shape, String> {
             match (o.get("ellipse").and_then(Value::as_array).map(Vec::as_slice), o.get("polygon").and_then(Value::as_array)) {
                 (Some([x1, y1, x2, y2]), None) => Ok(Shape::Ellipse { x1: coord(x1)?, y1: coord(y1)?, x2: coord(x2)?, y2: coord(y2)? }),
                 (None, Some(a)) => {
-                    if a.len() > measure::MAX_POINTS {
-                        return Err(format!("a polygon has at most {} corners", measure::MAX_POINTS));
+                    if a.len() > measure::MAX_CORNERS {
+                        return Err(format!("a polygon has at most {} corners", measure::MAX_CORNERS));
                     }
                     let corners = a
                         .iter()

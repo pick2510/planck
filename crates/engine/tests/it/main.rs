@@ -1392,3 +1392,67 @@ fn uncertainties_are_propagated_kept_while_browsing_and_shown_as_a_map() {
     s.run("params.uncertaintyClear", &Value::Null).unwrap();
     assert!(s.doc().unwrap().propagation.is_none() && s.uncertainties().is_empty());
 }
+
+#[test]
+fn the_wand_and_spots_add_polygons_that_read_their_regions() {
+    let dir = temp_dir("wand");
+    let file = dir.join("w.tiff");
+    // 20 °C, with a 4×3 block at 35 °C and a 2×2 block at 45 °C apart, and a cold 3×1 strip at 5 °C.
+    let c = |x: usize, y: usize| match (x, y) {
+        (2..=5, 2..=4) => 35.0,
+        (10..=11, 1..=2) => 45.0,
+        (8..=10, 7) => 5.0,
+        _ => 20.0,
+    };
+    let celsius = (0..16 * 10).map(|i| c(i % 16, i / 16)).collect();
+    plain::write_tiff(&Thermogram::new(16, 10, celsius, SourceFormat::Tiff).unwrap(), &file).unwrap();
+    let mut s = opened(&file);
+    let reading = |s: &Session, i: usize| s.doc().unwrap().measurements[i].read(&s.doc().unwrap().t).unwrap();
+    // A click in the 35 °C block: the block, a polygon.
+    let msg = s.run("measure.wand", &json!({"x": 3.5, "y": 3.2, "name": "Block"})).unwrap();
+    assert!(msg.contains("12 pixels"), "{msg}");
+    let r = reading(&s, 0);
+    assert_eq!((r.min, r.max, r.mean), (35.0, 35.0, 35.0));
+    assert!(matches!(s.doc().unwrap().measurements[0].shape, Shape::Polygon { ref points } if points.len() == 4));
+    // Wide: the background with the blocks cut out (holes), so its readings are 20 °C only.
+    s.run("measure.wand", &json!({"x": 0, "y": 0, "tolerance": 1})).unwrap();
+    let r = reading(&s, 1);
+    assert_eq!((r.min, r.max), (20.0, 20.0));
+    assert_eq!(labels(&s), ["Block", "Pg1"]);
+    // Hot spots above 30 °C: the hottest block first; cold below 10 °C.
+    s.run("measure.spots", &json!({"kind": "hot", "threshold": 30, "min": 1})).unwrap();
+    s.run("measure.spots", &json!({"kind": "cold", "threshold": 10, "min": 1})).unwrap();
+    assert_eq!(labels(&s), ["Block", "Pg1", "Hot1", "Hot2", "Cold1"]);
+    assert_eq!(reading(&s, 2).max, 45.0);
+    assert_eq!(reading(&s, 3).max, 35.0);
+    assert_eq!(reading(&s, 4).min, 5.0);
+    // Again: the next names.
+    s.run("measure.spots", &json!({"kind": "hot", "threshold": 40, "min": 1, "count": 1})).unwrap();
+    assert_eq!(labels(&s).last().map(String::as_str), Some("Hot3"));
+    // By default at or above the 95th percentile (here 35 °C: 16 of 160 pixels are that warm or warmer), of 4 pixels
+    // or more: both blocks; and the 5th percentile (20 °C) for cold spots takes the background, which holds 141.
+    let mut t = opened(&file);
+    t.run("measure.spots", &json!({"kind": "hot"})).unwrap();
+    assert_eq!(labels(&t), ["Hot1", "Hot2"]);
+    t.run("measure.spots", &json!({"kind": "cold", "count": 1})).unwrap();
+    assert_eq!(labels(&t), ["Hot1", "Hot2", "Cold1"]);
+    assert_eq!(reading(&t, 2).min, 5.0);
+    t.run("measure.remove", &json!({"name": "Cold1"})).unwrap();
+    // Refused: off the image, a bad tolerance or count, nothing beyond the threshold.
+    for (id, p) in [
+        ("measure.wand", json!({"x": 16, "y": 0})),
+        ("measure.wand", json!({"x": -1, "y": 0})),
+        ("measure.wand", json!({"x": 1, "y": 1, "tolerance": -1})),
+        ("measure.spots", json!({"kind": "warm"})),
+        ("measure.spots", json!({"kind": "hot", "count": 0})),
+        ("measure.spots", json!({"kind": "hot", "count": 2.5})),
+        ("measure.spots", json!({"kind": "hot", "threshold": 100})),
+    ] {
+        assert!(t.run(id, &p).is_err(), "{id} {p}");
+    }
+    assert_eq!(labels(&t), ["Hot1", "Hot2"]);
+    // Saved and read back as they are.
+    s.run("analysis.save", &Value::Null).unwrap();
+    let back = opened(&file);
+    assert_eq!(back.doc().unwrap().measurements, s.doc().unwrap().measurements);
+}

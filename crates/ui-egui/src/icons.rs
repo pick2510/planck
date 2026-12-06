@@ -35,6 +35,9 @@ pub enum Icon {
     Polygon,
     Line,
     Polyline,
+    Wand,
+    HotSpots,
+    ColdSpots,
     Profile,
     Rename,
     Remove,
@@ -69,7 +72,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 50] = [
+    pub const ALL: [Icon; 53] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -90,6 +93,9 @@ impl Icon {
         Icon::Polygon,
         Icon::Line,
         Icon::Polyline,
+        Icon::Wand,
+        Icon::HotSpots,
+        Icon::ColdSpots,
         Icon::Profile,
         Icon::Rename,
         Icon::Remove,
@@ -690,6 +696,52 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
                 g.block(x - 1.5, y - 1.5, x + 1.5, y + 1.5, 0.3, p1);
             }
             g.badge_plus();
+        }
+        Icon::Wand => {
+            // A wand whose sparkling tip has found a region: an irregular warm blob, outlined.
+            let blob: Vec<(f32, f32)> = (0..36)
+                .map(|i| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let a = i as f32 / 36.0 * std::f32::consts::TAU;
+                    let r = 4.6 + 0.9 * (3.0 * a).sin() + 0.5 * (5.0 * a + 1.0).cos();
+                    (13.2 + r * a.cos(), 13.2 + r * 0.9 * a.sin())
+                })
+                .collect();
+            for (&a, &b) in blob.iter().zip(blob.iter().cycle().skip(1)) {
+                g.painter.add(Shape::convex_polygon(g.pts(&[(13.2, 13.2), a, b]), g.heat(0.8), Stroke::NONE));
+            }
+            g.outline(&blob, OUTLINE, c.ink);
+            // The wand: a dark shaft with a light tip.
+            g.line(&[(1.8, 18.2), (7.6, 7.6)], 2.6, c.ink);
+            g.line(&[(6.3, 10.0), (7.6, 7.6)], 2.6, c.line);
+            // The spark: four rays and a hot centre.
+            for (dx, dy) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
+                g.line(&[(8.6 + dx * 1.6, 5.6 + dy * 1.6), (8.6 + dx * 3.6, 5.6 + dy * 3.6)], ACTION, g.hot());
+            }
+            g.disc(8.6, 5.6, 1.3, g.hot(), false);
+        }
+        Icon::HotSpots | Icon::ColdSpots => {
+            // A plain picture with two regions found in it, outlined, hot (red, up) or cold (blue, down).
+            let hot = icon == Icon::HotSpots;
+            let tone = if hot { g.hot() } else { g.cold() };
+            g.block(1.5, 3.0, 18.5, 17.0, 1.2, p1);
+            for (x, y, r) in [(6.8, 10.8, 3.0), (13.6, 12.4, 2.4)] {
+                let pts: Vec<(f32, f32)> = (0..24)
+                    .map(|i| {
+                        #[allow(clippy::cast_precision_loss)]
+                        let a = i as f32 / 24.0 * std::f32::consts::TAU;
+                        (x + r * a.cos(), y + r * 0.82 * a.sin())
+                    })
+                    .collect();
+                g.fill(&pts, tone);
+                g.outline(&pts, OUTLINE, c.ink);
+            }
+            // An arrow, up for hot, down for cold, as on "Hottest and coldest".
+            if hot {
+                g.face(&[(14.6, 4.6), (17.4, 8.6), (11.8, 8.6)], tone);
+            } else {
+                g.face(&[(14.6, 8.6), (11.8, 4.6), (17.4, 4.6)], tone);
+            }
         }
         Icon::Profile => {
             // A chart card: axes and a temperature curve rising to a hot peak.
