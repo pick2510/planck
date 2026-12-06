@@ -6,8 +6,9 @@ use planck_thermogram::Radiometry;
 use planck_thermogram::measure::{self, Measurement, Shape};
 use serde_json::{Value, json};
 
+use super::scale;
 use super::values::{self, Place};
-use super::{App, Card, NAME_WIDTH, colorbar, named, params_change, profile, row, temperature_field};
+use super::{App, Card, NAME_WIDTH, named, params_change, profile, row, temperature_field};
 use crate::theme;
 
 /// A card: a collapsible section, open at first; `open` opens it (something in it was asked for). A card hidden
@@ -43,6 +44,7 @@ impl App {
         let mut chosen: Option<values::Chosen> = None;
         let Some(doc) = self.session.doc() else { return };
         let t = &doc.t;
+        let mut scale_change = None;
 
         card(ui, "Image", hidden, false, |ui| {
             egui::Grid::new("image").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
@@ -54,7 +56,7 @@ impl App {
                     row(ui, "Mean", &unit.format(Some(s.mean)));
                 }
             });
-            colorbar(ui, &view.palette.lut_for(t), unit.format(Some(view.range.0)), unit.format(Some(view.range.1)));
+            scale_change = scale::show(ui, &view.palette.lut_for(t), view.range, view.auto_range, unit, self.session.generation());
         });
 
         // Measurements (working copy).
@@ -326,6 +328,15 @@ impl App {
         ui.label(egui::RichText::new(doc.path.display().to_string()).color(tk.muted).size(11.0));
 
         // Apply changes after drawing (the pane borrowed the document), as commands.
+        match scale_change {
+            Some(scale::Change::Set(low, high)) => {
+                self.run("range.set", &json!({ "low": low, "high": high }));
+            }
+            Some(scale::Change::Fit) => {
+                self.run("range.fit", &Value::Null);
+            }
+            None => {}
+        }
         if let Some(c) = chosen {
             self.values_chosen(c);
         }

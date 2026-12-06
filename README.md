@@ -25,7 +25,9 @@ file, and hovering it says why).*
 - **Temperature under the cursor** in °C, °F or K, and the image's minimum, maximum and mean
 - **Palettes:** the camera's own palette stored in the file, plus hot metal, rainbow, turbo, inferno, magma, plasma,
   viridis, cividis, white hot and black hot
-- **Temperature range** fitted to the image or set by hand, with a colour bar
+- **Temperature range** fitted to the image or set by hand, on the Home tab or the inspector's colour scale: type
+  the high and low, or drag the colour bar (an end moves that bound, the middle moves both; a double-click fits it
+  to the image again)
 - **Measurements:** the camera's spots, boxes, ellipses and lines with their temperatures, plus your own spots,
   boxes, lines and polylines. Double-click the image (or Measure › **Spot**) to add a spot; Shift+drag on the image
   (or Measure › **Box**) to draw a box, which shows its maximum, minimum and mean. Drag a spot, or a box's border or

@@ -1517,3 +1517,80 @@ fn a_new_file_is_fitted_even_after_a_zoom_not_yet_drawn() {
     assert_eq!(zoom(&h), fitted);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The colour scale's high and low (°C) and whether it fits the image.
+fn scale(h: &Harness<'_, App>) -> (f32, f32, bool) {
+    let v = h.state().session().view();
+    (v.range.0, v.range.1, v.auto_range)
+}
+
+#[test]
+fn the_inspector_sets_the_range_with_fields_and_fit() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let (lo, hi, auto) = scale(&h);
+    assert!(auto);
+    // Typed: the high bound, and fitting stops.
+    h.get_by_label("Colour scale high").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Colour scale high").type_text("45");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(scale(&h), (lo, 45.0, false));
+    h.get_by_label("Colour scale low").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Colour scale low").type_text("10");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(scale(&h), (10.0, 45.0, false));
+    // As on the ribbon: a high below the low reverses the palette, the low stays.
+    h.get_by_label("Colour scale high").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Colour scale high").type_text("5");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(scale(&h), (10.0, 5.0, false));
+    // Fit to image fits again; off again keeps the range.
+    h.get_by_label("Colour scale fit to image").click();
+    h.run_steps(2);
+    assert_eq!(scale(&h), (lo, hi, true));
+    h.get_by_label("Colour scale fit to image").click();
+    h.run_steps(2);
+    assert_eq!(scale(&h), (lo, hi, false));
+}
+
+#[test]
+fn dragging_the_colour_bar_moves_a_bound_or_both_and_a_double_click_fits() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    // Until the pane's layout has settled (its cards open over a few frames).
+    h.run_steps(10);
+    let (lo, hi, _) = scale(&h);
+    let bar = h.get_by_label("Colour bar").rect();
+    let quarter = bar.width() / 4.0;
+    let span = hi - lo;
+    let close = |a: f32, b: f32| (a - b).abs() < span * 0.02;
+    // The high end, a quarter of the bar to the left: a quarter of the range lower.
+    drag(&mut h, egui::pos2(bar.right() - 2.0, bar.center().y), egui::pos2(bar.right() - 2.0 - quarter, bar.center().y));
+    let (l, u, auto) = scale(&h);
+    assert!(!auto);
+    assert!(close(l, lo) && close(u, hi - span / 4.0), "{l} {u}");
+    // The middle: both move by the same.
+    let bar = h.get_by_label("Colour bar").rect();
+    drag(&mut h, bar.center(), bar.center() + egui::vec2(bar.width() / 3.0, 0.0));
+    let (l2, u2, _) = scale(&h);
+    assert!(close(u2 - l2, u - l) && close(l2 - l, (u - l) / 3.0), "{l2} {u2}");
+    // The low end can't pass the high one.
+    let bar = h.get_by_label("Colour bar").rect();
+    drag(&mut h, egui::pos2(bar.left() + 2.0, bar.center().y), egui::pos2(bar.right() + 50.0, bar.center().y));
+    let (l3, u3, _) = scale(&h);
+    assert!(l3 < u3 && close(u3, u2), "{l3} {u3}");
+    // A double-click fits again.
+    let at = h.get_by_label("Colour bar").rect().center();
+    double_click_at(&mut h, at);
+    h.run_steps(2);
+    assert_eq!(scale(&h), (lo, hi, true));
+}
