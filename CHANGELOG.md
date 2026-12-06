@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- The analysis can be saved (roadmap P1, project persistence). *Save analysis* (Home › File, the File menu,
+  Ctrl+S / Cmd+S; command `analysis.save`) writes the measurements, measurement parameters, colour scale and photo
+  alignment beside the thermogram, as `<file>.planck.json` ([docs/analysis.md](docs/analysis.md)). The thermogram
+  is never written.
+  - **Opening.** When the file opens again, the sidecar is applied, and the status bar says so. *File's own*
+    (`analysis.revert`) returns to what the file holds, and *Apply analysis…* (`analysis.apply`) applies a sidecar
+    from elsewhere.
+  - **Matching.** A sidecar belongs to its image by a fingerprint of the sensor data, so a renamed copy keeps it.
+    One saved for another image, by a newer planck, or damaged is reported and not applied, and a plain save
+    doesn't write over it.
+  - **Unsaved changes.** Leaving a file with changes not saved (another file, ←/→, the folder strip, quitting)
+    asks: Save, Don't save or Cancel. The header shows *● unsaved*.
+  - **Browser.** Saving downloads the sidecar. A sidecar picked or dropped with its thermogram is applied when the
+    file opens; picked alone, it applies to the file shown.
+  - **Command line.** `planck-cli` applies the sidecar next to the file in every command that opens one, except
+    `thumbnail`. `--analysis PATH` takes another sidecar, and `--no-analysis` ignores it.
+
+  Changed defaults:
+  - `planck-cli` reads a `<file>.planck.json` beside the file and applies it. Before, there was no such file, so
+    readings of files without one are unchanged.
+  - A sidecar that can't be applied makes `planck-cli` exit with an error, except in `run`, which goes on without
+    it.
+  - The viewer asks before leaving a file with changes not saved. Before, the changes were dropped silently.
+
 - Radiometry documented and verified (roadmap P0, mathematical verification): `docs/radiometry.md` states every
   equation from raw value to object temperature with its published source (the atmosphere model now included), its
   assumptions and its bounds, and a table of how much each parameter moves the result. Tests check planck against

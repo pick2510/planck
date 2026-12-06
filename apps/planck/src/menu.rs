@@ -2,7 +2,7 @@
 //! items does what its ribbon control does (a command by id; Open… shows the file dialog) and is greyed out when it
 //! can't now; the system's own items (Hide, Minimise, Full Screen, …) are macOS's.
 //!
-//! The menu bar takes the keys it lists: planck's Cmd+O and Cmd+Q, and the system items' Cmd+H, Cmd+Opt+H, Cmd+W,
+//! The menu bar takes the keys it lists: planck's Cmd+O, Cmd+S and Cmd+Q, and the system items' Cmd+H, Cmd+Opt+H, Cmd+W,
 //! Cmd+M and Ctrl+Cmd+F. Other keys (arrows, single letters, Cmd+V for pasting) stay with the window, where text
 //! fields need them too.
 
@@ -44,6 +44,7 @@ impl MenuBar {
         let about = item("About planck", "ui.about", Value::Null, None);
         let quit = item("Quit planck", "ui.quit", Value::Null, Some(Code::KeyQ));
         let open = item("Open…", OPEN_DIALOG, Value::Null, Some(Code::KeyO));
+        let save = item("Save Analysis", "analysis.save", Value::Null, Some(Code::KeyS));
         let previous = item("Previous File", "file.previous", Value::Null, None);
         let next = item("Next File", "file.next", Value::Null, None);
         let thermal = item("Thermal", "view.mode", json!({ "mode": "thermal" }), None);
@@ -74,7 +75,8 @@ impl MenuBar {
             ],
         )
         .ok()?;
-        let file = Submenu::with_items("File", true, &[&open, &sep(), &previous, &next, &sep(), &PredefinedMenuItem::close_window(None)]).ok()?;
+        let file =
+            Submenu::with_items("File", true, &[&open, &save, &sep(), &previous, &next, &sep(), &PredefinedMenuItem::close_window(None)]).ok()?;
         let view = Submenu::with_items(
             "View",
             true,

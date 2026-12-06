@@ -431,3 +431,38 @@ fn render_leaves_temperatures_past_a_threshold_transparent() {
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("--transparent-below"));
 }
+
+#[test]
+fn a_saved_analysis_is_applied_unless_told_not_to() {
+    let file = thermal_png();
+    let side = format!("{file}.planck.json");
+    let ok = |o: &Output| {
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let out = ok(&cli(&["run", &file, "--cmd", r#"measure.add={"items":[{"shape":"5,1","name":"Warm"}]}"#, "--cmd", "analysis.save"]));
+    assert!(out.contains("Saved the analysis to"), "{out}");
+    assert!(std::path::Path::new(&side).is_file());
+    // Inspect takes it in; --no-analysis reads the file as it is.
+    assert!(ok(&cli(&["inspect", &file])).contains("measurement Warm: 30.0 °C"));
+    assert!(!ok(&cli(&["inspect", &file, "--no-analysis"])).contains("Warm"));
+    // Moved elsewhere, given by --analysis.
+    let elsewhere = dir().join(format!("moved-{}.json", std::path::Path::new(&file).file_name().unwrap().to_string_lossy()));
+    std::fs::rename(&side, &elsewhere).unwrap();
+    assert!(!ok(&cli(&["inspect", &file])).contains("Warm"));
+    assert!(ok(&cli(&["inspect", &file, "--analysis", elsewhere.to_str().unwrap()])).contains("measurement Warm"));
+    // The same pixels under another name: the same image, so it applies.
+    let other = thermal_png();
+    std::fs::copy(&elsewhere, format!("{other}.planck.json")).unwrap();
+    assert!(ok(&cli(&["inspect", &other])).contains("measurement Warm"));
+    // Another image's: an error, not other numbers.
+    let small = dir().join("small.png");
+    image::ImageBuffer::<image::Luma<u16>, _>::from_fn(4, 4, |_, _| image::Luma([29315u16])).save(&small).unwrap();
+    std::fs::copy(&elsewhere, format!("{}.planck.json", small.display())).unwrap();
+    let o = cli(&["inspect", small.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("small.png.planck.json not applied") && err.contains("--no-analysis"), "{err}");
+    assert!(cli(&["inspect", small.to_str().unwrap(), "--no-analysis"]).status.success());
+    assert_eq!(cli(&["inspect", &file, "--analysis", "x.json", "--no-analysis"]).status.code(), Some(2));
+}

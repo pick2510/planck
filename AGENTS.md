@@ -13,7 +13,9 @@ rules that fit a small, single-purpose viewer. planck is not a Craft app.
    `clippy::indexing_slicing`), checked or saturating arithmetic, capped sizes (`MAX_PIXELS`, `MAX_FILE_LEN`,
    `align::MAX_GRID`) and bounded loops. Parsers are covered by the hostile-input sweep (truncation, bit flips)
    under `catch_unwind`; a crash fix adds its input to it.
-3. **Never touch the user's files.** planck only reads thermograms. Edits (spots, parameters) stay in memory.
+3. **Never touch the user's files.** planck only reads thermograms. Edits (spots, parameters) stay in memory
+   until the user saves the analysis; planck then writes only its sidecar `<file>.planck.json`, never the
+   thermogram, and never without an explicit save ([`docs/analysis.md`](docs/analysis.md)).
    Unsupported or partial behaviour is reported as such (status bar, `notes`, CLI errors), never as success.
 4. **CLI conventions:** `planck-cli` with subcommands; exit 0 success / 1 failure / 2 usage; results on stdout,
    `error: …` on stderr; `--json` means JSON alone on stdout.

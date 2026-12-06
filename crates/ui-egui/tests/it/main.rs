@@ -1198,6 +1198,10 @@ fn another_file_closes_the_profile_and_ends_a_drawing() {
     click_at(&mut h, egui::pos2(500.0, 300.0));
     h.run_steps(2);
     h.state_mut().open_path(&file);
+    // The line added is an unsaved change: let go.
+    // A frame to ask, one for the question to show.
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Don't save").click();
     settle(&mut h);
     assert!(!plot_shown(&mut h, "Li1"));
     // Clicks no longer draw: two more and Enter add nothing.
@@ -1936,6 +1940,10 @@ fn a_threshold_saved_at_once_ends_a_drags_save_and_quitting_tries_a_failed_save_
     assert!(h.state_mut().command("scale.transparent", &json!({"above": 28})).is_err());
     std::fs::remove_dir(&prefs).unwrap();
     h.state_mut().command("ui.quit", &json!(null)).unwrap();
+    // The thresholds are part of the analysis too: quitting asks first.
+    // A frame to ask, one for the question to show.
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Don't save").click();
     h.run_steps(1);
     assert_eq!(saved(), json!(28.0));
     // Likewise when the window is closed by its close button; a newer value from another window stays.
@@ -1946,6 +1954,9 @@ fn a_threshold_saved_at_once_ends_a_drags_save_and_quitting_tries_a_failed_save_
     assert!(h.state_mut().command("scale.transparent", &json!({"above": 27})).is_err());
     std::fs::remove_dir(&prefs).unwrap();
     h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    // A frame to ask, one for the question to show.
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Don't save").click();
     h.run_steps(1);
     assert_eq!(saved(), json!(27.0));
     h.state_mut().command("scale.transparent", &json!({"above": 26})).unwrap();
@@ -1955,7 +1966,74 @@ fn a_threshold_saved_at_once_ends_a_drags_save_and_quitting_tries_a_failed_save_
     std::fs::remove_dir(&prefs).unwrap();
     other.state_mut().command("scale.transparent", &json!({"above": 33})).unwrap();
     h.state_mut().command("ui.quit", &json!(null)).unwrap();
+    // A frame to ask, one for the question to show.
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Don't save").click();
     h.run_steps(1);
     assert_eq!(saved(), json!(33.0), "the other window's newer value stays");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn leaving_a_changed_analysis_asks_first() {
+    let dir = temp_dir("unsaved");
+    let (a, b) = (dir.join("a.png"), dir.join("b.png"));
+    png16(&a, 20.0);
+    png16(&b, 30.0);
+    let side = planck_engine::analysis::sidecar_path(&a);
+    let open = |h: &Harness<'_, App>| h.state().session().doc().map(|d| d.path.clone());
+    let mut h = harness(Start { file: Some(a.clone()), ..Start::default() });
+    settle(&mut h);
+    // Unchanged: no question.
+    h.key_press(Key::ArrowRight);
+    settle(&mut h);
+    assert_eq!(open(&h), Some(b.clone()));
+    h.key_press(Key::ArrowLeft);
+    settle(&mut h);
+    assert_eq!(open(&h), Some(a.clone()));
+
+    // Changed, then Cancel: stays, nothing written.
+    h.state_mut().command("measure.add", &json!({"items": [{"shape": "2,2", "name": "Here"}]})).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("● unsaved").is_some());
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    assert!(h.query_by_label("Save the analysis?").is_some());
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Save the analysis?").is_none());
+    assert_eq!(open(&h), Some(a.clone()));
+    assert!(!side.exists());
+
+    // Save: written beside it, then on to the next file; back again, the measurement is there.
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Save").click();
+    settle(&mut h);
+    assert!(side.is_file());
+    assert_eq!(open(&h), Some(b.clone()));
+    h.key_press(Key::ArrowLeft);
+    settle(&mut h);
+    assert_eq!(open(&h), Some(a.clone()));
+    assert!(h.state().session().doc().unwrap().measurements.iter().any(|m| m.display_label() == "Here"));
+    assert!(h.query_by_label("● unsaved").is_none());
+
+    // Don't save: the change goes, the file saved before stays as it was.
+    let saved = std::fs::read(&side).unwrap();
+    h.state_mut().command("measure.remove", &json!({"name": "Here"})).unwrap();
+    h.key_press(Key::ArrowRight);
+    // A frame to ask, one for the question to show.
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Don't save").click();
+    settle(&mut h);
+    assert_eq!(open(&h), Some(b));
+    assert_eq!(std::fs::read(&side).unwrap(), saved);
+
+    // Ctrl+S saves with no question.
+    h.state_mut().command("measure.add", &json!({"items": [{"shape": "1,1"}]})).unwrap();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::S);
+    h.run_steps(2);
+    assert!(planck_engine::analysis::sidecar_path(&dir.join("b.png")).is_file());
+    assert!(!h.state().session().unsaved());
     let _ = std::fs::remove_dir_all(&dir);
 }

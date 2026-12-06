@@ -147,6 +147,10 @@ pub struct App {
     downloads: Vec<Download>,
     /// In a browser: the export whose format is being chosen, and the file it was asked for (another file closes it).
     export_choice: Option<(Export, u64)>,
+    /// Leaving a file whose analysis has changes not saved: what was asked, held while the window asks what to do.
+    leave: Option<Leave>,
+    /// What was held is being done now (the changes were saved or let go).
+    leaving: bool,
     /// The ribbon's tab shown.
     tab: Tab,
     /// The ribbon shows only its tabs.
@@ -358,6 +362,15 @@ impl SettingsStore for PathBuf {
 
 /// A file saved in a browser, to be handed to it as a download.
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// What leaves the file shown, held until its unsaved analysis is saved or let go.
+pub(crate) enum Leave {
+    /// An engine command that opens another file.
+    Run(String, Value),
+    Open(PathBuf),
+    Files(Vec<(String, Vec<u8>)>),
+    Quit,
+}
+
 pub struct Download {
     pub name: String,
     pub bytes: Vec<u8>,
@@ -415,6 +428,8 @@ impl App {
             open_requested: false,
             downloads: Vec::new(),
             export_choice: None,
+            leave: None,
+            leaving: false,
             tab: Tab::Home,
             ribbon_minimized: prefs.ribbon_minimized.unwrap_or(false),
             peek: false,
@@ -768,6 +783,13 @@ impl App {
 
     /// Runs an engine command, keeping the window's hold on measurements right when one is removed.
     fn run_engine(&mut self, id: &str, params: &Value) -> Result<String, String> {
+        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open") && self.hold(Leave::Run(id.to_owned(), params.clone())) {
+            return Ok(String::new());
+        }
+        // In a browser there is no folder to write to: the analysis is downloaded.
+        if id == "analysis.save" && self.browser {
+            return self.download_analysis().map(|()| String::new());
+        }
         // Which one goes, resolved as the engine resolves it.
         let removing = (id == "measure.remove").then(|| planck_engine::cmd::measurement_target(&self.session, params).ok()).flatten();
         let colours_before = self.session.view().colours;
@@ -911,6 +933,11 @@ impl App {
     /// Opens files given as bytes with their names (a browser's picked or dropped files): the first by name that
     /// reads is shown; ← and → go through the others.
     pub fn open_files(&mut self, files: Vec<(String, Vec<u8>)>) {
+        // A saved analysis given alone is applied to the file shown, which stays.
+        let alone = !files.is_empty() && files.iter().all(|(name, _)| name.ends_with(planck_engine::analysis::SUFFIX));
+        if !alone && self.hold(Leave::Files(files.clone())) {
+            return;
+        }
         match self.session.open_files(files) {
             Ok(msg) => self.session.status = msg,
             Err(e) => self.session.status = format!("error: {e}"),
@@ -1016,10 +1043,81 @@ impl App {
     /// Opens a file. Paths go to the engine directly, not through a command's JSON: a file name need not be valid
     /// UTF-8.
     fn open(&mut self, path: &Path) {
+        if self.hold(Leave::Open(path.to_path_buf())) {
+            return;
+        }
         if let Err(e) = self.session.open(path, true).map(|msg| self.session.status = msg) {
             self.session.status = format!("error: {}: {e}", planck_engine::file_name(path));
         }
         self.follow_session();
+    }
+
+    /// Holds `leave` while the analysis shown has changes not saved (the window then asks); true when held.
+    fn hold(&mut self, leave: Leave) -> bool {
+        if self.leaving || !self.session.unsaved() {
+            return false;
+        }
+        self.leave = Some(leave);
+        true
+    }
+
+    /// Does what was held, now that the changes were saved or let go.
+    pub(super) fn go(&mut self, leave: Leave) {
+        self.leaving = true;
+        match leave {
+            Leave::Run(id, params) => {
+                self.run(&id, &params);
+            }
+            Leave::Open(path) => self.open(&path),
+            Leave::Files(files) => self.open_files(files),
+            // Closed in this frame; the changes let go of, the close that follows asks nothing.
+            Leave::Quit => {
+                self.session.let_go_of_changes();
+                self.quit = true;
+            }
+        }
+        self.leaving = false;
+    }
+
+    /// The analysis as a browser download, `<file>.planck.json`.
+    fn download_analysis(&mut self) -> Result<(), String> {
+        let (name, bytes) = self.session.analysis_download()?;
+        self.session.status = format!("Downloading {name}");
+        self.downloads.push(Download { name, bytes });
+        Ok(())
+    }
+
+    /// Asks for an analysis saved for this image and applies it: a file dialog, or in a browser the page's picker
+    /// (a `.planck.json` picked alone applies to the file shown).
+    pub(super) fn apply_analysis_dialog(&mut self) {
+        if self.browser {
+            self.open_requested = true;
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut dialog = rfd::FileDialog::new().add_filter("planck analysis", &["json", "JSON"]);
+            if let Some(dir) = self.session.doc().and_then(|d| d.path.parent()) {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(path) = dialog.pick_file() {
+                let r = self.session.apply_analysis_file(&path);
+                self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
+                self.follow_session();
+            }
+        }
+    }
+
+    /// Saves the analysis (or downloads it), then does what was held; true when it was saved.
+    pub(super) fn save_then(&mut self) -> bool {
+        let r = if self.browser { self.download_analysis() } else { self.session.save_analysis(None, false).map(|m| self.session.status = m) };
+        match r {
+            Ok(()) => true,
+            Err(e) => {
+                self.session.status = format!("error: {e}");
+                false
+            }
+        }
     }
 
     /// Saves the picture or the temperatures (in the format of the name's extension), with the outcome in the
@@ -1139,9 +1237,13 @@ impl App {
         self.profile_window(&ctx);
         // Closed by the window's close button or the system: what is still to be saved goes first.
         if ctx.input(|i| i.viewport().close_requested()) {
-            self.save_before_closing();
+            if self.hold(Leave::Quit) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else {
+                self.save_before_closing();
+            }
         }
-        if std::mem::take(&mut self.quit) {
+        if std::mem::take(&mut self.quit) && !self.hold(Leave::Quit) {
             self.save_before_closing();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1210,6 +1312,7 @@ impl App {
             let k = |key| i.key_pressed(key);
             [
                 i.modifiers.command && k(egui::Key::O),
+                i.modifiers.command && k(egui::Key::S),
                 k(egui::Key::ArrowLeft) || k(egui::Key::PageUp),
                 k(egui::Key::ArrowRight) || k(egui::Key::PageDown),
                 k(egui::Key::F),
@@ -1222,7 +1325,7 @@ impl App {
                 k(egui::Key::Backspace),
             ]
         });
-        let [open, prev, next, fit, thermal, overlay, visible, smooth, escape, enter, backspace] = keys;
+        let [open, save, prev, next, fit, thermal, overlay, visible, smooth, escape, enter, backspace] = keys;
         // While drawing: Enter ends it, Backspace takes back a point, Esc cancels it (before anything else).
         let drawing = self.drawing.is_some() && !self.keyboard_busy;
         if drawing && enter {
@@ -1248,6 +1351,9 @@ impl App {
         }
         if open {
             self.open_dialog();
+        }
+        if save && self.session.doc().is_some() {
+            self.run("analysis.save", &Value::Null);
         }
         if prev && self.session.doc().is_some() {
             self.run("file.previous", &Value::Null);

@@ -28,15 +28,15 @@ pub(crate) enum Found {
 #[derive(Clone)]
 pub(crate) enum Files {
     Disk,
-    /// Sorted by name.
-    Memory(Arc<Vec<(PathBuf, Arc<Vec<u8>>)>>),
+    /// Sorted by name; with the analysis sidecars given among them, by their names.
+    Memory(Arc<Vec<(PathBuf, Arc<Vec<u8>>)>>, Arc<std::collections::HashMap<PathBuf, Arc<Vec<u8>>>>),
 }
 
 impl Files {
     fn list(&self, current: &Path) -> std::io::Result<Vec<PathBuf>> {
         match self {
             Files::Disk => list(current),
-            Files::Memory(files) => Ok(files.iter().map(|(p, _)| p.clone()).collect()),
+            Files::Memory(files, _) => Ok(files.iter().map(|(p, _)| p.clone()).collect()),
         }
     }
 
@@ -48,14 +48,14 @@ impl Files {
     pub(crate) fn probe(&self, path: &Path) -> bool {
         match self {
             Files::Disk => planck_thermogram::probe(path),
-            Files::Memory(files) => Self::given(files, path).is_some_and(|data| planck_thermogram::probe_bytes(&path.to_string_lossy(), &data)),
+            Files::Memory(files, _) => Self::given(files, path).is_some_and(|data| planck_thermogram::probe_bytes(&path.to_string_lossy(), &data)),
         }
     }
 
     pub(crate) fn open(&self, path: &Path) -> planck_thermogram::Result<Thermogram> {
         match self {
             Files::Disk => Thermogram::open(path),
-            Files::Memory(files) => match Self::given(files, path) {
+            Files::Memory(files, _) => match Self::given(files, path) {
                 // The limit a file on disk has.
                 Some(data) if data.len() as u64 > planck_thermogram::MAX_FILE_LEN => Err(planck_thermogram::Error::TooLarge),
                 Some(data) => Thermogram::from_bytes(&data),

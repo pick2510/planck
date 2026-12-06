@@ -212,6 +212,10 @@ impl App {
                 ui.allocate_ui(vec2(room, 24.0), |ui| ui.add(egui::Label::new(egui::RichText::new(&name).strong()).truncate()).on_hover_text(&name));
                 ui.label(egui::RichText::new(format!("{} / {count}", i.saturating_add(1))).color(t.muted))
                     .on_hover_text("Position among the folder's files with thermogram extensions; ←/→ skip ordinary images");
+                if self.session.unsaved() {
+                    ui.label(egui::RichText::new("● unsaved").color(t.muted))
+                        .on_hover_text("The measurements, parameters or colour scale differ from the analysis saved (Ctrl+S saves it)");
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (icon, label) =
@@ -258,6 +262,18 @@ impl App {
             self.run("file.next", &Value::Null);
         }
         ui.separator();
+        if self.button(ui, Size::Small, "analysis.save", Icon::SaveAnalysis, "Save analysis") {
+            ui.close();
+            self.run("analysis.save", &Value::Null);
+        }
+        if self.button(ui, Size::Small, "analysis.apply", Icon::ApplyAnalysis, "Apply analysis…") {
+            ui.close();
+            self.apply_analysis_dialog();
+        }
+        if self.button(ui, Size::Small, "analysis.revert", Icon::RevertAnalysis, "Back to the file's own") {
+            self.run("analysis.revert", &Value::Null);
+        }
+        ui.separator();
         if self.button(ui, Size::Small, "export.render", Icon::ExportPicture, "Export picture…") {
             ui.close();
             self.export_dialog(Export::Picture);
@@ -297,6 +313,17 @@ impl App {
                 }
                 if this.button(ui, Size::Small, "file.stopSearch", Icon::StopSearch, "Stop search") {
                     this.run("file.stopSearch", &Value::Null);
+                }
+            });
+            widgets::stack(ui, |ui| {
+                if this.button(ui, Size::Small, "analysis.save", Icon::SaveAnalysis, "Save analysis") {
+                    this.run("analysis.save", &Value::Null);
+                }
+                if this.button(ui, Size::Small, "analysis.apply", Icon::ApplyAnalysis, "Apply analysis…") {
+                    this.apply_analysis_dialog();
+                }
+                if this.button(ui, Size::Small, "analysis.revert", Icon::RevertAnalysis, "File's own") {
+                    this.run("analysis.revert", &Value::Null);
                 }
             });
         });
@@ -644,9 +671,54 @@ impl App {
         });
     }
 
+    /// Asks what to do with an analysis not saved before leaving its file: save it, let it go, or stay.
+    fn leave_window(&mut self, ctx: &egui::Context) {
+        if self.leave.is_none() {
+            return;
+        }
+        let name = self.session.doc().map(|d| planck_engine::file_name(&d.path)).unwrap_or_default();
+        let (save, discard, cancel) = (if self.browser { "Download" } else { "Save" }, "Don't save", "Cancel");
+        let mut chosen = None;
+        let modal = egui::Modal::new(egui::Id::unique("unsaved analysis")).show(ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.label(egui::RichText::new("Save the analysis?").strong().size(15.0));
+            ui.add_space(4.0);
+            ui.label(format!(
+                "The measurements, parameters or colour scale of {name} have changes not saved. They are kept beside it in {name}{}, never in the file itself.",
+                planck_engine::analysis::SUFFIX
+            ));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                for (which, label) in [(0, save), (1, discard), (2, cancel)] {
+                    if ui.button(label).clicked() {
+                        chosen = Some(which);
+                    }
+                }
+            });
+        });
+        let chosen = chosen.or_else(|| modal.should_close().then_some(2));
+        match chosen {
+            Some(0) => {
+                if self.save_then()
+                    && let Some(leave) = self.leave.take()
+                {
+                    self.go(leave);
+                }
+            }
+            Some(1) => {
+                if let Some(leave) = self.leave.take() {
+                    self.go(leave);
+                }
+            }
+            Some(_) => self.leave = None,
+            None => {}
+        }
+    }
+
     /// The keyboard shortcuts and About windows, when open.
     pub(super) fn windows(&mut self, ctx: &egui::Context) {
         let t = theme::tokens(ctx);
+        self.leave_window(ctx);
         // In a browser a save is a download in a format chosen here (a desktop dialog takes it from the name).
         if self.export_choice.is_some_and(|(_, g)| g != self.session.generation()) {
             self.export_choice = None;

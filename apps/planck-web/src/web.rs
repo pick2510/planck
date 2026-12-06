@@ -198,8 +198,11 @@ impl Budget {
 const NOTHING: &str = "none of the files given is of a kind planck opens";
 
 /// Whether planck opens a file of this name (only those are read, as only those are listed in a folder).
+/// A thermogram, or an analysis saved for one (`<file>.planck.json`, applied when its file opens, or alone to the
+/// file shown).
 fn opens(name: &str) -> bool {
-    std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+    name.ends_with(planck_engine::analysis::SUFFIX)
+        || std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// Starts a pick or drop: it is the newest now, and what older ones read or left for the viewer is dropped (the
@@ -254,7 +257,7 @@ impl WebApp {
         let input: web_sys::HtmlInputElement = document.create_element("input").map_err(js)?.dyn_into().map_err(|_| "not an input".to_owned())?;
         input.set_type("file");
         input.set_multiple(true);
-        input.set_accept(&EXTENSIONS.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(","));
+        input.set_accept(&EXTENSIONS.iter().map(|e| format!(".{e}")).chain([".json".to_owned()]).collect::<Vec<_>>().join(","));
         let (inbox, ctx, input_) = (Rc::clone(&self.inbox), self.ctx.clone(), input.clone());
         // One handler for a choice and for cancelling; it is freed with the next pick.
         let handler = Handler::new(move |event: web_sys::Event| {

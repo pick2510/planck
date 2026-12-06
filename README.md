@@ -68,6 +68,12 @@ file, and hovering it says why).*
   measurements must fit on it). Ctrl+V pastes them from the clipboard, also when copied in another planck window. A
   pasted measurement in the very place of one already there (or pasted with it) is left out; one whose name is taken
   gets a number after it. The camera's ellipses can't be pasted, so they are left out of a copy.
+- **Save the analysis:** *Save analysis* (Home tab, File menu, Ctrl+S) keeps the measurements, measurement
+  parameters, colour scale and photo alignment beside the thermogram, in `<file>.planck.json`. The thermogram is
+  never written. When the file opens again, its analysis comes back, and *File's own* returns to what the file holds.
+  Leaving a file with changes not saved asks first. A sidecar saved for another image is reported, not applied. In
+  a browser the analysis downloads; pick or drop it with its thermogram. Format:
+  [docs/analysis.md](docs/analysis.md)
 - **Camera information:** model, serial number, lens, capture time, camera range, GPS position with a link to
   the map
 - **Browse a folder** with ← / →, or in the **folder strip** above the status bar: thumbnails of the folder's
@@ -152,6 +158,8 @@ planck-cli inspect IR_0001.jpg --line "10,10;70,50" --polyline "Pipe=5,5;40,30;7
 planck-cli profile IR_0001.jpg --path "10,10;70,50"   # temperature along a line or polyline, as CSV (-o, --json)
 planck-cli profile IR_0001.jpg --name Li1 -o li1.csv # along one of the file's lines
 planck-cli thumbnail IR_0001.jpg -o thumb.png      # the folder strip's thumbnail
+planck-cli run IR_0001.jpg --cmd measure.add='{"items":[{"shape":"40,30"}]}' --cmd analysis.save
+planck-cli inspect IR_0001.jpg --no-analysis      # ignore IR_0001.jpg.planck.json (--analysis PATH: another)
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
 ```
@@ -161,6 +169,7 @@ Exit status: 0 success, 1 failure, 2 usage error. With `--json`, stdout holds on
 ## Documentation
 
 - [docs/formats.md](docs/formats.md): how the files are read and where each fact comes from
+- [docs/analysis.md](docs/analysis.md): the analysis saved beside a thermogram
 - [AGENTS.md](AGENTS.md): rules for contributors
 - [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md)
 

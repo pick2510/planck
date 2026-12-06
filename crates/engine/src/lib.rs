@@ -6,6 +6,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable, clippy::indexing_slicing)]
 
+pub mod analysis;
 pub mod clip;
 pub mod cmd;
 pub mod folder;
@@ -111,9 +112,17 @@ pub struct Doc {
     pub stats: Option<Stats>,
     /// Pixels of the coldest and hottest temperature.
     pub extremes: Option<((usize, usize), (usize, usize))>,
-    /// Working copy of the measurements (starts as the file's; never written back).
+    /// Working copy of the measurements (starts as the file's; never written back to it).
     pub measurements: Vec<Measurement>,
     pub stored_geometry: Option<Geometry>,
+    /// [`Thermogram::fingerprint`] of the image as read.
+    pub fingerprint: u64,
+    /// The analysis as last opened, applied or saved (see [`Session::unsaved`]).
+    baseline: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The analysis as the file gave it, before its sidecar was applied (for [`Session::revert_analysis`]).
+    file_state: Option<analysis::Snapshot>,
+    /// What became of its sidecar.
+    sidecar: analysis::SidecarState,
     fit: FitJob,
     edge_plane: Option<Plane>,
     composite: Option<Composite>,
@@ -126,6 +135,7 @@ impl Doc {
         let file_radiometry = t.metadata.radiometry;
         let stored_geometry = Geometry::stored(&t);
         let measurements = t.measurements.clone();
+        let fingerprint = t.fingerprint();
         let mut doc = Doc {
             path,
             t,
@@ -134,6 +144,10 @@ impl Doc {
             extremes: None,
             measurements,
             stored_geometry,
+            fingerprint,
+            baseline: None,
+            file_state: None,
+            sidecar: analysis::SidecarState::None,
             fit: FitJob::NotNeeded,
             edge_plane: None,
             composite: None,
@@ -207,6 +221,8 @@ pub struct Session {
     pub status: String,
     /// Thumbnails of the folder's files, made in the background.
     thumbs: thumbs::Thumbs,
+    /// Apply a sidecar (`<file>.planck.json`) when a file opens.
+    read_sidecars: bool,
     /// Files being read by [`Session::open_at`]'s workers (one at most is started; a worker can't be stopped
     /// mid-read, so one replaced by another choice still counts until it ends).
     opening: Arc<std::sync::atomic::AtomicUsize>,
@@ -233,6 +249,7 @@ impl Session {
             search: None,
             thumbs: thumbs::Thumbs::new(view.palette),
             opening: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            read_sidecars: true,
             next_open: None,
             #[cfg(test)]
             reads: 0,
@@ -242,6 +259,11 @@ impl Session {
             generation: 0,
             status: String::new(),
         }
+    }
+
+    /// Whether a file's sidecar is applied when it opens (default: yes). Off, files open as the camera wrote them.
+    pub fn set_read_sidecars(&mut self, on: bool) {
+        self.read_sidecars = on;
     }
 
     pub fn doc(&self) -> Option<&Doc> {
@@ -415,8 +437,19 @@ impl Session {
             let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
             planck_thermogram::EXTENSIONS.contains(&ext.as_str())
         };
-        let files: Vec<(PathBuf, Vec<u8>)> =
-            files.into_iter().map(|(name, data)| (PathBuf::from(name), data)).filter(|(path, _)| opens(path)).collect();
+        // Analysis sidecars given with them are kept apart, by name (the last of a name given twice).
+        let (sidecars, files): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .map(|(name, data)| (PathBuf::from(name), data))
+            .partition(|(path, _)| path.to_string_lossy().ends_with(analysis::SUFFIX));
+        let sidecars: std::collections::HashMap<PathBuf, Arc<Vec<u8>>> = sidecars.into_iter().map(|(p, d)| (p, Arc::new(d))).collect();
+        let files: Vec<(PathBuf, Vec<u8>)> = files.into_iter().filter(|(path, _)| opens(path)).collect();
+        // A saved analysis given alone is applied to the file shown (the browser's Apply analysis).
+        if files.is_empty() && self.doc.is_some() && sidecars.len() == 1 {
+            let data = sidecars.values().next().map(Arc::clone).unwrap_or_default();
+            let text = std::str::from_utf8(&data).map_err(|_| "not a planck analysis (not UTF-8 text)".to_owned())?;
+            return self.apply_analysis(text);
+        }
         let mut kept: Vec<(PathBuf, Arc<Vec<u8>>)> = Vec::new();
         // Every name given is reserved for its first file, so a number given to a repeat never takes one.
         let mut taken: std::collections::HashSet<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
@@ -442,8 +475,8 @@ impl Session {
         }
         let mut files = kept;
         files.sort_by(|a, b| a.0.cmp(&b.0));
-        let source = folder::Files::Memory(Arc::new(files));
-        let folder::Files::Memory(list) = &source else { return Err("no files given".to_owned()) };
+        let source = folder::Files::Memory(Arc::new(files), Arc::new(sidecars));
+        let folder::Files::Memory(list, _) = &source else { return Err("no files given".to_owned()) };
         // As a folder search: ordinary images are passed over by their first bytes, and only so many files that
         // fail to open are read in full (in a browser this holds up the page).
         let mut first_error = None;
@@ -501,7 +534,15 @@ impl Session {
         if self.view.auto_range {
             self.fit_range();
         }
-        msg
+        let file_state = self.snapshot();
+        if let Some(doc) = self.doc.as_mut() {
+            doc.file_state = file_state;
+        }
+        let applied = self.apply_sidecar_on_open();
+        if self.sidecar_state() != analysis::SidecarState::Applied {
+            self.mark_saved();
+        }
+        msg + &applied
     }
 
     /// Starts a background search for the next (`delta` = 1) or previous (-1) thermogram in the folder; the result
@@ -1374,7 +1415,7 @@ fn bands(breaks: &[f32], lo: f32, hi: f32) -> Vec<(f32, f32)> {
 }
 
 /// A number of colours the palette can show: 0 (smooth) or 2 to [`palette::MAX_COLOURS`].
-fn check_colours(n: usize) -> Result<(), String> {
+pub(crate) fn check_colours(n: usize) -> Result<(), String> {
     if n == 1 || n > palette::MAX_COLOURS {
         return Err(format!("{n} colours: use 0 (smooth) or 2 to {}", palette::MAX_COLOURS));
     }

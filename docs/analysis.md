@@ -1,0 +1,109 @@
+# The saved analysis (`<file>.planck.json`)
+
+What you do to a thermogram in planck can be saved beside it, in a sidecar file:
+
+- the measurements;
+- the measurement parameters;
+- the colour scale;
+- the photo alignment.
+
+The thermogram itself is never written. The sidecar takes the thermogram's whole name with `.planck.json` after it,
+in the same folder (`IR_0001.jpg` → `IR_0001.jpg.planck.json`). Other programs ignore it, and deleting it gives the
+file back as the camera wrote it.
+
+## Saving and opening
+
+- **Saving.** A sidecar is written only when asked for:
+  - in the viewer, by *Save analysis* (Home › File, the File menu, or Ctrl+S / Cmd+S);
+  - by `planck-cli run FILE --cmd analysis.save`.
+
+  When a file with changes not saved is left (another file opened, ←/→, the folder strip, quitting), the viewer
+  asks: Save, Don't save, or Cancel. The header shows *● unsaved* while there are such changes. The sidecar is first
+  written under a temporary name, then renamed over the old one, so a failed save leaves the old sidecar whole. In a
+  browser, saving downloads the sidecar instead.
+- **Opening.** When a thermogram opens, its sidecar is applied, and the status bar says so.
+  - *File's own* (Home › File; command `analysis.revert`) goes back to what the file holds. The sidecar stays until
+    the next save.
+  - *Apply analysis…* applies a sidecar saved elsewhere (command `analysis.apply`). In a browser, pick or drop the
+    `.planck.json` alone to apply it to the file shown, or together with its thermogram to apply it when the file
+    opens.
+  - `planck-cli` applies the sidecar in every command that opens a file, except `thumbnail`, which shows the file as
+    the folder strip does. `--analysis PATH` applies another sidecar instead; `--no-analysis` ignores it.
+- **Refused sidecars.** A sidecar is applied whole or not at all. One that can't be applied is reported (status bar;
+  `planck-cli` exits with an error naming `--no-analysis`), and the file shows as it is. This happens when the
+  sidecar:
+  - was saved for another image;
+  - comes from a newer planck;
+  - is damaged;
+  - holds anything planck doesn't take.
+
+  Such a sidecar is not written over by a plain save. The command `analysis.save` with `"replace": true` replaces
+  it.
+
+## Which image a sidecar belongs to
+
+A sidecar records the image's width, height and fingerprint. The fingerprint is a 64-bit FNV-1a hash taken over the
+width and the height (each as a little-endian u64), then over the sensor data:
+
+- for a file with raw values: each raw value as a little-endian u16;
+- for a file with finished temperatures: each temperature's f32 bits, little-endian.
+
+The fingerprint is written as `fnv1a64:` and 16 hex digits. A copy or a renamed file keeps its analysis. A different
+or changed image doesn't, even with the same name. The name is stored only to say whose sidecar it was. The
+fingerprint is no protection against a deliberately forged sidecar; it only recognises the right image.
+
+## Version 1
+
+```json
+{
+  "planck": "analysis",
+  "version": 1,
+  "savedBy": "planck 0.2.0",
+  "file": { "name": "IR_0001.jpg", "width": 320, "height": 240, "fingerprint": "fnv1a64:6fb444d5ec0f21c5" },
+  "measurements": [
+    { "name": "Sp1", "shape": [160.0, 120.0], "camera": true },
+    { "name": "Door", "shape": [10.0, 10.0, 20.0, 15.0] },
+    { "name": "Li1", "shape": [[1.0, 1.0], [30.0, 20.0]] },
+    { "name": "El1", "shape": { "ellipse": [5.0, 5.0, 25.0, 15.0] }, "camera": true }
+  ],
+  "parameters": { "emissivity": 0.8, "distance": 3.0, "reflected": 20.0, "air": 20.0, "humidity": 50.0, "window": 1.0 },
+  "scale": { "palette": "inferno", "auto": false, "low": 5.5, "high": 33.25, "breaks": [10.0, 15.5, 30.0],
+             "below": 6.0, "above": null },
+  "alignment": { "auto": false, "shift": [2.5, -1.0] }
+}
+```
+
+All temperatures are in °C, and all coordinates are thermal pixels, with (0, 0) at the top-left corner of the first
+pixel.
+
+- **`measurements`**: all of them, the camera's included, in the order shown. A camera measurement removed in planck
+  is left out, so it stays removed. The measurements have these keys:
+  - `name`: the name as shown.
+  - `shape`: one of these:
+    - `[x, y]`: a spot;
+    - `[x, y, w, h]`: a box;
+    - `[[x, y], …]`: a line (two points) or a polyline (up to 1000 points);
+    - `{"ellipse": [x1, y1, x2, y2]}`: one of the camera's ellipses. These can't be drawn in planck.
+  - `camera`: `true` while the measurement is exactly as the camera stored it (the file's own name and shape).
+
+  At most 500 measurements. Names are unique, ignoring case. Each shape must touch the image, unless it is the
+  camera's own.
+- **`parameters`**: as the command `params.set` takes them, humidity in percent. `null` for files that hold finished
+  temperatures. Only parameters that differ from the file's are applied, so unchanged temperatures stay bit for bit
+  the file's.
+- **`scale`**: the colour scale. It has these keys:
+  - `palette`: a name as `view.palette` takes it.
+  - `auto`: `true` makes the range follow the image. When `false`, `low` and `high` give the range.
+  - `colours` or `breaks`, never both:
+    - `colours`: 0 for smooth colours, else 2 to 64 flat colours;
+    - `breaks`: breaks placed by hand, rising.
+  - `below` and `above`: the transparency thresholds, `null` when off.
+
+  The unit, the view mode, edges, smoothing and the theme are preferences of the viewer, not of the analysis, so
+  they are not saved.
+- **`alignment`**: whether the photo alignment fit is used (`auto`), and the shift by hand (`shift`). `null` for
+  files without a photo alignment.
+
+Any other key, a value of the wrong type, a number that isn't finite or reaches 10⁹, or a sidecar over 16 MiB is
+refused. A later version that changes the meaning of a key gets a new `version`. This planck refuses a version it
+doesn't know, rather than guessing.

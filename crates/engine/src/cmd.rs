@@ -245,6 +245,32 @@ static COMMANDS: &[CommandSpec] = &[
         ),
         "Mod+O",
     ),
+    key(
+        spec(
+            "analysis.save",
+            "Save analysis",
+            "Home › File",
+            "path?: string (default: next to the thermogram, as <file>.planck.json), replace?: bool (write over a sidecar \
+             that was not applied when the file opened)",
+            &["path", "replace"],
+            need_file,
+            |s, p| {
+                let to = if p.get("path").is_some_and(|v| !v.is_null()) { Some(path(p)?) } else { None };
+                s.save_analysis(to.as_deref(), flag(p, "replace")?.unwrap_or(false))
+            },
+        ),
+        "Mod+S",
+    ),
+    spec(
+        "analysis.apply",
+        "Apply a saved analysis",
+        "Home › File",
+        "path: string (a .planck.json saved for this image)",
+        &["path"],
+        need_file,
+        |s, p| s.apply_analysis_file(&path(p)?),
+    ),
+    spec("analysis.revert", "Back to the file's own", "Home › File", "", &[], need_file, |s, _| s.revert_analysis()),
     key(spec("file.previous", "Previous", "Home › File", "", &[], need_file, |s, _| s.step(-1)), "ArrowLeft"),
     key(spec("file.next", "Next", "Home › File", "", &[], need_file, |s, _| s.step(1)), "ArrowRight"),
     spec(

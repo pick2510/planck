@@ -285,6 +285,13 @@ struct Params {
     /// Relative humidity in percent.
     #[arg(long, value_parser = parse_percent)]
     humidity: Option<f64>,
+    /// Apply this saved analysis (a .planck.json saved for the same image) instead of the one next to the file.
+    #[arg(long, value_name = "PATH", conflicts_with = "no_analysis")]
+    analysis: Option<PathBuf>,
+    /// Ignore the analysis saved next to the file (<file>.planck.json): measurements and settings as the file has
+    /// them.
+    #[arg(long)]
+    no_analysis: bool,
 }
 
 impl Params {
@@ -423,10 +430,24 @@ fn main() -> ExitCode {
     }
 }
 
-/// A session with `path` open (its folder is not listed) and the parameters applied.
+/// A session with `path` open (its folder is not listed), its analysis applied (the one saved next to it, or
+/// `--analysis`), then the parameters given. A saved analysis that can't be applied is an error: the numbers would
+/// not be the ones saved.
 fn load(path: &Path, params: &Params) -> Result<Session, String> {
+    load_with(path, params, true)
+}
+
+fn load_with(path: &Path, params: &Params, strict: bool) -> Result<Session, String> {
     let mut s = Session::default();
+    s.set_read_sidecars(!params.no_analysis && params.analysis.is_none());
     s.open(path, false).map_err(|e| e.to_string())?;
+    if strict && let planck_engine::analysis::SidecarState::Refused(why) = s.sidecar_state() {
+        let side = planck_engine::file_name(&planck_engine::analysis::sidecar_path(path));
+        return Err(format!("{side} not applied: {why} (--no-analysis opens the file without it)"));
+    }
+    if let Some(a) = &params.analysis {
+        s.apply_analysis_file(a)?;
+    }
     params.apply(&mut s)?;
     Ok(s)
 }
@@ -512,7 +533,8 @@ fn run(command: Command) -> Result<String, String> {
             }
         }
         Command::Thumbnail { file, output, palette: pal } => {
-            let s = load(&file, &Params::default())?;
+            // As the folder strip shows it: the file as read, without a saved analysis.
+            let s = load(&file, &Params { no_analysis: true, ..Params::default() })?;
             let (w, h, rgba) = planck_engine::thumbs::render(&doc(&s)?.t, pal).ok_or("the file has no temperatures to show")?;
             planck_thermogram::palette::save_rgba(w, h, rgba, &output).map_err(|e| e.to_string())?;
             Ok(String::new())
@@ -633,7 +655,9 @@ fn run(command: Command) -> Result<String, String> {
             Ok(String::new())
         }
         Command::Run { file, cmds, json: as_json } => {
-            let mut s = load(&file, &Params::default())?;
+            // A saved analysis that can't be applied doesn't stop a script: `analysis.save` with replace can write
+            // over it.
+            let mut s = load_with(&file, &Params::default(), false)?;
             #[derive(Serialize)]
             struct Outcome {
                 id: String,
