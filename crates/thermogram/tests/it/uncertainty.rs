@@ -198,7 +198,9 @@ fn inputs_the_file_does_not_use_contribute_nothing() {
     // Given only inputs that change nothing: refused, not a propagated ± 0.
     let none_act = Uncertainties { distance_m: 1.0, humidity: 0.05, window_k: 2.0, ..Default::default() };
     let e = propagate(&t, &none_act).unwrap_err().to_string();
-    assert!(e.ends_with("distance, relative humidity, window temperature changes nothing: this file has no atmosphere model and no window"), "{e}");
+    assert!(e.ends_with("distance, relative humidity and window temperature change nothing: this file has no atmosphere model and no window"), "{e}");
+    let e = propagate(&t, &Uncertainties { humidity: 0.05, ..Default::default() }).unwrap_err().to_string();
+    assert!(e.ends_with("the relative humidity changes nothing: this file has no atmosphere model"), "{e}");
 }
 
 #[test]
@@ -346,4 +348,48 @@ fn the_uncertainty_map_is_known_by_its_marker_whatever_follows_it() {
         assert_eq!(read_tiff(&b).unwrap().at(0, 0), Some(20.5));
         assert!(planck_thermogram::probe_bytes("t.tif", &b));
     }
+}
+
+/// [`tiff_described`] in big-endian (MM) byte order.
+fn tiff_described_mm(count: u32, text: &[u8]) -> Vec<u8> {
+    let le = tiff_described(count, text);
+    let mut b = b"MM\0*".to_vec();
+    b.extend(8u32.to_be_bytes());
+    let n = u16::from_le_bytes([le[8], le[9]]);
+    b.extend(n.to_be_bytes());
+    for e in le[10..10 + 12 * usize::from(n)].as_chunks::<12>().0 {
+        let (tag, kind) = (u16::from_le_bytes([e[0], e[1]]), u16::from_le_bytes([e[2], e[3]]));
+        let (count, value) = (u32::from_le_bytes([e[4], e[5], e[6], e[7]]), u32::from_le_bytes([e[8], e[9], e[10], e[11]]));
+        b.extend(tag.to_be_bytes());
+        b.extend(kind.to_be_bytes());
+        b.extend(count.to_be_bytes());
+        // A SHORT value sits in the field's first two bytes.
+        if kind == 3 {
+            b.extend(u16::try_from(value).unwrap().to_be_bytes());
+            b.extend([0, 0]);
+        } else {
+            b.extend(value.to_be_bytes());
+        }
+    }
+    b.extend(0u32.to_be_bytes());
+    b.extend(20.5f32.to_be_bytes());
+    b.extend(text);
+    b
+}
+
+#[test]
+fn a_big_endian_map_and_a_real_export_are_known_too() {
+    use planck_thermogram::plain::{UNCERTAINTY_DESCRIPTION, is_uncertainty_map, read_tiff, uncertainty_tiff_bytes};
+    let text = [UNCERTAINTY_DESCRIPTION.as_bytes(), b"\0"].concat();
+    let mm = tiff_described_mm(u32::try_from(text.len()).unwrap(), &text);
+    assert!(is_uncertainty_map(std::io::Cursor::new(&mm)));
+    let other = tiff_described_mm(4, b"abc\0");
+    assert_eq!(read_tiff(&other).unwrap().at(0, 0), Some(20.5), "an MM TIFF of temperatures still reads");
+    // What planck writes: known, refused as temperatures, and passed over in a folder.
+    let t = scene();
+    let bytes = uncertainty_tiff_bytes(&t).unwrap();
+    assert!(is_uncertainty_map(std::io::Cursor::new(&bytes)));
+    assert!(!planck_thermogram::probe_bytes("u.tiff", &bytes));
+    assert!(read_tiff(&bytes).is_err());
+    assert!(planck_thermogram::probe_bytes("t.tiff", &planck_thermogram::plain::tiff_bytes(&t).unwrap()));
 }

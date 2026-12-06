@@ -1316,6 +1316,14 @@ fn uncertainties_are_propagated_kept_while_browsing_and_shown_as_a_map() {
     // Saved as a TIFF in kelvin.
     let out = dir.join("u.tif");
     s.run("export.uncertainty", &json!({"path": out.to_string_lossy()})).unwrap();
+    // Given to the browser on its own: passed over, and named for what it is; beside a thermogram, the thermogram opens.
+    let map = std::fs::read(&out).unwrap();
+    let mut b = Session::default();
+    let e = b.open_files(vec![("u.tif".to_owned(), map.clone())]).unwrap_err();
+    assert!(e.contains("u.tif: planck's uncertainty map"), "{e}");
+    let maps: Vec<(String, Vec<u8>)> = (0..4).map(|i| (format!("a{i}.tif"), map.clone())).collect();
+    b.open_files([maps, vec![("z.jpg".to_owned(), std::fs::read(&jpg).unwrap())]].concat()).unwrap();
+    assert!(b.doc().unwrap().path.ends_with("z.jpg"), "maps don't count as files that failed to open");
     // Marked as an uncertainty map: never opened as temperatures.
     assert!(Thermogram::open(&out).unwrap_err().to_string().contains("uncertainty map"));
     let saved = planck_thermogram::plain::read_uncertainty_tiff(&std::fs::read(&out).unwrap()).unwrap();

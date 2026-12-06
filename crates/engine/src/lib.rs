@@ -531,7 +531,13 @@ impl Session {
         let mut failed = 0;
         for (path, data) in list.iter() {
             if !planck_thermogram::probe_bytes(&path.to_string_lossy(), data) {
-                first_error.get_or_insert_with(|| format!("{}: not a thermogram planck reads", path.display()));
+                // An uncertainty map is passed over, but named for what it is.
+                let why = if plain::is_uncertainty_map(std::io::Cursor::new(&data[..])) {
+                    "planck's uncertainty map (standard uncertainties in kelvin), not temperatures"
+                } else {
+                    "not a thermogram planck reads"
+                };
+                first_error.get_or_insert_with(|| format!("{}: {why}", path.display()));
                 continue;
             }
             if failed == folder::MAX_FAILED_OPENS {

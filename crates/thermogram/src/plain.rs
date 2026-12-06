@@ -53,16 +53,17 @@ pub fn is_uncertainty_map<R: Read + Seek>(mut r: R) -> bool {
         return false;
     }
     let marker = UNCERTAINTY_DESCRIPTION.as_bytes();
-    for i in 0..u64::from(u16_at(&n, 0).unwrap_or(0)) {
-        let mut e = [0u8; 12];
-        if !read(ifd + 2 + 12 * i, &mut e) {
-            return false;
-        }
+    // The directory's entries in one read (at most 65 535 × 12 bytes).
+    let mut entries = vec![0u8; 12 * usize::from(u16_at(&n, 0).unwrap_or(0))];
+    if !read(ifd + 2, &mut entries) {
+        return false;
+    }
+    for e in entries.as_chunks::<12>().0 {
         // ImageDescription (270), ASCII (2).
-        if u16_at(&e, 0) != Some(270) || u16_at(&e, 2) != Some(2) {
+        if u16_at(e, 0) != Some(270) || u16_at(e, 2) != Some(2) {
             continue;
         }
-        let (Some(count), Some(at)) = (u32_at(&e, 4).map(u64::from), u32_at(&e, 8).map(u64::from)) else { return false };
+        let (Some(count), Some(at)) = (u32_at(e, 4).map(u64::from), u32_at(e, 8).map(u64::from)) else { return false };
         let len = marker.len() as u64;
         if count < len {
             return false;
