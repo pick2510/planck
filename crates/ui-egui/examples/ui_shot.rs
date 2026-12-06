@@ -8,11 +8,12 @@
 //! A script has one JSON object per line; blank lines and lines starting with `#` are skipped. The first line may
 //! set the window: `{"width": 1366, "height": 800, "pixelsPerPoint": 2, "theme": "light", "browser": false}` (these
 //! are the defaults, with the theme following the system, which is dark here). `"browser": true` shows the
-//! viewer as the web page does (files given as bytes, choosers instead of the system's dialogs). Then, one per line:
+//! viewer as the web page does (files given as bytes, choosers and downloads instead of the system's dialogs;
+//! downloads are dropped). Then, one per line:
 //!
 //! | Step | Does |
 //! |---|---|
-//! | `{"open": "path"}` | opens a file as the Open dialog does (relative to the script's folder) |
+//! | `{"open": "path"}` | opens a file as the Open dialog does (relative to the script's folder); in browser mode, that one file as the page's picker gives it (by name and bytes, no folder to browse) |
 //! | `{"cmd": "id", "params": {…}}` | runs a command by id: the engine's (`planck-cli commands`) or the window's (`ui.*`) |
 //! | `{"settle": true}` | draws frames until the folder search, the parallax fit and the strip's thumbnails are done |
 //! | `{"steps": n}` | draws `n` frames |

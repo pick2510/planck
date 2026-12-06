@@ -250,7 +250,7 @@ Not used yet: `FileInfo/DateTime` (seconds since 1970 of the camera's local time
 - **CSV** (written, not opened as a thermogram): text in °C, one image row per line from the top, values separated by `,` with a decimal
   point, no header, lines ending in `\n`. Each value is the shortest decimal that reads back as the same 32-bit
   float, so the file holds the temperatures exactly; `NaN` is a pixel without a temperature (an empty field would
-  make a first row without temperatures look like a header). `planck-cli compare` reads it back (up to its 512 MB
+  make a first row without temperatures look like a header). `planck-cli compare` reads it back (up to its 512 MiB
   limit; an export larger than that is refused). Excel set to a language that separates with `;` (German, French,
   Swiss) puts each row in one cell when the file is opened by double-click: import it with Data › From Text/CSV,
   comma as separator and `.` as the decimal mark. LibreOffice asks on opening.

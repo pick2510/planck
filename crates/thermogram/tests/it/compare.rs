@@ -192,3 +192,12 @@ fn a_csv_export_reads_back_bit_for_bit() {
         assert!(a.to_bits() == b.to_bits() || (!a.is_finite() && b.is_nan()), "{a} became {b}");
     }
 }
+
+#[test]
+fn a_csv_export_too_large_is_refused_not_run_out_of_memory() {
+    // One row of 16 Mi pixels, each written with 48 characters: about 800 MiB of text, refused well before that.
+    let n = 16 << 20;
+    let t = planck_thermogram::Thermogram::new(n, 1, vec![-f32::from_bits(1); n], planck_thermogram::SourceFormat::Tiff).unwrap();
+    let e = planck_thermogram::plain::csv_bytes(&t).unwrap_err().to_string();
+    assert!(e.contains("larger than 512 MiB"), "{e}");
+}

@@ -984,7 +984,7 @@ impl App {
         std::mem::take(&mut self.downloads)
     }
 
-    /// Shown as the web page does (files given as bytes, downloads instead of the system's save dialogs).
+    /// Shown as the web page does (files given as bytes, choosers and downloads instead of the system's dialogs).
     pub fn is_browser(&self) -> bool {
         self.browser
     }

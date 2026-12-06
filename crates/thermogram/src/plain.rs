@@ -106,15 +106,20 @@ pub fn csv_bytes(t: &Thermogram) -> Result<Vec<u8>> {
     use std::fmt::Write;
     let w = t.width();
     let cap = usize::try_from(crate::MAX_FILE_LEN).unwrap_or(usize::MAX);
-    let too_large = || Error::Unsupported(format!("the temperatures as CSV would be larger than {} MB", crate::MAX_FILE_LEN >> 20));
-    // About 11 bytes a value with its separator; more for unusual values, found as it goes.
+    let too_large = || Error::Unsupported(format!("the temperatures as CSV would be larger than {} MiB", crate::MAX_FILE_LEN >> 20));
+    // About 11 bytes a value with its separator; more for unusual values (up to 49), found as it goes. Grown only
+    // by fallible reservations, and checked at every value, so a hostile image (one row of millions of pixels, say)
+    // ends in an error, not in memory running out.
     let mut out = String::new();
     out.try_reserve(t.celsius().len().saturating_mul(12).min(cap)).map_err(|_| too_large())?;
     for row in t.celsius().chunks(w.max(1)) {
-        if out.len() > cap {
-            return Err(too_large());
-        }
         for (i, c) in row.iter().enumerate() {
+            if out.len() > cap {
+                return Err(too_large());
+            }
+            if out.capacity() - out.len() < 64 {
+                out.try_reserve(out.len().max(4096)).map_err(|_| too_large())?;
+            }
             if i > 0 {
                 out.push(',');
             }
@@ -126,6 +131,9 @@ pub fn csv_bytes(t: &Thermogram) -> Result<Vec<u8>> {
             }
         }
         out.push('\n');
+    }
+    if out.len() > cap {
+        return Err(too_large());
     }
     Ok(out.into_bytes())
 }
