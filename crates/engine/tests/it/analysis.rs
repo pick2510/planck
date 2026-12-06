@@ -496,6 +496,21 @@ fn moved_ellipses_and_camera_names_alike_come_back() {
     let s = opened(&path);
     assert_eq!(s.sidecar_state(), SidecarState::Applied, "{}", s.status);
     assert_eq!(shapes(&s), before);
+    // Only the camera's own may share a name, in either order, and each claims one of the file's.
+    let side = sidecar_path(&path);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&side).unwrap()).unwrap();
+    let camera_spot =
+        saved["measurements"].as_array().unwrap().iter().find(|m| m["camera"] == json!(true) && m["name"] == json!("Sp1")).unwrap().clone();
+    let mine = json!({"name": "Sp1", "shape": [9.0, 9.0]});
+    for list in
+        [vec![mine.clone(), camera_spot.clone()], vec![camera_spot.clone(), mine], vec![camera_spot.clone(), camera_spot.clone(), camera_spot]]
+    {
+        let mut v = saved.clone();
+        v["measurements"] = Value::Array(list);
+        std::fs::write(&side, v.to_string()).unwrap();
+        let s = opened(&path);
+        assert!(matches!(s.sidecar_state(), SidecarState::Refused(ref why) if why.contains("two measurements")), "{:?}", s.sidecar_state());
+    }
 }
 
 #[cfg(unix)]

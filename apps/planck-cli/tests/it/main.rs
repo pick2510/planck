@@ -483,6 +483,9 @@ fn render_keeps_the_saved_scale_where_no_option_says_otherwise() {
     let read = |p: &std::path::Path| std::fs::read(p).unwrap();
     assert_eq!(read(&saved), read(&given), "the saved palette and range");
     assert_ne!(read(&saved), read(&plain));
+    // A saved range running downwards renders, as the viewer shows it.
+    run(&["run", &file, "--cmd", r#"range.set={"low":40,"high":20}"#, "--cmd", "analysis.save"]);
+    run(&["render", &file, "-o", saved.to_str().unwrap()]);
 }
 
 #[cfg(unix)]

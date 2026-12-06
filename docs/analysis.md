@@ -42,7 +42,8 @@ file back as the camera wrote it.
     shown.
   - `planck-cli` applies the sidecar in every command that opens a file, except `thumbnail`, which shows the file as
     the folder strip does. `--analysis PATH` applies another sidecar instead; `--no-analysis` ignores it. `render`
-    keeps the analysis's palette, fixed range, thresholds and alignment where no option is given.
+    keeps the analysis's palette, fixed range, thresholds and alignment where no option is given (both
+    thresholds when neither is; `--stored-alignment` turns the fit off and keeps the shift saved).
   - The colour scale and the alignment setting an analysis brings belong to its file. Going on to the next file,
     each that wasn't changed since returns to what it was before the analysis was applied; one chosen after it goes
     on with the folder's next file, as any choice does.
@@ -74,8 +75,9 @@ width and the height (each as a little-endian u64), then over the sensor data:
 The fingerprint is written as `fnv1a64:` and 16 hex digits. A copy or a renamed file keeps its analysis when its
 sidecar is copied or renamed with it (on the desktop, a sidecar is found only by its name beside the file). A
 different image, or one whose sensor data changed, doesn't, even with the same name. The visible photo and the
-metadata are not part of the fingerprint: a change to them alone isn't noticed. The name is stored only to say whose sidecar it was. The
-fingerprint is no protection against a deliberately forged sidecar; it only recognises the right image.
+metadata are not part of the fingerprint: a change to them alone isn't noticed. The name is stored only to say whose
+sidecar it was. The fingerprint is no protection against a deliberately forged sidecar; it only recognises the right
+image.
 
 ## Version 1
 
@@ -132,9 +134,8 @@ pixel.
   files without a photo alignment.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
-coordinate or shift that isn't finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`)
-that isn't finite or reaches 10⁶ °C; parameters that `params.set` refuses; a sidecar over 16 MiB, or a sidecar that is no plain file (a pipe, a
-device). A refusal quotes
-at most 40 characters of any text or value from the sidecar (a parameter's number is shown as `params.set` shows
-it). A later version that changes the meaning of a key gets a new `version`. This planck refuses a version it
-doesn't know, rather than guessing.
+coordinate or shift that isn't finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`) that
+isn't finite or reaches 10⁶ °C; parameters that `params.set` refuses; a sidecar over 16 MiB, or a sidecar that is no
+plain file (a pipe, a device). A refusal quotes at most 40 characters of any text or value from the sidecar (a
+parameter's number is shown as `params.set` shows it). A later version that changes the meaning of a key gets a new
+`version`. This planck refuses a version it doesn't know, rather than guessing.

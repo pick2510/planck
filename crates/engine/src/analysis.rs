@@ -559,6 +559,8 @@ impl Session {
         let mut measurements: Vec<Measurement> = Vec::with_capacity(items.len());
         // The file's measurements already matched by one marked as the camera's (a file may name two alike).
         let mut matched = vec![false; t.measurements.len()];
+        // Which of the measurements read so far are the camera's own (only those may share a name).
+        let mut owned: Vec<bool> = Vec::with_capacity(items.len());
         for item in items {
             let it = object(item, "a measurement")?;
             only(it, "a measurement", &["name", "shape", "camera"])?;
@@ -587,13 +589,14 @@ impl Session {
             } else {
                 None
             };
-            if let Some(j) = own {
-                if let Some(flag) = matched.get_mut(j) {
-                    *flag = true;
-                }
-            } else if measurements.iter().any(|o| o.display_label().to_lowercase() == shown.to_lowercase()) {
+            let lower = shown.to_lowercase();
+            if measurements.iter().zip(&owned).any(|(o, &was_own)| !(own.is_some() && was_own) && o.display_label().to_lowercase() == lower) {
                 return Err(format!("two measurements are named {}", short(format!("{name:?}"))));
             }
+            if let Some(flag) = own.and_then(|j| matched.get_mut(j)) {
+                *flag = true;
+            }
+            owned.push(own.is_some());
             measurements.push(m);
         }
         // Parameters: as `params.set` takes them, for radiometric files; none for the others.

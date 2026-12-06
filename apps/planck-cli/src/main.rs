@@ -586,7 +586,9 @@ fn run(command: Command) -> Result<String, String> {
                 (_, Some(stats), None) => (min.unwrap_or(stats.min), max.unwrap_or(stats.max)),
                 (_, None, None) => return Err("the file has no temperatures to render".to_owned()),
             };
-            if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+            // A saved range may run downwards (as the viewer allows); one given by options rises.
+            let fine = if saved_range.is_some() { (hi - lo).abs() > f32::EPSILON } else { lo < hi };
+            if !(lo.is_finite() && hi.is_finite() && fine) {
                 return Err(format!("range {lo} to {hi} °C is empty"));
             }
             let needs_photo = mode == Mode::Overlay || edges > 0.0;
@@ -609,8 +611,9 @@ fn run(command: Command) -> Result<String, String> {
             if !breaks.is_empty() {
                 s.set_breaks(&breaks)?;
             }
-            let (below, above) = if analysed {
-                (transparent_below.or(saved.below), transparent_above.or(saved.above))
+            // Either threshold given: the pair is the options' (half of it saved could leave nothing).
+            let (below, above) = if analysed && transparent_below.is_none() && transparent_above.is_none() {
+                (saved.below, saved.above)
             } else {
                 (transparent_below, transparent_above)
             };
@@ -619,7 +622,7 @@ fn run(command: Command) -> Result<String, String> {
             let (dx, dy) = alignment.shift.unwrap_or(if analysed { saved.shift } else { (0.0, 0.0) });
             s.set_shift(dx, dy)?;
             // The automatic fit, when the photo is used; without a clearly better fit the stored alignment stays.
-            if needs_photo && !alignment.stored_alignment {
+            if needs_photo && s.view().auto_align {
                 let _ = s.fit_now();
             }
             s.export_render(&output)?;
