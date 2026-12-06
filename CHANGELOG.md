@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Ellipses and polygons (roadmap P1): draw your own ellipses and polygon regions. Measure › Ellipse adds an ellipse
+  in the middle of the view, or Ctrl+Shift+drag (Cmd+Shift+drag on a Mac) draws one; drag its outline to move it, a
+  corner of its box to resize it. Measure › Polygon: click the corners; clicking the first again, a double-click or
+  Enter closes it. Drag a corner to move it, an edge or the label to move the polygon. Both read the pixels whose
+  centre lies inside (polygons by the even-odd rule), now written down for every shape in `docs/measurements.md`.
+  Commands `measure.add` (`{"ellipse": [x1, y1, x2, y2]}`, `{"polygon": [[x, y], …]}`), `measure.addEllipse`,
+  `ui.drawPolygon`; `planck-cli inspect --ellipse [NAME=]X,Y,W,H` and `--polygon [NAME=]X,Y;X,Y;X,Y…`. The saved
+  analysis keeps them (`{"polygon": …}` is new in version 1), and copy and paste carry them.
+  Changed defaults: the camera's ellipses are labelled like boxes (name, then maximum, minimum and mean, where only
+  the maximum was shown), and can be moved and resized; copying all measurements now includes them. An ellipse or
+  polygon that holds no pixel's centre, or an ellipse without width or height, is refused. An ellipse not on whole
+  pixels (as some cameras store them) reads every pixel whose centre lies inside it, where those on its right and
+  bottom edge were missed. Pasting all measurements fails, as with a box, when one of the camera's ellipses that
+  reaches past its image doesn't fit on the other image.
+
 - Uncertainty (roadmap P0): give the measurement parameters' standard uncertainties as you assume them (emissivity,
   reflected and air temperature, distance, humidity, window transmission and temperature) and planck propagates
   them to every temperature (first order, as the GUM describes it; each contribution from moving its input by its

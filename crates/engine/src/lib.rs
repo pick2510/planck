@@ -1305,6 +1305,20 @@ impl Session {
         self.add_measurements(&[(None, shape)])
     }
 
+    /// Adds an ellipse in the middle of the shown area, as [`Session::add_box_in_view`] adds a box.
+    pub fn add_ellipse_in_view(&mut self) -> Result<String, String> {
+        let [x0, y0, x1, y1] = self.current_shown_area()?;
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let shape = measure::ellipse_between(
+            ((3.0 * x0 + x1) / 4.0, (3.0 * y0 + y1) / 4.0),
+            ((x0 + 3.0 * x1) / 4.0 - 1.0, (y0 + 3.0 * y1) / 4.0 - 1.0),
+            doc.t.width(),
+            doc.t.height(),
+        )
+        .ok_or("the shown area is too small for an ellipse")?;
+        self.add_measurements(&[(None, shape)])
+    }
+
     /// Replaces a measurement's shape (moving or resizing it); it stays the kind it is, inside the image.
     pub fn set_shape(&mut self, index: usize, shape: Shape) -> Result<String, String> {
         check_placed(&self.doc_mut()?.t, &shape)?;
@@ -1578,8 +1592,9 @@ pub enum TemperatureFormat {
     Png16,
 }
 
-/// A shape to place: inside the image (a line's or polyline's every point), and a box covering at least one whole
-/// pixel.
+/// A shape to place: inside the image (a line's, polyline's or polygon's every point; a box's, ellipse's or
+/// polygon's far edge may be the image's), a box covering at least one
+/// whole pixel, and an ellipse or polygon at least one pixel's centre.
 fn check_placed(t: &Thermogram, shape: &Shape) -> Result<(), String> {
     let (w, h) = (t.width() as f32, t.height() as f32);
     let on = |x: f32, y: f32| (0.0..w).contains(&x) && (0.0..h).contains(&y);
@@ -1587,19 +1602,37 @@ fn check_placed(t: &Thermogram, shape: &Shape) -> Result<(), String> {
         Shape::Spot { x, y } => on(x, y),
         Shape::Line { x1, y1, x2, y2 } => on(x1, y1) && on(x2, y2),
         Shape::Polyline { ref points } => points.iter().all(|&(x, y)| on(x, y)),
+        // A region's corners may lie on the image's far edges, as a box's do.
+        Shape::Polygon { ref points } => points.iter().all(|&(x, y)| (0.0..=w).contains(&x) && (0.0..=h).contains(&y)),
         // The origin on a pixel too: a tiny width can round `x + bw` back to `w`.
         Shape::Area { x, y, w: bw, h: bh } => (0.0..w).contains(&x) && (0.0..h).contains(&y) && x + bw <= w && y + bh <= h,
-        _ => true,
+        Shape::Ellipse { .. } => match shape.normalized() {
+            Shape::Ellipse { x1, y1, x2, y2 } => (0.0..w).contains(&x1) && (0.0..h).contains(&y1) && x2 <= w && y2 <= h,
+            _ => false,
+        },
     };
     if !inside {
         let what = match *shape {
             Shape::Spot { x, y } => format!("spot {x},{y}"),
             Shape::Area { x, y, w, h } => format!("box {x},{y},{w},{h}"),
             Shape::Line { x1, y1, x2, y2 } => format!("line {x1},{y1};{x2},{y2}"),
+            Shape::Ellipse { x1, y1, x2, y2 } => format!("ellipse {x1},{y1} to {x2},{y2}"),
             Shape::Polyline { .. } => "polyline".to_owned(),
-            _ => "measurement".to_owned(),
+            Shape::Polygon { .. } => "polygon".to_owned(),
         };
         return Err(format!("{what} is not inside the {}×{} image", t.width(), t.height()));
+    }
+    if let &Shape::Ellipse { x1, y1, x2, y2 } = shape
+        && (x1 == x2 || y1 == y2)
+    {
+        return Err(format!("ellipse {x1},{y1} to {x2},{y2} has no width or no height"));
+    }
+    if matches!(shape, Shape::Ellipse { .. } | Shape::Polygon { .. }) {
+        let mut any = false;
+        Measurement { label: String::new(), shape: shape.clone() }.for_each_pixel(t, |_, _| any = true);
+        if !any {
+            return Err(format!("this {} holds no pixel's centre", kind(shape)));
+        }
     }
     // A box reads the pixels from floor(x) to floor(x + w): one inside a single pixel reads none.
     if let &Shape::Area { x, y, w: bw, h: bh } = shape
@@ -1643,6 +1676,7 @@ fn kind(shape: &Shape) -> &'static str {
         Shape::Ellipse { .. } => "ellipse",
         Shape::Line { .. } => "line",
         Shape::Polyline { .. } => "polyline",
+        Shape::Polygon { .. } => "polygon",
     }
 }
 

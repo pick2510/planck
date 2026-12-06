@@ -202,8 +202,10 @@ pub struct App {
     /// Picture pixels per pixel of what is shown (edges enlarge the thermal image): the zoom shown and 1:1 count
     /// the image's own pixels.
     detail: f32,
-    /// A line or polyline being drawn.
+    /// A line, polyline or polygon being drawn.
     drawing: Option<profile::Drawing>,
+    /// When a click ended a drawing (input time, seconds): that click's double-click adds no spot.
+    drawing_ended_at: Option<f64>,
     /// The profile window, when open.
     profile: Option<profile::ProfileWindow>,
     /// The distance along the profile the pointer is at on the plot (marked on the image), and near the path on the
@@ -323,6 +325,12 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.rename", "Rename the selected measurement", Some("F2"), ""),
     ui_cmd("ui.drawLine", "Draw a line: click its start and end on the image (again: stop drawing)", None, ""),
     ui_cmd("ui.drawPolyline", "Draw a polyline: click its points on the image, double-click or Enter ends it (again: stop)", None, ""),
+    ui_cmd(
+        "ui.drawPolygon",
+        "Draw a polygon: click its corners on the image; clicking the first again, a double-click or Enter closes it (again: stop)",
+        None,
+        "",
+    ),
     ui_cmd("ui.profile", "Show the selected line's or polyline's temperature along it", None, ""),
     ui_cmd("ui.parameters", "Show the measurement parameters", None, ""),
     ui_cmd("ui.uncertainties", "Show the parameters' uncertainties, to give them (each temperature then shows ±)", None, ""),
@@ -470,6 +478,7 @@ impl App {
             hidden_cards: prefs.hidden_cards.clone().unwrap_or_default().into_iter().filter_map(|c| Card::parse(&c)).collect(),
             detail: 1.0,
             drawing: None,
+            drawing_ended_at: None,
             profile: None,
             profile_mark: None,
             image_mark: None,
@@ -585,8 +594,12 @@ impl App {
                 self.renaming = Some((i, name));
                 self.show_card(Card::Measurements)
             }
-            "ui.drawLine" | "ui.drawPolyline" => {
-                let kind = if id == "ui.drawLine" { profile::PathKind::Line } else { profile::PathKind::Polyline };
+            "ui.drawLine" | "ui.drawPolyline" | "ui.drawPolygon" => {
+                let kind = match id {
+                    "ui.drawLine" => profile::PathKind::Line,
+                    "ui.drawPolyline" => profile::PathKind::Polyline,
+                    _ => profile::PathKind::Polygon,
+                };
                 // Pressed again while drawing that kind: stops, as Esc does.
                 if self.drawing.as_ref().is_some_and(|d| d.kind == kind) {
                     self.cancel_drawing();
@@ -1785,7 +1798,13 @@ impl App {
                 Shape::Spot { x, y } if shown(x, y) => {
                     to_screen(x, y).filter(|s| s.distance(p) <= GRAB_RADIUS).map(|_| (i, Handle::Move { dx: x - tx, dy: y - ty }))
                 }
-                Shape::Area { x, y, w, h } => {
+                // A box or an ellipse, by the box around it.
+                ref shape @ (Shape::Area { .. } | Shape::Ellipse { .. }) => {
+                    let (x, y, w, h) = match *shape {
+                        Shape::Area { x, y, w, h } => (x, y, w, h),
+                        Shape::Ellipse { x1, y1, x2, y2 } => (x1, y1, x2 - x1, y2 - y1),
+                        _ => return None,
+                    };
                     let r = Rect::from_two_pos(to_screen(x, y)?, to_screen(x + w, y + h)?);
                     if !r.intersects(area) {
                         return None;
@@ -1802,21 +1821,40 @@ impl App {
                     if let Some((_, own, anchor)) = corners.iter().find(|(c, ..)| c.distance(p) <= GRAB_RADIUS) {
                         return Some((i, Handle::Corner { anchor: *anchor, dx: own.0 - tx, dy: own.1 - ty }));
                     }
-                    let on_border = r.expand(GRAB_RADIUS / 2.0).contains(p) && !r.shrink(GRAB_RADIUS / 2.0).contains(p);
+                    let on_border = if matches!(shape, Shape::Ellipse { .. }) {
+                        hit::ellipse_distance(p, r) <= GRAB_RADIUS / 2.0 + 2.0
+                    } else {
+                        r.expand(GRAB_RADIUS / 2.0).contains(p) && !r.shrink(GRAB_RADIUS / 2.0).contains(p)
+                    };
                     let on_label =
                         box_label_rect(painter, r, &m.display_label(), &box_value(readings.get(i).copied().flatten(), unit), area).contains(p);
                     (on_border || on_label).then_some((i, Handle::Move { dx: x - tx, dy: y - ty }))
                 }
-                // A line or polyline: by a point (moves it) or along it (moves all of it).
-                ref shape @ (Shape::Line { .. } | Shape::Polyline { .. }) => {
-                    let path = shape.path()?;
+                // A line, polyline or polygon: by a point (moves it), or along it or by a polygon's label (moves all
+                // of it).
+                ref shape @ (Shape::Line { .. } | Shape::Polyline { .. } | Shape::Polygon { .. }) => {
+                    let path = shape.points()?;
                     let screen: Vec<Pos2> = path.iter().map(|&(x, y)| to_screen(x, y)).collect::<Option<_>>()?;
                     let nearest = screen.iter().enumerate().min_by(|(_, a), (_, b)| a.distance(p).total_cmp(&b.distance(p)));
                     if let Some((k, _)) = nearest.filter(|(_, s)| s.distance(p) <= GRAB_RADIUS * 0.8) {
                         let (x, y) = path.get(k).copied()?;
                         return Some((i, Handle::Vertex { k, dx: x - tx, dy: y - ty }));
                     }
-                    let near = screen.windows(2).any(|w| matches!(w, [a, b] if hit::segment_distance(p, *a, *b) <= GRAB_RADIUS / 2.0 + 2.0));
+                    let closing = matches!(shape, Shape::Polygon { .. }).then(|| screen.last().zip(screen.first()).map(|(a, b)| [*a, *b])).flatten();
+                    let near = screen
+                        .windows(2)
+                        .chain(closing.as_ref().map(<[Pos2; 2]>::as_slice))
+                        .any(|w| matches!(w, [a, b] if hit::segment_distance(p, *a, *b) <= GRAB_RADIUS / 2.0 + 2.0));
+                    let on_label = matches!(shape, Shape::Polygon { .. })
+                        && box_label_rect(
+                            painter,
+                            Rect::from_points(&screen),
+                            &m.display_label(),
+                            &box_value(readings.get(i).copied().flatten(), unit),
+                            area,
+                        )
+                        .contains(p);
+                    let near = near || on_label;
                     let (x, y) = path.first().copied()?;
                     near.then_some((i, Handle::Move { dx: x - tx, dy: y - ty }))
                 }
@@ -1828,9 +1866,12 @@ impl App {
         // Gestures: Shift+drag draws a box, a drag that starts on a measurement edits it, any other drag pans.
         let mut edited: Option<(usize, Shape)> = None;
         let mut new_box: Option<(f32, f32)> = None;
+        // Ctrl+Shift+drag (Cmd on a Mac) draws an ellipse instead of a box.
+        let mut new_ellipse = false;
         if response.drag_started() {
             let origin = ui.input(|i| i.pointer.press_origin()).or(hover);
             let shift = ui.input(|i| i.modifiers.shift);
+            new_ellipse = shift && ui.input(|i| i.modifiers.command);
             // While drawing a line or polyline, a drag pans (clicks add its points).
             let grab = origin.filter(|_| !drawing).and_then(grab_at);
             self.gesture = match (grab, origin.filter(|_| shift && !drawing).and_then(to_thermal)) {
@@ -1865,14 +1906,22 @@ impl App {
                             .and_then(|(x, y)| into_shown((x + dx, y + dy)))
                             .and_then(|p| measure::box_between(anchor, p, width, height))
                             .map(|b| (i, b)),
-                        (shape @ (Shape::Line { .. } | Shape::Polyline { .. }), Handle::Move { dx, dy }) => {
+                        (Shape::Ellipse { .. }, Handle::Corner { anchor, dx, dy }) => pointer
+                            .and_then(to_thermal_free)
+                            .and_then(|(x, y)| into_shown((x + dx, y + dy)))
+                            .and_then(|p| measure::ellipse_between(anchor, p, width, height))
+                            .map(|e| (i, e)),
+                        (
+                            shape @ (Shape::Ellipse { .. } | Shape::Line { .. } | Shape::Polyline { .. } | Shape::Polygon { .. }),
+                            Handle::Move { dx, dy },
+                        ) => {
                             pointer.and_then(to_thermal_free).zip(shown_area).map(|((x, y), within)| (i, shape.moved_within(x + dx, y + dy, within)))
                         }
-                        (shape @ (Shape::Line { .. } | Shape::Polyline { .. }), Handle::Vertex { k, dx, dy }) => {
+                        (shape @ (Shape::Line { .. } | Shape::Polyline { .. } | Shape::Polygon { .. }), Handle::Vertex { k, dx, dy }) => {
                             let p = pointer.and_then(to_thermal_free).and_then(|(x, y)| into_shown((x + dx, y + dy)))?;
-                            let mut path = shape.path()?;
-                            *path.get_mut(k)? = p;
-                            measure::path_shape(path).ok().map(|s| (i, s))
+                            let mut points = shape.points()?;
+                            *points.get_mut(k)? = p;
+                            shape.with_points(points).map(|s| (i, s))
                         }
                         _ => None,
                     });
@@ -1883,7 +1932,7 @@ impl App {
         // A click selects the measurement under it, or none.
         let mut select: Option<Option<usize>> = None;
         // While drawing, a click adds a point (on the thermal image), a double-click ends a polyline.
-        let mut draw_click: Option<((f32, f32), bool)> = None;
+        let mut draw_click: Option<((f32, f32), bool, bool)> = None;
         let mut draw_done = false;
         if drawing {
             if response.clicked()
@@ -1891,18 +1940,16 @@ impl App {
                 && let Some(p) = to_thermal(pos)
             {
                 let last = self.drawing.as_ref().and_then(|d| d.points.last().copied()).and_then(|(x, y)| to_screen(x, y));
-                draw_click = Some((p, last.is_some_and(|l| l.distance(pos) <= profile::SAME_POINT)));
+                let first = self.drawing.as_ref().and_then(|d| d.points.first().copied()).and_then(|(x, y)| to_screen(x, y));
+                draw_click =
+                    Some((p, last.is_some_and(|l| l.distance(pos) <= profile::SAME_POINT), first.is_some_and(|f| f.distance(pos) <= GRAB_RADIUS)));
             }
             draw_done = response.double_clicked();
         }
-        // Spots, boxes, lines and polylines where they are grabbed; the camera's ellipses by their outline (they
-        // can't be dragged, but can be renamed and removed).
+        // Measurements where they are grabbed, or a line a little further from it.
         let outline_at = |p: Pos2| -> Option<usize> {
             doc.measurements.iter().enumerate().rev().find_map(|(i, m)| {
                 let near = match m.shape {
-                    Shape::Ellipse { x1, y1, x2, y2 } => {
-                        hit::ellipse_distance(p, Rect::from_two_pos(to_screen(x1, y1)?, to_screen(x2, y2)?)) <= GRAB_RADIUS
-                    }
                     Shape::Line { x1, y1, x2, y2 } => hit::segment_distance(p, to_screen(x1, y1)?, to_screen(x2, y2)?) <= GRAB_RADIUS,
                     _ => false,
                 };
@@ -1931,7 +1978,14 @@ impl App {
             select = Some(Some(i));
         }
         let mut added: Option<(f32, f32)> = None;
+        // The second click of a double-click whose first ended a drawing (a line's end, a polygon's first corner).
+        let now = ui.input(|i| i.time);
+        let ended_by_it = self.drawing_ended_at.is_some_and(|t| now - t < 0.5);
+        if response.clicked() || response.double_clicked() {
+            self.drawing_ended_at = None;
+        }
         if !drawing
+            && !ended_by_it
             && response.double_clicked()
             && let Some(p) = response.interact_pointer_pos().and_then(to_thermal)
         {
@@ -1987,12 +2041,28 @@ impl App {
             if let Some(p) = hover.and_then(to_thermal_free).and_then(into_shown).and_then(|(x, y)| to_screen(x, y)) {
                 pts.push(p);
             }
+            let polygon = d.kind == profile::PathKind::Polygon;
             if pts.len() >= 2 {
                 painter.add(egui::Shape::line(pts.clone(), Stroke::new(3.5, Color32::from_black_alpha(140))));
                 painter.add(egui::Shape::line(pts.clone(), Stroke::new(1.5, MARK)));
             }
+            // A polygon's closing edge, faint: where it closes.
+            if polygon
+                && pts.len() >= 3
+                && let (Some(a), Some(b)) = (pts.last(), pts.first())
+            {
+                painter.line_segment([*a, *b], Stroke::new(1.0, MARK.gamma_multiply(0.5)));
+            }
             for p in pts.iter().take(d.points.len()) {
                 painter.rect_filled(Rect::from_center_size(*p, vec2(6.0, 6.0)), 1.0, MARK);
+            }
+            // The first corner, ringed when a click there closes the polygon.
+            if polygon
+                && d.points.len() >= 3
+                && let (Some(f), Some(h)) = (pts.first(), hover)
+                && f.distance(h) <= GRAB_RADIUS
+            {
+                painter.circle_stroke(*f, 7.0, Stroke::new(2.0, MARK));
             }
         }
         if view.mark_extremes
@@ -2014,7 +2084,7 @@ impl App {
             if let Some((i, handle)) = active {
                 let icon = match (handle, doc.measurements.get(i).map(|m| m.shape.normalized())) {
                     // The pointer is at the corner opposite the anchor: its direction picks the diagonal.
-                    (Handle::Corner { anchor, .. }, Some(Shape::Area { x, y, .. })) => {
+                    (Handle::Corner { anchor, .. }, Some(Shape::Area { x, y, .. } | Shape::Ellipse { x1: x, y1: y, .. })) => {
                         let left = anchor.0 > x + 0.5;
                         let top = anchor.1 > y + 0.5;
                         if left == top { egui::CursorIcon::ResizeNwSe } else { egui::CursorIcon::ResizeNeSw }
@@ -2056,10 +2126,13 @@ impl App {
             }
         }
         self.image_mark = image_mark;
-        if let Some((p, same)) = draw_click {
-            self.drawing_click(p, same);
+        if let Some((p, same, first)) = draw_click {
+            self.drawing_click(p, same, first);
+            if self.drawing.is_none() {
+                self.drawing_ended_at = Some(now);
+            }
         }
-        if draw_done && self.drawing.as_ref().is_some_and(|d| d.kind == profile::PathKind::Polyline) {
+        if draw_done && self.drawing.as_ref().is_some_and(|d| d.kind != profile::PathKind::Line) {
             self.finish_drawing();
         }
         if let Some((x, y)) = added {
@@ -2067,7 +2140,10 @@ impl App {
         }
         if let Some(p) = new_box
             && let Some(Shape::Area { x, y, w, h }) = self.session.doc().and_then(|d| measure::box_between(p, p, d.t.width(), d.t.height()))
-            && self.run("measure.add", &json!({ "items": [{ "shape": [x, y, w, h] }] }))
+            && self.run(
+                "measure.add",
+                &json!({ "items": [{ "shape": if new_ellipse { json!({ "ellipse": [x, y, x + w, y + h] }) } else { json!([x, y, w, h]) } }] }),
+            )
         {
             // The pointer drags the far corner; the pixel where the drag began stays.
             let anchor = (p.0.floor() + 0.5, p.1.floor() + 0.5);
@@ -2178,6 +2254,26 @@ fn draw_measurement(
                 tag(painter, *b + vec2(6.0, 0.0), &format!("{name}  max {}", unit.format(reading.map(|r| r.max))), ON_IMAGE_TEXT, clip);
             }
         }
+        Shape::Polygon { ref points } => {
+            let pts: Vec<Pos2> = points.iter().filter_map(|&(x, y)| to_screen(x, y)).collect();
+            if pts.len() < 3 {
+                return;
+            }
+            painter.add(egui::Shape::closed_line(pts.clone(), shadow));
+            painter.add(egui::Shape::closed_line(pts.clone(), white));
+            if highlight {
+                for c in &pts {
+                    painter.rect_filled(Rect::from_center_size(*c, vec2(6.0, 6.0)), 1.0, MARK);
+                }
+            }
+            let r = Rect::from_points(&pts);
+            if !r.intersects(clip) {
+                return;
+            }
+            let value = box_value(reading, unit);
+            let bg = box_label_rect(painter, r, &name, &value, clip);
+            two_line_label(painter, bg.min, &name, &value);
+        }
         Shape::Spot { x, y } => {
             if !shown(x, y) {
                 return;
@@ -2222,9 +2318,19 @@ fn draw_measurement(
                     r.center() + vec2(ang.cos() * r.width() / 2.0, ang.sin() * r.height() / 2.0)
                 })
                 .collect();
+            if !r.intersects(clip) {
+                return;
+            }
             painter.add(egui::Shape::line(pts.clone(), shadow));
             painter.add(egui::Shape::line(pts, white));
-            tag(painter, r.left_top(), &format!("{name}  max {}", unit.format(reading.map(|r| r.max))), ON_IMAGE_TEXT, clip);
+            if highlight {
+                for c in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] {
+                    painter.rect_filled(Rect::from_center_size(c, vec2(6.0, 6.0)), 1.0, MARK);
+                }
+            }
+            let value = box_value(reading, unit);
+            let bg = box_label_rect(painter, r, &name, &value, clip);
+            two_line_label(painter, bg.min, &name, &value);
         }
         Shape::Line { x1, y1, x2, y2 } => {
             let (Some(a), Some(b)) = (to_screen(x1, y1), to_screen(x2, y2)) else { return };

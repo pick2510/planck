@@ -3,6 +3,7 @@
 mod compare;
 mod fixture;
 mod radiometry;
+mod shapes;
 mod uncertainty;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

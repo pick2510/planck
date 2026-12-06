@@ -1,4 +1,4 @@
-//! Lines and polylines: drawing them on the picture, and the profile window (the temperature along a line or
+//! Lines, polylines and polygons: drawing them on the picture by clicks; and the profile window (the temperature along a line or
 //! polyline, plotted against the distance along it).
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
@@ -9,11 +9,13 @@ use serde_json::json;
 use super::App;
 use crate::theme;
 
-/// What is drawn: a line (two clicks) or a polyline (clicks until a double-click or Enter).
+/// What is drawn: a line (two clicks), a polyline (clicks until a double-click or Enter) or a polygon (clicks until
+/// the first corner is clicked again, a double-click or Enter).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PathKind {
     Line,
     Polyline,
+    Polygon,
 }
 
 impl PathKind {
@@ -21,11 +23,12 @@ impl PathKind {
         match self {
             PathKind::Line => "line",
             PathKind::Polyline => "polyline",
+            PathKind::Polygon => "polygon",
         }
     }
 }
 
-/// A line or polyline being drawn: the points clicked so far (thermal pixels).
+/// A line, polyline or polygon being drawn: the points clicked so far (thermal pixels).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Drawing {
     pub kind: PathKind,
@@ -64,7 +67,7 @@ pub(super) fn is_path(shape: &Shape) -> bool {
 }
 
 impl App {
-    /// Starts drawing a line or polyline; clicks on the thermal image add its points.
+    /// Starts drawing a line, polyline or polygon; clicks on the thermal image add its points.
     pub(super) fn start_drawing(&mut self, kind: PathKind) -> String {
         self.drawing = Some(Drawing { kind, points: Vec::new() });
         match kind {
@@ -72,15 +75,29 @@ impl App {
             PathKind::Polyline => {
                 "Click the polyline's points on the image; double-click or Enter ends it (Backspace takes back a point, Esc cancels)".to_owned()
             }
+            PathKind::Polygon => "Click the polygon's corners on the image; click the first again, double-click or Enter closes it \
+                                  (Backspace takes back a corner, Esc cancels)"
+                .to_owned(),
         }
     }
 
-    /// A click while drawing, at thermal point `p`; `same_as_last`: on the last point clicked (adds none).
-    /// A line ends with its second point.
-    pub(super) fn drawing_click(&mut self, p: (f32, f32), same_as_last: bool) {
+    /// A click while drawing, at thermal point `p`; `same_as_last`: on the last point clicked (adds none);
+    /// `on_first`: on the first point. A line ends with its second point, a polygon of three corners or more with a
+    /// click on its first.
+    pub(super) fn drawing_click(&mut self, p: (f32, f32), same_as_last: bool, on_first: bool) {
         let Some(d) = self.drawing.as_mut() else { return };
+        if d.kind == PathKind::Polygon && on_first && !d.points.is_empty() {
+            if d.points.len() >= 3 {
+                self.finish_drawing();
+            } else {
+                // A corner on top of the first makes no region.
+                self.session.status = format!("A polygon needs three corners or more; {} so far", d.points.len());
+            }
+            return;
+        }
         if d.points.len() >= planck_thermogram::measure::MAX_POINTS {
-            self.session.status = format!("A polyline has at most {} points: double-click or Enter ends it", planck_thermogram::measure::MAX_POINTS);
+            self.session.status =
+                format!("A {} has at most {} points: double-click or Enter ends it", d.kind.name(), planck_thermogram::measure::MAX_POINTS);
             return;
         }
         if !same_as_last {
@@ -91,13 +108,13 @@ impl App {
         }
     }
 
-    /// Ends the drawing: adds the line or polyline (by `measure.add`), selects it and shows its profile. Too few
-    /// points: says so and goes on drawing.
+    /// Ends the drawing: adds the line, polyline or polygon (by `measure.add`), selects it and shows a line's or
+    /// polyline's profile. Too few points: says so and goes on drawing.
     pub(super) fn finish_drawing(&mut self) {
         let Some(d) = self.drawing.take() else { return };
         let need = match d.kind {
             PathKind::Line => 2,
-            PathKind::Polyline => 3,
+            PathKind::Polyline | PathKind::Polygon => 3,
         };
         if d.points.len() < need {
             self.session.status = format!("A {} needs {need} points or more; {} so far", d.kind.name(), d.points.len());
@@ -105,7 +122,8 @@ impl App {
             return;
         }
         let points: Vec<[f32; 2]> = d.points.iter().map(|&(x, y)| [x, y]).collect();
-        if self.run("measure.add", &json!({ "items": [{ "shape": points }] })) {
+        let shape = if d.kind == PathKind::Polygon { json!({ "polygon": points }) } else { json!(points) };
+        if self.run("measure.add", &json!({ "items": [{ "shape": shape }] })) {
             let last = self.session.doc().map_or(0, |d| d.measurements.len().saturating_sub(1));
             self.selected = Some(last);
             self.open_profile(last);

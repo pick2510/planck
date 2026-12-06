@@ -2176,3 +2176,135 @@ fn applying_an_analysis_over_changes_asks_first() {
     h.run_steps(3);
     assert_eq!(spots(&h), before + 1);
 }
+
+/// A drag with keys held (Shift, Ctrl…), from `from` to `to`.
+fn drag_with(h: &mut Harness<'_, App>, from: egui::Pos2, to: egui::Pos2, keys: egui::Modifiers) {
+    h.event_modifiers(egui::Event::PointerMoved(from), keys);
+    h.run_steps(1);
+    h.event_modifiers(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: keys }, keys);
+    h.run_steps(1);
+    for i in 1..=6 {
+        h.event_modifiers(egui::Event::PointerMoved(from + (to - from) * (i as f32 / 6.0)), keys);
+        h.run_steps(1);
+    }
+    h.event_modifiers(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: keys }, keys);
+    h.run_steps(2);
+}
+
+#[test]
+fn a_polygon_closes_on_its_first_corner_and_drags_by_a_corner_or_an_edge() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let count = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Polygon").click();
+    h.run_steps(2);
+    let corners = [egui::pos2(300.0, 320.0), egui::pos2(520.0, 340.0), egui::pos2(560.0, 470.0), egui::pos2(330.0, 450.0)];
+    // Two corners and Enter: too few, drawing goes on.
+    for p in &corners[..2] {
+        click_at(&mut h, *p);
+        h.run_steps(2);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(count(&h), 0);
+    // Two corners more, then a click on the first closes it.
+    for p in &corners[2..] {
+        click_at(&mut h, *p);
+        h.run_steps(2);
+    }
+    click_at(&mut h, corners[0] + egui::vec2(3.0, 2.0));
+    h.run_steps(2);
+    let doc = h.state().session().doc().unwrap();
+    assert_eq!(doc.measurements.len(), 1);
+    let planck_thermogram::Shape::Polygon { points } = doc.measurements[0].shape.clone() else { panic!("{:?}", doc.measurements[0].shape) };
+    assert_eq!(points.len(), 4, "closed on the first corner, adding none");
+    assert_eq!(doc.measurements[0].display_label(), "Pg1");
+    assert!(doc.measurements[0].read(&doc.t).is_some());
+    assert_eq!(h.state().selected(), Some(0));
+    assert!(!plot_shown(&mut h, "Pg1"), "a region has no profile");
+    // A click inside draws nothing more (the tool ended).
+    click_at(&mut h, egui::pos2(430.0, 400.0));
+    h.run_steps(2);
+    assert_eq!(count(&h), 1);
+    // A corner dragged moves only it; an edge dragged moves all of it.
+    let at = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements[0].shape.points().unwrap();
+    let before = at(&h);
+    drag(&mut h, corners[2], corners[2] + egui::vec2(40.0, 10.0));
+    let after = at(&h);
+    assert!(after[2].0 > before[2].0 && after[0] == before[0] && after[1] == before[1] && after[3] == before[3], "{before:?} → {after:?}");
+    let mid = corners[0] + (corners[1] - corners[0]) / 2.0;
+    drag(&mut h, mid, mid + egui::vec2(-30.0, 20.0));
+    let moved = at(&h);
+    let d = |k: usize| (moved[k].0 - after[k].0, moved[k].1 - after[k].1);
+    assert!(d(0).0 < 0.0 && d(0).1 > 0.0, "{after:?} → {moved:?}");
+    assert!((0..4).all(|k| (d(k).0 - d(0).0).abs() < 1e-3 && (d(k).1 - d(0).1).abs() < 1e-3), "the same shape");
+    // A double-click on the first corner, its clicks in frames of their own as a hand makes them: the first closes
+    // the polygon, the second adds no spot.
+    h.state_mut().command("ui.drawPolygon", &json!(null)).unwrap();
+    let low = [egui::pos2(300.0, 500.0), egui::pos2(400.0, 520.0), egui::pos2(350.0, 580.0)];
+    for p in &low {
+        click_at(&mut h, *p);
+        h.run_steps(2);
+    }
+    // One frame (0.25 s) apart: within egui's double-click time.
+    h.event(egui::Event::PointerMoved(low[0]));
+    h.run_steps(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: low[0],
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run_steps(1);
+    }
+    h.run_steps(1);
+    let kinds: Vec<_> = h.state().session().doc().unwrap().measurements.iter().map(|m| m.shape.prefix()).collect();
+    assert_eq!(kinds, ["Pg", "Pg"], "no spot");
+    h.state_mut().command("measure.remove", &json!({ "index": 1 })).unwrap();
+    // A double-click ends one too.
+    h.state_mut().command("ui.drawPolygon", &json!(null)).unwrap();
+    for p in &corners[..2] {
+        click_at(&mut h, *p + egui::vec2(0.0, 60.0));
+        h.run_steps(2);
+    }
+    double_click_at(&mut h, corners[2] + egui::vec2(0.0, 40.0));
+    let shape = h.state().session().doc().unwrap().measurements[1].shape.clone();
+    assert!(matches!(shape, planck_thermogram::Shape::Polygon { ref points } if points.len() == 3), "{shape:?}");
+}
+
+#[test]
+fn an_ellipse_is_added_or_drawn_and_resized_by_its_box() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Ellipse").click();
+    h.run_steps(2);
+    let doc = h.state().session().doc().unwrap();
+    assert!(matches!(doc.measurements[0].shape, planck_thermogram::Shape::Ellipse { .. }), "{:?}", doc.measurements[0].shape);
+    assert_eq!(doc.measurements[0].display_label(), "El1");
+    h.state_mut().command("measure.remove", &json!({ "index": 0 })).unwrap();
+    h.run_steps(2);
+    // Ctrl+Shift+drag draws one; Shift+drag still a box.
+    let keys = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    let (a, b) = (egui::pos2(320.0, 330.0), egui::pos2(520.0, 450.0));
+    drag_with(&mut h, a, b, keys);
+    drag_with(&mut h, egui::pos2(560.0, 330.0), egui::pos2(620.0, 380.0), egui::Modifiers::SHIFT);
+    let doc = h.state().session().doc().unwrap();
+    let kinds: Vec<_> = doc.measurements.iter().map(|m| m.shape.prefix()).collect();
+    assert_eq!(kinds, ["El", "Bx"]);
+    let planck_thermogram::Shape::Ellipse { x1, y1, x2, y2 } = doc.measurements[0].shape else { unreachable!() };
+    assert!(x2 - x1 > 5.0 && y2 - y1 > 3.0, "{x1},{y1} {x2},{y2}");
+    // Its box's corner resizes it; the opposite corner stays.
+    drag(&mut h, b, b + egui::vec2(-60.0, -30.0));
+    let planck_thermogram::Shape::Ellipse { x1: nx1, y1: ny1, x2: nx2, y2: ny2 } = h.state().session().doc().unwrap().measurements[0].shape else {
+        unreachable!()
+    };
+    assert_eq!((nx1, ny1), (x1, y1));
+    assert!(nx2 < x2 && ny2 < y2, "{x2},{y2} → {nx2},{ny2}");
+}
