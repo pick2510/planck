@@ -211,8 +211,10 @@ impl Budget {
     /// Takes `size` bytes for file `name`; why not, if it is too large alone or with the files before it.
     fn take(&mut self, name: &str, size: f64) -> Option<String> {
         const MB: f64 = 1024.0 * 1024.0;
-        if size > MAX_FILE_LEN as f64 {
-            return Some(format!("{name} is larger than {:.0} MB", MAX_FILE_LEN as f64 / MB));
+        // A saved analysis is far smaller than a thermogram may be: refused before it takes the batch's room.
+        let limit = if planck_engine::analysis::may_be_sidecar(name) { planck_engine::analysis::MAX_LEN } else { MAX_FILE_LEN };
+        if size > limit as f64 {
+            return Some(format!("{name} is larger than {:.0} MB", limit as f64 / MB));
         }
         if self.used + size > MAX_BATCH {
             return Some(format!("{name} not read: the files given together may hold at most {:.0} MB", MAX_BATCH / MB));

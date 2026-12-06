@@ -71,9 +71,10 @@ enum Command {
         /// Output image: .png, .jpg or .jpeg.
         #[arg(short, long, value_parser = parse_render_output)]
         output: PathBuf,
-        /// Palette name: camera (the file's own, default), hot-metal, turbo, inferno, white-hot, …
-        #[arg(long, default_value = "camera", value_parser = parse_palette)]
-        palette: Palette,
+        /// Palette name: camera (the file's own), hot-metal, turbo, inferno, white-hot, … (default: the saved
+        /// analysis's, else camera).
+        #[arg(long, value_parser = parse_palette)]
+        palette: Option<Palette>,
         /// What to show: thermal, overlay (photo with the thermal inset) or visible.
         #[arg(long, default_value = "thermal", value_parser = parse_mode)]
         mode: Mode,
@@ -86,10 +87,12 @@ enum Command {
         smooth: bool,
         #[command(flatten)]
         alignment: Alignment,
-        /// Coldest temperature of the palette in °C (default: image minimum).
+        /// Coldest temperature of the palette in °C (default: the saved analysis's fixed range, else the image
+        /// minimum).
         #[arg(long, allow_negative_numbers = true, value_parser = parse_finite_f32)]
         min: Option<f32>,
-        /// Hottest temperature of the palette in °C (default: image maximum).
+        /// Hottest temperature of the palette in °C (default: the saved analysis's fixed range, else the image
+        /// maximum).
         #[arg(long, allow_negative_numbers = true, value_parser = parse_finite_f32)]
         max: Option<f32>,
         /// The palette in this many flat colours (2–64), with even breaks over the range (default: smooth).
@@ -572,11 +575,16 @@ fn run(command: Command) -> Result<String, String> {
             params,
         } => {
             let mut s = load(&file, &params)?;
+            // A saved analysis applied: what it set stays where no option says otherwise.
+            let analysed = s.sidecar_state() == planck_engine::analysis::SidecarState::Applied || params.saved.analysis.is_some();
+            let saved = *s.view();
+            let saved_range = (analysed && !saved.auto_range).then_some(saved.range);
             let d = doc(&s)?;
-            let (lo, hi) = match (mode, d.t.stats()) {
-                (Mode::Visible, _) => (0.0, 1.0),
-                (_, Some(stats)) => (min.unwrap_or(stats.min), max.unwrap_or(stats.max)),
-                (_, None) => return Err("the file has no temperatures to render".to_owned()),
+            let (lo, hi) = match (mode, d.t.stats(), saved_range) {
+                (Mode::Visible, ..) => (0.0, 1.0),
+                (_, _, Some((l, h))) => (min.unwrap_or(l), max.unwrap_or(h)),
+                (_, Some(stats), None) => (min.unwrap_or(stats.min), max.unwrap_or(stats.max)),
+                (_, None, None) => return Err("the file has no temperatures to render".to_owned()),
             };
             if !(lo.is_finite() && hi.is_finite() && lo < hi) {
                 return Err(format!("range {lo} to {hi} °C is empty"));
@@ -588,7 +596,9 @@ fn run(command: Command) -> Result<String, String> {
             if mode == Mode::Visible && d.t.visible.is_none() {
                 return Err(planck_thermogram::Error::Unsupported("this file has no visible photo".to_owned()).to_string());
             }
-            s.set_palette(pal);
+            if let Some(pal) = pal.or((!analysed).then_some(Palette::Camera)) {
+                s.set_palette(pal);
+            }
             s.set_mode(mode)?;
             s.set_edges(edges / 100.0)?;
             s.set_interpolate(smooth);
@@ -599,9 +609,14 @@ fn run(command: Command) -> Result<String, String> {
             if !breaks.is_empty() {
                 s.set_breaks(&breaks)?;
             }
-            s.set_transparent(transparent_below, transparent_above)?;
-            s.set_auto_align(!alignment.stored_alignment);
-            let (dx, dy) = alignment.shift.unwrap_or((0.0, 0.0));
+            let (below, above) = if analysed {
+                (transparent_below.or(saved.below), transparent_above.or(saved.above))
+            } else {
+                (transparent_below, transparent_above)
+            };
+            s.set_transparent(below, above)?;
+            s.set_auto_align(!alignment.stored_alignment && (!analysed || saved.auto_align));
+            let (dx, dy) = alignment.shift.unwrap_or(if analysed { saved.shift } else { (0.0, 0.0) });
             s.set_shift(dx, dy)?;
             // The automatic fit, when the photo is used; without a clearly better fit the stored alignment stays.
             if needs_photo && !alignment.stored_alignment {

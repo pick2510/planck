@@ -120,6 +120,8 @@ pub struct App {
     session: Session,
     /// The session's file generation the screen state below belongs to.
     generation: u64,
+    /// The same for the measurements (also replaced by an analysis applied).
+    measurements: u64,
     /// A text field or popup had the keyboard at the end of the last frame.
     keyboard_busy: bool,
     fit_view: bool,
@@ -413,6 +415,7 @@ impl App {
         let mut app = Self {
             session,
             generation: 0,
+            measurements: 0,
             keyboard_busy: false,
             fit_view: true,
             zoom: 1.0,
@@ -800,7 +803,7 @@ impl App {
             return Ok(String::new());
         }
         // In a browser there is no folder to write to: the analysis is downloaded.
-        if id == "analysis.save" && self.browser {
+        if id == "analysis.save" && self.browser && params.get("path").is_none_or(Value::is_null) {
             return self.download_analysis().map(|()| String::new());
         }
         // Which one goes, resolved as the engine resolves it.
@@ -1203,6 +1206,17 @@ impl App {
 
     /// Screen state that belonged to the previous file is dropped when another one opens.
     fn follow_session(&mut self) {
+        // The measurements replaced (an analysis applied): what was held for one of them goes.
+        if self.session.measurements_generation() != self.measurements {
+            self.measurements = self.session.measurements_generation();
+            self.renaming = None;
+            self.selected = None;
+            self.drawing = None;
+            self.gesture = match self.gesture {
+                Gesture::Edit(..) => Gesture::Stale,
+                g => g,
+            };
+        }
         if self.session.generation() != self.generation {
             self.generation = self.session.generation();
             self.renaming = None;

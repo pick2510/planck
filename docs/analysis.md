@@ -20,7 +20,8 @@ file back as the camera wrote it.
   When a file with changes not saved is left (another file opened, ←/→, the folder strip, quitting), the viewer
   asks: Save, Save as…, Don't save, or Cancel. The header shows *● unsaved* while there are such changes. The
   sidecar is first written under a temporary name, then renamed over the old one, so a failed save leaves the old
-  sidecar whole.
+  sidecar whole. A large analysis is written without spaces; one that would still be over 16 MiB is not saved,
+  and the changes stay unsaved.
 - **In a browser** there is no folder planck can write to, so saving (and *Save analysis as…*) downloads the
   sidecar under its usual name. The page can't tell whether the browser's own save dialog was cancelled, so a
   download counts as saved, and the status bar says to save again if it was. Closing or reloading the tab with
@@ -40,12 +41,14 @@ file back as the camera wrote it.
     it was saved for, by the fingerprint below. On the desktop, a `.json` dropped on the window applies to the file
     shown.
   - `planck-cli` applies the sidecar in every command that opens a file, except `thumbnail`, which shows the file as
-    the folder strip does. `--analysis PATH` applies another sidecar instead; `--no-analysis` ignores it.
+    the folder strip does. `--analysis PATH` applies another sidecar instead; `--no-analysis` ignores it. `render`
+    keeps the analysis's palette, fixed range, thresholds and alignment where no option is given.
   - The colour scale and the alignment setting an analysis brings belong to its file. Going on to the next file,
     each that wasn't changed since returns to what it was before the analysis was applied; one chosen after it goes
     on with the folder's next file, as any choice does.
-  - A file asked for is read in the background. If the analysis shown changes while it is read, the file read is
-    not shown, so the change isn't lost; the status bar says so.
+  - A file asked for is read in the background. If the analysis shown changes after the file was asked for (also
+    while another file is still read before it), the file read is not shown, so the change isn't lost; the status
+    bar says so.
 - **Refused sidecars.** A sidecar is applied whole or not at all. One that can't be applied is reported (status bar;
   `planck-cli` exits with an error naming `--no-analysis`, except `run`, which says so on stderr and goes on without
   it, so a script can write over it), and the file shows as it is. This happens when the
@@ -68,8 +71,10 @@ width and the height (each as a little-endian u64), then over the sensor data:
 - for a file with raw values: each raw value as a little-endian u16;
 - for a file with finished temperatures: each temperature's f32 bits, little-endian.
 
-The fingerprint is written as `fnv1a64:` and 16 hex digits. A copy or a renamed file keeps its analysis. A different
-or changed image doesn't, even with the same name. The name is stored only to say whose sidecar it was. The
+The fingerprint is written as `fnv1a64:` and 16 hex digits. A copy or a renamed file keeps its analysis when its
+sidecar is copied or renamed with it (on the desktop, a sidecar is found only by its name beside the file). A
+different image, or one whose sensor data changed, doesn't, even with the same name. The visible photo and the
+metadata are not part of the fingerprint: a change to them alone isn't noticed. The name is stored only to say whose sidecar it was. The
 fingerprint is no protection against a deliberately forged sidecar; it only recognises the right image.
 
 ## Version 1
@@ -103,11 +108,13 @@ pixel.
     - `[x, y]`: a spot;
     - `[x, y, w, h]`: a box;
     - `[[x, y], …]`: a line (two points) or a polyline (up to 1000 points);
-    - `{"ellipse": [x1, y1, x2, y2]}`: one of the camera's ellipses. These can't be drawn in planck.
+    - `{"ellipse": [x1, y1, x2, y2]}`: an ellipse, only in a file that holds one (planck draws none, but one
+      may be moved).
   - `camera`: `true` while the measurement is exactly as the camera stored it (the file's own name and shape).
 
-  At most 500 measurements. Names are unique, ignoring case. Each shape must touch the image, unless it is the
-  camera's own.
+  At most 500 measurements. Names are unique, ignoring case, except between the camera's own measurements, which a
+  file may name alike. Each shape must touch the image, unless it is the camera's own: a spot lies on it, a box or
+  an ellipse overlaps it, and a line or polyline has one of its points on it.
 - **`parameters`**: as the command `params.set` takes them, humidity in percent. `null` for files that hold finished
   temperatures. Only parameters that differ from the file's are applied, so unchanged temperatures stay bit for bit
   the file's.
@@ -126,7 +133,8 @@ pixel.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that isn't finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`)
-that isn't finite or reaches 10⁶ °C; parameters that `params.set` refuses; a sidecar over 16 MiB. A refusal quotes
+that isn't finite or reaches 10⁶ °C; parameters that `params.set` refuses; a sidecar over 16 MiB, or a sidecar that is no plain file (a pipe, a
+device). A refusal quotes
 at most 40 characters of any text or value from the sidecar (a parameter's number is shown as `params.set` shows
 it). A later version that changes the meaning of a key gets a new `version`. This planck refuses a version it
 doesn't know, rather than guessing.

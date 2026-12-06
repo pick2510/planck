@@ -467,6 +467,24 @@ fn a_saved_analysis_is_applied_unless_told_not_to() {
     assert_eq!(cli(&["inspect", &file, "--analysis", "x.json", "--no-analysis"]).status.code(), Some(2));
 }
 
+#[test]
+fn render_keeps_the_saved_scale_where_no_option_says_otherwise() {
+    let file = thermal_png();
+    let run = |args: &[&str]| {
+        let o = cli(args);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    run(&["run", &file, "--cmd", r#"view.palette={"palette":"inferno"}"#, "--cmd", r#"range.set={"low":20,"high":40}"#, "--cmd", "analysis.save"]);
+    let out = |n: &str| dir().join(format!("{n}-{}", std::path::Path::new(&file).file_name().unwrap().to_string_lossy()));
+    let (saved, given, plain) = (out("saved"), out("given"), out("plain"));
+    run(&["render", &file, "-o", saved.to_str().unwrap()]);
+    run(&["render", &file, "--no-analysis", "--palette", "inferno", "--min", "20", "--max", "40", "-o", given.to_str().unwrap()]);
+    run(&["render", &file, "--no-analysis", "-o", plain.to_str().unwrap()]);
+    let read = |p: &std::path::Path| std::fs::read(p).unwrap();
+    assert_eq!(read(&saved), read(&given), "the saved palette and range");
+    assert_ne!(read(&saved), read(&plain));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_folder_that_cant_be_written_keeps_nothing_and_the_analysis_goes_elsewhere() {

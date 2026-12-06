@@ -22,7 +22,8 @@
     opens, also when the browser renamed it (it goes to the image it was saved for); picked alone, it applies to
     the file shown. Closing or reloading the tab with changes not saved makes the browser ask first.
   - **Command line.** `planck-cli` applies the sidecar next to the file in every command that opens one, except
-    `thumbnail`. `--analysis PATH` takes another sidecar, and `--no-analysis` ignores it (`run` and `align` too).
+    `thumbnail`. `--analysis PATH` takes another sidecar, and `--no-analysis` ignores it (`run` and `align` too). `render`
+    keeps the analysis's palette, fixed range, thresholds and alignment unless an option sets them.
   - **Safety.** planck never saves an analysis to a thermogram's name, and its temporary file never touches a file
     already there. A change made while another file is read keeps the file shown. An analysis's colour scale stays
     with its file and is not kept as a preference.

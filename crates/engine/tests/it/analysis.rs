@@ -476,6 +476,40 @@ fn a_humidity_typed_comes_back_bit_for_bit() {
 }
 
 #[test]
+fn moved_ellipses_and_camera_names_alike_come_back() {
+    let dir = temp_dir("analysis-ellipse");
+    let mut b = fixture::Builder::pattern_with_photo(40, 30, 2.0, (0.0, 0.0));
+    b.tools = vec![
+        fixture::Tool { shown: true, kind: 1, params: vec![5, 6], label: "1".into() },
+        fixture::Tool { shown: true, kind: 1, params: vec![20, 15], label: "1".into() },
+        fixture::Tool { shown: true, kind: 3, params: vec![0, 0, 4, 4, 14, 12], label: "1".into() },
+    ];
+    let path = dir.join("e.jpg");
+    std::fs::write(&path, b.jpeg()).unwrap();
+    let mut s = opened(&path);
+    let shapes = |s: &Session| s.doc().unwrap().measurements.iter().map(|m| format!("{} {:?}", m.display_label(), m.shape)).collect::<Vec<_>>();
+    assert_eq!(shapes(&s).len(), 3, "{:?}", shapes(&s));
+    let i = s.doc().unwrap().measurements.iter().position(|m| matches!(m.shape, Shape::Ellipse { .. })).unwrap();
+    s.drag_shape(i, Shape::Ellipse { x1: 6.0, y1: 5.0, x2: 16.0, y2: 13.0 }).unwrap();
+    let before = shapes(&s);
+    s.run("analysis.save", &Value::Null).unwrap();
+    let s = opened(&path);
+    assert_eq!(s.sidecar_state(), SidecarState::Applied, "{}", s.status);
+    assert_eq!(shapes(&s), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sidecar_that_is_no_file_is_refused_without_waiting() {
+    let dir = temp_dir("analysis-fifo");
+    let path = radiometric(&dir, "f.jpg");
+    let side = sidecar_path(&path);
+    assert!(std::process::Command::new("mkfifo").arg(&side).status().unwrap().success());
+    let s = opened(&path);
+    assert!(matches!(s.sidecar_state(), SidecarState::Refused(ref why) if why.contains("not a file")), "{:?}", s.sidecar_state());
+}
+
+#[test]
 fn a_refusal_quotes_little_of_a_sidecar() {
     let dir = temp_dir("analysis-quote");
     let path = radiometric(&dir, "a.jpg");
