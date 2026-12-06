@@ -35,12 +35,36 @@ pub fn start() {
             return;
         };
         let start = Start { store: Some(Box::new(BrowserStore)), browser: true, ..Start::default() };
+        // Closing or reloading the tab with an analysis not saved: the browser asks first (in its own words).
+        let unsaved = Rc::new(std::cell::Cell::new(false));
+        let warn = Rc::clone(&unsaved);
+        let before_unload = Handler::new(move |event: web_sys::Event| {
+            if warn.get() {
+                event.prevent_default();
+                if let Some(e) = event.dyn_ref::<web_sys::BeforeUnloadEvent>() {
+                    // Older browsers ask only when this is set to some text (they show their own words).
+                    e.set_return_value("unsaved");
+                }
+            }
+        });
+        if let Some(w) = web_sys::window() {
+            let _ = w.add_event_listener_with_callback("beforeunload", before_unload.as_ref().unchecked_ref());
+        }
+        // Wanted for as long as the page is open.
+        before_unload.forget();
         let result = eframe::WebRunner::new()
             .start(
                 canvas,
                 eframe::WebOptions::default(),
                 Box::new(|cc| {
-                    Ok(Box::new(WebApp { app: App::new(start), inbox: Rc::default(), ctx: cc.egui_ctx.clone(), revoke: Vec::new(), picker: None }))
+                    Ok(Box::new(WebApp {
+                        app: App::new(start),
+                        inbox: Rc::default(),
+                        ctx: cc.egui_ctx.clone(),
+                        revoke: Vec::new(),
+                        picker: None,
+                        unsaved,
+                    }))
                 }),
             )
             .await;
@@ -92,6 +116,8 @@ struct WebApp {
     revoke: Vec<(String, f64)>,
     /// The file picker's input while it is open, and its handler (freed with the next pick).
     picker: Option<(web_sys::HtmlInputElement, Handler)>,
+    /// The analysis shown has changes not saved (read by the page's `beforeunload` handler).
+    unsaved: Rc<std::cell::Cell<bool>>,
 }
 
 /// A page event's handler.
@@ -111,11 +137,14 @@ impl eframe::App for WebApp {
             wasm_bindgen_futures::spawn_local(async move {
                 let mut problems = Vec::new();
                 let mut budget = Budget::default();
+                // A thermogram among the files given (its analysis then goes with it, never to the file shown).
+                let mut thermogram = false;
                 for f in &dropped {
                     let name = f.path().to_string_lossy().into_owned();
                     if !opens(&name) {
                         continue;
                     }
+                    thermogram |= !planck_engine::analysis::may_be_sidecar(&name);
                     if !current(&inbox, ticket) {
                         return;
                     }
@@ -133,7 +162,7 @@ impl eframe::App for WebApp {
                         Err(e) => problems.push(format!("{name}: could not be read ({e})")),
                     }
                 }
-                deliver(&inbox, ticket, problems);
+                deliver(&inbox, ticket, problems, thermogram);
                 ctx.request_repaint();
             });
         }
@@ -148,6 +177,8 @@ impl eframe::App for WebApp {
             self.app.report(format!("error: {}", problems.join("; ")));
         }
         self.app.ui(ui, frame);
+        // Asked after the frame, so a change made in it counts (a reload may come before the next one).
+        self.unsaved.set(self.app.session().unsaved());
         if self.app.take_open_request()
             && let Err(e) = self.pick()
         {
@@ -183,8 +214,10 @@ impl Budget {
     /// Takes `size` bytes for file `name`; why not, if it is too large alone or with the files before it.
     fn take(&mut self, name: &str, size: f64) -> Option<String> {
         const MB: f64 = 1024.0 * 1024.0;
-        if size > MAX_FILE_LEN as f64 {
-            return Some(format!("{name} is larger than {:.0} MB", MAX_FILE_LEN as f64 / MB));
+        // A saved analysis is far smaller than a thermogram may be: refused before it takes the batch's room.
+        let limit = if planck_engine::analysis::may_be_sidecar(name) { planck_engine::analysis::MAX_LEN } else { MAX_FILE_LEN };
+        if size > limit as f64 {
+            return Some(format!("{name} is larger than {:.0} MB", limit as f64 / MB));
         }
         if self.used + size > MAX_BATCH {
             return Some(format!("{name} not read: the files given together may hold at most {:.0} MB", MAX_BATCH / MB));
@@ -198,8 +231,11 @@ impl Budget {
 const NOTHING: &str = "none of the files given is of a kind planck opens";
 
 /// Whether planck opens a file of this name (only those are read, as only those are listed in a folder).
+/// A thermogram, or an analysis saved for one (`<file>.planck.json`, applied when its file opens, or alone to the
+/// file shown).
 fn opens(name: &str) -> bool {
-    std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+    planck_engine::analysis::may_be_sidecar(name)
+        || std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// Starts a pick or drop: it is the newest now, and what older ones read or left for the viewer is dropped (the
@@ -227,13 +263,18 @@ fn current(inbox: &RefCell<Inbox>, ticket: u64) -> bool {
 }
 
 /// Hands what a pick or drop read to the viewer, unless a newer one has started. Files with no thermogram among
-/// them still go, so the viewer says so.
-fn deliver(inbox: &RefCell<Inbox>, ticket: u64, problems: Vec<String>) {
+/// them still go, so the viewer says so. When thermograms were given but none was read, the analyses given with
+/// them are not handed on alone (they would apply to the file shown).
+fn deliver(inbox: &RefCell<Inbox>, ticket: u64, mut problems: Vec<String>, thermogram: bool) {
     let mut inbox = inbox.borrow_mut();
     if inbox.latest != ticket {
         return;
     }
-    let files = std::mem::take(&mut inbox.reading);
+    let mut files = std::mem::take(&mut inbox.reading);
+    if thermogram && !files.is_empty() && files.iter().all(|(name, _)| planck_engine::analysis::may_be_sidecar(name)) {
+        files.clear();
+        problems.push("no thermogram given could be read, so the analysis given with it is not applied".to_owned());
+    }
     if !files.is_empty() || problems.is_empty() {
         inbox.files = Some(files);
     }
@@ -254,7 +295,7 @@ impl WebApp {
         let input: web_sys::HtmlInputElement = document.create_element("input").map_err(js)?.dyn_into().map_err(|_| "not an input".to_owned())?;
         input.set_type("file");
         input.set_multiple(true);
-        input.set_accept(&EXTENSIONS.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(","));
+        input.set_accept(&EXTENSIONS.iter().map(|e| format!(".{e}")).chain([".json".to_owned()]).collect::<Vec<_>>().join(","));
         let (inbox, ctx, input_) = (Rc::clone(&self.inbox), self.ctx.clone(), input.clone());
         // One handler for a choice and for cancelling; it is freed with the next pick.
         let handler = Handler::new(move |event: web_sys::Event| {
@@ -274,12 +315,15 @@ impl WebApp {
             wasm_bindgen_futures::spawn_local(async move {
                 let mut problems = Vec::new();
                 let mut budget = Budget::default();
+                // A thermogram among the files given (its analysis then goes with it, never to the file shown).
+                let mut thermogram = false;
                 for i in 0..list.as_ref().map_or(0, web_sys::FileList::length) {
                     let Some(f) = list.as_ref().and_then(|l| l.get(i)) else { continue };
                     let name = f.name();
                     if !opens(&name) {
                         continue;
                     }
+                    thermogram |= !planck_engine::analysis::may_be_sidecar(&name);
                     if !current(&inbox, ticket) {
                         return;
                     }
@@ -293,7 +337,7 @@ impl WebApp {
                         Err(e) => problems.push(format!("{name}: could not be read ({})", js(e))),
                     }
                 }
-                deliver(&inbox, ticket, problems);
+                deliver(&inbox, ticket, problems, thermogram);
                 ctx.request_repaint();
             });
         });

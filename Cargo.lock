@@ -2707,6 +2707,7 @@ name = "planck-engine"
 version = "0.2.0"
 dependencies = [
  "image",
+ "libc",
  "planck-thermogram",
  "serde_json",
 ]

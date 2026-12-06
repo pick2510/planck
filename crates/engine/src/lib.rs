@@ -6,6 +6,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable, clippy::indexing_slicing)]
 
+pub mod analysis;
 pub mod clip;
 pub mod cmd;
 pub mod folder;
@@ -117,13 +118,25 @@ pub struct Doc {
     pub stats: Option<Stats>,
     /// Pixels of the coldest and hottest temperature.
     pub extremes: Option<((usize, usize), (usize, usize))>,
-    /// Working copy of the measurements (starts as the file's; never written back).
+    /// Working copy of the measurements (starts as the file's; never written back to it).
     pub measurements: Vec<Measurement>,
     pub stored_geometry: Option<Geometry>,
     /// The temperatures' uncertainties from the session's [`Uncertainties`], if any are given.
     pub propagation: Option<Propagation>,
     /// Why the given uncertainties can't be propagated for this file.
     pub uncertainty_problem: Option<String>,
+    /// [`Thermogram::fingerprint`] of the image as read.
+    pub fingerprint: u64,
+    /// The analysis as last opened, applied or saved (see [`Session::unsaved`]).
+    baseline: Option<analysis::Seen>,
+    /// The analysis as the file gave it, before its sidecar was applied (for [`Session::revert_analysis`]).
+    file_state: Option<analysis::Snapshot>,
+    /// What became of its sidecar.
+    sidecar: analysis::SidecarState,
+    /// A saved analysis was applied to it (its sidecar or one chosen), and not gone back from: the settings before
+    /// the first one, and as the last one left them. What the analysis set and nobody changed since is its file's,
+    /// not the session's, and doesn't go on to the next file.
+    applied: Option<(analysis::Snapshot, analysis::Snapshot)>,
     fit: FitJob,
     edge_plane: Option<Plane>,
     composite: Option<Composite>,
@@ -136,6 +149,7 @@ impl Doc {
         let file_radiometry = t.metadata.radiometry;
         let stored_geometry = Geometry::stored(&t);
         let measurements = t.measurements.clone();
+        let fingerprint = t.fingerprint();
         let mut doc = Doc {
             path,
             t,
@@ -146,6 +160,11 @@ impl Doc {
             stored_geometry,
             propagation: None,
             uncertainty_problem: None,
+            fingerprint,
+            baseline: None,
+            file_state: None,
+            sidecar: analysis::SidecarState::None,
+            applied: None,
             fit: FitJob::NotNeeded,
             edge_plane: None,
             composite: None,
@@ -195,6 +214,8 @@ struct Search {
     rx: mpsc::Receiver<folder::Found>,
     /// The file being read, for a file chosen from the folder (`delta` 0).
     opening: Option<PathBuf>,
+    /// The analysis shown when the read began: changed by the time it ends, the file read is not shown.
+    analysis: Option<analysis::Seen>,
 }
 
 /// The open thermogram, its folder, and how it is shown and measured.
@@ -218,15 +239,21 @@ pub struct Session {
     /// Standard uncertainties of the measurement parameters, assumed by the user (none at first); kept while
     /// browsing, for every file.
     uncertainties: Uncertainties,
+    /// Counts the times the measurements were replaced whole (an analysis applied or gone back from), so a front end
+    /// can drop what it held for one of them (a name being edited, the selection).
+    replaced: u64,
     /// The last thing that happened, for a status bar; `error: …` for failures.
     pub status: String,
     /// Thumbnails of the folder's files, made in the background.
     thumbs: thumbs::Thumbs,
+    /// Apply a sidecar (`<file>.planck.json`) when a file opens.
+    read_sidecars: bool,
     /// Files being read by [`Session::open_at`]'s workers (one at most is started; a worker can't be stopped
     /// mid-read, so one replaced by another choice still counts until it ends).
     opening: Arc<std::sync::atomic::AtomicUsize>,
     /// A file chosen from the folder while another was still being read: opened when that read ends.
-    next_open: Option<PathBuf>,
+    /// A file chosen while another is read, with the analysis shown when it was chosen.
+    next_open: Option<(PathBuf, Option<analysis::Seen>)>,
     /// Reads started by [`Session::open_at`] (for tests).
     #[cfg(test)]
     reads: usize,
@@ -248,6 +275,7 @@ impl Session {
             search: None,
             thumbs: thumbs::Thumbs::new(view.palette),
             opening: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            read_sidecars: true,
             next_open: None,
             #[cfg(test)]
             reads: 0,
@@ -256,8 +284,14 @@ impl Session {
             background: [0, 0, 0],
             generation: 0,
             uncertainties: Uncertainties::default(),
+            replaced: 0,
             status: String::new(),
         }
+    }
+
+    /// Whether a file's sidecar is applied when it opens (default: yes). Off, files open as the camera wrote them.
+    pub fn set_read_sidecars(&mut self, on: bool) {
+        self.read_sidecars = on;
     }
 
     pub fn doc(&self) -> Option<&Doc> {
@@ -271,6 +305,11 @@ impl Session {
     /// Changes with every file opened.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Changes with every file opened, and whenever an analysis replaces the measurements.
+    pub fn measurements_generation(&self) -> u64 {
+        self.generation.wrapping_add(self.replaced)
     }
 
     /// The open file's place among the folder's files with thermogram extensions (from 0), and their number.
@@ -309,6 +348,11 @@ impl Session {
         // The file being read: it stays the choice.
         if self.search.as_ref().and_then(|s| s.opening.as_ref()) == Some(&path) {
             self.next_open = None;
+            // Chosen again (after the window asked about the changes): what is shown now is what counts.
+            let state = self.analysis_state();
+            if let Some(s) = self.search.as_mut() {
+                s.analysis = state;
+            }
             return Ok(String::new());
         }
         // The file shown: it stays, and a read for another choice is dropped.
@@ -328,13 +372,16 @@ impl Session {
             {
                 search.cancel.store(true, Ordering::Relaxed);
             }
-            self.next_open = Some(path);
+            self.next_open = Some((path, self.analysis_state()));
             return Ok(String::new());
         }
-        self.start_open(path)
+        let analysis = self.analysis_state();
+        self.start_open(path, analysis)
     }
 
-    fn start_open(&mut self, path: PathBuf) -> Result<String, String> {
+    /// Reads `path` in the background; `analysis` is what was shown when it was chosen (changed by the time the
+    /// read ends, the file isn't shown).
+    fn start_open(&mut self, path: PathBuf, analysis: Option<analysis::Seen>) -> Result<String, String> {
         if let Some(search) = self.search.take() {
             search.cancel.store(true, Ordering::Relaxed);
         }
@@ -361,7 +408,7 @@ impl Session {
             self.opening.fetch_sub(1, Ordering::Relaxed);
             return Err(format!("cannot open the file: {e}"));
         }
-        self.search = Some(Search { delta: 0, cancel: Arc::new(AtomicBool::new(false)), rx, opening: Some(target) });
+        self.search = Some(Search { delta: 0, cancel: Arc::new(AtomicBool::new(false)), rx, opening: Some(target), analysis });
         Ok(String::new())
     }
 
@@ -431,8 +478,26 @@ impl Session {
             let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
             planck_thermogram::EXTENSIONS.contains(&ext.as_str())
         };
-        let files: Vec<(PathBuf, Vec<u8>)> =
-            files.into_iter().map(|(name, data)| (PathBuf::from(name), data)).filter(|(path, _)| opens(path)).collect();
+        // Analysis sidecars given with them are kept apart, by name (the last of a name given twice).
+        let (sidecars, files): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .map(|(name, data)| (PathBuf::from(name), data))
+            .partition(|(path, _)| analysis::may_be_sidecar(&path.to_string_lossy()));
+        let files: Vec<(PathBuf, Vec<u8>)> = files.into_iter().filter(|(path, _)| opens(path)).collect();
+        // A saved analysis given alone is applied to the file shown (the browser's Apply analysis).
+        if files.is_empty()
+            && self.doc.is_some()
+            && let [(name, data)] = sidecars.as_slice()
+        {
+            if data.len() as u64 > analysis::MAX_LEN {
+                return Err(format!("{} is too large", file_name(name)));
+            }
+            let text = std::str::from_utf8(data).map_err(|_| format!("{}: not a planck analysis (not UTF-8 text)", file_name(name)))?;
+            self.apply_analysis(text).map_err(|e| format!("{}: {e}", file_name(name)))?;
+            return Ok(format!("Applied the analysis from {}", file_name(name)));
+        }
+        let names: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
+        let sidecars = analysis::Given::new(sidecars, &names);
         let mut kept: Vec<(PathBuf, Arc<Vec<u8>>)> = Vec::new();
         // Every name given is reserved for its first file, so a number given to a repeat never takes one.
         let mut taken: std::collections::HashSet<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
@@ -458,8 +523,8 @@ impl Session {
         }
         let mut files = kept;
         files.sort_by(|a, b| a.0.cmp(&b.0));
-        let source = folder::Files::Memory(Arc::new(files));
-        let folder::Files::Memory(list) = &source else { return Err("no files given".to_owned()) };
+        let source = folder::Files::Memory(Arc::new(files), Arc::new(sidecars));
+        let folder::Files::Memory(list, _) = &source else { return Err("no files given".to_owned()) };
         // As a folder search: ordinary images are passed over by their first bytes, and only so many files that
         // fail to open are read in full (in a browser this holds up the page).
         let mut first_error = None;
@@ -494,6 +559,7 @@ impl Session {
         if let Some(old) = self.doc.as_mut() {
             old.cancel_fit();
         }
+        self.leave_analysis();
         // A file opened another way ends a folder search, and a choice waiting to be opened.
         if let Some(search) = self.search.take() {
             search.cancel.store(true, Ordering::Relaxed);
@@ -521,7 +587,15 @@ impl Session {
         if self.view.auto_range {
             self.fit_range();
         }
-        msg
+        let file_state = self.snapshot();
+        if let Some(doc) = self.doc.as_mut() {
+            doc.file_state = file_state;
+        }
+        let applied = self.apply_sidecar_on_open();
+        if self.sidecar_state() != analysis::SidecarState::Applied {
+            self.mark_saved();
+        }
+        msg + &applied
     }
 
     /// Starts a background search for the next (`delta` = 1) or previous (-1) thermogram in the folder; the result
@@ -548,7 +622,8 @@ impl Session {
             let _ = tx.send(found);
         })
         .map_err(|e| format!("cannot start the folder search: {e}"))?;
-        self.search = Some(Search { delta, cancel, rx, opening: None });
+        let analysis = self.analysis_state();
+        self.search = Some(Search { delta, cancel, rx, opening: None, analysis });
         Ok(String::new())
     }
 
@@ -566,8 +641,8 @@ impl Session {
         self.poll_search();
         // A choice that waited for an older read: started once that read has ended (its result is dropped).
         if self.opening.load(Ordering::Relaxed) == 0
-            && let Some(path) = self.next_open.take()
-            && let Err(e) = self.start_open(path)
+            && let Some((path, analysis)) = self.next_open.take()
+            && let Err(e) = self.start_open(path, analysis)
         {
             self.status = format!("error: {e}");
         }
@@ -584,7 +659,7 @@ impl Session {
             Err(mpsc::TryRecvError::Disconnected) => folder::Found::Failed("the folder search stopped unexpectedly".to_owned()),
         };
         let delta = search.delta;
-        self.search = None;
+        let changed = self.search.take().is_some_and(|s| s.analysis != self.analysis_state());
         // A newer choice waits: what this read gave is dropped, and the poll goes on to open that one.
         if delta == 0 && self.next_open.is_some() {
             return;
@@ -593,6 +668,14 @@ impl Session {
             if skipped > 0 { format!(" (skipped {skipped} file{} planck cannot open)", if skipped == 1 { "" } else { "s" }) } else { String::new() }
         };
         match found {
+            // The analysis shown was changed while this file was read: it stays, and the file read is dropped (the
+            // window asked about changes made before the read began).
+            folder::Found::Opened { path, .. } if changed => {
+                self.status = format!(
+                    "{} not opened: the analysis shown changed while it was read (save it, or open it again to let the change go)",
+                    file_name(&path)
+                );
+            }
             folder::Found::Opened { path, t, folder, skipped } => {
                 let msg = self.install(path, *t, folder);
                 self.status = format!("{msg}{}", note(skipped));
@@ -1572,7 +1655,7 @@ fn bands(breaks: &[f32], lo: f32, hi: f32) -> Vec<(f32, f32)> {
 }
 
 /// A number of colours the palette can show: 0 (smooth) or 2 to [`palette::MAX_COLOURS`].
-fn check_colours(n: usize) -> Result<(), String> {
+pub(crate) fn check_colours(n: usize) -> Result<(), String> {
     if n == 1 || n > palette::MAX_COLOURS {
         return Err(format!("{n} colours: use 0 (smooth) or 2 to {}", palette::MAX_COLOURS));
     }
@@ -1687,6 +1770,34 @@ mod tests {
         // → from a is b; c (read before →) and the waiting b are dropped, so b shows by the search, read once.
         assert_eq!(s.doc().unwrap().path, folder[1]);
         assert_eq!(s.reads, 1);
+    }
+
+    #[test]
+    fn a_choice_waiting_to_be_opened_keeps_a_change_made_after_it() {
+        let (mut s, folder, _dir) = session("queued");
+        s.open_at(1).unwrap();
+        s.opening.fetch_add(1, Ordering::Relaxed);
+        // While b is read, c is chosen; then a spot is added to a, which nobody was asked about.
+        s.open_at(2).unwrap();
+        s.run("measure.add", &serde_json::json!({"items": [{"shape": "1,1", "name": "Here"}]})).unwrap();
+        s.opening.fetch_sub(1, Ordering::Relaxed);
+        settle(&mut s);
+        assert_eq!(s.doc().unwrap().path, folder[0], "{}", s.status);
+        assert!(s.unsaved());
+    }
+
+    #[test]
+    fn a_file_chosen_again_while_it_is_read_takes_the_analysis_shown_then() {
+        let (mut s, folder, _dir) = session("again-changed");
+        s.open_at(1).unwrap();
+        s.opening.fetch_add(1, Ordering::Relaxed);
+        s.run("measure.add", &serde_json::json!({"items": [{"shape": "1,1", "name": "Here"}]})).unwrap();
+        // The window asked about the change, and it was let go: b is chosen again.
+        s.let_go_of_changes();
+        s.open_at(1).unwrap();
+        s.opening.fetch_sub(1, Ordering::Relaxed);
+        settle(&mut s);
+        assert_eq!(s.doc().unwrap().path, folder[1], "{}", s.status);
     }
 
     #[test]

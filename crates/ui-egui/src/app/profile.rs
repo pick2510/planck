@@ -136,7 +136,7 @@ impl App {
     /// Shows the profile of measurement `i` (when it is a line or polyline).
     pub(super) fn open_profile(&mut self, i: usize) {
         if self.session.doc().and_then(|d| d.measurements.get(i)).is_some_and(|m| is_path(&m.shape)) {
-            self.profile = Some(ProfileWindow { index: i, generation: self.session.generation() });
+            self.profile = Some(ProfileWindow { index: i, generation: self.session.measurements_generation() });
         }
     }
 
@@ -144,7 +144,8 @@ impl App {
     pub(super) fn profiled(&self) -> Option<usize> {
         let w = self.profile?;
         let doc = self.session.doc()?;
-        (w.generation == self.session.generation() && doc.measurements.get(w.index).is_some_and(|m| is_path(&m.shape))).then_some(w.index)
+        (w.generation == self.session.measurements_generation() && doc.measurements.get(w.index).is_some_and(|m| is_path(&m.shape)))
+            .then_some(w.index)
     }
 
     /// The profile window, when open.

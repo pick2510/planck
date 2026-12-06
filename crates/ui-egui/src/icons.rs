@@ -48,6 +48,9 @@ pub enum Icon {
     ExportTemperatures,
     Uncertainty,
     ExportUncertainty,
+    SaveAnalysis,
+    ApplyAnalysis,
+    RevertAnalysis,
     ThemeLight,
     ThemeDark,
     ThemeSystem,
@@ -64,7 +67,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 45] = [
+    pub const ALL: [Icon; 48] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -98,6 +101,9 @@ impl Icon {
         Icon::ExportTemperatures,
         Icon::Uncertainty,
         Icon::ExportUncertainty,
+        Icon::SaveAnalysis,
+        Icon::ApplyAnalysis,
+        Icon::RevertAnalysis,
         Icon::ThemeLight,
         Icon::ThemeDark,
         Icon::ThemeSystem,
@@ -764,6 +770,27 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.line(&[(7.5, 15.0), (13.0, 15.0)], ACTION, c.ink);
             g.disc(4.0, 15.0, 1.6, a2, true);
             g.arrow((12.5, 7.0), (18.8, 0.8));
+        }
+        Icon::SaveAnalysis => {
+            // The analysis, kept: a sheet with a spot and a box on it, and an arrow going into it.
+            g.page(6.0, 1.5, 18.0, 18.5);
+            g.frame(8.5, 9.5, 15.5, 15.5, 0.6, OUTLINE, c.ink);
+            g.disc(11.0, 6.0, 1.4, g.hot(), true);
+            g.arrow((1.5, 1.5), (8.0, 8.0));
+        }
+        Icon::ApplyAnalysis => {
+            // A saved sheet laid over the picture.
+            g.thermal_picture(6.0, 7.0, 18.5, 17.5);
+            g.page(1.5, 1.5, 10.5, 13.0);
+            g.frame(3.5, 6.5, 8.5, 10.5, 0.6, OUTLINE, c.ink);
+            g.disc(5.0, 4.2, 1.1, g.hot(), true);
+        }
+        Icon::RevertAnalysis => {
+            // The sheet, and the turn back to the file's own.
+            g.page(1.5, 1.5, 13.0, 15.5);
+            g.frame(4.0, 8.0, 10.5, 13.0, 0.6, OUTLINE, c.ink);
+            g.disc(6.5, 5.0, 1.3, g.hot(), true);
+            g.reset(14.0, 14.0, 4.0);
         }
         Icon::ThemeLight => {
             g.disc(10.0, 10.0, 3.6, c.line, false);

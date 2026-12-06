@@ -101,7 +101,7 @@ impl Session {
                     p.insert("distance".to_owned(), json!(r.distance_m));
                     p.insert("air".to_owned(), json!(r.atmosphere_c));
                     // As a percentage, without the float noise of the scaling (0.37 → 37, not 37.00000000000001).
-                    p.insert("humidity".to_owned(), json!((r.humidity * 100.0 * 1e6).round() / 1e6));
+                    p.insert("humidity".to_owned(), json!(crate::analysis::percent(r.humidity)));
                 }
                 p.insert("reflected".to_owned(), json!(r.reflected_c));
                 p.insert("window".to_owned(), json!(r.window_transmission));

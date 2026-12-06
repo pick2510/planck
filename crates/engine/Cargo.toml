@@ -11,6 +11,9 @@ repository.workspace = true
 planck-thermogram.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 # For the reading crate's synthetic test files (tests/it/fixture.rs there).
 image.workspace = true

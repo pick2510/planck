@@ -13,7 +13,8 @@ on. It is the reference manifest of roadmap P0.
 
 `planck-cli compare FILE REFERENCE` compares FILE's temperatures pixel by pixel with REFERENCE, an image of the same
 size from other software. The engine command `measure.compare` does the same (`planck-cli run --cmd`); the viewer
-has no control for it yet.
+has no control for it yet. A saved analysis beside FILE (`docs/analysis.md`) is applied first, its parameters
+included: `--no-analysis` compares the temperatures from the file's own parameters.
 
 ```sh
 planck-cli compare IR_0001.jpg exported.csv --csv-unit c          # a CSV export, one image row per line
