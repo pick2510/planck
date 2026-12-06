@@ -496,15 +496,22 @@ fn moved_ellipses_and_camera_names_alike_come_back() {
     let s = opened(&path);
     assert_eq!(s.sidecar_state(), SidecarState::Applied, "{}", s.status);
     assert_eq!(shapes(&s), before);
-    // Only the camera's own may share a name, in either order, and each claims one of the file's.
+    // A camera spot of a name the file uses twice, dragged: still read back.
+    let mut s = opened(&path);
+    let i = s.doc().unwrap().measurements.iter().position(|m| matches!(m.shape, Shape::Spot { .. })).unwrap();
+    s.drag_shape(i, Shape::Spot { x: 8.5, y: 9.5 }).unwrap();
+    let before = shapes(&s);
+    s.run("analysis.save", &Value::Null).unwrap();
+    let s = opened(&path);
+    assert_eq!(s.sidecar_state(), SidecarState::Applied, "{}", s.status);
+    assert_eq!(shapes(&s), before);
+    // A name used no more often than the file uses it: El1 once, Sp1 twice.
     let side = sidecar_path(&path);
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&side).unwrap()).unwrap();
-    let camera_spot =
-        saved["measurements"].as_array().unwrap().iter().find(|m| m["camera"] == json!(true) && m["name"] == json!("Sp1")).unwrap().clone();
-    let mine = json!({"name": "Sp1", "shape": [9.0, 9.0]});
-    for list in
-        [vec![mine.clone(), camera_spot.clone()], vec![camera_spot.clone(), mine], vec![camera_spot.clone(), camera_spot.clone(), camera_spot]]
-    {
+    let named = |n: &str| saved["measurements"].as_array().unwrap().iter().find(|m| m["name"] == json!(n)).unwrap().clone();
+    let (el, sp) = (named("El1"), named("Sp1"));
+    let mine = json!({"name": "El1", "shape": [9.0, 9.0]});
+    for list in [vec![mine.clone(), el.clone()], vec![el, mine], vec![sp.clone(), sp.clone(), sp]] {
         let mut v = saved.clone();
         v["measurements"] = Value::Array(list);
         std::fs::write(&side, v.to_string()).unwrap();

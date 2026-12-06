@@ -114,8 +114,8 @@ pixel.
       may be moved).
   - `camera`: `true` while the measurement is exactly as the camera stored it (the file's own name and shape).
 
-  At most 500 measurements. Names are unique, ignoring case, except between the camera's own measurements, which a
-  file may name alike. Each shape must touch the image, unless it is the camera's own: a spot lies on it, a box or
+  At most 500 measurements. Names are unique, ignoring case, except a name the file itself uses more than once (a camera may name
+  two alike), which may be used as often. Each shape must touch the image, unless it is the camera's own: a spot lies on it, a box or
   an ellipse overlaps it, and a line or polyline has one of its points on it.
 - **`parameters`**: as the command `params.set` takes them, humidity in percent. `null` for files that hold finished
   temperatures. Only parameters that differ from the file's are applied, so unchanged temperatures stay bit for bit

@@ -587,7 +587,7 @@ fn run(command: Command) -> Result<String, String> {
                 (_, None, None) => return Err("the file has no temperatures to render".to_owned()),
             };
             // A saved range may run downwards (as the viewer allows); one given by options rises.
-            let fine = if saved_range.is_some() { (hi - lo).abs() > f32::EPSILON } else { lo < hi };
+            let fine = if saved_range.is_some() && min.is_none() && max.is_none() { (hi - lo).abs() > f32::EPSILON } else { lo < hi };
             if !(lo.is_finite() && hi.is_finite() && fine) {
                 return Err(format!("range {lo} to {hi} °C is empty"));
             }

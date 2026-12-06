@@ -557,10 +557,9 @@ impl Session {
         }
         let (w, h) = (t.width() as f32, t.height() as f32);
         let mut measurements: Vec<Measurement> = Vec::with_capacity(items.len());
-        // The file's measurements already matched by one marked as the camera's (a file may name two alike).
-        let mut matched = vec![false; t.measurements.len()];
-        // Which of the measurements read so far are the camera's own (only those may share a name).
-        let mut owned: Vec<bool> = Vec::with_capacity(items.len());
+        // A name the file itself shows more than once (a camera may name two alike) may be used as often; any
+        // other only once.
+        let alike = |lower: &str| t.measurements.iter().filter(|f| f.display_label().to_lowercase() == lower).count().max(1);
         for item in items {
             let it = object(item, "a measurement")?;
             only(it, "a measurement", &["name", "shape", "camera"])?;
@@ -568,7 +567,6 @@ impl Session {
             if bool_of(it, "camera")? == Some(false) {
                 return Err("camera: true, or left out".to_owned());
             }
-            let camera = bool_of(it, "camera")? == Some(true);
             let shape = parse_shape(it.get("shape").ok_or("each measurement needs a shape")?)?;
             // Ellipses come from the camera (planck draws none, but one may be moved).
             if matches!(shape, Shape::Ellipse { .. }) && !t.measurements.iter().any(|m| matches!(m.shape, Shape::Ellipse { .. })) {
@@ -580,23 +578,10 @@ impl Session {
             let label = measure::check_name(name)?;
             let m = Measurement { label, shape };
             let shown = m.display_label();
-            // One of the file's own, as the camera stored it: it may share its name with another of the camera's.
-            let own = if camera {
-                t.measurements
-                    .iter()
-                    .enumerate()
-                    .position(|(j, f)| !matched.get(j).copied().unwrap_or(true) && f.shape == m.shape && f.display_label() == shown)
-            } else {
-                None
-            };
             let lower = shown.to_lowercase();
-            if measurements.iter().zip(&owned).any(|(o, &was_own)| !(own.is_some() && was_own) && o.display_label().to_lowercase() == lower) {
+            if measurements.iter().filter(|o| o.display_label().to_lowercase() == lower).count() >= alike(&lower) {
                 return Err(format!("two measurements are named {}", short(format!("{name:?}"))));
             }
-            if let Some(flag) = own.and_then(|j| matched.get_mut(j)) {
-                *flag = true;
-            }
-            owned.push(own.is_some());
             measurements.push(m);
         }
         // Parameters: as `params.set` takes them, for radiometric files; none for the others.
