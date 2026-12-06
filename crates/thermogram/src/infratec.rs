@@ -90,17 +90,21 @@ pub fn read(data: &[u8]) -> Result<Thermogram> {
     m.camera_range_celsius = h.text(image::RANGE.0, image::RANGE.1).as_deref().and_then(parse_range);
     let radiometry = read_radiometry(&h)?;
     m.radiometry = Some(radiometry);
-    if let Some(problem) = radiometry.problem() {
-        notes.push(format!("stored {problem}: no temperatures"));
-    } else {
+    // Pixels outside the table have no temperature under any parameters: named whenever the table itself is usable,
+    // also when other stored values are not (the status leaves them out of its count once those are corrected).
+    let problem = radiometry.problem();
+    if let Some(p) = &problem {
+        notes.push(format!("stored {p}: no temperatures"));
+    }
+    let outside = if radiometry.calibration.is_usable() { thermogram.outside_calibration() } else { 0 };
+    match outside {
+        0 => {}
+        1 => notes.push("1 pixel lies outside the calibration table: no temperature there".to_owned()),
+        n => notes.push(format!("{n} pixels lie outside the calibration table: no temperature there")),
+    }
+    if problem.is_none() {
         thermogram.set_radiometry(radiometry);
         if radiometry.calibration.raw_range().is_some() {
-            let outside = thermogram.outside_calibration();
-            match outside {
-                0 => {}
-                1 => notes.push("1 pixel lies outside the calibration table: no temperature there".to_owned()),
-                n => notes.push(format!("{n} pixels lie outside the calibration table: no temperature there")),
-            }
             match thermogram.without_temperature().saturating_sub(outside) {
                 0 => {}
                 1 => notes.push("1 more pixel has no temperature with the stored parameters".to_owned()),
