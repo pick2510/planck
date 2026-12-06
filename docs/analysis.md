@@ -41,7 +41,8 @@ file back as the camera wrote it.
     it was saved for, by the fingerprint below. On the desktop, a `.json` dropped on the window applies to the file
     shown.
   - `planck-cli` applies the sidecar in every command that opens a file, except `thumbnail`, which shows the file as
-    the folder strip does. `--analysis PATH` applies another sidecar instead; `--no-analysis` ignores it. `render`
+    the folder strip does. `--analysis PATH` applies another sidecar instead, to the file named (a file `run` opens
+    later takes its own); `--no-analysis` ignores them. `render`
     keeps the analysis's palette, fixed range, thresholds and alignment where no option is given (both
     thresholds when neither is; `--stored-alignment` turns the fit off and keeps the shift saved).
   - The colour scale and the alignment setting an analysis brings belong to its file. Going on to the next file,
@@ -50,10 +51,10 @@ file back as the camera wrote it.
   - A file asked for is read in the background. If the analysis shown changes after the file was asked for (also
     while another file is still read before it), the file read is not shown, so the change isn't lost; the status
     bar says so.
-- **Refused sidecars.** A sidecar is applied whole or not at all. One that can't be applied is reported (status bar;
-  `planck-cli` exits with an error naming `--no-analysis`, except `run`, which says so on stderr and goes on without
-  it, so a script can write over it), and the file shows as it is. This happens when the
-  sidecar:
+- **Refused sidecars.** A sidecar is applied whole or not at all. One that can't be applied is reported (status
+  bar; `planck-cli` exits with an error naming `--no-analysis`, except `run`, which says so on stderr and goes on
+  without it, also for one given by `--analysis`, so a script can write over it), and the file shows as it is.
+  This happens when the sidecar:
   - was saved for another image;
   - comes from a newer planck;
   - is damaged;
@@ -114,9 +115,9 @@ pixel.
       may be moved).
   - `camera`: `true` while the measurement is exactly as the camera stored it (the file's own name and shape).
 
-  At most 500 measurements. Names are unique, ignoring case, except a name the file itself uses more than once (a camera may name
-  two alike), which may be used as often. Each shape must touch the image, unless it is the camera's own: a spot lies on it, a box or
-  an ellipse overlaps it, and a line or polyline has one of its points on it.
+  At most 500 measurements. Names are unique, ignoring case, except a name the file itself uses more than once (a
+  camera may name two alike), which may be used as often. Each shape must touch the image, unless it is the camera's
+  own: a spot lies on it, a box or an ellipse overlaps it, and a line or polyline has one of its points on it.
 - **`parameters`**: as the command `params.set` takes them, humidity in percent. `null` for files that hold finished
   temperatures. Only parameters that differ from the file's are applied, so unchanged temperatures stay bit for bit
   the file's.

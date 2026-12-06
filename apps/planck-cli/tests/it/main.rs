@@ -541,6 +541,19 @@ fn every_command_that_opens_a_file_can_leave_its_analysis_out() {
     assert!(o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("warning: ") && String::from_utf8_lossy(&o.stderr).contains("not applied"));
     assert!(cli(&["run", &file, "--no-analysis", "--cmd", "range.fit"]).status.success());
+    // So does a refused --analysis; a file opened later still takes its own sidecar.
+    let o = cli(&["run", &file, "--analysis", &format!("{file}.planck.json"), "--cmd", "range.fit"]);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stderr).contains("warning: "), "{}", String::from_utf8_lossy(&o.stderr));
+    let other = thermal_png();
+    let add = r#"measure.add={"items":[{"shape":"1,1","name":"Kept"}]}"#;
+    assert!(cli(&["run", &other, "--no-analysis", "--cmd", add, "--cmd", "analysis.save"]).status.success());
+    let good = dir().join(format!("good-{}.json", std::path::Path::new(&other).file_name().unwrap().to_string_lossy()));
+    std::fs::copy(format!("{other}.planck.json"), &good).unwrap();
+    let open = format!(r#"file.open={{"path":{}}}"#, serde_json::to_string(&other).unwrap());
+    let remove = r#"measure.remove={"name":"Kept"}"#;
+    // The first file (the same pixels) takes --analysis; the one opened next its own sidecar, so Kept is there again.
+    let o = cli(&["run", &file, "--analysis", good.to_str().unwrap(), "--cmd", remove, "--cmd", &open, "--cmd", remove]);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).matches("Removed Kept").count() == 2, "{}", String::from_utf8_lossy(&o.stderr));
 }
 
 #[test]
