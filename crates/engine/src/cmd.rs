@@ -533,6 +533,36 @@ static COMMANDS: &[CommandSpec] = &[
         s.export_render(&path(p)?)
     }),
     spec(
+        "measure.compare",
+        "Compare with reference",
+        "Measure › Compare",
+        "path: string (.tif/.tiff/.png in planck's formats, or .csv/.txt), unit?: \"c\" | \"f\" | \"k\" (a CSV's values; default c)",
+        &["path", "unit"],
+        need_file,
+        |s, p| {
+            let unit = match text(p, "unit")? {
+                None => Unit::Celsius,
+                Some(u) => Unit::parse(u).ok_or_else(|| format!("unknown unit {u:?} (use c, f or k)"))?,
+            };
+            let c = s.compare(&path(p)?, unit)?;
+            let uncompared = if c.only_in_reference > 0 || c.only_here > 0 {
+                format!(" ({} with a temperature in the reference only, {} here only)", c.only_in_reference, c.only_here)
+            } else {
+                String::new()
+            };
+            Ok(format!(
+                "Compared {} pixels{uncompared}: mean bias {:+.4} K, mean absolute error {:.4} K, RMS error {:.4} K, largest deviation {:.4} K{} ({})",
+                c.compared,
+                c.mean_bias_k,
+                c.mean_absolute_error_k,
+                c.rms_error_k,
+                c.largest_deviation_k,
+                c.worst.map_or(String::new(), |w| format!(" at ({}, {})", w.x, w.y)),
+                if c.meets_targets() { "all targets met" } else { "not all targets met" }
+            ))
+        },
+    ),
+    spec(
         "export.temperatures",
         "Save temperatures…",
         "Export › Temperatures",

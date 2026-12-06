@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use planck_thermogram::align::{self, Fit, Geometry, Plane};
+use planck_thermogram::compare;
 use planck_thermogram::compose::{self, Composite, Mode};
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::{Palette, Radiometry, Stats, Thermogram, Unit, palette, plain};
@@ -1198,6 +1199,43 @@ impl Session {
         }
         .map_err(|e| e.to_string())?;
         Ok(format!("Saved {}", path.display()))
+    }
+
+    /// Compares the open file's temperatures, pixel by pixel, with a reference image of the same size: a TIFF or
+    /// 16-bit PNG in planck's formats, or a CSV file whose values are in `csv_unit` ([`compare::read_csv`]).
+    pub fn compare(&self, reference: &Path, csv_unit: Unit) -> Result<compare::Comparison, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let ext = reference.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        let read: fn(&[u8], Unit) -> planck_thermogram::Result<compare::Raster> = match ext.as_deref() {
+            Some("tif" | "tiff") => |d, _| plain::read_tiff(d).map(|t| compare::Raster::from(&t)),
+            Some("png") => |d, _| plain::read_png16(d).map(|t| compare::Raster::from(&t)),
+            Some("csv" | "txt") => compare::read_csv,
+            _ => return Err("a reference is a .tif, .tiff, .png, .csv or .txt file".to_owned()),
+        };
+        let io = |e: std::io::Error| format!("{}: {e}", reference.display());
+        // Reading a FIFO or device would block or never end. Checked first by path, as opening a pipe without a
+        // writer blocks too, then on the opened file, which is what is read; the read is capped either way.
+        if !std::fs::metadata(reference).map_err(io)?.is_file() {
+            return Err(format!("{}: not a regular file", reference.display()));
+        }
+        let cap = planck_thermogram::MAX_FILE_LEN;
+        let too_large = |len: String| format!("{}: {len} bytes, larger than {cap} bytes", reference.display());
+        let file = std::fs::File::open(reference).map_err(io)?;
+        let meta = file.metadata().map_err(io)?;
+        if !meta.is_file() {
+            return Err(format!("{}: not a regular file", reference.display()));
+        }
+        if meta.len() > cap {
+            return Err(too_large(meta.len().to_string()));
+        }
+        // Capped also if the file grows meanwhile.
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, cap + 1), &mut data).map_err(io)?;
+        if data.len() as u64 > cap {
+            return Err(too_large("over".to_owned()));
+        }
+        let raster = read(&data, csv_unit).map_err(|e| format!("{}: {e}", reference.display()))?;
+        compare::compare(&compare::Raster::from(&doc.t), &raster).map_err(|e| e.to_string())
     }
 
     /// The temperatures along measurement `index`, a line or polyline ([`measure::profile`]).
