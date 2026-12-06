@@ -425,8 +425,14 @@ impl Session {
     pub fn apply_analysis(&mut self, text: &str) -> Result<String, String> {
         let parsed = self.parse_analysis(text)?;
         let before = self.snapshot().ok_or("no file is open")?;
+        let map = self.view.uncertainty_map;
         if let Err(e) = self.apply_parsed(parsed) {
             self.restore(before);
+            // All or nothing: parameters that left no temperatures on the way turned the uncertainty map off.
+            if map && self.doc.as_ref().is_some_and(|d| d.propagation.is_some()) && self.view.mode == planck_thermogram::compose::Mode::Thermal {
+                self.view.uncertainty_map = true;
+                self.invalidate();
+            }
             return Err(e);
         }
         let after = self.snapshot();
@@ -451,7 +457,7 @@ impl Session {
         {
             doc.sidecar = SidecarState::Applied;
         }
-        Ok(format!("Applied the analysis from {}", file_name(path)))
+        Ok(format!("Applied the analysis from {}{}", file_name(path), self.uncertainty_note()))
     }
 
     /// Back to the file's own measurements, parameters, colour scale and alignment, as they were before its
@@ -463,7 +469,7 @@ impl Session {
             doc.applied = None;
         }
         self.replaced = self.replaced.wrapping_add(1);
-        Ok("Back to the file's own measurements and settings".to_owned())
+        Ok(format!("Back to the file's own measurements and settings{}", self.uncertainty_note()))
     }
 
     /// Before another file is shown: each setting of the colour scale and alignment that an applied analysis set,
@@ -517,7 +523,7 @@ impl Session {
 
     fn restore(&mut self, s: Snapshot) {
         self.set_palette(s.palette);
-        let View { mode, unit, edges, mark_extremes, interpolate, .. } = self.view;
+        let View { mode, unit, edges, mark_extremes, interpolate, uncertainty_map, .. } = self.view;
         self.view = View {
             palette: s.palette,
             unit,
@@ -532,6 +538,7 @@ impl Session {
             colours: s.colours,
             below: s.below,
             above: s.above,
+            uncertainty_map,
         };
         self.breaks = s.breaks;
         let recompute = self.doc.as_ref().is_some_and(|d| d.t.is_radiometric() && d.t.metadata.radiometry != s.radiometry);

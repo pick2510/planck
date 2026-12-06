@@ -61,6 +61,11 @@ file, and hovering it says why).*
 - **Measurement parameters:** change emissivity, distance, reflected and air temperature, humidity and IR window
   transmission, and the temperatures are recomputed from the raw sensor values (radiometric JPEG, FFF and IRB files;
   BMT files store finished temperatures, so theirs stay as the camera computed them)
+- **Uncertainty:** give the parameters' uncertainties as you assume them (the ± column of the Parameters card) and
+  every temperature shows the uncertainty propagated from them: ± on readings and under the pointer, an uncertainty
+  map (Measure › Uncertainty map), saved as a TIFF. First-order propagation as the GUM describes it, checked
+  against a Monte Carlo simulation ([docs/radiometry.md](docs/radiometry.md), section 8); an estimate from your
+  assumptions, not the camera's accuracy. Off until you give an uncertainty.
 - **Copy and paste values:** right-click the image, a measurement, or the inspector's Measurements or Parameters
   card. Copy a temperature or readings (maximum, minimum, mean) as text for a spreadsheet; copy measurements, the
   measurement parameters or the colour scale (the range with its colours, breaks and transparency), and paste them
@@ -162,6 +167,8 @@ planck-cli thumbnail IR_0001.jpg -o thumb.png      # the folder strip's thumbnai
 planck-cli run IR_0001.jpg --cmd measure.add='{"items":[{"shape":"40,30"}]}' --cmd analysis.save
 planck-cli inspect IR_0001.jpg --no-analysis      # ignore IR_0001.jpg.planck.json (--analysis PATH: another)
 planck-cli compare IR_0001.jpg exported.csv       # pixel by pixel against other software's temperatures
+planck-cli at IR_0001.jpg 240 320 --u-emissivity 0.02 --u-reflected 2   # with the uncertainty propagated
+planck-cli export IR_0001.jpg -o u.tiff --uncertainty --u-emissivity 0.02   # the uncertainty map (kelvin)
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
 ```

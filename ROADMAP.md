@@ -14,7 +14,12 @@ that isn't available, or experimental validation.
   lines), its palette, camera information and GPS position, as far as each format stores them.
 - **Radiometry:** temperatures recomputed from raw sensor values with other measurement parameters (emissivity,
   reflected temperature, window transmission, and where the format models the atmosphere distance, air temperature
-  and humidity), for the formats that store raw values.
+  and humidity), for the formats that store raw values; every equation documented with its source and verified in
+  the tests ([docs/radiometry.md](docs/radiometry.md)).
+- **Uncertainty:** the parameters' uncertainties, as the user assumes them, propagated to every temperature, reading
+  and pixel (an uncertainty map).
+- **Validation:** temperatures compared pixel by pixel with other software's (`planck-cli compare`); what each format
+  is checked against is in [docs/validation.md](docs/validation.md). No camera model is physically validated.
 - **Views:** thermal, the visible photo, and the photo with the thermal image inset, with automatic parallax
   correction, fine-tuning by hand and the photo's edges blended in; the hottest and coldest pixels marked.
 - **Measurements:** spots, boxes, lines and polylines added, moved and renamed; temperature profiles along lines and
@@ -98,14 +103,15 @@ with particular strengths in scientific applications and automation.
 
 ### Independent software validation
 
-- [ ] Establish a reference thermogram collection
+- [x] Establish a reference thermogram collection (the manifest in [docs/validation.md](docs/validation.md); few
+  references so far)
 - [ ] Compare temperature fields against the camera makers' software
-- [ ] Compare pixel by pixel
+- [x] Compare pixel by pixel (`planck-cli compare`: mean bias, MAE, RMSE, largest deviation)
 - [ ] Validate across camera models
 - [ ] Validate across manufacturers
 - [ ] Validate across temperature ranges
 - [ ] Validate under varying radiometric correction parameters
-- [ ] Document the reference software's versions and settings
+- [x] Document the reference software's versions and settings
 - [ ] Confirm every measurement shape (areas, ellipses, lines) and cropped picture-in-picture insets with real
   files; so far only spots and full-frame insets are confirmed ([docs/formats.md](docs/formats.md))
 
@@ -114,15 +120,17 @@ with particular strengths in scientific applications and automation.
 - [ ] Establish controlled experimental validation procedures
 - [ ] Validate against calibrated black-body radiation sources
 - [ ] Investigate camera-specific measurement uncertainties
-- [ ] Propagate temperature uncertainty
+- [x] Propagate temperature uncertainty (from uncertainties the user assumes for the parameters;
+  [docs/radiometry.md](docs/radiometry.md), section 8)
 - [ ] Document the limitations that unavailable calibration information causes
 
 ### Quality assurance
 
-- [ ] Automated radiometric regression tests
-- [ ] Reference tests in continuous integration
-- [ ] A camera compatibility and validation matrix
-- [ ] Published validation methodology and results
+- [x] Automated radiometric regression tests
+- [x] Reference tests in continuous integration
+- [x] A camera compatibility and validation matrix ([docs/validation.md](docs/validation.md))
+- [x] Published validation methodology and results (so far: the equations, and few comparisons with the makers'
+  software)
 
 ### Initial numerical verification targets
 

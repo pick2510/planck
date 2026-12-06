@@ -613,3 +613,58 @@ fn a_refusal_quotes_little_of_a_sidecar() {
         assert!(status.len() < 400, "case {i}: {} bytes", status.len());
     }
 }
+
+#[test]
+fn uncertainties_follow_an_analysis_and_a_refused_one_leaves_the_map_on() {
+    let dir = temp_dir("analysis-uncertainty");
+    let path = radiometric(&dir, "u.jpg");
+    let to = dir.join("low.planck.json");
+    let mut s = opened(&path);
+    s.run("params.set", &json!({"emissivity": 0.5})).unwrap();
+    s.run("analysis.save", &json!({"path": to.to_str().unwrap()})).unwrap();
+    let mut s = opened(&path);
+    s.run("params.uncertainty", &json!({"emissivity": 0.02})).unwrap();
+    s.run("view.uncertaintyMap", &json!({"on": true})).unwrap();
+    let u = |s: &Session| {
+        let d = s.doc().unwrap();
+        d.propagation.as_ref().unwrap().at(&d.t, 20, 15).unwrap().combined_k
+    };
+    let before = u(&s);
+    // Applied: the uncertainties are propagated under its parameters (a lower emissivity, less certain).
+    s.run("analysis.apply", &json!({"path": to.to_str().unwrap()})).unwrap();
+    assert!(u(&s) > before, "{} vs {before}", u(&s));
+    assert!(s.view().uncertainty_map);
+    // Refused part way (parameters that leave no temperatures): all as it was, the map too.
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&to).unwrap()).unwrap();
+    v["parameters"]["emissivity"] = json!(0.01);
+    v["parameters"]["distance"] = json!(5000.0);
+    v["parameters"]["humidity"] = json!(100.0);
+    let bad = dir.join("bad.planck.json");
+    std::fs::write(&bad, v.to_string()).unwrap();
+    let was = u(&s);
+    let e = s.run("analysis.apply", &json!({"path": bad.to_str().unwrap()})).unwrap_err();
+    assert!(e.contains("emperatures"), "{e}");
+    assert_eq!(u(&s), was);
+    assert!(s.view().uncertainty_map, "the map stays on");
+}
+
+#[test]
+fn the_uncertainty_map_stays_on_when_a_sidecar_makes_the_uncertainties_apply() {
+    // Only the window's temperature is uncertain: the file has no window, its sidecar has one.
+    let dir = temp_dir("analysis-uncertainty-window");
+    let path = radiometric(&dir, "w.jpg");
+    let mut s = opened(&path);
+    s.run("params.set", &json!({"window": 0.8})).unwrap();
+    s.run("analysis.save", &Value::Null).unwrap();
+    s.run("params.uncertainty", &json!({"windowTemperature": 2})).unwrap();
+    s.run("view.uncertaintyMap", &json!({"on": true})).unwrap();
+    // Opened again: the file's own parameters (no window) don't take it, the sidecar's do, and the map stays.
+    let status = s.open(&path, true).unwrap();
+    assert!(s.doc().unwrap().propagation.is_some(), "{status}");
+    assert!(!status.contains("no uncertainties"), "{status}");
+    assert!(s.view().uncertainty_map, "{status}");
+    // Back to the file's own (no window): the map goes, and the status says why.
+    let msg = s.run("analysis.revert", &Value::Null).unwrap();
+    assert!(msg.contains("no uncertainties: the window temperature changes nothing"), "{msg}");
+    assert!(!s.view().uncertainty_map && s.doc().unwrap().propagation.is_none());
+}

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Uncertainty (roadmap P0): give the measurement parameters' standard uncertainties as you assume them (emissivity,
+  reflected and air temperature, distance, humidity, window transmission and temperature) and planck propagates
+  them to every temperature (first order, as the GUM describes it; each contribution from moving its input by its
+  uncertainty, computed once per raw value). The Parameters card has a ± column for them (all but the window
+  temperature, which the command and the command line take); readings, the temperature under the pointer and the
+  status bar show ± and, on hover, where it comes from; Measure › Uncertainty map shows each pixel's uncertainty
+  (Thermal view), Export › Uncertainty map saves it as a 32-bit float TIFF in kelvin, marked as an uncertainty map
+  so planck never opens or compares it as temperatures. They are kept while browsing, not for the next start. Commands `params.uncertainty`, `params.uncertaintyClear`, `view.uncertaintyMap`,
+  `export.uncertainty`; `planck-cli --u-emissivity`, `--u-reflected`, `--u-air`, `--u-distance`, `--u-humidity`,
+  `--u-window`, `--u-window-temperature` on `at` and `inspect` (± and the budget) and `export` (with
+  `--uncertainty`, the map). Checked against derivatives taken independently and a Monte Carlo
+  simulation (`docs/radiometry.md`, section 8). It is an estimate from the assumptions, not the camera's accuracy,
+  and leaves out the calibration.
+  Changed defaults: nothing is propagated until an uncertainty is given. The Parameters card's layout changes: it
+  has three columns (name, value, ±) where it had two, whether or not uncertainties are given; each ± field shows –
+  until one is typed, and the inspector keeps its width.
+
 - The analysis can be saved (roadmap P1, project persistence). *Save analysis* (Home › File, the File menu,
   Ctrl+S / Cmd+S; command `analysis.save`) writes the measurements, measurement parameters, colour scale and photo
   alignment beside the thermogram, as `<file>.planck.json` ([docs/analysis.md](docs/analysis.md)). The thermogram
@@ -35,6 +52,7 @@
   - A sidecar that can't be applied makes `planck-cli` exit with an error, except in `run`, which warns on stderr
     and goes on without it.
   - The viewer asks before leaving a file with changes not saved. Before, the changes were dropped silently.
+
 - Compare with other software (roadmap P0): `planck-cli compare FILE REFERENCE` compares the temperatures pixel by
   pixel with a reference image of the same size (TIFF, 16-bit PNG, or a CSV export as camera makers' programs write
   it) and reports mean bias, mean absolute error, RMS error and the largest deviation with its pixel, each against

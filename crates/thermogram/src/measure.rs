@@ -166,43 +166,56 @@ impl Measurement {
     /// Temperatures this measurement covers; `None` if it covers no pixel with a temperature.
     pub fn read(&self, t: &Thermogram) -> Option<Reading> {
         let mut acc = Acc::default();
+        self.for_each_pixel(t, |x, y| acc.add(t.at(x, y)));
+        acc.finish()
+    }
+
+    /// Calls `f` with each pixel the measurement reads, in order; a line's or polyline's pixels once per sample
+    /// along it (so some more than once), and points outside the image as they are (`t.at` gives none there).
+    /// Nothing for a shape with a coordinate that is negative or not finite.
+    pub fn for_each_pixel(&self, t: &Thermogram, mut f: impl FnMut(usize, usize)) {
         let px = |v: f32| -> Option<usize> {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked non-negative and finite
             (v.is_finite() && v >= 0.0).then(|| v.floor() as usize)
         };
         match &self.shape {
-            Shape::Spot { x, y } => acc.add(t.at(px(*x)?, px(*y)?)),
+            Shape::Spot { x, y } => {
+                if let (Some(x), Some(y)) = (px(*x), px(*y)) {
+                    f(x, y);
+                }
+            }
             &Shape::Area { x, y, w, h } => {
-                let (x0, y0) = (px(x.max(0.0))?, px(y.max(0.0))?);
-                let (x1, y1) = (px((x + w).min(t.width() as f32))?, px((y + h).min(t.height() as f32))?);
+                let (Some(x0), Some(y0)) = (px(x.max(0.0)), px(y.max(0.0))) else { return };
+                let (Some(x1), Some(y1)) = (px((x + w).min(t.width() as f32)), px((y + h).min(t.height() as f32))) else { return };
                 for yy in y0..y1 {
                     for xx in x0..x1 {
-                        acc.add(t.at(xx, yy));
+                        f(xx, yy);
                     }
                 }
             }
             &Shape::Ellipse { x1, y1, x2, y2 } => {
                 let (cx, cy) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0);
                 let (rx, ry) = (((x2 - x1) / 2.0).abs().max(0.5), ((y2 - y1) / 2.0).abs().max(0.5));
-                let (ya, yb) = (px((cy - ry).max(0.0))?, px((cy + ry).min(t.height() as f32))?);
-                let (xa, xb) = (px((cx - rx).max(0.0))?, px((cx + rx).min(t.width() as f32))?);
+                let (Some(ya), Some(yb)) = (px((cy - ry).max(0.0)), px((cy + ry).min(t.height() as f32))) else { return };
+                let (Some(xa), Some(xb)) = (px((cx - rx).max(0.0)), px((cx + rx).min(t.width() as f32))) else { return };
                 for yy in ya..yb {
                     for xx in xa..xb {
                         let dx = (xx as f32 + 0.5 - cx) / rx;
                         let dy = (yy as f32 + 0.5 - cy) / ry;
                         if dx * dx + dy * dy <= 1.0 {
-                            acc.add(t.at(xx, yy));
+                            f(xx, yy);
                         }
                     }
                 }
             }
             shape @ (Shape::Line { .. } | Shape::Polyline { .. }) => {
                 for s in profile(t, &shape.path().unwrap_or_default()) {
-                    acc.add(s.celsius);
+                    if let (Some(x), Some(y)) = (px(s.x), px(s.y)) {
+                        f(x, y);
+                    }
                 }
             }
         }
-        acc.finish()
     }
 
     /// The label to show: as stored, or the tool's prefix if there is none. (A file's bare numbers get the prefix

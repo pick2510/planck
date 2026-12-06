@@ -83,6 +83,8 @@ enum Export {
     Picture,
     /// The temperatures (TIFF in °C or 16-bit PNG in centikelvin).
     Temperatures,
+    /// Each pixel's propagated uncertainty (TIFF in kelvin).
+    Uncertainty,
 }
 
 /// A zoom asked for from the ribbon, done by the canvas (which knows the window's size).
@@ -238,6 +240,7 @@ enum Pref {
 enum ExportFormat {
     Render(RenderFormat),
     Temperatures(TemperatureFormat),
+    Uncertainty,
 }
 
 /// The formats offered for an export, with their labels (the desktop dialog's choices).
@@ -248,6 +251,7 @@ fn export_formats(what: Export) -> &'static [(ExportFormat, &'static str)] {
             (ExportFormat::Temperatures(TemperatureFormat::Tiff), "TIFF, °C (32-bit float)"),
             (ExportFormat::Temperatures(TemperatureFormat::Png16), "PNG, centikelvin (16-bit)"),
         ],
+        Export::Uncertainty => &[(ExportFormat::Uncertainty, "TIFF, kelvin (32-bit float)")],
     }
 }
 
@@ -321,6 +325,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.drawPolyline", "Draw a polyline: click its points on the image, double-click or Enter ends it (again: stop)", None, ""),
     ui_cmd("ui.profile", "Show the selected line's or polyline's temperature along it", None, ""),
     ui_cmd("ui.parameters", "Show the measurement parameters", None, ""),
+    ui_cmd("ui.uncertainties", "Show the parameters' uncertainties, to give them (each temperature then shows ±)", None, ""),
     ui_cmd("ui.shortcuts", "Keyboard shortcuts", Some("F1"), ""),
     ui_cmd("ui.about", "About planck", None, ""),
     ui_cmd("ui.quit", "Quit", None, ""),
@@ -595,7 +600,7 @@ impl App {
                 self.open_profile(i);
                 Ok(String::new())
             }
-            "ui.parameters" => {
+            "ui.parameters" | "ui.uncertainties" => {
                 self.focus_params = true;
                 self.show_card(Card::Parameters)
             }
@@ -1223,6 +1228,7 @@ impl App {
         let r = match what {
             Export::Picture => self.session.export_render(path),
             Export::Temperatures => self.session.export_temperatures(path, None),
+            Export::Uncertainty => self.session.export_uncertainty(path),
         };
         self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
     }
@@ -1568,6 +1574,7 @@ impl App {
                 };
                 (format!("{stem}.{ext}"), self.session.temperatures_bytes(f))
             }
+            ExportFormat::Uncertainty => (format!("{stem}-uncertainty.tiff"), self.session.uncertainty_bytes()),
         };
         match bytes {
             Ok(bytes) => {
@@ -1595,6 +1602,7 @@ impl App {
                 .set_file_name(format!("{stem}.tiff"))
                 .add_filter("TIFF, °C (32-bit float)", &["tiff", "tif"])
                 .add_filter("PNG, centikelvin (16-bit)", &["png"]),
+            Export::Uncertainty => d.set_file_name(format!("{stem}-uncertainty.tiff")).add_filter("TIFF, kelvin (32-bit float)", &["tiff", "tif"]),
         };
         let Some(path) = d.save_file() else { return };
         // The engine refuses to write over the thermogram being viewed, and names it doesn't know the format of.
@@ -2017,7 +2025,15 @@ impl App {
             } else if let Some((x, y)) = to_thermal(pos) {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // inside the thermal area
                 let (px, py) = (x as usize, y as usize);
-                let label = unit.format(t.at(px, py));
+                let temperature = unit.format(t.at(px, py));
+                // With uncertainties: the temperature ± its uncertainty; on the uncertainty map, that first.
+                let label = match doc.propagation.as_ref().filter(|_| t.at(px, py).is_some()).map(|p| p.at(t, px, py)) {
+                    Some(Some(b)) if view.uncertainty_map => format!("{} ({temperature})", plus_minus(b.combined_k, unit)),
+                    Some(Some(b)) => format!("{temperature} {}", plus_minus(b.combined_k, unit)),
+                    // A moved input leaves this pixel without a temperature both ways.
+                    Some(None) => format!("{temperature} ± unknown"),
+                    None => temperature,
+                };
                 tag(painter, pos + vec2(16.0, -12.0), &label, ON_IMAGE_TEXT, area);
                 self.cursor_reading = Some(format!("{label} at {px}, {py}"));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -2301,6 +2317,7 @@ fn named(r: egui::Response, name: &str) -> egui::Response {
     r
 }
 
+/// A temperature parameter's label and field (the row is left open, for its uncertainty).
 fn temperature_field(ui: &mut egui::Ui, label: &str, celsius: &mut f64, unit: Unit) {
     let l = ui.label(label);
     #[allow(clippy::cast_possible_truncation)] // display precision
@@ -2310,7 +2327,53 @@ fn temperature_field(ui: &mut egui::Ui, label: &str, celsius: &mut f64, unit: Un
         let c = f64::from(unit.to_celsius(v as f32));
         *celsius = c;
     }
-    ui.end_row();
+}
+
+/// The degrees a temperature difference is shown in: kelvin, or °F in Fahrenheit.
+fn span_symbol(unit: Unit) -> &'static str {
+    if unit == Unit::Fahrenheit { "°F" } else { "K" }
+}
+
+/// A standard uncertainty in kelvin, as shown: "± 0.21 K" (in °F where temperatures are).
+fn plus_minus(kelvin: f64, unit: Unit) -> String {
+    #[allow(clippy::cast_possible_truncation)] // uncertainties fit f32
+    let v = unit.span_from_celsius(kelvin as f32);
+    let d = planck_thermogram::uncertainty::decimals(f64::from(v));
+    format!("± {v:.d$} {}", span_symbol(unit))
+}
+
+/// A standard uncertainty's field, `value · scale` shown, 0 shown as "–" (none given). The new value when changed.
+fn uncertainty_field(ui: &mut egui::Ui, name: &str, value: f64, scale: f64, speed: f64, decimals: usize, suffix: &str) -> Option<f64> {
+    let mut v = value * scale;
+    let field = egui::DragValue::new(&mut v)
+        .speed(speed)
+        .range(0.0..=f64::MAX)
+        .min_decimals(decimals)
+        .max_decimals(decimals + 2)
+        .suffix(suffix)
+        .custom_formatter(move |v, _| plus_minus_text(v, decimals))
+        .custom_parser(|t| {
+            let t = t.trim().trim_start_matches('±').trim();
+            if t.is_empty() || t == "–" || t == "-" { Some(0.0) } else { t.parse().ok() }
+        });
+    let r = named(ui.add(field), &format!("Uncertainty of {name}"))
+        .on_hover_text(format!("Standard uncertainty of {name} (k = 1), as you assume it; – for none"));
+    (r.changed() && v.is_finite()).then_some(v / scale)
+}
+
+/// An uncertainty field's text: – for none; a value too small for `decimals` with two significant digits, so it
+/// doesn't read as none.
+fn plus_minus_text(v: f64, decimals: usize) -> String {
+    let shown = format!("{v:.decimals$}");
+    if v == 0.0 {
+        "–".to_owned()
+    } else if shown.trim_start_matches(['0', '.']).is_empty() {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // v is small and positive here
+        let d = (1.0 - v.abs().log10().floor()).max(0.0) as usize;
+        format!("±{v:.d$}")
+    } else {
+        format!("±{shown}")
+    }
 }
 
 /// Text on a dark rounded background, kept inside `clip`.
@@ -2369,4 +2432,18 @@ fn write_screenshot(path: &Path, image: &egui::ColorImage) -> Result<(), String>
     let data: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
     let img = image::RgbaImage::from_raw(w, h, data).ok_or("screenshot size mismatch")?;
     img.save_with_format(path, image::ImageFormat::Png).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plus_minus_text;
+
+    #[test]
+    fn small_uncertainties_do_not_read_as_none() {
+        assert_eq!(plus_minus_text(0.0, 0), "–");
+        assert_eq!(plus_minus_text(5.0, 0), "±5");
+        assert_eq!(plus_minus_text(0.4, 0), "±0.40");
+        assert_eq!(plus_minus_text(0.0004, 3), "±0.00040");
+        assert_eq!(plus_minus_text(0.02, 3), "±0.020");
+    }
 }
