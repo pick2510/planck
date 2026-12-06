@@ -344,8 +344,11 @@ impl App {
             Some(scale::Change::Fit) => {
                 self.run("range.fit", &Value::Null);
             }
-            Some(scale::Change::Transparent(below, above)) => {
+            Some(scale::Change::Transparent(below, above, dragged)) => {
+                // A field dragged sends a change every frame: saved once let go.
+                self.threshold_drag = dragged;
                 self.run("scale.transparent", &json!({ "below": below, "above": above }));
+                self.threshold_drag = false;
             }
             Some(scale::Change::Colours(n)) => {
                 self.run("scale.steps", &json!({ "n": n }));

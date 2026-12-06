@@ -1877,3 +1877,27 @@ fn a_saved_jpeg_shows_the_canvas_where_the_picture_is_transparent() {
     assert!(px.iter().zip([canvas.r(), canvas.g(), canvas.b()]).all(|(&a, b)| a.abs_diff(b) < 12), "{px:?} not the canvas {canvas:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn thresholds_from_a_script_are_saved_at_once_and_a_failed_save_is_tried_again() {
+    let dir = temp_dir("transparent-script");
+    let prefs = dir.join("prefs.json");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), prefs: Some(prefs.clone()), ..Start::default() });
+    settle(&mut h);
+    let saved = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&prefs).unwrap()).unwrap()["transparentAbove"].clone();
+    // A pointer button held (not on a threshold's field): a script's change is saved all the same.
+    h.drag_at(egui::pos2(300.0, 300.0));
+    h.run_steps(1);
+    h.state_mut().command("scale.transparent", &json!({"above": 30})).unwrap();
+    assert_eq!(saved(), json!(30.0));
+    h.drop_at(egui::pos2(300.0, 300.0));
+    h.run_steps(1);
+    // The file can't be written: the command says so; asked the same again once it can, it is saved.
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(h.state_mut().command("scale.transparent", &json!({"above": 31})).is_err());
+    std::fs::remove_dir(&prefs).unwrap();
+    h.state_mut().command("scale.transparent", &json!({"above": 31})).unwrap();
+    assert_eq!(saved(), json!(31.0));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1167,6 +1167,11 @@ fn transparency_thresholds_are_set_checked_copied_and_pasted_with_the_whole_scal
     assert!(!s.breaks_placed());
     assert_ne!(colours_shown(&mut s), placed);
     s.run("scale.set", &json!({"low": 0, "high": 40, "colours": 5, "breaks": null})).unwrap();
+    // Even colours on a range too narrow for that many distinct breaks: pasted as copied (empty bands, as on screen).
+    let hi = (0..4).fold(20.0f32, |v, _| v.next_up());
+    s.run("scale.set", &json!({"low": 20.0, "high": hi, "colours": 8})).unwrap();
+    assert_eq!((s.view().colours, s.breaks().len()), (8, 7));
+    s.run("scale.set", &json!({"low": 0, "high": 40, "colours": 5})).unwrap();
     // A range copied by an earlier planck still pastes, and changes only the range.
     s.run("edit.paste", &json!({ "text": r#"{"cmd":"range.set","params":{"low":1,"high":2}}"# })).unwrap();
     assert_eq!((s.view().range, s.view().colours), ((1.0, 2.0), 5));

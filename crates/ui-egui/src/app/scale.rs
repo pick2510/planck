@@ -33,8 +33,8 @@ pub(super) enum Change {
     Breaks(Vec<f32>),
     /// `scale.even`.
     Even,
-    /// Transparent below and above, °C (`None`: off): `scale.transparent`.
-    Transparent(Option<f32>, Option<f32>),
+    /// Transparent below and above, °C (`None`: off), and whether a field is being dragged: `scale.transparent`.
+    Transparent(Option<f32>, Option<f32>, bool),
 }
 
 /// What the colour scale shows.
@@ -161,23 +161,24 @@ fn transparent(ui: &mut egui::Ui, look: &Look, unit: Unit) -> Option<Change> {
                     Some(o) if (below && v >= o) || (!below && v <= o) => (o + end) / 2.0,
                     _ => v,
                 };
-                out = Some(on.then(|| short_of(v)));
+                out = Some((on.then(|| short_of(v)), false));
             }
             let mut v = unit.from_celsius(value.or(last).unwrap_or(first));
             let field = egui::DragValue::new(&mut v).speed(0.1).fixed_decimals(1).suffix(format!(" {}", unit.symbol()));
             let r = ui.add_enabled(value.is_some(), field);
-            if named(r, &format!("Transparent {name} temperature")).changed() {
-                out = Some(Some(short_of(unit.to_celsius(v))));
+            let r = named(r, &format!("Transparent {name} temperature"));
+            if r.changed() {
+                out = Some((Some(short_of(unit.to_celsius(v))), r.dragged()));
             }
         });
         out
     };
     let span = hi - lo;
-    if let Some(b) = row(ui, "below", look.below, last_below, lo + span / 4.0, look.above, true) {
-        change = Some(Change::Transparent(b, look.above));
+    if let Some((b, dragged)) = row(ui, "below", look.below, last_below, lo + span / 4.0, look.above, true) {
+        change = Some(Change::Transparent(b, look.above, dragged));
     }
-    if let Some(a) = row(ui, "above", look.above, last_above, hi - span / 4.0, look.below, false) {
-        change = Some(Change::Transparent(look.below, a));
+    if let Some((a, dragged)) = row(ui, "above", look.above, last_above, hi - span / 4.0, look.below, false) {
+        change = Some(Change::Transparent(look.below, a, dragged));
     }
     // What was on, for switching it on again.
     let keep = (look.below.or(last_below), look.above.or(last_above));

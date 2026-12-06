@@ -187,8 +187,8 @@ pub struct App {
     last_read: Option<Prefs>,
     /// Transparency thresholds changed and not yet saved (saved once the pointer is let go).
     transparent_to_save: bool,
-    /// A pointer button was held in this frame (a drag goes on).
-    pointer_down: bool,
+    /// A threshold's field is being dragged: its changes are saved once the pointer is let go.
+    threshold_drag: bool,
     /// Picture pixels per pixel of what is shown (edges enlarge the thermal image): the zoom shown and 1:1 count
     /// the image's own pixels.
     detail: f32,
@@ -438,7 +438,7 @@ impl App {
             unsaved: Vec::new(),
             last_read,
             transparent_to_save: false,
-            pointer_down: false,
+            threshold_drag: false,
             hidden_cards: prefs.hidden_cards.clone().unwrap_or_default().into_iter().filter_map(|c| Card::parse(&c)).collect(),
             detail: 1.0,
             drawing: None,
@@ -797,8 +797,8 @@ impl App {
         };
         let transparent_changed = (self.session.view().below, self.session.view().above) != transparent_before;
         // Thresholds come every frame of a field's drag: then saved once the pointer is let go (see `frame`).
-        let transparent_now = transparent_changed && r.is_ok() && !self.pointer_down;
-        if transparent_changed && self.pointer_down {
+        let transparent_now = transparent_changed && r.is_ok() && !self.threshold_drag;
+        if transparent_changed && self.threshold_drag {
             self.transparent_to_save = true;
         }
         let pref = match (pref, transparent_now) {
@@ -810,7 +810,13 @@ impl App {
             (Ok(msg), Some(pref)) => self.save_pref(pref).map(|_| msg).map_err(|e| format!("shown, but {e}")),
             // The same number chosen again while its save failed: tried again, unless another window has saved one
             // since (as with the next save). Not for breaks moved, which come every frame of a drag.
-            (Ok(msg), None) if id == "scale.steps" && self.pending(Pref::Colours) => {
+            // Likewise the same thresholds, or the same colour scale pasted again.
+            (Ok(msg), None)
+                if !self.threshold_drag
+                    && ((id == "scale.steps" && self.pending(Pref::Colours))
+                        || ((matches!(id, "scale.transparent" | "scale.set") || (id == "edit.paste" && pasted_scale(params)))
+                            && (self.pending(Pref::Colours) || self.pending(Pref::Transparent)))) =>
+            {
                 self.save_prefs(&[]).map(|_| msg).map_err(|e| format!("shown, but {e}"))
             }
             (r, _) => r,
@@ -1083,7 +1089,6 @@ impl App {
         let t = theme::tokens(&ctx);
         // A saved JPEG has no transparency: the transparent parts show the canvas, as on screen.
         self.session.set_background([t.canvas.r(), t.canvas.g(), t.canvas.b()]);
-        self.pointer_down = ctx.input(|i| i.pointer.any_down());
         self.handle_input(&ctx);
         self.save_transparent_when_let_go(&ctx);
         if self.session.poll() {
@@ -1842,6 +1847,11 @@ fn stepped_zoom(zoom: f32, factor: f32, fit: f32) -> f32 {
     } else {
         next.min(hi)
     }
+}
+
+/// Whether `edit.paste`'s `params` paste a colour scale (or a range), not parameters or measurements.
+fn pasted_scale(params: &Value) -> bool {
+    params.get("text").and_then(Value::as_str).and_then(planck_engine::clip::paste_kind) == Some("range")
 }
 
 /// The parameters that differ between two sets, as `params.set` takes them.

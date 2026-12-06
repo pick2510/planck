@@ -682,9 +682,7 @@ impl Session {
     /// `n` colours: 0 smooth, else 2 to [`palette::MAX_COLOURS`]. Breaks placed by hand are kept: for each colour
     /// more the widest band is split at its middle, for each colour fewer the narrowest merges with a neighbour.
     pub fn set_colours(&mut self, n: usize) -> Result<String, String> {
-        if n == 1 || n > palette::MAX_COLOURS {
-            return Err(format!("{n} colours: use 0 (smooth) or 2 to {}", palette::MAX_COLOURS));
-        }
+        check_colours(n)?;
         #[allow(clippy::cast_possible_truncation)] // at most 64
         let n8 = n as u8;
         let (lo, hi) = (self.view.range.0.min(self.view.range.1), self.view.range.0.max(self.view.range.1));
@@ -776,7 +774,16 @@ impl Session {
                 if self.breaks.take().is_some() {
                     self.invalidate();
                 }
-                self.set_colours(*n)
+                // As copied: also on a range too narrow for that many distinct breaks (some bands then empty, as
+                // on screen), which `set_colours` refuses when the count is chosen.
+                check_colours(*n)?;
+                #[allow(clippy::cast_possible_truncation)] // at most 64
+                let n8 = *n as u8;
+                if n8 != self.view.colours {
+                    self.view.colours = n8;
+                    self.invalidate();
+                }
+                Ok(String::new())
             }
             Steps::Placed(b) => self.set_breaks(b),
         });
@@ -1360,6 +1367,14 @@ fn edges(breaks: &[f32], lo: f32, hi: f32) -> Vec<f32> {
 fn bands(breaks: &[f32], lo: f32, hi: f32) -> Vec<(f32, f32)> {
     let e = edges(breaks, lo, hi);
     e.iter().copied().zip(e.iter().copied().skip(1)).collect()
+}
+
+/// A number of colours the palette can show: 0 (smooth) or 2 to [`palette::MAX_COLOURS`].
+fn check_colours(n: usize) -> Result<(), String> {
+    if n == 1 || n > palette::MAX_COLOURS {
+        return Err(format!("{n} colours: use 0 (smooth) or 2 to {}", palette::MAX_COLOURS));
+    }
+    Ok(())
 }
 
 /// One break more: the widest band (inside `lo..=hi`) split at its middle. `false` when its middle is no number
