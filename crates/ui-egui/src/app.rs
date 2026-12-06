@@ -767,6 +767,11 @@ impl App {
         };
         match (r, pref) {
             (Ok(msg), Some(pref)) => self.save_pref(pref).map(|_| msg).map_err(|e| format!("shown, but {e}")),
+            // The same number chosen again while its save failed: tried again, unless another window has saved one
+            // since (as with the next save). Not for breaks moved, which come every frame of a drag.
+            (Ok(msg), None) if id == "scale.steps" && self.pending(Pref::Colours) => {
+                self.save_prefs(&[]).map(|_| msg).map_err(|e| format!("shown, but {e}"))
+            }
             (r, _) => r,
         }
     }

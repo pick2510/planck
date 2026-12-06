@@ -667,16 +667,28 @@ impl Session {
         }
         #[allow(clippy::cast_possible_truncation)] // at most 64
         let n8 = n as u8;
+        let (lo, hi) = (self.view.range.0.min(self.view.range.1), self.view.range.0.max(self.view.range.1));
         if n == 0 {
             self.breaks = None;
-        } else if let Some(breaks) = self.breaks.as_mut() {
-            let (lo, hi) = (self.view.range.0.min(self.view.range.1), self.view.range.0.max(self.view.range.1));
+        } else if self.breaks.is_none() {
+            // Even: each break a different number strictly inside the range.
+            let even = palette::even_breaks(lo, hi, n);
+            let inside = even.iter().all(|&b| lo < b && b < hi);
+            if !inside || even.windows(2).any(|w| w.first() >= w.get(1)) {
+                return Err(format!("the range is too narrow for {n} colours"));
+            }
+        } else if let Some(placed) = &self.breaks {
+            // Worked out on a copy: a range too narrow to split leaves everything as it was.
+            let mut breaks = placed.clone();
             while breaks.len() + 1 < n {
-                split_widest(breaks, lo, hi);
+                if !split_widest(&mut breaks, lo, hi) {
+                    return Err(format!("the range is too narrow for {n} colours"));
+                }
             }
             while breaks.len() + 1 > n {
-                merge_narrowest(breaks, lo, hi);
+                merge_narrowest(&mut breaks, lo, hi);
             }
+            self.breaks = Some(breaks);
         }
         if n8 != self.view.colours {
             self.view.colours = n8;
@@ -1278,12 +1290,21 @@ fn bands(breaks: &[f32], lo: f32, hi: f32) -> Vec<(f32, f32)> {
     e.iter().copied().zip(e.iter().copied().skip(1)).collect()
 }
 
-/// One break more: the widest band (inside `lo..=hi`) split at its middle.
-fn split_widest(breaks: &mut Vec<f32>, lo: f32, hi: f32) {
-    let widest = bands(breaks, lo, hi).into_iter().max_by(|(a0, a1), (b0, b1)| (a1 - a0).total_cmp(&(b1 - b0)));
-    if let Some((a, b)) = widest {
-        breaks.push((a + b) / 2.0);
-        breaks.sort_by(f32::total_cmp);
+/// One break more: the widest band (inside `lo..=hi`) split at its middle. `false` when its middle is no number
+/// strictly inside it (a band a few floats wide): nothing changes.
+fn split_widest(breaks: &mut Vec<f32>, lo: f32, hi: f32) -> bool {
+    // Widths and the middle in f64: neither overflows for extreme (finite) ranges.
+    let width = |(a, b): &(f32, f32)| f64::from(*b) - f64::from(*a);
+    let widest = bands(breaks, lo, hi).into_iter().max_by(|x, y| width(x).total_cmp(&width(y)));
+    #[allow(clippy::cast_possible_truncation)] // between two f32
+    let middle = widest.map(|(a, b)| ((f64::from(a) + f64::from(b)) / 2.0) as f32).filter(|m| m.is_finite());
+    match (widest, middle) {
+        (Some((a, b)), Some(m)) if a < m && m < b => {
+            breaks.push(m);
+            breaks.sort_by(f32::total_cmp);
+            true
+        }
+        _ => false,
     }
 }
 

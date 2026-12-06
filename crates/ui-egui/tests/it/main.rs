@@ -1711,3 +1711,34 @@ fn the_ribbon_chooses_smooth_or_a_number_of_colours() {
     assert_eq!(h.state().session().view().colours, 12);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_colour_count_not_saved_is_saved_when_asked_again() {
+    let dir = temp_dir("colours-save");
+    let prefs = dir.join("prefs.json");
+    let mut h = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+    // The file can't be written (a folder in its place): the command says so, the count holds for this run.
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(h.state_mut().command("scale.steps", &json!({"n": 6})).is_err());
+    assert_eq!(h.state().session().view().colours, 6);
+    // Asked again once it can be written: saved, though the count didn't change.
+    std::fs::remove_dir(&prefs).unwrap();
+    h.state_mut().command("scale.steps", &json!({"n": 6})).unwrap();
+    let saved = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&prefs).unwrap()).unwrap()["colours"].clone();
+    assert_eq!(saved(), json!(6));
+    // Failed again, then another window saves its own: moving breaks here doesn't write over it, nor does asking for
+    // the same number again (the other window's is newer).
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(h.state_mut().command("scale.steps", &json!({"n": 5})).is_err());
+    std::fs::remove_dir(&prefs).unwrap();
+    let mut other = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+    other.state_mut().command("scale.steps", &json!({"n": 10})).unwrap();
+    let mut breaks = h.state().session().breaks();
+    breaks[0] -= 0.5;
+    h.state_mut().command("scale.breaks", &json!({"breaks": breaks})).unwrap();
+    assert_eq!(saved(), json!(10));
+    h.state_mut().command("scale.steps", &json!({"n": 5})).unwrap();
+    assert_eq!(saved(), json!(10));
+    let _ = std::fs::remove_dir_all(&dir);
+}

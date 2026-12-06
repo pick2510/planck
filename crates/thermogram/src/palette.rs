@@ -280,9 +280,12 @@ impl<'a> Scale<'a> {
         } else {
             let inside = |v: f32| if a <= b { v.clamp(a, b) } else { v };
             let edges: Vec<f32> = std::iter::once(a).chain(breaks.iter().copied()).chain(std::iter::once(b)).map(inside).collect();
+            // The middle in f64: the sum of two large temperatures overflows an f32.
+            #[allow(clippy::cast_possible_truncation)] // between two f32
+            let middle = |x: f32, y: f32| ((f64::from(x) + f64::from(y)) / 2.0) as f32;
             edges
                 .windows(2)
-                .map(|w| color_of(lut, (w.first().copied().unwrap_or(a) + w.get(1).copied().unwrap_or(b)) / 2.0, lo, hi).unwrap_or([0, 0, 0]))
+                .map(|w| color_of(lut, middle(w.first().copied().unwrap_or(a), w.get(1).copied().unwrap_or(b)), lo, hi).unwrap_or([0, 0, 0]))
                 .collect()
         };
         Scale { lut, lo, hi, breaks, bands }

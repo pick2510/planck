@@ -1067,3 +1067,28 @@ fn a_reversed_range_steps_too() {
     assert_eq!(colours_shown(&mut s).len(), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn colours_too_many_for_a_narrow_range_are_refused_and_extreme_ranges_split() {
+    let dir = temp_dir("colours-narrow");
+    let a = dir.join("a.tiff");
+    tiff(&a, 4, 1, 20.0);
+    let mut s = opened(&a);
+    // A range a few floats wide can't take three more breaks: refused, nothing changes.
+    let hi = 20.0f32.next_up().next_up().next_up().next_up();
+    s.set_range(20.0, hi).unwrap();
+    s.run("scale.breaks", &json!({"breaks": [20.0]})).unwrap();
+    assert!(s.run("scale.steps", &json!({"n": 8})).is_err());
+    assert_eq!((s.breaks(), s.view().colours), (vec![20.0], 2));
+    s.run("scale.even", &Value::Null).unwrap();
+    assert!(s.run("scale.steps", &json!({"n": 8})).is_err(), "even breaks too");
+    assert_eq!(s.view().colours, 2);
+    // Extreme but finite: split at a finite middle.
+    s.set_range(2e38, 3e38).unwrap();
+    s.run("scale.breaks", &json!({"breaks": [2.5e38]})).unwrap();
+    s.run("scale.steps", &json!({"n": 4})).unwrap();
+    let b = s.breaks();
+    assert_eq!(b.len(), 3);
+    assert!(b.iter().all(|v| v.is_finite()) && b.windows(2).all(|w| w[0] < w[1]), "{b:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

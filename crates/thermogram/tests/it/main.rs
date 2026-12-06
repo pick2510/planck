@@ -1142,6 +1142,10 @@ fn a_stepped_scale_gives_each_band_the_palette_colour_at_its_middle() {
     assert_eq!(even_breaks(40.0, 0.0, 4), vec![10.0, 20.0, 30.0]);
     assert!(even_breaks(0.0, 40.0, 1).is_empty());
     assert!(even_breaks(-3e38, 3e38, 4).iter().all(|b| b.is_finite()), "a span too large for an f32");
+    // Band middles of extreme (finite) ranges: their sums overflow an f32, the middles don't.
+    let x = Scale::new(&lut, 2e38, 3e38, &[2.5e38]);
+    assert_eq!(x.color(2.1e38), color_of(&lut, 2.25e38, 2e38, 3e38));
+    assert_eq!(x.color(2.9e38), color_of(&lut, 2.75e38, 2e38, 3e38));
     assert_eq!(even_breaks(0.0, 1.0, 1000).len(), MAX_COLOURS - 1);
     assert_eq!(Scale::new(&lut, 0.0, 1.0, &(0..200).map(|i| i as f32).collect::<Vec<_>>()).breaks().len(), MAX_COLOURS - 1);
 }
