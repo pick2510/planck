@@ -488,6 +488,11 @@ fn render_keeps_the_saved_scale_where_no_option_says_otherwise() {
     run(&["render", &file, "-o", saved.to_str().unwrap()]);
     // Given by an option, the range rises.
     assert_eq!(cli(&["render", &file, "--min", "25", "-o", saved.to_str().unwrap()]).status.code(), Some(1));
+    // --steps gives even bands, also over breaks an analysis placed.
+    run(&["run", &file, "--cmd", r#"range.set={"low":0,"high":40}"#, "--cmd", r#"scale.breaks={"breaks":[10]}"#, "--cmd", "analysis.save"]);
+    run(&["render", &file, "--steps", "2", "-o", saved.to_str().unwrap()]);
+    run(&["render", &file, "--no-analysis", "--palette", "inferno", "--min", "0", "--max", "40", "--steps", "2", "-o", given.to_str().unwrap()]);
+    assert_eq!(read(&saved), read(&given), "even bands");
 }
 
 #[cfg(unix)]

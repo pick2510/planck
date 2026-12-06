@@ -17,48 +17,39 @@ file back as the camera wrote it.
   - in the viewer, by *Save analysis* (Home › File, the File menu, or Ctrl+S / Cmd+S);
   - by `planck-cli run FILE --cmd analysis.save`.
 
-  When a file with changes not saved is left (another file opened, ←/→, the folder strip, quitting), the viewer
-  asks: Save, Save as…, Don't save, or Cancel. The header shows *● unsaved* while there are such changes. The
-  sidecar is first written under a temporary name, then renamed over the old one, so a failed save leaves the old
-  sidecar whole. A large analysis is written without spaces; one that would still be over 16 MiB is not saved,
-  and the changes stay unsaved.
-- **In a browser** there is no folder planck can write to, so saving (and *Save analysis as…*) downloads the
-  sidecar under its usual name. The page can't tell whether the browser's own save dialog was cancelled, so a
-  download counts as saved, and the status bar says to save again if it was. Closing or reloading the tab with
-  changes not saved makes the browser ask first.
-- **A folder that can't be written** (a camera card, a read-only share): the save fails with the reason in the
-  status bar (`planck-cli` exits with 1), nothing is written, and the changes stay on screen. *Save analysis as…*
-  (File menu, Ctrl+Shift+S / Cmd+Shift+S, or *Save as…* when the viewer asks before leaving a file) saves it
-  elsewhere; on the command line, `analysis.save` with `"path"`. A sidecar saved elsewhere isn't found when the file
-  opens: apply it with *Apply analysis…*, or `--analysis PATH`.
-- **Opening.** When a thermogram opens, its sidecar is applied, and the status bar says so.
-  - *File's own* (Home › File; command `analysis.revert`) goes back to what the file holds. The sidecar stays until
-    the next save.
-  - *Apply analysis…* applies a sidecar saved elsewhere (command `analysis.apply`). In a browser, pick or drop the
-    `.planck.json` alone to apply it to the file shown, or together with its thermogram to apply it when the file
-    opens. Picked or dropped with thermograms, any `.json` may be an analysis: one whose name fits none of the
-    files (the browser renamed a download whose name was taken, `IR_0001.jpg.planck (1).json`) goes to the image
-    it was saved for, by the fingerprint below. On the desktop, a `.json` dropped on the window applies to the file
-    shown.
-  - `planck-cli` applies the sidecar in every command that opens a file, except `thumbnail`, which shows the file as
-    the folder strip does. `--analysis PATH` applies another sidecar instead, to the file named (a file `run` opens
-    later takes its own); `--no-analysis` ignores them. `render`
-    keeps the analysis's palette, fixed range, thresholds and alignment where no option is given (both
-    thresholds when neither is; `--stored-alignment` turns the fit off and keeps the shift saved).
-  - The colour scale and the alignment setting an analysis brings belong to its file. Going on to the next file,
-    each that wasn't changed since returns to what it was before the analysis was applied; one chosen after it goes
-    on with the folder's next file, as any choice does.
-  - A file asked for is read in the background. If the analysis shown changes after the file was asked for (also
-    while another file is still read before it), the file read is not shown, so the change isn't lost; the status
-    bar says so.
-- **Refused sidecars.** A sidecar is applied whole or not at all. One that can't be applied is reported (status
-  bar; `planck-cli` exits with an error naming `--no-analysis`, except `run`, which says so on stderr and goes on
-  without it, also for one given by `--analysis`, so a script can write over it), and the file shows as it is.
-  This happens when the sidecar:
-  - was saved for another image;
-  - comes from a newer planck;
-  - is damaged;
-  - holds anything planck doesn't take.
+  When a file with changes not saved is left (another file opened, ←/→, the folder strip, quitting), or another
+  analysis is applied over them, the viewer asks: Save, Save as…, Don't save, or Cancel. The header shows *●
+  unsaved* while there are such changes. The sidecar is first written under a temporary name, then renamed over the
+  old one, so a failed save leaves the old sidecar whole. A large analysis is written without spaces; one that would
+  still be over 16 MiB is not saved, and the changes stay unsaved. - **In a browser** there is no folder planck can
+  write to, so saving (and *Save analysis as…*) downloads the sidecar under its usual name. The page can't tell
+  whether the browser's own save dialog was cancelled, so a download counts as saved, and the status bar says to
+  save again if it was. Closing or reloading the tab with changes not saved makes the browser ask first. - **A
+  folder that can't be written** (a camera card, a read-only share): the save fails with the reason in the status
+  bar (`planck-cli` exits with 1), nothing is written, and the changes stay on screen. *Save analysis as…* (File
+  menu, Ctrl+Shift+S / Cmd+Shift+S, or *Save as…* when the viewer asks before leaving a file) saves it elsewhere; on
+  the command line, `analysis.save` with `"path"`. A sidecar saved elsewhere isn't found when the file opens: apply
+  it with *Apply analysis…*, or `--analysis PATH`. - **Opening.** When a thermogram opens, its sidecar is applied,
+  and the status bar says so. - *File's own* (Home › File; command `analysis.revert`) goes back to what the file
+  holds. The sidecar stays until the next save. - *Apply analysis…* applies a sidecar saved elsewhere (command
+  `analysis.apply`). In a browser, pick or drop the `.planck.json` alone to apply it to the file shown, or together
+  with its thermogram to apply it when the file opens. Picked or dropped with thermograms, any `.json` may be an
+  analysis: one whose name fits none of the files (the browser renamed a download whose name was taken,
+  `IR_0001.jpg.planck (1).json`) goes to the image it was saved for, by the fingerprint below. On the desktop, a
+  `.json` dropped on the window applies to the file shown. - `planck-cli` applies the sidecar in every command that
+  opens a file, except `thumbnail`, which shows the file as the folder strip does. `--analysis PATH` applies another
+  sidecar instead, to the file named (a file `run` opens later takes its own); `--no-analysis` ignores them.
+  `render` keeps the analysis's palette, fixed range, thresholds and alignment where no option is given (both
+  thresholds when neither is; `--stored-alignment` turns the fit off and keeps the shift saved). - The colour scale
+  and the alignment setting an analysis brings belong to its file. Going on to the next file, each that wasn't
+  changed since returns to what it was before the analysis was applied; one chosen after it goes on with the
+  folder's next file, as any choice does. - A file asked for is read in the background. If the analysis shown
+  changes after the file was asked for (also while another file is still read before it), the file read is not
+  shown, so the change isn't lost; the status bar says so. - **Refused sidecars.** A sidecar is applied whole or not
+  at all. One that can't be applied is reported (status bar; `planck-cli` exits with an error naming
+  `--no-analysis`, except `run`, which says so on stderr and goes on without it, also for one given by `--analysis`,
+  so a script can write over it), and the file shows as it is. This happens when the sidecar: - was saved for
+  another image; - comes from a newer planck; - is damaged; - holds anything planck doesn't take.
 
   Such a sidecar is not written over by a plain save. *Save analysis as…* to its name, or the command
   `analysis.save` with `"replace": true`, replaces it.

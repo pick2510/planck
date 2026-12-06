@@ -370,6 +370,8 @@ pub(crate) enum Leave {
     Run(String, Value),
     Open(PathBuf),
     Files(Vec<(String, Vec<u8>)>),
+    /// A saved analysis applied to the file shown (it replaces the changes).
+    Apply(PathBuf),
     Quit,
 }
 
@@ -796,7 +798,7 @@ impl App {
             ("file.openAt", Some((i, _))) => params.get("index").and_then(Value::as_u64) == Some(i as u64),
             _ => false,
         };
-        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open")
+        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open" | "analysis.apply")
             && !at_end
             && self.hold(Leave::Run(id.to_owned(), params.clone()))
         {
@@ -953,10 +955,9 @@ impl App {
     /// Opens files given as bytes with their names (a browser's picked or dropped files): the first by name that
     /// reads is shown; ← and → go through the others.
     pub fn open_files(&mut self, files: Vec<(String, Vec<u8>)>) {
-        // A saved analysis given alone is applied to the file shown, which stays.
-        let alone = !files.is_empty() && files.iter().all(|(name, _)| planck_engine::analysis::may_be_sidecar(name));
-        // Held without a copy: the files may be large (asked only when there is something to save).
-        if !alone && self.must_ask() {
+        // Held without a copy: the files may be large (asked only when there is something to save). A saved
+        // analysis given alone is applied to the file shown: that too replaces the changes.
+        if self.must_ask() {
             self.leave = Some(Leave::Files(files));
             return;
         }
@@ -1107,6 +1108,7 @@ impl App {
             }
             Leave::Open(path) => self.open(&path),
             Leave::Files(files) => self.open_files(files),
+            Leave::Apply(path) => self.apply_analysis_path(&path),
             // Closed in this frame; the changes let go of, the close that follows asks nothing.
             Leave::Quit => {
                 self.session.let_go_of_changes();
@@ -1142,11 +1144,18 @@ impl App {
         if let Some(dir) = self.session.doc().and_then(|d| d.path.parent()) {
             dialog = dialog.set_directory(dir);
         }
-        if let Some(path) = dialog.pick_file() {
-            let r = self.session.apply_analysis_file(&path);
-            self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
-            self.follow_session();
+        if let Some(path) = dialog.pick_file()
+            && !self.hold(Leave::Apply(path.clone()))
+        {
+            self.apply_analysis_path(&path);
         }
+    }
+
+    /// Applies the saved analysis at `path` to the file shown.
+    fn apply_analysis_path(&mut self, path: &Path) {
+        let r = self.session.apply_analysis_file(path);
+        self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
+        self.follow_session();
     }
 
     /// Asks where to save the analysis (a folder that can't be written, say), and saves it there; true when saved.
@@ -1354,9 +1363,9 @@ impl App {
         if let Some(path) = dropped.filter(|_| !self.browser) {
             // A saved analysis dropped is applied to the file shown, which stays.
             if planck_engine::analysis::may_be_sidecar(&path.to_string_lossy()) && self.session.doc().is_some() {
-                let r = self.session.apply_analysis_file(&path);
-                self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
-                self.follow_session();
+                if !self.hold(Leave::Apply(path.clone())) {
+                    self.apply_analysis_path(&path);
+                }
             } else {
                 self.open(&path);
             }

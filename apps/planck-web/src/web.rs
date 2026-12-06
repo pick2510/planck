@@ -137,11 +137,14 @@ impl eframe::App for WebApp {
             wasm_bindgen_futures::spawn_local(async move {
                 let mut problems = Vec::new();
                 let mut budget = Budget::default();
+                // A thermogram among the files given (its analysis then goes with it, never to the file shown).
+                let mut thermogram = false;
                 for f in &dropped {
                     let name = f.path().to_string_lossy().into_owned();
                     if !opens(&name) {
                         continue;
                     }
+                    thermogram |= !planck_engine::analysis::may_be_sidecar(&name);
                     if !current(&inbox, ticket) {
                         return;
                     }
@@ -159,7 +162,7 @@ impl eframe::App for WebApp {
                         Err(e) => problems.push(format!("{name}: could not be read ({e})")),
                     }
                 }
-                deliver(&inbox, ticket, problems);
+                deliver(&inbox, ticket, problems, thermogram);
                 ctx.request_repaint();
             });
         }
@@ -260,13 +263,18 @@ fn current(inbox: &RefCell<Inbox>, ticket: u64) -> bool {
 }
 
 /// Hands what a pick or drop read to the viewer, unless a newer one has started. Files with no thermogram among
-/// them still go, so the viewer says so.
-fn deliver(inbox: &RefCell<Inbox>, ticket: u64, problems: Vec<String>) {
+/// them still go, so the viewer says so. When thermograms were given but none was read, the analyses given with
+/// them are not handed on alone (they would apply to the file shown).
+fn deliver(inbox: &RefCell<Inbox>, ticket: u64, mut problems: Vec<String>, thermogram: bool) {
     let mut inbox = inbox.borrow_mut();
     if inbox.latest != ticket {
         return;
     }
-    let files = std::mem::take(&mut inbox.reading);
+    let mut files = std::mem::take(&mut inbox.reading);
+    if thermogram && !files.is_empty() && files.iter().all(|(name, _)| planck_engine::analysis::may_be_sidecar(name)) {
+        files.clear();
+        problems.push("the analysis given with it was not applied".to_owned());
+    }
     if !files.is_empty() || problems.is_empty() {
         inbox.files = Some(files);
     }
@@ -307,12 +315,15 @@ impl WebApp {
             wasm_bindgen_futures::spawn_local(async move {
                 let mut problems = Vec::new();
                 let mut budget = Budget::default();
+                // A thermogram among the files given (its analysis then goes with it, never to the file shown).
+                let mut thermogram = false;
                 for i in 0..list.as_ref().map_or(0, web_sys::FileList::length) {
                     let Some(f) = list.as_ref().and_then(|l| l.get(i)) else { continue };
                     let name = f.name();
                     if !opens(&name) {
                         continue;
                     }
+                    thermogram |= !planck_engine::analysis::may_be_sidecar(&name);
                     if !current(&inbox, ticket) {
                         return;
                     }
@@ -326,7 +337,7 @@ impl WebApp {
                         Err(e) => problems.push(format!("{name}: could not be read ({})", js(e))),
                     }
                 }
-                deliver(&inbox, ticket, problems);
+                deliver(&inbox, ticket, problems, thermogram);
                 ctx.request_repaint();
             });
         });

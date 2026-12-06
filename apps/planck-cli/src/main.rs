@@ -648,6 +648,8 @@ fn run(command: Command) -> Result<String, String> {
             s.set_interpolate(smooth);
             s.set_range(lo, hi)?;
             if let Some(n) = steps {
+                // Even bands, as the option says: breaks a saved analysis placed go first.
+                s.set_colours(0)?;
                 s.set_colours(usize::from(n))?;
             }
             if !breaks.is_empty() {

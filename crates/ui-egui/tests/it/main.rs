@@ -2105,3 +2105,30 @@ fn a_saved_analysis_is_not_kept_as_a_preference() {
     assert!(h.query_by_label("Save the analysis?").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn applying_an_analysis_over_changes_asks_first() {
+    let dir = temp_dir("analysis-apply-asks");
+    let file = radiometric(&dir);
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.state_mut().open_files(vec![("r.jpg".to_owned(), std::fs::read(&file).unwrap())]);
+    settle(&mut h);
+    h.state_mut().command("analysis.save", &json!(null)).unwrap();
+    let sidecar = h.state_mut().take_downloads().pop().unwrap();
+    let spots = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
+    let before = spots(&h);
+    h.state_mut().command("measure.add", &json!({"items": [{"shape": "1,1", "name": "Mine"}]})).unwrap();
+    // The analysis picked alone would replace the spot: asked first; Cancel keeps it.
+    h.state_mut().open_files(vec![(sidecar.name.clone(), sidecar.bytes.clone())]);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+    assert_eq!(spots(&h), before + 1);
+    // Don't save: applied.
+    h.state_mut().open_files(vec![(sidecar.name.clone(), sidecar.bytes)]);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Don't save").click();
+    h.run_steps(3);
+    assert_eq!(spots(&h), before, "{}", h.state().session().status);
+    assert!(!h.state().session().unsaved());
+}
