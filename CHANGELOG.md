@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The inspector's Image card sets the range: the high and low as fields, Fit to image, and the colour bar between
+  them, whose ends drag that bound and whose middle drags both; a double-click fits the range to the image again.
+  They run `range.set` and `range.fit`, as the Home tab's Range group does; a reversed range (low above high) stays
+  reversed.
+  Changed defaults: the high and low are fields above and below the bar (before: labels in a row under it), the
+  bar's ends show as handles, and the bar reacts to dragging and double-clicks (before: it did nothing); a
+  double-click fits the range to the image, so a range set by hand is replaced.
+
 - On macOS, a menu bar as Mac apps have: planck (About, Hide, Quit), File (Open…, Previous and Next File), View
   (Thermal, Overlay, Visible Photo, zoom, the inspector and the folder strip, Full Screen), Window and Help
   (Keyboard Shortcuts, with the menu search). Each item does what its ribbon control does and is greyed out when it

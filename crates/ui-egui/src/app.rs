@@ -5,6 +5,7 @@
 mod inspector;
 mod profile;
 mod ribbon;
+mod scale;
 mod strip;
 mod values;
 
@@ -1979,28 +1980,6 @@ fn temperature_field(ui: &mut egui::Ui, label: &str, celsius: &mut f64, unit: Un
         *celsius = c;
     }
     ui.end_row();
-}
-
-fn colorbar(ui: &mut egui::Ui, lut: &palette::Lut, lo: String, hi: String) {
-    ui.add_space(4.0);
-    let width = ui.available_width().max(40.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 14.0), Sense::hover());
-    let steps = 128usize;
-    for i in 0..steps {
-        let t0 = i as f32 / steps as f32;
-        let t1 = (i + 1) as f32 / steps as f32;
-        let [r, g, b] = lut.get(i * 256 / steps).copied().unwrap_or([0, 0, 0]);
-        let seg = Rect::from_min_max(pos2(rect.left() + rect.width() * t0, rect.top()), pos2(rect.left() + rect.width() * t1 + 0.5, rect.bottom()));
-        ui.painter().rect_filled(seg, 0.0, Color32::from_rgb(r, g, b));
-    }
-    // An outline, so a palette's pale end stays visible on a light panel.
-    ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, theme::tokens(ui.ctx()).border), egui::StrokeKind::Outside);
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(lo).color(theme::tokens(ui.ctx()).muted).size(12.0));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new(hi).color(theme::tokens(ui.ctx()).muted).size(12.0))
-        });
-    });
 }
 
 /// Text on a dark rounded background, kept inside `clip`.
