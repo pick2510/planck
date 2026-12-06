@@ -1,5 +1,6 @@
 //! Integration tests for planck-thermogram. Every file is generated here; no real thermograms are used.
 
+mod compare;
 mod fixture;
 mod radiometry;
 

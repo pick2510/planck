@@ -150,6 +150,25 @@ enum Command {
         #[arg(long, conflicts_with = "output")]
         json: bool,
     },
+    /// Compare FILE's temperatures pixel by pixel with REFERENCE, an image of the same size from other software:
+    /// mean bias (FILE − REFERENCE), mean absolute error, RMS error and largest deviation, each against the
+    /// roadmap's software verification target (docs/validation.md).
+    Compare {
+        file: PathBuf,
+        /// .tif/.tiff (32-bit float °C or 16-bit centikelvin), .png (16-bit centikelvin), or .csv/.txt (one image
+        /// row per line).
+        reference: PathBuf,
+        /// Unit of a CSV reference's values (a TIFF or PNG is in its own unit).
+        #[arg(long = "csv-unit", default_value = "c", value_parser = parse_unit)]
+        csv_unit: Unit,
+        #[command(flatten)]
+        params: Params,
+        /// Exit 1 unless every target is met and every pixel with a temperature in either image was compared.
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Write the temperatures: .tif/.tiff as 32-bit float °C, .png as 16-bit centikelvin.
     Export {
         file: PathBuf,
@@ -444,6 +463,23 @@ fn main() -> ExitCode {
     }
 }
 
+/// The comparison as lines of text: the pixels compared, each target, and the pixel that differs most.
+fn comparison_text(c: &planck_thermogram::compare::Comparison) -> String {
+    let mut out = format!("compared  {} of {}×{} pixels", c.compared, c.width, c.height);
+    if !c.complete() {
+        out += &format!(" (NOT ALL: {} with a temperature in the reference only, {} here only)", c.only_in_reference, c.only_here);
+    }
+    for (t, v, ok) in c.against_targets() {
+        let shown = if t.name == "mean bias" { format!("{v:+.4}") } else { format!("{v:.4}") };
+        let limit = format!("{} K", t.limit_k);
+        out += &format!("\n{:<24}{shown:>10} K   target ≤ {limit:<7} {}", t.name, if ok { "met" } else { "NOT MET" });
+    }
+    if let Some(w) = c.worst {
+        out += &format!("\nlargest at ({}, {}): {:.3} °C here, {:.3} °C in the reference", w.x, w.y, w.celsius, w.reference_celsius);
+    }
+    out
+}
+
 /// A session with `path` open (its folder is not listed), its analysis applied (the one saved next to it, or
 /// `--analysis`), then the parameters given. A saved analysis that can't be applied is an error: the numbers would
 /// not be the ones saved.
@@ -682,6 +718,37 @@ fn run(command: Command) -> Result<String, String> {
                 let csv = String::from_utf8(s.profile_csv(i)?).map_err(|e| e.to_string())?;
                 Ok(csv.trim_end().to_owned())
             }
+        }
+        Command::Compare { file, reference, csv_unit, params, check, json: as_json } => {
+            let s = load(&file, &params)?;
+            let c = s.compare(&reference, csv_unit)?;
+            let out = if as_json {
+                #[derive(Serialize)]
+                struct Target {
+                    name: &'static str,
+                    value_k: f64,
+                    limit_k: f64,
+                    met: bool,
+                }
+                #[derive(Serialize)]
+                struct Out<'a> {
+                    #[serde(flatten)]
+                    comparison: &'a planck_thermogram::compare::Comparison,
+                    targets: Vec<Target>,
+                    complete: bool,
+                    all_met: bool,
+                }
+                let targets =
+                    c.against_targets().iter().map(|(t, v, ok)| Target { name: t.name, value_k: *v, limit_k: t.limit_k, met: *ok }).collect();
+                json(&Out { comparison: &c, targets, complete: c.complete(), all_met: c.meets_targets() })?
+            } else {
+                comparison_text(&c)
+            };
+            if check && !c.meets_targets() {
+                println!("{out}");
+                return Err("not every target is met".to_owned());
+            }
+            Ok(out)
         }
         Command::Export { file, output, params } => {
             let mut s = load(&file, &params)?;

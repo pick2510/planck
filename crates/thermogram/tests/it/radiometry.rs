@@ -353,6 +353,20 @@ fn a_radiometric_jpeg_gives_the_reference_temperature_of_each_stored_raw_value()
 }
 
 #[test]
+fn pixels_outside_an_irb_table_are_named_also_when_other_stored_values_are_unusable() {
+    let mut irb = Irb { emissivity: 0.0, ..Irb::ramp(10, 1) };
+    irb.raw[0] = 100;
+    let mut t = Thermogram::from_bytes(&irb.bytes()).unwrap();
+    let notes = &t.metadata.notes;
+    assert!(notes.iter().any(|n| n == "1 pixel lies outside the calibration table: no temperature there"), "{notes:?}");
+    assert!(notes.iter().any(|n| n.starts_with("stored emissivity")), "{notes:?}");
+    // Corrected, the other pixels get temperatures; the one outside the table stays without.
+    let r = Radiometry { emissivity: 0.9, ..t.metadata.radiometry.unwrap() };
+    t.set_radiometry(r);
+    assert_eq!((t.without_temperature(), t.outside_calibration()), (1, 1));
+}
+
+#[test]
 fn an_irb_file_gives_the_reference_temperature_of_each_stored_raw_value() {
     let irb = Irb::ramp(40, 2);
     let mut t = Thermogram::from_bytes(&irb.bytes()).unwrap();
@@ -464,6 +478,10 @@ fn a_curve_with_a_negative_scale_still_gives_temperatures() {
     let r = plain(Calibration::Planck { r1: -1.0, r2: 1.0, b: 1000.0, f: 1.5, o: 0.0 }, 1.0, 20.0);
     close(r.celsius_from_raw(r.raw_from_celsius(20.0)), 20.0, 1e-9, "F 1.5");
     assert!(r.celsius_from_raw(0.5).is_nan() && r.celsius_from_raw(5.0).is_nan());
+    // With F < 1 the limit for infinite temperature, R1 / (R2·(1 − F)) − O = −2 here, bounds the curve from below.
+    let r = plain(Calibration::Planck { r1: -1.0, r2: 1.0, b: 1000.0, f: 0.5, o: 0.0 }, 1.0, 20.0);
+    close(r.celsius_from_raw(-1.0), 1000.0 / 1.5f64.ln() - 273.15, 1e-9, "above the limit");
+    assert!(r.celsius_from_raw(-2.0).is_nan() && r.celsius_from_raw(-3.0).is_nan(), "at and below the limit");
 }
 
 #[test]

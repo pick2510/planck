@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use planck_engine::{FitStatus, ParamsChange, Session, commands};
 use planck_thermogram::compose::Mode;
 use planck_thermogram::measure::Shape;
-use planck_thermogram::{SourceFormat, Thermogram, plain};
+use planck_thermogram::{SourceFormat, Thermogram, Unit, plain};
 use serde_json::{Value, json};
 
 mod analysis;
@@ -1218,4 +1218,60 @@ fn transparency_thresholds_are_kept_as_numbers_or_null() {
         assert_eq!(back, serde_json::from_str::<Value>(bad).unwrap(), "kept: {bad}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn file_compare_reports_the_four_measures_against_a_reference() {
+    let dir = temp_dir("compare");
+    let _cleanup = Cleanup(dir.clone());
+    let mut s = opened(&flir());
+    let same = dir.join("same.tif");
+    s.export_temperatures(&same, None).unwrap();
+    let msg = s.run("measure.compare", &json!({"path": same.to_string_lossy()})).unwrap();
+    assert!(msg.starts_with("Compared 4800 pixels: mean bias +0.0000 K") && msg.ends_with("(all targets met)"), "{msg}");
+    // 1 K warmer in the reference's CSV, in Fahrenheit: the file reads 1 K colder.
+    let t = &s.doc().unwrap().t;
+    let rows: Vec<String> =
+        t.celsius().chunks(t.width()).map(|r| r.iter().map(|c| format!("{:.4}", (c + 1.0) * 1.8 + 32.0)).collect::<Vec<_>>().join(",")).collect();
+    let csv = dir.join("warmer.csv");
+    std::fs::write(&csv, rows.join("\n")).unwrap();
+    let c = s.compare(&csv, Unit::Fahrenheit).unwrap();
+    assert!((c.mean_bias_k + 1.0).abs() < 1e-3 && !c.meets_targets(), "{c:?}");
+    let msg = s.run("measure.compare", &json!({"path": csv.to_string_lossy(), "unit": "f"})).unwrap();
+    assert!(msg.ends_with("(not all targets met)") && msg.contains(" K at ("), "{msg}");
+    // Pixels compared on one side only are named.
+    let gap = dir.join("gap.csv");
+    std::fs::write(&gap, rows.join("\n").replacen(&rows[0][..rows[0].find(',').unwrap()], "", 1)).unwrap();
+    let msg = s.run("measure.compare", &json!({"path": gap.to_string_lossy(), "unit": "f"})).unwrap();
+    assert!(msg.starts_with("Compared 4799 pixels (0 with a temperature in the reference only, 1 here only)"), "{msg}");
+    assert!(s.run("measure.compare", &json!({"path": csv.to_string_lossy(), "unit": "x"})).unwrap_err().contains("unknown unit"));
+    assert!(s.run("measure.compare", &json!({"path": dir.join("a.bmp").to_string_lossy()})).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reference_that_is_not_a_regular_file_is_refused_unread() {
+    let dir = temp_dir("compare-fifo");
+    let _cleanup = Cleanup(dir.clone());
+    // A pipe without a writer would block a reader forever.
+    let fifo = dir.join("ref.csv");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let s = opened(&flir());
+    assert!(s.compare(&fifo, Unit::Celsius).unwrap_err().contains("not a regular file"));
+}
+
+#[test]
+fn a_reference_that_is_a_folder_or_too_large_is_refused_unread() {
+    let dir = temp_dir("compare-limits");
+    let _cleanup = Cleanup(dir.clone());
+    let s = opened(&flir());
+    let folder = dir.join("ref.csv");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(s.compare(&folder, Unit::Celsius).unwrap_err().contains("not a regular file"));
+    // Refused by its size, before reading: the message gives it (a read would stop at the cap). Sparse, so it
+    // takes no space.
+    let big = std::fs::File::create(dir.join("big.csv")).unwrap();
+    big.set_len(1 << 30).unwrap();
+    let e = s.compare(&dir.join("big.csv"), Unit::Celsius).unwrap_err();
+    assert!(e.ends_with("big.csv: 1073741824 bytes, larger than 536870912 bytes"), "{e}");
 }

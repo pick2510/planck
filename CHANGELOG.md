@@ -34,6 +34,13 @@
   - A sidecar that can't be applied makes `planck-cli` exit with an error, except in `run`, which warns on stderr
     and goes on without it.
   - The viewer asks before leaving a file with changes not saved. Before, the changes were dropped silently.
+- Compare with other software (roadmap P0): `planck-cli compare FILE REFERENCE` compares the temperatures pixel by
+  pixel with a reference image of the same size (TIFF, 16-bit PNG, or a CSV export as camera makers' programs write
+  it) and reports mean bias, mean absolute error, RMS error and the largest deviation with its pixel, each against
+  the roadmap's software verification target (`--check` exits 1 unless all are met and every pixel with a
+  temperature in either image was compared; `--json`). Command `measure.compare` (no viewer control yet).
+  `docs/validation.md` describes the method and lists the references and their results; the published testo
+  variants saved with other parameters hold the camera's temperatures exactly.
 
 - Radiometry documented and verified (roadmap P0, mathematical verification): `docs/radiometry.md` states every
   equation from raw value to object temperature with its published source (the atmosphere model now included), its
