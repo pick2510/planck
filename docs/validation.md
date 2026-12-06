@@ -26,6 +26,8 @@ planck-cli compare IR_0001.jpg exported.csv --check --json        # exit 1 unles
   by `;` (then a decimal comma is allowed), a tab, `,` or spaces; header lines before the first all-number line are
   skipped, and so are lines of separators only; an empty field or `NaN` is a pixel without a temperature. A
   header line made only of numbers (image dimensions, column numbers) can't be told from data: remove it first.
+  An empty, unquoted last field in the first data line reads as a trailing separator: write a missing last pixel
+  there as `NaN` or `""`.
 - **Measures**, in kelvin, of FILE − REFERENCE over the pixels with a temperature in both: mean bias, mean
   absolute error, root mean square error, and the largest deviation with its pixel. Pixels with a temperature in
   only one of them are counted, not compared, and a comparison with any such pixel meets no target as a whole

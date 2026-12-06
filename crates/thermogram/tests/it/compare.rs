@@ -93,6 +93,7 @@ fn csv_exports_in_their_usual_forms_are_read() {
         ("quoted decimal commas", "\"20,5\",\"21\",\"-3,25\"\n\"22\",\"23,5\",\"24\"\n"),
         ("tabs with decimal commas", "20,5\t21\t-3,25\n22\t23,5\t24\n"),
         ("rows of separators only, as spreadsheets pad", "Title;;\n;;\n20,5;21;-3,25\n22;23,5;24\n;;\n"),
+        ("quotes on some fields only", "20.5,21,\"-3.25\"\n22,23.5,\"24\"\n"),
         ("CR LF and a header in quotes", "\"x\";\"y\";\"z\"\r\n20.5;21;-3.25\r\n22;23.5;24\r\n"),
     ] {
         assert_eq!(read_csv(text.as_bytes(), Unit::Celsius).unwrap(), want, "{what}");
@@ -111,6 +112,14 @@ fn csv_values_are_read_in_their_unit_and_empty_fields_have_no_temperature() {
     let nan = read_csv(b"1,NaN\n2,3\n", Unit::Celsius).unwrap();
     assert_eq!((nan.width, nan.height), (2, 2));
     assert!(nan.celsius[1].is_nan());
+    // A quoted empty last field is a pixel, not a trailing separator; so is NaN there.
+    for text in [&b"1;2;\"\"\n3;4;5\n"[..], b"1,2,NaN\n3,4,5\n"] {
+        let r = read_csv(text, Unit::Celsius).unwrap();
+        assert!((r.width, r.height) == (3, 2) && r.celsius[2].is_nan(), "{text:?}");
+    }
+    // A row of quoted empty fields is a row of pixels without a temperature, not padding.
+    let r = read_csv(b"1;2\n\"\";\"\"\n", Unit::Celsius).unwrap();
+    assert!(r.height == 2 && r.celsius[2..].iter().all(|c| c.is_nan()));
     // A leading empty field keeps its place.
     let lead = read_csv(b"\t1\t2\n3\t4\t5\n", Unit::Celsius).unwrap();
     assert!(lead.celsius[0].is_nan() && lead.width == 3);

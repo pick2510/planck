@@ -150,7 +150,9 @@ pub fn compare(t: &Raster, reference: &Raster) -> Result<Comparison> {
 ///   allowed, with `,` separating the fields only in quotes.
 /// - Lines before the first one that is all numbers are a header and skipped; so are empty lines and lines of
 ///   separators only. After that, every line has the same number of values.
-/// - An empty field, or `NaN`, is a pixel without a temperature.
+/// - An empty field, or `NaN`, is a pixel without a temperature. A line's last field, if empty and unquoted, is
+///   taken as a trailing separator where that makes the line as long as the others (or in the first data line);
+///   a missing last pixel there is written `NaN` or `""`.
 pub fn read_csv(data: &[u8], unit: Unit) -> Result<Raster> {
     let text = std::str::from_utf8(data).map_err(|_| Error::Malformed("CSV is not UTF-8 text".to_owned()))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -161,7 +163,7 @@ pub fn read_csv(data: &[u8], unit: Unit) -> Result<Raster> {
     for (number, line) in text.lines().enumerate() {
         let line = line.trim_end_matches('\r');
         let s = sep.unwrap_or_else(|| Sep::of(line));
-        if s.fields(line).all(|f| unquote(f).is_empty()) {
+        if s.fields(line).all(|f| f.trim().is_empty()) {
             continue; // empty, or separators only
         }
         let start = celsius.len();
@@ -178,9 +180,9 @@ pub fn read_csv(data: &[u8], unit: Unit) -> Result<Raster> {
                 }
             }
         }
-        // A trailing separator ends some exports' lines.
+        // A trailing separator ends some exports' lines (a quoted empty field `""` is a pixel).
         let mut n = celsius.len().saturating_sub(start);
-        if row_ok && n > 1 && s.fields(line).last().is_some_and(|f| unquote(f).is_empty()) && (width == 0 || n == width + 1) {
+        if row_ok && n > 1 && s.fields(line).last().is_some_and(|f| f.trim().is_empty()) && (width == 0 || n == width + 1) {
             celsius.pop();
             n -= 1;
         }
@@ -231,12 +233,22 @@ enum Sep {
 }
 
 impl Sep {
+    /// The separator a line uses: the first of `;`, tab and `,` that appears outside quotes, else spaces.
     fn of(line: &str) -> Sep {
-        if line.contains(';') {
+        let outside = |c: char| {
+            let mut quoted = false;
+            line.chars().any(|ch| {
+                if ch == '"' {
+                    quoted = !quoted;
+                }
+                ch == c && !quoted
+            })
+        };
+        if outside(';') {
             Sep::Semicolon
-        } else if line.contains('\t') {
+        } else if outside('\t') {
             Sep::Tab
-        } else if line.contains(',') && (!line.contains('"') || line.contains("\",")) {
+        } else if outside(',') {
             Sep::Comma
         } else {
             Sep::Space

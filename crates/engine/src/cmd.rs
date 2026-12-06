@@ -551,12 +551,13 @@ static COMMANDS: &[CommandSpec] = &[
                 String::new()
             };
             Ok(format!(
-                "Compared {} pixels{uncompared}: mean bias {:+.4} K, mean absolute error {:.4} K, RMS error {:.4} K, largest deviation {:.4} K ({})",
+                "Compared {} pixels{uncompared}: mean bias {:+.4} K, mean absolute error {:.4} K, RMS error {:.4} K, largest deviation {:.4} K{} ({})",
                 c.compared,
                 c.mean_bias_k,
                 c.mean_absolute_error_k,
                 c.rms_error_k,
                 c.largest_deviation_k,
+                c.worst.map_or(String::new(), |w| format!(" at ({}, {})", w.x, w.y)),
                 if c.meets_targets() { "all targets met" } else { "not all targets met" }
             ))
         },
