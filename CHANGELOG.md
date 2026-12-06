@@ -26,13 +26,23 @@
   Temperatures… › CSV in the viewer, with a Separator box (a download in the browser), `planck-cli export FILE -o
   temps.csv [--separator semicolon]`, command `export.temperatures` with `.csv` or `"format": "csv"` and
   `"separator"`. `planck-cli compare` reads it back ([docs/formats.md](docs/formats.md)).
+- The measurements' statistics can be exported (roadmap P1): one row per measurement with its name, kind, whether
+  the camera stored it, pixel count, minimum, maximum and mean in °C at full precision, and with the parameters'
+  uncertainties given, each one's standard uncertainty. As CSV for a spreadsheet (comma, semicolon with decimal
+  comma, or tab) or JSON for a program (with the shapes and parameters). Export › Measurements… in the viewer
+  (and the File menu; a download in the browser), `planck-cli export FILE --measurements -o stats.csv|stats.json`,
+  command `export.measurements` ([docs/formats.md](docs/formats.md)). A JSON export writes over no saved analysis
+  and no other JSON file but an earlier such export. Every reading in `planck-cli`'s JSON (`inspect --json`, `profile --json`) has a `pixels` count too. No export
+  writes over a saved analysis under a name without `.json` either (Save Analysis As allows one): an existing file
+  holding one is refused by its content, and so is an existing file that can't be read to tell (one that is
+  write-only, say, was written over before; now the export fails with "cannot read … to check it").
 - Export › Picture… and Temperatures… on the desktop ask for the format first, as in the browser, then open the
   save dialog with a matching name. Choosing a type in the save dialog left the suggested `.tiff` name, so the
   file was written as TIFF; now the file is written in the format chosen, and a name not ending in its extension
   (`.csv` for CSV, say) is refused with a message, so another kind of file (another thermogram, a saved analysis)
   can't be picked and written over.
 - No export (temperatures, picture, profile CSV, profile plot) writes over a `.json` file: a saved analysis may
-  have any name ending in `.json`, and no export is JSON.
+  have any name ending in `.json`, and none of these is JSON (the measurements export, which may be, checks its own way).
 - Uncertainty (roadmap P0): give the measurement parameters' standard uncertainties as you assume them (emissivity,
   reflected and air temperature, distance, humidity, window transmission and temperature) and planck propagates
   them to every temperature (first order, as the GUM describes it; each contribution from moving its input by its

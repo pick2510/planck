@@ -1349,6 +1349,17 @@ fn uncertainties_are_propagated_kept_while_browsing_and_shown_as_a_map() {
     s.run("params.set", &json!({"emissivity": 0.5})).unwrap();
     let after = s.reading_uncertainty(i).unwrap().mean.combined_k;
     assert!(after > r.mean.combined_k, "lower emissivity, less certain: {after} vs {}", r.mean.combined_k);
+    // The statistics export carries each reading's uncertainty, and the parameters it was read under.
+    let csv = String::from_utf8(s.measurements_bytes(planck_engine::stats::StatsFormat::Csv(Default::default())).unwrap()).unwrap();
+    assert!(csv.starts_with("name,kind,camera,pixels,min_celsius,max_celsius,mean_celsius,u_min_k,u_max_k,u_mean_k\r\n"), "{csv}");
+    let row = csv.lines().last().unwrap().to_owned();
+    #[allow(clippy::cast_possible_truncation)]
+    let short = after as f32;
+    assert!(row.ends_with(&format!(",{short}")), "{row}");
+    let v: Value = serde_json::from_slice(&s.measurements_bytes(planck_engine::stats::StatsFormat::Json).unwrap()).unwrap();
+    let last = v["measurements"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["uncertainty"]["mean"].to_string(), short.to_string());
+    assert_eq!(v["parameters"]["emissivity"], json!(0.5));
     // The map: in the Thermal view, as its own picture; another view shows temperatures again.
     s.run("view.uncertaintyMap", &json!({"on": true})).unwrap();
     assert!(s.view().uncertainty_map);
@@ -1391,4 +1402,182 @@ fn uncertainties_are_propagated_kept_while_browsing_and_shown_as_a_map() {
     // Cleared: nothing propagated.
     s.run("params.uncertaintyClear", &Value::Null).unwrap();
     assert!(s.doc().unwrap().propagation.is_none() && s.uncertainties().is_empty());
+}
+
+#[test]
+fn measurement_statistics_are_exported_as_csv_and_json() {
+    let dir = temp_dir("stats");
+    let _cleanup = Cleanup(dir.clone());
+    // 8 × 6, each pixel 20 °C + its column.
+    let file = dir.join("a.tiff");
+    tiff(&file, 8, 6, 20.0);
+    let mut s = opened(&file);
+    assert!(s.run("export.measurements", &json!({"path": dir.join("none.csv")})).unwrap_err().contains("no measurements"));
+    let items = json!([
+        {"shape": [1, 1, 3, 2], "name": "Box"},
+        {"shape": [5.5, 2.5], "name": "=1+1, \"x\""},
+        {"shape": [[0, 0], [7, 0]], "name": "Edge"},
+    ]);
+    s.run("measure.add", &json!({ "items": items })).unwrap();
+    // CSV, by its name: by hand, the box covers columns 1–3 of rows 1–2 (21, 22, 23 °C, twice).
+    let csv = dir.join("m.csv");
+    s.run("export.measurements", &json!({ "path": csv })).unwrap();
+    let text = std::fs::read_to_string(&csv).unwrap();
+    let lines: Vec<&str> = text.split("\r\n").collect();
+    assert_eq!(lines[0], "name,kind,camera,pixels,min_celsius,max_celsius,mean_celsius");
+    assert_eq!(lines[1], "Box,box,false,6,21,23,22");
+    // A name like a formula is taken as text, and one with the separator or quotes is quoted.
+    assert_eq!(lines[2], "\"'=1+1, \"\"x\"\"\",spot,false,1,25,25,25");
+    assert!(lines[3].starts_with("Edge,line,false,"), "{}", lines[3]);
+    assert_eq!(lines.len(), 5, "a header, three rows and an empty end: {text:?}");
+    // The same bytes as for a download.
+    let bytes = s.measurements_bytes(planck_engine::stats::StatsFormat::Csv(Default::default())).unwrap();
+    assert_eq!(std::fs::read(&csv).unwrap(), bytes);
+    // A semicolon gives decimal commas; a tab, tabs.
+    tiff(&file, 8, 6, 20.5);
+    let mut s = opened(&file);
+    s.run("measure.add", &json!({ "items": items })).unwrap();
+    s.run("export.measurements", &json!({ "path": csv, "separator": "semicolon" })).unwrap();
+    assert!(std::fs::read_to_string(&csv).unwrap().contains("\r\nBox;box;false;6;21,5;23,5;22,5\r\n"));
+    s.run("export.measurements", &json!({ "path": dir.join("m.txt"), "format": "csv", "separator": "tab" })).unwrap();
+    assert!(std::fs::read_to_string(dir.join("m.txt")).unwrap().contains("\r\nBox\tbox\tfalse\t6\t21.5\t23.5\t22.5\r\n"));
+    // JSON, by its name.
+    let out = dir.join("m.json");
+    s.run("export.measurements", &json!({ "path": out })).unwrap();
+    let v: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(v["planck"], "measurements");
+    assert_eq!(v["file"], json!({"name": "a.tiff", "width": 8, "height": 6}));
+    assert_eq!(v["parameters"], Value::Null, "a TIFF holds temperatures, not raw values");
+    assert_eq!(
+        v["measurements"][0],
+        json!({"name": "Box", "kind": "box", "camera": false, "shape": [1.0, 1.0, 3.0, 2.0], "pixels": 6, "min": 21.5, "max": 23.5, "mean": 22.5})
+    );
+    assert_eq!(v["measurements"][1]["name"], "=1+1, \"x\"", "JSON keeps the name as it is");
+    assert!(v["measurements"][0].get("uncertainty").is_none(), "none given");
+    // A polygon drawn by hand: its kind, its shape as a saved analysis holds it, and the pixels it reads.
+    s.run("measure.add", &json!({ "items": [{ "shape": { "polygon": [[1, 1], [4, 1], [4, 3], [1, 3]] }, "name": "Pg" }] })).unwrap();
+    let d = s.doc().unwrap();
+    let read = d.measurements.last().unwrap().read(&d.t).unwrap();
+    let v: Value = serde_json::from_slice(&s.measurements_bytes(planck_engine::stats::StatsFormat::Json).unwrap()).unwrap();
+    let pg = v["measurements"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((pg["kind"].as_str(), pg["pixels"].as_u64()), (Some("polygon"), Some(read.pixels as u64)));
+    assert_eq!(pg["shape"], json!({ "polygon": [[1.0, 1.0], [4.0, 1.0], [4.0, 3.0], [1.0, 3.0]] }));
+    assert!(read.pixels > 0);
+    // Refused: a separator for JSON, an unknown format or name, and anything another export refuses.
+    assert!(s.run("export.measurements", &json!({ "path": out, "separator": "tab" })).is_err());
+    assert!(s.run("export.measurements", &json!({ "path": dir.join("m.png") })).is_err());
+    assert!(s.run("export.measurements", &json!({ "path": out, "format": "xml" })).is_err());
+    assert!(s.run("export.measurements", &json!({ "path": file, "format": "csv" })).unwrap_err().contains("open thermogram"));
+}
+
+#[test]
+fn a_json_export_never_writes_over_a_saved_analysis_or_other_json() {
+    let dir = temp_dir("stats-json");
+    let _cleanup = Cleanup(dir.clone());
+    let file = dir.join("a.tiff");
+    tiff(&file, 8, 6, 20.0);
+    let mut s = opened(&file);
+    s.run("measure.add", &json!({"items": [{"shape": [1, 1]}]})).unwrap();
+    let export = |s: &mut Session, p: &Path| s.run("export.measurements", &json!({ "path": p, "format": "json" }));
+    // Its own saved analysis, before it exists and after, and any other's by its name.
+    let sidecar = planck_engine::analysis::sidecar_path(&file);
+    assert!(export(&mut s, &sidecar).unwrap_err().contains("saved analysis"));
+    s.run("analysis.save", &json!({})).unwrap();
+    let saved = std::fs::read(&sidecar).unwrap();
+    assert!(export(&mut s, &sidecar).unwrap_err().contains("saved analysis"));
+    assert_eq!(std::fs::read(&sidecar).unwrap(), saved);
+    assert!(export(&mut s, &dir.join("B.JPG.PLANCK.JSON")).unwrap_err().contains("saved analysis"));
+    // One saved under another name, and any other JSON file: only an export of this kind is replaced.
+    let elsewhere = dir.join("site-visit.json");
+    s.run("analysis.save", &json!({ "path": elsewhere })).unwrap();
+    let other = dir.join("package.json");
+    std::fs::write(&other, b"{\"name\": \"x\"}").unwrap();
+    // One with the marker alone is not taken for an export.
+    let marked = dir.join("marked.json");
+    std::fs::write(&marked, b"{\"planck\": \"measurements\", \"notes\": \"mine\"}").unwrap();
+    // Nor an array that would read as one, field by field.
+    let array = dir.join("array.json");
+    std::fs::write(&array, b"[\"measurements\", 1, []]").unwrap();
+    for p in [&elsewhere, &other, &marked, &array] {
+        let before = std::fs::read(p).unwrap();
+        assert!(export(&mut s, p).unwrap_err().contains("not a planck measurements export"), "{}", p.display());
+        assert_eq!(std::fs::read(p).unwrap(), before);
+    }
+    let out = dir.join("stats.json");
+    export(&mut s, &out).unwrap();
+    export(&mut s, &out).unwrap();
+    // Nor through a link to a saved analysis, even one not there yet.
+    #[cfg(unix)]
+    for (link, target) in [("via.json", sidecar.clone()), ("later.json", dir.join("later.planck.json")), ("to-other.json", other.clone())] {
+        let link = dir.join(link);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(export(&mut s, &link).is_err(), "{}", link.display());
+    }
+    assert_eq!(std::fs::read(&sidecar).unwrap(), saved);
+    assert!(!dir.join("later.planck.json").exists());
+    // Nor under a name without .json (Save Analysis As takes one), whatever the export: by what the file holds.
+    let notes = dir.join("notes.txt");
+    s.run("analysis.save", &json!({ "path": notes })).unwrap();
+    let kept = std::fs::read(&notes).unwrap();
+    for (id, params) in [
+        ("export.measurements", json!({ "path": notes, "format": "json" })),
+        ("export.measurements", json!({ "path": notes, "format": "csv" })),
+        ("export.temperatures", json!({ "path": notes, "format": "csv" })),
+    ] {
+        assert!(s.run(id, &params).unwrap_err().contains("saved analysis"), "{id} {params}");
+    }
+    assert_eq!(std::fs::read(&notes).unwrap(), kept);
+    // Also one edited by hand to give "planck" twice: the last counts, as when it is applied.
+    let twice = dir.join("twice.txt");
+    let text = String::from_utf8(kept.clone()).unwrap().replacen('{', "{\"planck\": \"x\",", 1);
+    std::fs::write(&twice, &text).unwrap();
+    assert!(s.run("export.measurements", &json!({ "path": twice, "format": "csv" })).unwrap_err().contains("saved analysis"));
+    // Nor a .json link on to a thermogram's name, even one not there yet.
+    #[cfg(unix)]
+    {
+        let link = dir.join("to-thermogram.json");
+        std::os::unix::fs::symlink(dir.join("missing.BMT"), &link).unwrap();
+        assert!(export(&mut s, &link).unwrap_err().contains("thermogram's name"));
+        assert!(!dir.join("missing.BMT").exists());
+    }
+    // Nor a JSON export under another name linked on to a thermogram.
+    #[cfg(unix)]
+    {
+        let other = dir.join("other.BMT");
+        std::fs::write(&other, b"a thermogram").unwrap();
+        let alias = dir.join("alias.txt");
+        std::os::unix::fs::symlink(&other, &alias).unwrap();
+        assert!(s.run("export.measurements", &json!({ "path": alias, "format": "json" })).unwrap_err().contains("thermogram's name"));
+        assert_eq!(std::fs::read(&other).unwrap(), b"a thermogram");
+    }
+    // A file there that can't be read can't be told from a saved analysis: refused, by every export.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.join("locked.csv");
+        std::fs::write(&locked, &kept).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o200)).unwrap();
+        // (Unless the tests run with the rights to read it anyway.)
+        if std::fs::read(&locked).is_err() {
+            let locked_json = dir.join("locked.json");
+            std::fs::write(&locked_json, b"{}").unwrap();
+            std::fs::set_permissions(&locked_json, std::fs::Permissions::from_mode(0o200)).unwrap();
+            for (id, params) in [
+                ("export.measurements", json!({ "path": locked })),
+                ("export.temperatures", json!({ "path": locked })),
+                ("export.measurements", json!({ "path": locked_json, "format": "json" })),
+            ] {
+                assert!(s.run(id, &params).unwrap_err().contains("cannot read"), "{id}");
+            }
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read(&locked).unwrap(), kept);
+    }
+    // Ordinary destinations stay writable: a large file (past what a saved analysis can be) is not read through.
+    let big = dir.join("big.tif");
+    std::fs::File::create(&big).unwrap().set_len(18 << 20).unwrap();
+    s.run("export.temperatures", &json!({ "path": big })).unwrap();
+    assert!(std::fs::metadata(&big).unwrap().len() < 18 << 20);
+    // A CSV export still refuses every .json name.
+    assert!(s.run("export.measurements", &json!({ "path": out, "format": "csv" })).unwrap_err().contains("saved analysis"));
 }

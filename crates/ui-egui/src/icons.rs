@@ -50,6 +50,7 @@ pub enum Icon {
     ExportTemperatures,
     Uncertainty,
     ExportUncertainty,
+    ExportMeasurements,
     SaveAnalysis,
     ApplyAnalysis,
     RevertAnalysis,
@@ -69,7 +70,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 50] = [
+    pub const ALL: [Icon; 51] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -105,6 +106,7 @@ impl Icon {
         Icon::ExportTemperatures,
         Icon::Uncertainty,
         Icon::ExportUncertainty,
+        Icon::ExportMeasurements,
         Icon::SaveAnalysis,
         Icon::ApplyAnalysis,
         Icon::RevertAnalysis,
@@ -802,6 +804,17 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.line(&[(10.25, 6.75), (10.25, 12.25)], ACTION, c.ink);
             g.line(&[(7.5, 15.0), (13.0, 15.0)], ACTION, c.ink);
             g.disc(4.0, 15.0, 1.6, a2, true);
+            g.arrow((12.5, 7.0), (18.8, 0.8));
+        }
+        Icon::ExportMeasurements => {
+            // The measurements' readings, leaving: a sheet with a row per measurement (a spot, a box), each with
+            // its values.
+            g.page(4.0, 3.5, 16.0, 18.0);
+            g.disc(7.4, 9.0, 1.4, g.hot(), true);
+            g.frame(6.0, 12.6, 8.8, 15.4, 0.4, OUTLINE, c.ink);
+            for y in [9.0, 14.0] {
+                g.line(&[(10.5, y), (13.5, y)], OUTLINE, c.ink);
+            }
             g.arrow((12.5, 7.0), (18.8, 0.8));
         }
         Icon::SaveAnalysis => {
