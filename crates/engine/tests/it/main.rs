@@ -1311,7 +1311,9 @@ fn uncertainties_are_propagated_kept_while_browsing_and_shown_as_a_map() {
     // Saved as a TIFF in kelvin.
     let out = dir.join("u.tif");
     s.run("export.uncertainty", &json!({"path": out.to_string_lossy()})).unwrap();
-    let saved = Thermogram::open(&out).unwrap();
+    // Marked as an uncertainty map: never opened as temperatures.
+    assert!(Thermogram::open(&out).unwrap_err().to_string().contains("uncertainty map"));
+    let saved = planck_thermogram::plain::read_uncertainty_tiff(&std::fs::read(&out).unwrap()).unwrap();
     let d = s.doc().unwrap();
     let combined = d.propagation.as_ref().unwrap().map(&d.t);
     assert_eq!(saved.celsius().len(), combined.len());

@@ -270,3 +270,12 @@ fn a_pixel_one_way_leaves_without_a_temperature_takes_the_other_way() {
     }
     assert!(one_way > 0 && both > 0, "{one_way} one way, {both} both");
 }
+
+#[test]
+fn a_tiny_assumed_uncertainty_does_not_read_as_none() {
+    assert_eq!(Input::Emissivity.format(0.02), "±0.02");
+    assert_eq!(Input::Emissivity.format(0.00004), "±0.00004");
+    assert_eq!(Input::Reflected.format(2.0), "±2 K");
+    assert_eq!(Input::Humidity.format(0.05), "±5 % points");
+    assert_eq!(Input::Humidity.format(0.0000001), "±0.00001 % points");
+}

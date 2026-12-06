@@ -571,6 +571,8 @@ impl Session {
             None => format!("Opened {}: no temperatures in this file", file_name(&doc.path)),
         };
         self.doc = Some(doc);
+        // The map as chosen: the file's own parameters may not take the uncertainties where its sidecar's do.
+        let map = self.view.uncertainty_map;
         self.repropagate();
         self.folder = folder;
         self.thumbs.set_files(&self.files, &self.folder);
@@ -593,6 +595,10 @@ impl Session {
             self.mark_saved();
         }
         // After the sidecar: its parameters may decide whether the uncertainties propagate.
+        if map && self.view.mode == Mode::Thermal && self.doc.as_ref().is_some_and(|d| d.propagation.is_some()) {
+            self.view.uncertainty_map = true;
+            self.invalidate();
+        }
         msg + &applied + &self.uncertainty_note()
     }
 
@@ -1115,13 +1121,14 @@ impl Session {
             Some("tif" | "tiff") => {}
             _ => return Err("the uncertainty map is saved as .tif or .tiff".to_owned()),
         }
-        plain::write_tiff(&self.uncertainty_raster()?, path).map_err(|e| e.to_string())?;
+        let bytes = self.uncertainty_bytes()?;
+        std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         Ok(format!("Saved {}", path.display()))
     }
 
     /// The uncertainty map as a 32-bit float TIFF's bytes, as [`Session::export_uncertainty`] writes it.
     pub fn uncertainty_bytes(&self) -> Result<Vec<u8>, String> {
-        plain::tiff_bytes(&self.uncertainty_raster()?).map_err(|e| e.to_string())
+        plain::uncertainty_tiff_bytes(&self.uncertainty_raster()?).map_err(|e| e.to_string())
     }
 
     fn uncertainty_raster(&self) -> Result<Thermogram, String> {

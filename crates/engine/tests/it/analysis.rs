@@ -647,3 +647,20 @@ fn uncertainties_follow_an_analysis_and_a_refused_one_leaves_the_map_on() {
     assert_eq!(u(&s), was);
     assert!(s.view().uncertainty_map, "the map stays on");
 }
+
+#[test]
+fn the_uncertainty_map_stays_on_when_a_sidecar_makes_the_uncertainties_apply() {
+    // Only the window's temperature is uncertain: the file has no window, its sidecar has one.
+    let dir = temp_dir("analysis-uncertainty-window");
+    let path = radiometric(&dir, "w.jpg");
+    let mut s = opened(&path);
+    s.run("params.set", &json!({"window": 0.8})).unwrap();
+    s.run("analysis.save", &Value::Null).unwrap();
+    s.run("params.uncertainty", &json!({"windowTemperature": 2})).unwrap();
+    s.run("view.uncertaintyMap", &json!({"on": true})).unwrap();
+    // Opened again: the file's own parameters (no window) don't take it, the sidecar's do, and the map stays.
+    let status = s.open(&path, true).unwrap();
+    assert!(s.doc().unwrap().propagation.is_some(), "{status}");
+    assert!(!status.contains("no uncertainties"), "{status}");
+    assert!(s.view().uncertainty_map, "{status}");
+}

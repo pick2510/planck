@@ -250,7 +250,7 @@ is first order: a moved input may make another pixel the coldest or hottest.
 
 | What | How | Tolerance |
 |---|---|---|
-| Each contribution | against `|∂T/∂x|·u` with the derivative taken by central differences a thousand times finer, all seven inputs, at three pixels of a scene at 20 m in humid air behind a window | 1 % |
+| Each contribution | against `\|∂T/∂x\|·u` with the derivative taken by central differences a thousand times finer, all seven inputs, at three pixels of a scene at 20 m in humid air behind a window | 1 % |
 | Combined uncertainty | against a Monte Carlo simulation: 20 000 draws of all seven inputs from normal distributions with the stated uncertainties, as GUM Supplement 1 [10] describes, at three pixels | 3 % of the simulated standard deviation |
 | Measurements | the mean's contributions against how far the mean of a box moves when each input moves; the minimum and maximum against their pixels; spots and lines | 10⁻⁴ K |
 | Range ends | emissivity 1, humidity 1, a short distance and no window: the one-sided difference | 10⁻⁵ K |

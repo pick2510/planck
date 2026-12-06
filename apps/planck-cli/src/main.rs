@@ -1043,6 +1043,10 @@ fn inspect_text(s: &Session) -> String {
             ),
         };
         lines.push(format!("measurement {}: {v}", meas.display_label()));
+        // Where the mean's uncertainty comes from (the shares of the minimum and maximum are in --json).
+        if let (Some(u), Some(_)) = (&u, r) {
+            lines.push(format!("  mean's {}", budget_text(&u.mean, Unit::Celsius)));
+        }
     }
     for n in &m.notes {
         lines.push(format!("note: {n}"));

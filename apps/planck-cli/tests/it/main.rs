@@ -648,6 +648,13 @@ fn uncertainties_given_come_back_with_the_temperatures() {
     let text = String::from_utf8(o.stdout).unwrap();
     assert!(text.contains("uncertainties assumed (k = 1): emissivity ±0.02, reflected temperature ±2 K, relative humidity ±5 % points"), "{text}");
     assert!(text.lines().any(|l| l.starts_with("measurement Bx1: min ") && l.matches(" K").count() == 3), "{text}");
+    // Each input's share of the mean, on the line below.
+    let mut lines = text.lines().skip_while(|l| !l.starts_with("measurement Bx1: "));
+    lines.next();
+    assert!(
+        lines.next().is_some_and(|l| l.starts_with("  mean's standard uncertainty (k = 1), propagated from the assumed: emissivity ±0.02 → ± ")),
+        "{text}"
+    );
     // The map as a TIFF; asked for without uncertainties, refused.
     let out = dir().join("u.tiff");
     let out = out.to_string_lossy();

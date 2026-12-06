@@ -44,6 +44,7 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::Extremes, "Hottest / coldest"),
             (Icon::Params, "Parameters"),
             (Icon::ParamsReset, "Reset parameters"),
+            (Icon::Uncertainty, "Uncertainty map"),
         ],
     ),
     (
@@ -56,7 +57,8 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::ShiftReset, "Reset shift"),
         ],
     ),
-    ("Export", &[(Icon::ExportPicture, "Picture…"), (Icon::ExportTemperatures, "Temperatures…")]),
+    ("Export", &[(Icon::ExportPicture, "Picture…"), (Icon::ExportTemperatures, "Temperatures…"), (Icon::ExportUncertainty, "Uncertainty map…")]),
+    ("Analysis", &[(Icon::SaveAnalysis, "Save analysis"), (Icon::ApplyAnalysis, "Apply analysis…"), (Icon::RevertAnalysis, "File's own")]),
     (
         "View",
         &[

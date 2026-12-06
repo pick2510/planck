@@ -61,8 +61,10 @@ impl Input {
 
     /// An uncertainty of this input as text, in the input's unit: "±0.02", "±2 K", "±5 % points".
     pub fn format(self, u: f64) -> String {
+        // Up to four decimals, or two significant digits where that would read as none.
         let n = |v: f64| {
-            let s = format!("{v:.4}");
+            let d = if v != 0.0 && v.abs() < 5e-5 { decimals(v) } else { 4 };
+            let s = format!("{v:.d$}");
             s.trim_end_matches('0').trim_end_matches('.').to_owned()
         };
         match self {

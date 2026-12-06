@@ -5,12 +5,16 @@
 //! * **PNG**: 16-bit grayscale, each sample in centikelvin (`value / 100 − 273.15` °C), so 0.01 K steps
 //!   from 0 K to 655.35 K (382.2 °C). Pixels without a temperature, or outside that span, are written as 0
 //!   and read back as no temperature.
+//!
+//! planck's uncertainty map is a 32-bit float TIFF too, in kelvin, marked as such in its ImageDescription tag
+//! ([`UNCERTAINTY_DESCRIPTION`]); [`read_tiff`] refuses it, so it is never taken for temperatures.
 
 use std::io::Cursor;
 use std::path::Path;
 
 use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::encoder::{TiffEncoder, colortype};
+use tiff::tags::Tag;
 
 use crate::{Error, MAX_FILE_LEN, Result, SourceFormat, Thermogram, checked_pixels};
 
@@ -20,11 +24,32 @@ fn tiff_err(e: impl std::fmt::Display) -> Error {
     Error::Image(format!("TIFF: {e}"))
 }
 
-/// Reads a single-band TIFF.
+/// The ImageDescription of planck's uncertainty map.
+pub const UNCERTAINTY_DESCRIPTION: &str = "planck uncertainty map: standard uncertainty (k = 1) in kelvin, not temperatures";
+
+/// Reads a single-band TIFF of temperatures; planck's uncertainty map is refused.
 pub fn read_tiff(data: &[u8]) -> Result<Thermogram> {
+    decode_tiff(data, false)
+}
+
+/// Reads planck's uncertainty map: each pixel's standard uncertainty in kelvin, in the thermogram's place for
+/// temperatures (for checking an export; nothing else should take these for temperatures).
+pub fn read_uncertainty_tiff(data: &[u8]) -> Result<Thermogram> {
+    decode_tiff(data, true)
+}
+
+fn decode_tiff(data: &[u8], uncertainty: bool) -> Result<Thermogram> {
     let mut limits = Limits::default();
     limits.decoding_buffer_size = usize::try_from(MAX_FILE_LEN).unwrap_or(usize::MAX);
     let mut decoder = Decoder::new(Cursor::new(data)).map_err(tiff_err)?.with_limits(limits);
+    let is_uncertainty = decoder.get_tag_ascii_string(Tag::ImageDescription).is_ok_and(|d| d == UNCERTAINTY_DESCRIPTION);
+    if is_uncertainty != uncertainty {
+        return Err(Error::NotThermal(if is_uncertainty {
+            "this TIFF is planck's uncertainty map (standard uncertainties in kelvin), not temperatures".to_owned()
+        } else {
+            "this TIFF is not planck's uncertainty map".to_owned()
+        }));
+    }
     let (w, h) = decoder.dimensions().map_err(tiff_err)?;
     let (width, height) = (crate::bytes::us(w), crate::bytes::us(h));
     let n = checked_pixels(width, height)?;
@@ -87,6 +112,19 @@ pub fn tiff_bytes(t: &Thermogram) -> Result<Vec<u8>> {
     let err = |e: tiff::TiffError| Error::Image(format!("cannot encode the temperatures: {e}"));
     let mut out = std::io::Cursor::new(Vec::new());
     TiffEncoder::new(&mut out).map_err(err)?.write_image::<colortype::Gray32Float>(w, h, t.celsius()).map_err(err)?;
+    Ok(out.into_inner())
+}
+
+/// The bytes of an uncertainty map: `t`'s values (standard uncertainties in kelvin) as a 32-bit float TIFF, marked
+/// with [`UNCERTAINTY_DESCRIPTION`].
+pub fn uncertainty_tiff_bytes(t: &Thermogram) -> Result<Vec<u8>> {
+    let (w, h) = dims(t)?;
+    let err = |e: tiff::TiffError| Error::Image(format!("cannot encode the uncertainty map: {e}"));
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut enc = TiffEncoder::new(&mut out).map_err(err)?;
+    let mut image = enc.new_image::<colortype::Gray32Float>(w, h).map_err(err)?;
+    image.encoder().write_tag(Tag::ImageDescription, UNCERTAINTY_DESCRIPTION).map_err(err)?;
+    image.write_data(t.celsius()).map_err(err)?;
     Ok(out.into_inner())
 }
 
