@@ -469,7 +469,7 @@ impl Session {
             doc.applied = None;
         }
         self.replaced = self.replaced.wrapping_add(1);
-        Ok("Back to the file's own measurements and settings".to_owned())
+        Ok(format!("Back to the file's own measurements and settings{}", self.uncertainty_note()))
     }
 
     /// Before another file is shown: each setting of the colour scale and alignment that an applied analysis set,

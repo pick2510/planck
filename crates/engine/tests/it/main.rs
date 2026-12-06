@@ -1281,7 +1281,12 @@ fn a_reference_that_is_a_folder_or_too_large_is_refused_unread() {
 fn uncertainties_are_propagated_kept_while_browsing_and_shown_as_a_map() {
     let dir = temp_dir("uncertainty");
     let _cleanup = Cleanup(dir.clone());
-    let mut s = opened(&flir());
+    // A radiometric file made here, with an atmosphere model (so the humidity acts) and a photo.
+    let mut b = fixture::Builder::pattern_with_photo(80, 60, 2.0, (0.0, 0.0));
+    b.realistic_atmosphere = true;
+    let jpg = dir.join("scene.jpg");
+    std::fs::write(&jpg, b.jpeg()).unwrap();
+    let mut s = opened(&jpg);
     // None at first: nothing propagated, no map.
     assert!(s.doc().unwrap().propagation.is_none());
     assert!(s.run("view.uncertaintyMap", &json!({"on": true})).is_err());
@@ -1329,7 +1334,7 @@ fn uncertainties_are_propagated_kept_while_browsing_and_shown_as_a_map() {
     let msg = s.open(&tif, false).unwrap();
     assert!(msg.contains("no uncertainties") && s.doc().unwrap().propagation.is_none(), "{msg}");
     assert_eq!(s.uncertainties().emissivity, 0.02);
-    s.open(&flir(), false).unwrap();
+    s.open(&jpg, false).unwrap();
     assert!(s.doc().unwrap().propagation.is_some());
     // Cleared: nothing propagated.
     s.run("params.uncertaintyClear", &Value::Null).unwrap();

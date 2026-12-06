@@ -663,4 +663,8 @@ fn the_uncertainty_map_stays_on_when_a_sidecar_makes_the_uncertainties_apply() {
     assert!(s.doc().unwrap().propagation.is_some(), "{status}");
     assert!(!status.contains("no uncertainties"), "{status}");
     assert!(s.view().uncertainty_map, "{status}");
+    // Back to the file's own (no window): the map goes, and the status says why.
+    let msg = s.run("analysis.revert", &Value::Null).unwrap();
+    assert!(msg.contains("no uncertainties: the window temperature changes nothing"), "{msg}");
+    assert!(!s.view().uncertainty_map && s.doc().unwrap().propagation.is_none());
 }

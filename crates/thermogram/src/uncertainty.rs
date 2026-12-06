@@ -209,10 +209,14 @@ pub fn propagate(t: &Thermogram, u: &Uncertainties) -> Result<Option<Propagation
     let inputs: Vec<(Input, f64)> = given.iter().copied().filter(|(i, _)| i.matters(&r)).collect();
     if inputs.is_empty() {
         let names: Vec<&str> = given.iter().map(|(i, _)| i.label()).collect();
-        return Err(Error::Unsupported(format!(
-            "the {} changes nothing in this file (no atmosphere model, or no window): give an uncertainty that acts on it",
-            names.join(", ")
-        )));
+        let window = given.iter().any(|(i, _)| *i == Input::Window);
+        let air = given.iter().any(|(i, _)| *i != Input::Window);
+        let why = match (air, window) {
+            (true, true) => "this file has no atmosphere model and no window",
+            (true, false) => "this file has no atmosphere model",
+            _ => "this file has no window (its transmission is 1)",
+        };
+        return Err(Error::Unsupported(format!("the {} changes nothing: {why}", names.join(", "))));
     }
     let base = r.converter();
     let mut steps = Vec::with_capacity(inputs.len());

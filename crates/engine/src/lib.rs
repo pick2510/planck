@@ -494,7 +494,7 @@ impl Session {
             }
             let text = std::str::from_utf8(data).map_err(|_| format!("{}: not a planck analysis (not UTF-8 text)", file_name(name)))?;
             self.apply_analysis(text).map_err(|e| format!("{}: {e}", file_name(name)))?;
-            return Ok(format!("Applied the analysis from {}", file_name(name)));
+            return Ok(format!("Applied the analysis from {}{}", file_name(name), self.uncertainty_note()));
         }
         let names: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
         let sidecars = analysis::Given::new(sidecars, &names);
@@ -1048,7 +1048,7 @@ impl Session {
         }
         // Propagated once: refused as a whole, or installed.
         let propagation = match self.doc.as_ref() {
-            Some(doc) => uncertainty::propagate(&doc.t, &u).map_err(|e| e.to_string())?,
+            Some(doc) => uncertainty::propagate(&doc.t, &u).map_err(|e| problem_text(&e))?,
             None => None,
         };
         self.uncertainties = u;
@@ -1079,7 +1079,7 @@ impl Session {
         if let Some(doc) = self.doc.as_mut() {
             (doc.propagation, doc.uncertainty_problem) = match uncertainty::propagate(&doc.t, &u) {
                 Ok(p) => (p, None),
-                Err(e) => (None, Some(e.to_string())),
+                Err(e) => (None, Some(problem_text(&e))),
             };
             if doc.propagation.is_none() {
                 self.view.uncertainty_map = false;
@@ -1699,6 +1699,14 @@ fn merge_narrowest(breaks: &mut Vec<f32>, lo: f32, hi: f32) {
         && !breaks.is_empty()
     {
         breaks.remove(i.min(breaks.len() - 1));
+    }
+}
+
+/// An uncertainty refusal as a sentence for the status bar, without the error kind's prefix.
+fn problem_text(e: &planck_thermogram::Error) -> String {
+    match e {
+        planck_thermogram::Error::Unsupported(m) => m.clone(),
+        other => other.to_string(),
     }
 }
 

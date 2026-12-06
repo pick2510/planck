@@ -198,7 +198,7 @@ fn inputs_the_file_does_not_use_contribute_nothing() {
     // Given only inputs that change nothing: refused, not a propagated ± 0.
     let none_act = Uncertainties { distance_m: 1.0, humidity: 0.05, window_k: 2.0, ..Default::default() };
     let e = propagate(&t, &none_act).unwrap_err().to_string();
-    assert!(e.contains("distance, relative humidity, window temperature changes nothing"), "{e}");
+    assert!(e.ends_with("distance, relative humidity, window temperature changes nothing: this file has no atmosphere model and no window"), "{e}");
 }
 
 #[test]
@@ -284,18 +284,23 @@ fn a_tiny_assumed_uncertainty_does_not_read_as_none() {
 
 /// A one-pixel float TIFF (20.5 °C) whose ImageDescription claims `count` bytes it doesn't have.
 fn tiff_claiming_a_description(count: u32) -> Vec<u8> {
+    tiff_described(count, &[])
+}
+
+/// A one-pixel float TIFF (20.5 °C) with `text` after the pixel as its ImageDescription, claimed as `count` bytes.
+fn tiff_described(count: u32, text: &[u8]) -> Vec<u8> {
     let entries: [(u16, u16, u32, u32); 11] = [
-        (256, 3, 1, 1),     // width
-        (257, 3, 1, 1),     // height
-        (258, 3, 1, 32),    // bits per sample
-        (259, 3, 1, 1),     // no compression
-        (262, 3, 1, 1),     // black is zero
-        (270, 2, count, 0), // ImageDescription, ASCII, `count` bytes at offset 0
-        (273, 4, 1, 146),   // strip offset: after the header and the directory
-        (277, 3, 1, 1),     // samples per pixel
-        (278, 3, 1, 1),     // rows per strip
-        (279, 4, 1, 4),     // strip byte count
-        (339, 3, 1, 3),     // float samples
+        (256, 3, 1, 1),                                         // width
+        (257, 3, 1, 1),                                         // height
+        (258, 3, 1, 32),                                        // bits per sample
+        (259, 3, 1, 1),                                         // no compression
+        (262, 3, 1, 1),                                         // black is zero
+        (270, 2, count, if text.is_empty() { 0 } else { 150 }), // ImageDescription, ASCII, after the pixel
+        (273, 4, 1, 146),                                       // strip offset: after the header and the directory
+        (277, 3, 1, 1),                                         // samples per pixel
+        (278, 3, 1, 1),                                         // rows per strip
+        (279, 4, 1, 4),                                         // strip byte count
+        (339, 3, 1, 3),                                         // float samples
     ];
     let mut b = b"II*\0".to_vec();
     b.extend(8u32.to_le_bytes());
@@ -309,6 +314,7 @@ fn tiff_claiming_a_description(count: u32) -> Vec<u8> {
     b.extend(0u32.to_le_bytes());
     assert_eq!(b.len(), 146);
     b.extend(20.5f32.to_le_bytes());
+    b.extend(text);
     b
 }
 
@@ -318,5 +324,26 @@ fn a_tiff_claiming_a_huge_description_reads_without_reading_it() {
         let t = planck_thermogram::plain::read_tiff(&tiff_claiming_a_description(count)).unwrap();
         assert_eq!(t.at(0, 0), Some(20.5), "{count}");
         assert!(planck_thermogram::plain::read_uncertainty_tiff(&tiff_claiming_a_description(count)).is_err());
+    }
+}
+
+#[test]
+fn the_uncertainty_map_is_known_by_its_marker_whatever_follows_it() {
+    use planck_thermogram::plain::{UNCERTAINTY_DESCRIPTION, read_tiff, read_uncertainty_tiff};
+    let marker = UNCERTAINTY_DESCRIPTION.as_bytes();
+    let len = u32::try_from(marker.len()).unwrap();
+    let with = |tail: &[u8]| [marker, tail].concat();
+    // The marker, then nothing, one NUL, nine NULs, or a count claiming far more than the file holds.
+    for (count, text) in [(len, with(b"")), (len + 1, with(b"\0")), (len + 9, with(&[0; 9])), (u32::MAX, with(b"\0"))] {
+        let b = tiff_described(count, &text);
+        assert!(read_tiff(&b).unwrap_err().to_string().contains("uncertainty map"), "{count}");
+        assert_eq!(read_uncertainty_tiff(&b).unwrap().at(0, 0), Some(20.5), "{count}");
+        assert!(!planck_thermogram::probe_bytes("u.tif", &b), "passed over in a folder: {count}");
+    }
+    // Other descriptions, or the marker going on as other text: temperatures.
+    for text in [b"ImageJ=1.54\0".to_vec(), with(b" and more\0")] {
+        let b = tiff_described(u32::try_from(text.len()).unwrap(), &text);
+        assert_eq!(read_tiff(&b).unwrap().at(0, 0), Some(20.5));
+        assert!(planck_thermogram::probe_bytes("t.tif", &b));
     }
 }
