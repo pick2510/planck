@@ -191,7 +191,8 @@ fn is_export(bytes: &[u8]) -> bool {
         version: u64,
         measurements: Vec<IgnoredAny>,
     }
-    serde_json::from_slice::<Export>(bytes).is_ok_and(|e| e.planck == JSON_KIND)
+    // An object (serde would take an array, `["measurements", 1, []]`, for the struct too).
+    bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') && serde_json::from_slice::<Export>(bytes).is_ok_and(|e| e.planck == JSON_KIND)
 }
 
 /// The table as CSV: a header row, then one row per measurement. Temperatures in °C and uncertainties in kelvin, each

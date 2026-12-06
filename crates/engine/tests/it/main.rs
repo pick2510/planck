@@ -1495,7 +1495,10 @@ fn a_json_export_never_writes_over_a_saved_analysis_or_other_json() {
     // One with the marker alone is not taken for an export.
     let marked = dir.join("marked.json");
     std::fs::write(&marked, b"{\"planck\": \"measurements\", \"notes\": \"mine\"}").unwrap();
-    for p in [&elsewhere, &other, &marked] {
+    // Nor an array that would read as one, field by field.
+    let array = dir.join("array.json");
+    std::fs::write(&array, b"[\"measurements\", 1, []]").unwrap();
+    for p in [&elsewhere, &other, &marked, &array] {
         let before = std::fs::read(p).unwrap();
         assert!(export(&mut s, p).unwrap_err().contains("not a planck measurements export"), "{}", p.display());
         assert_eq!(std::fs::read(p).unwrap(), before);
