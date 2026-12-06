@@ -2,7 +2,7 @@
 //! items does what its ribbon control does (a command by id; Open… shows the file dialog) and is greyed out when it
 //! can't now; the system's own items (Hide, Minimise, Full Screen, …) are macOS's.
 //!
-//! The menu bar takes the keys it lists: planck's Cmd+O and Cmd+Q, and the system items' Cmd+H, Cmd+Opt+H, Cmd+W,
+//! The menu bar takes the keys it lists: planck's Cmd+O, Cmd+S, Cmd+Shift+S and Cmd+Q, and the system items' Cmd+H, Cmd+Opt+H, Cmd+W,
 //! Cmd+M and Ctrl+Cmd+F. Other keys (arrows, single letters, Cmd+V for pasting) stay with the window, where text
 //! fields need them too.
 
@@ -23,6 +23,7 @@ struct Item {
 }
 
 const OPEN_DIALOG: &str = "ui.open";
+const SAVE_AS_DIALOG: &str = "ui.saveAnalysisAs";
 
 pub struct MenuBar {
     /// Kept alive: the menu bar shows it.
@@ -37,13 +38,17 @@ impl MenuBar {
         let mut items = Vec::new();
         let mut item = |label: &str, command: &'static str, params: Value, key: Option<Code>| {
             let id = format!("planck:{}", items.len());
-            let item = MenuItem::with_id(id, label, true, key.map(|k| Accelerator::new(Modifiers::META, k)));
+            // Save Analysis As… takes Shift too.
+            let mods = if command == SAVE_AS_DIALOG { Modifiers::META | Modifiers::SHIFT } else { Modifiers::META };
+            let item = MenuItem::with_id(id, label, true, key.map(|k| Accelerator::new(mods, k)));
             items.push(Item { item: item.clone(), command, params, enabled: true });
             item
         };
         let about = item("About planck", "ui.about", Value::Null, None);
         let quit = item("Quit planck", "ui.quit", Value::Null, Some(Code::KeyQ));
         let open = item("Open…", OPEN_DIALOG, Value::Null, Some(Code::KeyO));
+        let save = item("Save Analysis", "analysis.save", Value::Null, Some(Code::KeyS));
+        let save_as = item("Save Analysis As…", SAVE_AS_DIALOG, Value::Null, Some(Code::KeyS));
         let previous = item("Previous File", "file.previous", Value::Null, None);
         let next = item("Next File", "file.next", Value::Null, None);
         let thermal = item("Thermal", "view.mode", json!({ "mode": "thermal" }), None);
@@ -74,7 +79,9 @@ impl MenuBar {
             ],
         )
         .ok()?;
-        let file = Submenu::with_items("File", true, &[&open, &sep(), &previous, &next, &sep(), &PredefinedMenuItem::close_window(None)]).ok()?;
+        let file =
+            Submenu::with_items("File", true, &[&open, &save, &save_as, &sep(), &previous, &next, &sep(), &PredefinedMenuItem::close_window(None)])
+                .ok()?;
         let view = Submenu::with_items(
             "View",
             true,
@@ -123,6 +130,8 @@ impl MenuBar {
             if let Some(it) = self.items.iter().find(|it| it.item.id() == &e.id) {
                 if it.command == OPEN_DIALOG {
                     app.show_open_dialog();
+                } else if it.command == SAVE_AS_DIALOG {
+                    app.show_save_analysis_dialog();
                 } else if it.command == "ui.quit" {
                     // Closed now: `ui.quit` would close the window only in its next frame, and none comes while it is minimised.
                     app.save_before_closing();
@@ -138,7 +147,11 @@ impl MenuBar {
     /// Greys out the items that can't run now (after the frame, so it counts what the frame changed).
     pub fn grey_out(&mut self, app: &App) {
         for it in &mut self.items {
-            let id = if it.command == OPEN_DIALOG { "file.open" } else { it.command };
+            let id = match it.command {
+                OPEN_DIALOG => "file.open",
+                SAVE_AS_DIALOG => "analysis.save",
+                id => id,
+            };
             let enabled = app.disabled_reason(id, &it.params).is_none();
             if enabled != it.enabled {
                 it.item.set_enabled(enabled);

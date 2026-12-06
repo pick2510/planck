@@ -120,6 +120,8 @@ pub struct App {
     session: Session,
     /// The session's file generation the screen state below belongs to.
     generation: u64,
+    /// The same for the measurements (also replaced by an analysis applied).
+    measurements: u64,
     /// A text field or popup had the keyboard at the end of the last frame.
     keyboard_busy: bool,
     fit_view: bool,
@@ -147,6 +149,12 @@ pub struct App {
     downloads: Vec<Download>,
     /// In a browser: the export whose format is being chosen, and the file it was asked for (another file closes it).
     export_choice: Option<(Export, u64)>,
+    /// Leaving a file whose analysis has changes not saved: what was asked, held while the window asks what to do.
+    leave: Option<Leave>,
+    /// What was held is being done now (the changes were saved or let go).
+    leaving: bool,
+    /// The analysis had changes not saved when this frame began (shown in the header).
+    unsaved_shown: bool,
     /// The ribbon's tab shown.
     tab: Tab,
     /// The ribbon shows only its tabs.
@@ -356,6 +364,17 @@ impl SettingsStore for PathBuf {
     }
 }
 
+/// What leaves the file shown, held until its unsaved analysis is saved or let go.
+pub(crate) enum Leave {
+    /// An engine command that opens another file.
+    Run(String, Value),
+    Open(PathBuf),
+    Files(Vec<(String, Vec<u8>)>),
+    /// A saved analysis applied to the file shown (it replaces the changes).
+    Apply(PathBuf),
+    Quit,
+}
+
 /// A file saved in a browser, to be handed to it as a download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Download {
@@ -398,6 +417,7 @@ impl App {
         let mut app = Self {
             session,
             generation: 0,
+            measurements: 0,
             keyboard_busy: false,
             fit_view: true,
             zoom: 1.0,
@@ -415,6 +435,9 @@ impl App {
             open_requested: false,
             downloads: Vec::new(),
             export_choice: None,
+            leave: None,
+            leaving: false,
+            unsaved_shown: false,
             tab: Tab::Home,
             ribbon_minimized: prefs.ribbon_minimized.unwrap_or(false),
             peek: false,
@@ -768,6 +791,23 @@ impl App {
 
     /// Runs an engine command, keeping the window's hold on measurements right when one is removed.
     fn run_engine(&mut self, id: &str, params: &Value) -> Result<String, String> {
+        // At either end of the folder ← or → stays on the file, as a click on it in the strip does: nothing to ask.
+        let at_end = match (id, self.session.position()) {
+            ("file.previous", Some((i, _))) => i == 0,
+            ("file.next", Some((i, n))) => i + 1 >= n,
+            ("file.openAt", Some((i, _))) => params.get("index").and_then(Value::as_u64) == Some(i as u64),
+            _ => false,
+        };
+        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open" | "analysis.apply" | "analysis.revert")
+            && !at_end
+            && self.hold(Leave::Run(id.to_owned(), params.clone()))
+        {
+            return Ok(String::new());
+        }
+        // In a browser there is no folder to write to: the analysis is downloaded.
+        if id == "analysis.save" && self.browser && params.get("path").is_none_or(Value::is_null) {
+            return self.download_analysis().map(|()| String::new());
+        }
         // Which one goes, resolved as the engine resolves it.
         let removing = (id == "measure.remove").then(|| planck_engine::cmd::measurement_target(&self.session, params).ok()).flatten();
         let colours_before = self.session.view().colours;
@@ -789,13 +829,17 @@ impl App {
         // save is the command's error (the window shows the choice all the same).
         // The number of colours and the thresholds whatever changed them (a paste of a colour scale too). Breaks moved
         // (each frame of a drag) change no setting; one removed changes the number of colours.
+        // A saved analysis applied or gone back from (also by opening a file) brings its file's scale: not a choice
+        // to keep for the next start.
+        let analysis = id.starts_with("analysis.") || id.starts_with("file.");
         let pref = match id {
+            _ if analysis => None,
             "view.palette" => Some(Pref::Palette),
             "view.unit" => Some(Pref::Unit),
             _ if self.session.view().colours != colours_before => Some(Pref::Colours),
             _ => None,
         };
-        let transparent_changed = (self.session.view().below, self.session.view().above) != transparent_before;
+        let transparent_changed = !analysis && (self.session.view().below, self.session.view().above) != transparent_before;
         // Thresholds come every frame of a field's drag: then saved once the pointer is let go (see `frame`).
         let transparent_now = transparent_changed && r.is_ok() && !self.threshold_drag;
         if transparent_changed && self.threshold_drag {
@@ -911,6 +955,12 @@ impl App {
     /// Opens files given as bytes with their names (a browser's picked or dropped files): the first by name that
     /// reads is shown; ← and → go through the others.
     pub fn open_files(&mut self, files: Vec<(String, Vec<u8>)>) {
+        // Held without a copy: the files may be large (asked only when there is something to save). A saved
+        // analysis given alone is applied to the file shown: that too replaces the changes.
+        if self.must_ask() {
+            self.leave = Some(Leave::Files(files));
+            return;
+        }
         match self.session.open_files(files) {
             Ok(msg) => self.session.status = msg,
             Err(e) => self.session.status = format!("error: {e}"),
@@ -931,6 +981,11 @@ impl App {
     /// In a browser: the files saved since the last call, to hand to the browser as downloads.
     pub fn take_downloads(&mut self) -> Vec<Download> {
         std::mem::take(&mut self.downloads)
+    }
+
+    /// The analysis shown had changes not saved in the last frame (cheaper than asking the session).
+    pub fn unsaved(&self) -> bool {
+        self.unsaved_shown
     }
 
     /// The session behind the window.
@@ -980,6 +1035,11 @@ impl App {
         self.open_dialog();
     }
 
+    /// Asks where to save the analysis and saves it there, as the File menu's Save analysis as… does.
+    pub fn show_save_analysis_dialog(&mut self) {
+        self.save_analysis_as();
+    }
+
     pub fn busy(&self) -> bool {
         self.session.searching().is_some() || self.session.fit_status() == FitStatus::Running
     }
@@ -1016,10 +1076,144 @@ impl App {
     /// Opens a file. Paths go to the engine directly, not through a command's JSON: a file name need not be valid
     /// UTF-8.
     fn open(&mut self, path: &Path) {
+        if self.hold(Leave::Open(path.to_path_buf())) {
+            return;
+        }
         if let Err(e) = self.session.open(path, true).map(|msg| self.session.status = msg) {
             self.session.status = format!("error: {}: {e}", planck_engine::file_name(path));
         }
         self.follow_session();
+    }
+
+    /// Holds `leave` while the analysis shown has changes not saved (the window then asks); true when held.
+    fn hold(&mut self, leave: Leave) -> bool {
+        if !self.must_ask() {
+            return false;
+        }
+        self.leave = Some(leave);
+        true
+    }
+
+    /// Leaving the file shown now would lose changes to its analysis.
+    fn must_ask(&self) -> bool {
+        !self.leaving && self.session.unsaved()
+    }
+
+    /// Does what was held, now that the changes were saved or let go.
+    pub(super) fn go(&mut self, leave: Leave) {
+        self.leaving = true;
+        match leave {
+            Leave::Run(id, params) => {
+                self.run(&id, &params);
+            }
+            Leave::Open(path) => self.open(&path),
+            Leave::Files(files) => self.open_files(files),
+            Leave::Apply(path) => self.apply_analysis_path(&path),
+            // Closed in this frame; the changes let go of, the close that follows asks nothing.
+            Leave::Quit => {
+                self.session.let_go_of_changes();
+                self.quit = true;
+            }
+        }
+        self.leaving = false;
+    }
+
+    /// The analysis as a browser download, `<file>.planck.json`.
+    fn download_analysis(&mut self) -> Result<(), String> {
+        let (name, bytes) = self.session.analysis_download()?;
+        // The page can't tell whether the browser's own dialog was cancelled: counted as saved, and said so.
+        self.session.status = format!("Downloading {name}; counted as saved (cancelled in the browser? save again)");
+        self.downloads.push(Download { name, bytes });
+        Ok(())
+    }
+
+    /// Asks for an analysis saved for this image and applies it: a file dialog, or in a browser the page's picker
+    /// (a `.planck.json` picked alone applies to the file shown).
+    pub(super) fn apply_analysis_dialog(&mut self) {
+        if self.browser {
+            self.open_requested = true;
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.apply_analysis_dialog_native();
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_analysis_dialog_native(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter("planck analysis", &["json", "JSON"]);
+        if let Some(dir) = self.session.doc().and_then(|d| d.path.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file()
+            && !self.hold(Leave::Apply(path.clone()))
+        {
+            self.apply_analysis_path(&path);
+        }
+    }
+
+    /// The saved analysis a held action would apply (Apply analysis…, a drop, the `analysis.apply` command).
+    pub(super) fn pending_analysis(&self) -> Option<PathBuf> {
+        match self.leave.as_ref()? {
+            Leave::Apply(p) => Some(p.clone()),
+            Leave::Run(id, params) if id == "analysis.apply" => params.get("path").and_then(Value::as_str).map(PathBuf::from),
+            _ => None,
+        }
+    }
+
+    /// Applies the saved analysis at `path` to the file shown.
+    fn apply_analysis_path(&mut self, path: &Path) {
+        let r = self.session.apply_analysis_file(path);
+        self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
+        self.follow_session();
+    }
+
+    /// Asks where to save the analysis (a folder that can't be written, say), and saves it there; true when saved.
+    /// In a browser it is downloaded, as Save analysis does.
+    pub(super) fn save_analysis_as(&mut self) -> bool {
+        if self.browser {
+            self.save_then()
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            let saved = self.save_analysis_as_native();
+            #[cfg(target_arch = "wasm32")]
+            let saved = false;
+            saved
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_analysis_as_native(&mut self) -> bool {
+        let Some(doc) = self.session.doc() else { return false };
+        let side = planck_engine::analysis::sidecar_path(&doc.path);
+        let mut dialog = rfd::FileDialog::new().add_filter("planck analysis", &["json"]).set_file_name(planck_engine::file_name(&side));
+        if let Some(dir) = doc.path.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else { return false };
+        // Not over the analysis about to be applied (it would be lost before it is read).
+        if self.pending_analysis().is_some_and(|p| p == path || planck_thermogram::same_file(&p, &path)) {
+            self.session.status = format!("error: {} is the analysis about to be applied: save elsewhere", planck_engine::file_name(&path));
+            return false;
+        }
+        // The dialog has asked before replacing a file.
+        let r = self.session.save_analysis(Some(&path), true);
+        self.session.status = match &r {
+            Ok(m) => m.clone(),
+            Err(e) => format!("error: {e}"),
+        };
+        r.is_ok()
+    }
+
+    /// Saves the analysis (or downloads it), then does what was held; true when it was saved.
+    pub(super) fn save_then(&mut self) -> bool {
+        let r = if self.browser { self.download_analysis() } else { self.session.save_analysis(None, false).map(|m| self.session.status = m) };
+        match r {
+            Ok(()) => true,
+            Err(e) => {
+                self.session.status = format!("error: {e}");
+                false
+            }
+        }
     }
 
     /// Saves the picture or the temperatures (in the format of the name's extension), with the outcome in the
@@ -1035,6 +1229,17 @@ impl App {
 
     /// Screen state that belonged to the previous file is dropped when another one opens.
     fn follow_session(&mut self) {
+        // The measurements replaced (an analysis applied): what was held for one of them goes.
+        if self.session.measurements_generation() != self.measurements {
+            self.measurements = self.session.measurements_generation();
+            self.renaming = None;
+            self.selected = None;
+            self.drawing = None;
+            self.gesture = match self.gesture {
+                Gesture::Edit(..) => Gesture::Stale,
+                g => g,
+            };
+        }
         if self.session.generation() != self.generation {
             self.generation = self.session.generation();
             self.renaming = None;
@@ -1118,6 +1323,8 @@ impl App {
         let count = self.session.doc().map_or(0, |d| d.measurements.len());
         self.selected = self.selected.filter(|&i| i < count);
         self.ensure_picture(&ctx);
+        // Found once a frame (it compares the whole analysis, which may be large).
+        self.unsaved_shown = self.session.unsaved();
         self.top(root);
         self.status_bar(root);
         // Above the status bar, the window's full width.
@@ -1139,9 +1346,13 @@ impl App {
         self.profile_window(&ctx);
         // Closed by the window's close button or the system: what is still to be saved goes first.
         if ctx.input(|i| i.viewport().close_requested()) {
-            self.save_before_closing();
+            if self.hold(Leave::Quit) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else {
+                self.save_before_closing();
+            }
         }
-        if std::mem::take(&mut self.quit) {
+        if std::mem::take(&mut self.quit) && !self.hold(Leave::Quit) {
             self.save_before_closing();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1154,14 +1365,24 @@ impl App {
     fn handle_input(&mut self, ctx: &egui::Context) {
         // A file dropped on the desktop is a path (its folder is listed). In a browser it is only a name, read by
         // the page and handed over through `open_files`.
+        // Of several, a thermogram before an analysis (its own sidecar then comes with it).
         let dropped = ctx.input(|i| {
-            i.raw.dropped_files.iter().find_map(|f| {
-                let p = f.path();
-                (!p.as_os_str().is_empty()).then(|| p.to_path_buf())
-            })
+            let paths: Vec<PathBuf> = i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect();
+            let thermogram = |p: &&PathBuf| {
+                let ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+                planck_thermogram::EXTENSIONS.contains(&ext.as_str())
+            };
+            paths.iter().find(thermogram).or_else(|| paths.first()).cloned()
         });
         if let Some(path) = dropped.filter(|_| !self.browser) {
-            self.open(&path);
+            // A saved analysis dropped is applied to the file shown, which stays.
+            if planck_engine::analysis::may_be_sidecar(&path.to_string_lossy()) && self.session.doc().is_some() {
+                if !self.hold(Leave::Apply(path.clone())) {
+                    self.apply_analysis_path(&path);
+                }
+            } else {
+                self.open(&path);
+            }
         }
         // Ctrl+F1 and F1 work wherever the keyboard is.
         // A held key repeats: these toggle once per press.
@@ -1210,6 +1431,8 @@ impl App {
             let k = |key| i.key_pressed(key);
             [
                 i.modifiers.command && k(egui::Key::O),
+                i.modifiers.command && !i.modifiers.shift && k(egui::Key::S),
+                i.modifiers.command && i.modifiers.shift && k(egui::Key::S),
                 k(egui::Key::ArrowLeft) || k(egui::Key::PageUp),
                 k(egui::Key::ArrowRight) || k(egui::Key::PageDown),
                 k(egui::Key::F),
@@ -1222,7 +1445,7 @@ impl App {
                 k(egui::Key::Backspace),
             ]
         });
-        let [open, prev, next, fit, thermal, overlay, visible, smooth, escape, enter, backspace] = keys;
+        let [open, save, save_as, prev, next, fit, thermal, overlay, visible, smooth, escape, enter, backspace] = keys;
         // While drawing: Enter ends it, Backspace takes back a point, Esc cancels it (before anything else).
         let drawing = self.drawing.is_some() && !self.keyboard_busy;
         if drawing && enter {
@@ -1248,6 +1471,12 @@ impl App {
         }
         if open {
             self.open_dialog();
+        }
+        if save && self.session.doc().is_some() {
+            self.run("analysis.save", &Value::Null);
+        }
+        if save_as && self.session.doc().is_some() {
+            self.save_analysis_as();
         }
         if prev && self.session.doc().is_some() {
             self.run("file.previous", &Value::Null);

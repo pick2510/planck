@@ -433,6 +433,135 @@ fn render_leaves_temperatures_past_a_threshold_transparent() {
 }
 
 #[test]
+fn a_saved_analysis_is_applied_unless_told_not_to() {
+    let file = thermal_png();
+    let side = format!("{file}.planck.json");
+    let ok = |o: &Output| {
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let out = ok(&cli(&["run", &file, "--cmd", r#"measure.add={"items":[{"shape":"5,1","name":"Warm"}]}"#, "--cmd", "analysis.save"]));
+    assert!(out.contains("Saved the analysis to"), "{out}");
+    assert!(std::path::Path::new(&side).is_file());
+    // Inspect takes it in; --no-analysis reads the file as it is.
+    assert!(ok(&cli(&["inspect", &file])).contains("measurement Warm: 30.0 °C"));
+    assert!(!ok(&cli(&["inspect", &file, "--no-analysis"])).contains("Warm"));
+    // Moved elsewhere, given by --analysis.
+    let elsewhere = dir().join(format!("moved-{}.json", std::path::Path::new(&file).file_name().unwrap().to_string_lossy()));
+    std::fs::rename(&side, &elsewhere).unwrap();
+    assert!(!ok(&cli(&["inspect", &file])).contains("Warm"));
+    assert!(ok(&cli(&["inspect", &file, "--analysis", elsewhere.to_str().unwrap()])).contains("measurement Warm"));
+    // The same pixels under another name: the same image, so it applies.
+    let other = thermal_png();
+    std::fs::copy(&elsewhere, format!("{other}.planck.json")).unwrap();
+    assert!(ok(&cli(&["inspect", &other])).contains("measurement Warm"));
+    // Another image's: an error, not other numbers.
+    let small = dir().join("small.png");
+    image::ImageBuffer::<image::Luma<u16>, _>::from_fn(4, 4, |_, _| image::Luma([29315u16])).save(&small).unwrap();
+    std::fs::copy(&elsewhere, format!("{}.planck.json", small.display())).unwrap();
+    let o = cli(&["inspect", small.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("small.png.planck.json not applied") && err.contains("--no-analysis"), "{err}");
+    assert!(cli(&["inspect", small.to_str().unwrap(), "--no-analysis"]).status.success());
+    assert_eq!(cli(&["inspect", &file, "--analysis", "x.json", "--no-analysis"]).status.code(), Some(2));
+}
+
+#[test]
+fn render_keeps_the_saved_scale_where_no_option_says_otherwise() {
+    let file = thermal_png();
+    let run = |args: &[&str]| {
+        let o = cli(args);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    run(&["run", &file, "--cmd", r#"view.palette={"palette":"inferno"}"#, "--cmd", r#"range.set={"low":20,"high":40}"#, "--cmd", "analysis.save"]);
+    let out = |n: &str| dir().join(format!("{n}-{}", std::path::Path::new(&file).file_name().unwrap().to_string_lossy()));
+    let (saved, given, plain) = (out("saved"), out("given"), out("plain"));
+    run(&["render", &file, "-o", saved.to_str().unwrap()]);
+    run(&["render", &file, "--no-analysis", "--palette", "inferno", "--min", "20", "--max", "40", "-o", given.to_str().unwrap()]);
+    run(&["render", &file, "--no-analysis", "-o", plain.to_str().unwrap()]);
+    let read = |p: &std::path::Path| std::fs::read(p).unwrap();
+    assert_eq!(read(&saved), read(&given), "the saved palette and range");
+    assert_ne!(read(&saved), read(&plain));
+    // A saved range running downwards renders, as the viewer shows it.
+    run(&["run", &file, "--cmd", r#"range.set={"low":40,"high":20}"#, "--cmd", "analysis.save"]);
+    run(&["render", &file, "-o", saved.to_str().unwrap()]);
+    // Given by an option, the range rises.
+    assert_eq!(cli(&["render", &file, "--min", "25", "-o", saved.to_str().unwrap()]).status.code(), Some(1));
+    // --steps gives even bands, also over breaks an analysis placed.
+    run(&["run", &file, "--cmd", r#"range.set={"low":0,"high":40}"#, "--cmd", r#"scale.breaks={"breaks":[10]}"#, "--cmd", "analysis.save"]);
+    run(&["render", &file, "--steps", "2", "-o", saved.to_str().unwrap()]);
+    run(&["render", &file, "--no-analysis", "--palette", "inferno", "--min", "0", "--max", "40", "--steps", "2", "-o", given.to_str().unwrap()]);
+    assert_eq!(read(&saved), read(&given), "even bands");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cant_be_written_keeps_nothing_and_the_analysis_goes_elsewhere() {
+    use std::os::unix::fs::PermissionsExt;
+    let ro = dir().join("read-only");
+    let _ = std::fs::create_dir_all(&ro);
+    let file = ro.join("a.png");
+    std::fs::copy(thermal_png(), &file).unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Where permissions don't hold (run as root), there is nothing to check.
+    let writable = std::fs::write(ro.join("probe"), b"").is_ok();
+    let file_s = file.to_str().unwrap();
+    let add = r#"measure.add={"items":[{"shape":"1,1","name":"Here"}]}"#;
+    if !writable {
+        let o = cli(&["run", file_s, "--cmd", add, "--cmd", "analysis.save"]);
+        assert_eq!(o.status.code(), Some(1));
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains("cannot save a.png.planck.json"), "{err}");
+        let left: Vec<_> = std::fs::read_dir(&ro).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["a.png"], "no sidecar, no temporary file");
+    }
+    // Saved elsewhere by name, and applied from there.
+    let elsewhere = dir().join("ro-elsewhere.planck.json");
+    let save = format!(r#"analysis.save={{"path":{}}}"#, serde_json::to_string(elsewhere.to_str().unwrap()).unwrap());
+    let o = cli(&["run", file_s, "--cmd", add, "--cmd", &save]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = cli(&["inspect", file_s, "--analysis", elsewhere.to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("measurement Here"));
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn every_command_that_opens_a_file_can_leave_its_analysis_out() {
+    let file = thermal_png();
+    std::fs::write(format!("{file}.planck.json"), r#"{"planck":"analysis","version":99}"#).unwrap();
+    // Refused: an error naming the way out, which each command takes.
+    for args in [vec!["inspect", &file], vec!["align", &file], vec!["at", &file, "1", "1"]] {
+        let o = cli(&args);
+        assert_eq!(o.status.code(), Some(1), "{args:?}");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("--no-analysis"), "{args:?}");
+    }
+    assert!(cli(&["inspect", &file, "--no-analysis"]).status.success());
+    // `align` then fails for its own reason (a PNG has no photo), not for the flag.
+    let o = cli(&["align", &file, "--no-analysis"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no visible photo"));
+    // `run` goes on, saying so.
+    let o = cli(&["run", &file, "--cmd", "range.fit"]);
+    assert!(o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("warning: ") && String::from_utf8_lossy(&o.stderr).contains("not applied"));
+    assert!(cli(&["run", &file, "--no-analysis", "--cmd", "range.fit"]).status.success());
+    // So does a refused --analysis; a file opened later still takes its own sidecar.
+    let o = cli(&["run", &file, "--analysis", &format!("{file}.planck.json"), "--cmd", "range.fit"]);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stderr).contains("warning: "), "{}", String::from_utf8_lossy(&o.stderr));
+    let other = thermal_png();
+    let add = r#"measure.add={"items":[{"shape":"1,1","name":"Kept"}]}"#;
+    assert!(cli(&["run", &other, "--no-analysis", "--cmd", add, "--cmd", "analysis.save"]).status.success());
+    let good = dir().join(format!("good-{}.json", std::path::Path::new(&other).file_name().unwrap().to_string_lossy()));
+    std::fs::copy(format!("{other}.planck.json"), &good).unwrap();
+    let open = format!(r#"file.open={{"path":{}}}"#, serde_json::to_string(&other).unwrap());
+    let remove = r#"measure.remove={"name":"Kept"}"#;
+    // The first file (the same pixels) takes --analysis; the one opened next its own sidecar, so Kept is there again.
+    let o = cli(&["run", &file, "--analysis", good.to_str().unwrap(), "--cmd", remove, "--cmd", &open, "--cmd", remove]);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).matches("Removed Kept").count() == 2, "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
 fn compare_measures_a_file_against_a_reference_and_checks_the_targets() {
     let file = thermal_png();
     let d = dir();

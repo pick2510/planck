@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- The analysis can be saved (roadmap P1, project persistence). *Save analysis* (Home › File, the File menu,
+  Ctrl+S / Cmd+S; command `analysis.save`) writes the measurements, measurement parameters, colour scale and photo
+  alignment beside the thermogram, as `<file>.planck.json` ([docs/analysis.md](docs/analysis.md)). The thermogram
+  is never written.
+  - **Opening.** When the file opens again, the sidecar is applied, and the status bar says so. *File's own*
+    (`analysis.revert`) returns to what the file holds, and *Apply analysis…* (`analysis.apply`) applies a sidecar
+    from elsewhere.
+  - **Matching.** A sidecar belongs to its image by a fingerprint of the sensor data, so a renamed copy keeps it.
+    One saved for another image, by a newer planck, or damaged is reported and not applied, and a plain save
+    doesn't write over it.
+  - **Unsaved changes.** Leaving a file with changes not saved (another file, ←/→, the folder strip, quitting)
+    asks: Save, Save as…, Don't save or Cancel. The header shows *● unsaved*.
+  - **Read-only folders.** A save there fails with the reason, and nothing is written. *Save analysis as…*
+    (File menu, Ctrl+Shift+S / Cmd+Shift+S) saves the analysis elsewhere, to apply with *Apply analysis…* or
+    `--analysis PATH`.
+  - **Browser.** Saving downloads the sidecar; a download counts as saved (the page can't see a cancelled browser
+    dialog, and the status bar says so). A sidecar picked or dropped with its thermogram is applied when the file
+    opens, also when the browser renamed it (it goes to the image it was saved for); picked alone, it applies to
+    the file shown. Closing or reloading the tab with changes not saved makes the browser ask first.
+  - **Command line.** `planck-cli` applies the sidecar next to the file in every command that opens one, except
+    `thumbnail`. `--analysis PATH` takes another sidecar for the file named, and `--no-analysis` ignores them (`run`,
+    `align` and `compare` too). `render`
+    keeps the analysis's palette, fixed range, thresholds and alignment unless an option sets them.
+  - **Safety.** planck never saves an analysis to a thermogram's name, and its temporary file never touches a file
+    already there. A change made while another file is read keeps the file shown. An analysis's colour scale stays
+    with its file and is not kept as a preference.
+
+  Changed defaults:
+  - `planck-cli` reads a `<file>.planck.json` beside the file and applies it. Before, there was no such file, so
+    readings of files without one are unchanged.
+  - A sidecar that can't be applied makes `planck-cli` exit with an error, except in `run`, which warns on stderr
+    and goes on without it.
+  - The viewer asks before leaving a file with changes not saved. Before, the changes were dropped silently.
 - Compare with other software (roadmap P0): `planck-cli compare FILE REFERENCE` compares the temperatures pixel by
   pixel with a reference image of the same size (TIFF, 16-bit PNG, or a CSV export as camera makers' programs write
   it) and reports mean bias, mean absolute error, RMS error and the largest deviation with its pixel, each against

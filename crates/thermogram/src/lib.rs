@@ -188,6 +188,28 @@ impl Thermogram {
         self.metadata.radiometry = Some(radiometry);
     }
 
+    /// Identifies the image's sensor data: 64-bit FNV-1a over the width, height and the raw values (radiometric
+    /// files) or the temperatures as read (others), all little-endian. Parameters set later don't change it, as
+    /// they leave the raw values alone; metadata and the visible photo don't count. Not a security hash: it tells a
+    /// changed or different image from the one an analysis was saved for.
+    pub fn fingerprint(&self) -> u64 {
+        const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        const PRIME: u64 = 0x0000_0100_0000_01b3;
+        let mut h = OFFSET;
+        let mut eat = |bytes: &[u8]| {
+            for &b in bytes {
+                h = (h ^ u64::from(b)).wrapping_mul(PRIME);
+            }
+        };
+        eat(&(self.width as u64).to_le_bytes());
+        eat(&(self.height as u64).to_le_bytes());
+        match &self.raw {
+            Some(raw) => raw.iter().for_each(|v| eat(&v.to_le_bytes())),
+            None => self.celsius.iter().for_each(|v| eat(&v.to_bits().to_le_bytes())),
+        }
+        h
+    }
+
     /// How many pixels have no temperature.
     pub fn without_temperature(&self) -> usize {
         self.celsius.iter().filter(|t| !t.is_finite()).count()
@@ -263,6 +285,12 @@ impl Thermogram {
         }
         let data = std::fs::read(path).map_err(io)?;
         Self::from_bytes(&data)
+    }
+
+    /// Whether a file starting with `start` is of a kind planck reads thermograms from (by its first bytes, as
+    /// [`Thermogram::from_bytes`] chooses its reader): FLIR FFF, JPEG, TIFF, PNG or InfraTec IRB.
+    pub fn looks_like_one(start: &[u8]) -> bool {
+        [&b"FFF\0"[..], &[0xFF, 0xD8], b"II*\0", b"MM\0*", b"\x89PNG\r\n\x1a\n", infratec::MAGIC].iter().any(|m| start.starts_with(m))
     }
 
     /// Reads a thermogram from the bytes of a file.

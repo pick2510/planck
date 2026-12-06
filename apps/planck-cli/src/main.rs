@@ -71,9 +71,10 @@ enum Command {
         /// Output image: .png, .jpg or .jpeg.
         #[arg(short, long, value_parser = parse_render_output)]
         output: PathBuf,
-        /// Palette name: camera (the file's own, default), hot-metal, turbo, inferno, white-hot, …
-        #[arg(long, default_value = "camera", value_parser = parse_palette)]
-        palette: Palette,
+        /// Palette name: camera (the file's own), hot-metal, turbo, inferno, white-hot, … (default: the saved
+        /// analysis's, else camera).
+        #[arg(long, value_parser = parse_palette)]
+        palette: Option<Palette>,
         /// What to show: thermal, overlay (photo with the thermal inset) or visible.
         #[arg(long, default_value = "thermal", value_parser = parse_mode)]
         mode: Mode,
@@ -86,10 +87,12 @@ enum Command {
         smooth: bool,
         #[command(flatten)]
         alignment: Alignment,
-        /// Coldest temperature of the palette in °C (default: image minimum).
+        /// Coldest temperature of the palette in °C (default: the saved analysis's fixed range, else the image
+        /// minimum).
         #[arg(long, allow_negative_numbers = true, value_parser = parse_finite_f32)]
         min: Option<f32>,
-        /// Hottest temperature of the palette in °C (default: image maximum).
+        /// Hottest temperature of the palette in °C (default: the saved analysis's fixed range, else the image
+        /// maximum).
         #[arg(long, allow_negative_numbers = true, value_parser = parse_finite_f32)]
         max: Option<f32>,
         /// The palette in this many flat colours (2–64), with even breaks over the range (default: smooth).
@@ -125,6 +128,8 @@ enum Command {
         file: PathBuf,
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        saved: Saved,
     },
     /// Temperatures along a line or polyline, as CSV (distance_px, x, y, celsius; one row per pixel step, the
     /// viewer's Save profile writes the same) or JSON.
@@ -185,6 +190,8 @@ enum Command {
         /// Print each command's outcome as JSON.
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        saved: Saved,
     },
     /// The commands `run` takes: id, what it does, where the viewer offers it, and its parameters.
     Commands {
@@ -304,6 +311,20 @@ struct Params {
     /// Relative humidity in percent.
     #[arg(long, value_parser = parse_percent)]
     humidity: Option<f64>,
+    #[command(flatten)]
+    saved: Saved,
+}
+
+/// Which saved analysis applies when the file opens.
+#[derive(Args, Default)]
+struct Saved {
+    /// Apply this saved analysis (a .planck.json saved for the same image) instead of the one next to the file.
+    #[arg(long, value_name = "PATH", conflicts_with = "no_analysis")]
+    analysis: Option<PathBuf>,
+    /// Ignore the analysis saved next to the file (<file>.planck.json): measurements and settings as the file has
+    /// them.
+    #[arg(long)]
+    no_analysis: bool,
 }
 
 impl Params {
@@ -459,10 +480,35 @@ fn comparison_text(c: &planck_thermogram::compare::Comparison) -> String {
     out
 }
 
-/// A session with `path` open (its folder is not listed) and the parameters applied.
+/// A session with `path` open (its folder is not listed), its analysis applied (the one saved next to it, or
+/// `--analysis`), then the parameters given. A saved analysis that can't be applied is an error: the numbers would
+/// not be the ones saved.
 fn load(path: &Path, params: &Params) -> Result<Session, String> {
+    load_with(path, params, true)
+}
+
+/// `strict` false (`run`): a saved analysis that can't be applied is said on stderr and the file opens without it,
+/// so a script can write over it (`analysis.save` with replace).
+fn load_with(path: &Path, params: &Params, strict: bool) -> Result<Session, String> {
     let mut s = Session::default();
+    s.set_read_sidecars(!params.saved.no_analysis && params.saved.analysis.is_none());
     s.open(path, false).map_err(|e| e.to_string())?;
+    if let planck_engine::analysis::SidecarState::Refused(why) = s.sidecar_state() {
+        let side = planck_engine::file_name(&planck_engine::analysis::sidecar_path(path));
+        if strict {
+            return Err(format!("{side} not applied: {why} (--no-analysis opens the file without it)"));
+        }
+        eprintln!("warning: {side} not applied: {why}");
+    }
+    if let Some(a) = &params.saved.analysis {
+        match s.apply_analysis_file(a) {
+            Ok(_) => {}
+            Err(e) if !strict => eprintln!("warning: {e}"),
+            Err(e) => return Err(e),
+        }
+    }
+    // --analysis names this file's: files opened later (`run`'s file.open) take their own.
+    s.set_read_sidecars(!params.saved.no_analysis);
     params.apply(&mut s)?;
     Ok(s)
 }
@@ -548,7 +594,8 @@ fn run(command: Command) -> Result<String, String> {
             }
         }
         Command::Thumbnail { file, output, palette: pal } => {
-            let s = load(&file, &Params::default())?;
+            // As the folder strip shows it: the file as read, without a saved analysis.
+            let s = load(&file, &Params { saved: Saved { no_analysis: true, analysis: None }, ..Params::default() })?;
             let (w, h, rgba) = planck_engine::thumbs::render(&doc(&s)?.t, pal).ok_or("the file has no temperatures to show")?;
             planck_thermogram::palette::save_rgba(w, h, rgba, &output).map_err(|e| e.to_string())?;
             Ok(String::new())
@@ -570,13 +617,20 @@ fn run(command: Command) -> Result<String, String> {
             params,
         } => {
             let mut s = load(&file, &params)?;
+            // A saved analysis applied: what it set stays where no option says otherwise.
+            let analysed = s.sidecar_state() == planck_engine::analysis::SidecarState::Applied || params.saved.analysis.is_some();
+            let saved = *s.view();
+            let saved_range = (analysed && !saved.auto_range).then_some(saved.range);
             let d = doc(&s)?;
-            let (lo, hi) = match (mode, d.t.stats()) {
-                (Mode::Visible, _) => (0.0, 1.0),
-                (_, Some(stats)) => (min.unwrap_or(stats.min), max.unwrap_or(stats.max)),
-                (_, None) => return Err("the file has no temperatures to render".to_owned()),
+            let (lo, hi) = match (mode, d.t.stats(), saved_range) {
+                (Mode::Visible, ..) => (0.0, 1.0),
+                (_, _, Some((l, h))) => (min.unwrap_or(l), max.unwrap_or(h)),
+                (_, Some(stats), None) => (min.unwrap_or(stats.min), max.unwrap_or(stats.max)),
+                (_, None, None) => return Err("the file has no temperatures to render".to_owned()),
             };
-            if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+            // A saved range may run downwards (as the viewer allows); one given by options rises.
+            let fine = if saved_range.is_some() && min.is_none() && max.is_none() { (hi - lo).abs() > f32::EPSILON } else { lo < hi };
+            if !(lo.is_finite() && hi.is_finite() && fine) {
                 return Err(format!("range {lo} to {hi} °C is empty"));
             }
             let needs_photo = mode == Mode::Overlay || edges > 0.0;
@@ -586,30 +640,40 @@ fn run(command: Command) -> Result<String, String> {
             if mode == Mode::Visible && d.t.visible.is_none() {
                 return Err(planck_thermogram::Error::Unsupported("this file has no visible photo".to_owned()).to_string());
             }
-            s.set_palette(pal);
+            if let Some(pal) = pal.or((!analysed).then_some(Palette::Camera)) {
+                s.set_palette(pal);
+            }
             s.set_mode(mode)?;
             s.set_edges(edges / 100.0)?;
             s.set_interpolate(smooth);
             s.set_range(lo, hi)?;
             if let Some(n) = steps {
+                // Even bands, as the option says: breaks a saved analysis placed go first.
+                s.set_colours(0)?;
                 s.set_colours(usize::from(n))?;
             }
             if !breaks.is_empty() {
                 s.set_breaks(&breaks)?;
             }
-            s.set_transparent(transparent_below, transparent_above)?;
-            s.set_auto_align(!alignment.stored_alignment);
-            let (dx, dy) = alignment.shift.unwrap_or((0.0, 0.0));
+            // Either threshold given: the pair is the options' (half of it saved could leave nothing).
+            let (below, above) = if analysed && transparent_below.is_none() && transparent_above.is_none() {
+                (saved.below, saved.above)
+            } else {
+                (transparent_below, transparent_above)
+            };
+            s.set_transparent(below, above)?;
+            s.set_auto_align(!alignment.stored_alignment && (!analysed || saved.auto_align));
+            let (dx, dy) = alignment.shift.unwrap_or(if analysed { saved.shift } else { (0.0, 0.0) });
             s.set_shift(dx, dy)?;
             // The automatic fit, when the photo is used; without a clearly better fit the stored alignment stays.
-            if needs_photo && !alignment.stored_alignment {
+            if needs_photo && s.view().auto_align {
                 let _ = s.fit_now();
             }
             s.export_render(&output)?;
             Ok(String::new())
         }
-        Command::Align { file, json: as_json } => {
-            let mut s = load(&file, &Params::default())?;
+        Command::Align { file, json: as_json, saved } => {
+            let mut s = load(&file, &Params { saved, ..Params::default() })?;
             let stored = doc(&s)?.stored_geometry.ok_or("the file has no visible photo with alignment data")?;
             let fit = s.fit_now()?;
             #[derive(Serialize)]
@@ -699,8 +763,8 @@ fn run(command: Command) -> Result<String, String> {
             s.export_temperatures(&output, None)?;
             Ok(String::new())
         }
-        Command::Run { file, cmds, json: as_json } => {
-            let mut s = load(&file, &Params::default())?;
+        Command::Run { file, cmds, json: as_json, saved } => {
+            let mut s = load_with(&file, &Params { saved, ..Params::default() }, false)?;
             #[derive(Serialize)]
             struct Outcome {
                 id: String,

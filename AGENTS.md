@@ -13,7 +13,10 @@ rules that fit a small, single-purpose viewer. planck is not a Craft app.
    `clippy::indexing_slicing`), checked or saturating arithmetic, capped sizes (`MAX_PIXELS`, `MAX_FILE_LEN`,
    `align::MAX_GRID`) and bounded loops. Parsers are covered by the hostile-input sweep (truncation, bit flips)
    under `catch_unwind`; a crash fix adds its input to it.
-3. **Never touch the user's files.** planck only reads thermograms. Edits (spots, parameters) stay in memory.
+3. **Never touch the user's files.** planck only reads thermograms. Edits (spots, parameters) stay in memory
+   until the user saves the analysis; planck then writes only its sidecar `<file>.planck.json` (or the name the
+   user chose with *Save analysis as…*, never one with a thermogram's extension, through a temporary file of a
+   new name), never the thermogram, and never without an explicit save ([`docs/analysis.md`](docs/analysis.md)).
    Unsupported or partial behaviour is reported as such (status bar, `notes`, CLI errors), never as success.
 4. **CLI conventions:** `planck-cli` with subcommands; exit 0 success / 1 failure / 2 usage; results on stdout,
    `error: …` on stderr; `--json` means JSON alone on stdout.
@@ -80,8 +83,14 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
     file over the size limit is refused before it is read, and a batch reads at most 512 MiB (all of it stays in the
     page's memory while browsing). A newer pick or drop stops an older one still reading. Opening the batch passes
     over ordinary images and stops after as many files that fail to open as a search does.
-  - *Commands with a path* (`file.open`, `export.*`, `measure.saveProfile`, `measure.compare`, as `planck-cli run` uses them) refuse in a browser, saying
-    where files come from and go instead; the ribbon's Open and Export don't use a path there.
+  - *Commands with a path* (`file.open`, `export.*`, `measure.saveProfile`, `measure.compare`, `analysis.apply`,
+    `analysis.save` with a path, as `planck-cli run` uses them) refuse in a browser, saying where files come from
+    and go instead; the ribbon's Open and Export don't use a path there.
+  - *The saved analysis* (`docs/analysis.md`): Save analysis and Save analysis as… download the sidecar (the page
+    can't see a cancelled browser dialog, so a download counts as saved and the status bar says so); the question
+    before leaving a file offers Download, not Save as…. A `.json` picked or dropped alone applies to the file
+    shown; given with thermograms, one whose name fits none goes to the image it was saved for. Closing or reloading
+    the tab with changes not saved makes the browser ask (`beforeunload`), as quitting the desktop window asks.
   - *The profile's picture* (Save PNG in the profile window) is the plot as drawn on screen, cut from a picture of
     the window: its pixels depend on the renderer, the display's scale and the theme, so it is the one save whose
     bytes may differ from the desktop's (and not an engine command: the engine draws no text). Its samples are saved

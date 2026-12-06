@@ -1,0 +1,917 @@
+//! The analysis of a thermogram, saved beside it: its measurements, measurement parameters, colour scale and photo
+//! alignment, as a sidecar file `<file>.planck.json` (e.g. `IR_0001.jpg.planck.json`). The thermogram is never
+//! written. Format: `docs/analysis.md`.
+//!
+//! A sidecar is applied when its thermogram opens, all or nothing: one saved for another image (by the sensor
+//! data's fingerprint), of an unknown version, or with anything planck can't take is reported and not applied.
+//! Whether the analysis has changed since it was opened or saved is found by comparing it with what was saved or
+//! opened (the *baseline*), so no setter needs to remember it.
+
+use std::path::{Path, PathBuf};
+
+use planck_thermogram::measure::{self, Measurement, Shape};
+use planck_thermogram::{Palette, Radiometry};
+use serde_json::{Map, Value, json};
+
+use crate::{MAX_MEASUREMENTS, ParamsChange, Session, View, file_name};
+
+/// The ending of a sidecar's name, after the thermogram's whole name.
+pub const SUFFIX: &str = ".planck.json";
+/// The schema version this planck writes and reads.
+pub const VERSION: u64 = 1;
+/// A sidecar larger than this is refused unread (500 polylines of 1000 points stay well under it).
+pub const MAX_LEN: u64 = 16 << 20;
+
+/// A name given with thermograms (a browser's pick or drop) that may be an analysis: `<file>.planck.json`, or any
+/// `.json` (a browser renames a download whose name is taken: `a.jpg.planck (1).json`). What it holds decides.
+pub fn may_be_sidecar(name: &str) -> bool {
+    name.get(name.len().saturating_sub(5)..).is_some_and(|end| end.eq_ignore_ascii_case(".json"))
+}
+
+/// The sidecar's path for a thermogram: its whole name with [`SUFFIX`] after it, in the same folder.
+pub fn sidecar_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(SUFFIX);
+    path.with_file_name(name)
+}
+
+/// What became of the open file's sidecar.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SidecarState {
+    /// There was none (or sidecars are not read).
+    None,
+    /// It was applied.
+    Applied,
+    /// It was there but not applied, for this reason. Saving doesn't write over it unless asked to.
+    Refused(String),
+}
+
+/// What an analysis sets besides the view's other settings: kept to undo a refused sidecar, and to go back to the
+/// file's own values.
+#[derive(Clone)]
+pub(crate) struct Snapshot {
+    palette: Palette,
+    auto_range: bool,
+    range: (f32, f32),
+    colours: u8,
+    breaks: Option<Vec<f32>>,
+    below: Option<f32>,
+    above: Option<f32>,
+    auto_align: bool,
+    shift: (f32, f32),
+    measurements: Vec<Measurement>,
+    radiometry: Option<Radiometry>,
+}
+
+/// A number as JSON, as short as the f32 it is (0.1, not 0.10000000149011612); it reads back as the same f32.
+fn num(v: f32) -> Value {
+    format!("{v}").parse::<f64>().ok().filter(|v| v.is_finite()).map_or(Value::Null, Value::from)
+}
+
+fn point(x: f32, y: f32) -> Value {
+    json!([num(x), num(y)])
+}
+
+/// A shape as saved: `[x, y]` a spot, `[x, y, w, h]` a box, `[[x, y], …]` a line (two points) or polyline,
+/// `{"ellipse": [x1, y1, x2, y2]}` an ellipse. Exactly as held, so a camera's box drawn backwards stays so.
+fn shape_json(shape: &Shape) -> Value {
+    match shape {
+        &Shape::Spot { x, y } => point(x, y),
+        &Shape::Area { x, y, w, h } => json!([num(x), num(y), num(w), num(h)]),
+        &Shape::Ellipse { x1, y1, x2, y2 } => json!({ "ellipse": [num(x1), num(y1), num(x2), num(y2)] }),
+        &Shape::Line { x1, y1, x2, y2 } => json!([point(x1, y1), point(x2, y2)]),
+        Shape::Polyline { points } => Value::Array(points.iter().map(|&(x, y)| point(x, y)).collect()),
+    }
+}
+
+/// Part of a sidecar quoted in a message: at most 40 characters (a hostile sidecar may hold megabytes in one).
+fn short(v: impl std::fmt::Display) -> String {
+    let text = v.to_string();
+    match text.char_indices().nth(40) {
+        Some((at, _)) => format!("{}…", text.get(..at).unwrap_or_default()),
+        None => text,
+    }
+}
+
+/// A temperature as saved: a finite number of sensible size (°C).
+fn temperature(v: &Value) -> Option<f32> {
+    #[allow(clippy::cast_possible_truncation)] // bounded
+    v.as_f64().filter(|v| v.is_finite() && v.abs() < 1e6).map(|v| v as f32)
+}
+
+/// A coordinate as saved: a finite number of sensible size.
+fn coord(v: &Value) -> Result<f32, String> {
+    #[allow(clippy::cast_possible_truncation)] // bounded below
+    v.as_f64().filter(|v| v.is_finite() && v.abs() < 1e9).map(|v| v as f32).ok_or_else(|| format!("{} is not a coordinate", short(v)))
+}
+
+fn parse_shape(v: &Value) -> Result<Shape, String> {
+    match v {
+        Value::Array(a) if a.first().is_some_and(Value::is_array) => {
+            if a.len() > measure::MAX_POINTS {
+                return Err(format!("a polyline has at most {} points", measure::MAX_POINTS));
+            }
+            let points = a
+                .iter()
+                .map(|p| match p.as_array().map(Vec::as_slice) {
+                    Some([x, y]) => Ok((coord(x)?, coord(y)?)),
+                    _ => Err(format!("{} is not a point [x, y]", short(p))),
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            measure::path_shape(points)
+        }
+        Value::Array(a) => match a.as_slice() {
+            [x, y] => Ok(Shape::Spot { x: coord(x)?, y: coord(y)? }),
+            [x, y, w, h] => Ok(Shape::Area { x: coord(x)?, y: coord(y)?, w: coord(w)?, h: coord(h)? }),
+            _ => Err(format!("{} is not a shape", short(v))),
+        },
+        Value::Object(o) if o.len() == 1 => match o.get("ellipse").and_then(Value::as_array).map(Vec::as_slice) {
+            Some([x1, y1, x2, y2]) => Ok(Shape::Ellipse { x1: coord(x1)?, y1: coord(y1)?, x2: coord(x2)?, y2: coord(y2)? }),
+            _ => Err(format!("{} is not a shape", short(v))),
+        },
+        _ => Err(format!("{} is not a shape", short(v))),
+    }
+}
+
+/// Whether some of a shape lies on a `w × h` image (a camera's box may be larger than the image, and stays so when
+/// moved; a shape wholly off the image is refused).
+fn touches(shape: &Shape, w: f32, h: f32) -> bool {
+    let on = |x: f32, y: f32| (0.0..w).contains(&x) && (0.0..h).contains(&y);
+    match *shape {
+        Shape::Spot { x, y } => on(x, y),
+        Shape::Area { .. } | Shape::Ellipse { .. } => {
+            let (x0, y0, x1, y1) = match shape.normalized() {
+                Shape::Area { x, y, w, h } => (x, y, x + w, y + h),
+                Shape::Ellipse { x1, y1, x2, y2 } => (x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)),
+                _ => return false,
+            };
+            x0 < w && y0 < h && x1 > 0.0 && y1 > 0.0
+        }
+        Shape::Line { x1, y1, x2, y2 } => on(x1, y1) || on(x2, y2),
+        Shape::Polyline { ref points } => points.iter().any(|&(x, y)| on(x, y)),
+    }
+}
+
+/// The parameters as saved (radiometric files only): as `params.set` takes them, humidity in percent.
+fn params_json(r: &Radiometry) -> Map<String, Value> {
+    let mut p = Map::new();
+    p.insert("emissivity".to_owned(), json!(r.emissivity));
+    if r.models_atmosphere() {
+        p.insert("distance".to_owned(), json!(r.distance_m));
+        p.insert("air".to_owned(), json!(r.atmosphere_c));
+        p.insert("humidity".to_owned(), json!(percent(r.humidity)));
+    }
+    p.insert("reflected".to_owned(), json!(r.reflected_c));
+    p.insert("window".to_owned(), json!(r.window_transmission));
+    p
+}
+
+/// A fraction as the percentage that gives it back exactly when divided by 100 (as `params.set` does), and the
+/// shortest such: 0.37 → 37, not 37.00000000000001. A humidity set in percent always has one near `f × 100`; for
+/// the rare fraction with none, `f × 100`.
+pub(crate) fn percent(f: f64) -> f64 {
+    let p = f * 100.0;
+    let (mut up, mut down) = (p, p);
+    let mut near = vec![p];
+    for _ in 0..8 {
+        up = up.next_up();
+        down = down.next_down();
+        near.extend([up, down]);
+    }
+    near.into_iter().filter(|c| (c / 100.0).to_bits() == f.to_bits()).min_by_key(|c| format!("{c}").len()).unwrap_or(p)
+}
+
+/// Refuses keys other than `keys` in `o` (`what` names the object).
+fn only(o: &Map<String, Value>, what: &str, keys: &[&str]) -> Result<(), String> {
+    match o.keys().find(|k| !keys.contains(&k.as_str())) {
+        Some(k) => Err(format!("{what}: unknown key {}", short(format!("{k:?}")))),
+        None => Ok(()),
+    }
+}
+
+fn object<'a>(v: &'a Value, what: &str) -> Result<&'a Map<String, Value>, String> {
+    v.as_object().ok_or_else(|| format!("{what} is an object"))
+}
+
+fn f32_of(o: &Map<String, Value>, key: &str) -> Result<Option<f32>, String> {
+    match o.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => temperature(v).map(Some).ok_or_else(|| format!("{key}: a temperature in °C, not {}", short(v))),
+    }
+}
+
+fn bool_of(o: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
+    match o.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(v) => Err(format!("{key}: true or false, not {}", short(v))),
+    }
+}
+
+/// An analysis read from a sidecar and checked against the open file, ready to apply.
+struct Parsed {
+    measurements: Vec<Measurement>,
+    params: Option<Map<String, Value>>,
+    palette: Palette,
+    /// `None`: the range follows the image.
+    range: Option<(f32, f32)>,
+    colours: u8,
+    breaks: Option<Vec<f32>>,
+    below: Option<f32>,
+    above: Option<f32>,
+    alignment: Option<(bool, (f32, f32))>,
+}
+
+impl Session {
+    /// The open file's analysis as saved, without the `file` part (what tells whether it has changed).
+    pub(crate) fn analysis_core(&self) -> Result<Map<String, Value>, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let t = &doc.t;
+        let measurements: Vec<Value> = doc
+            .measurements
+            .iter()
+            .map(|m| {
+                let mut o = Map::new();
+                o.insert("name".to_owned(), Value::String(m.display_label()));
+                o.insert("shape".to_owned(), shape_json(&m.shape));
+                // As the camera stored it (a camera's measurement moved or renamed here is one's own).
+                if t.measurements.iter().any(|f| f.shape == m.shape && f.display_label() == m.display_label()) {
+                    o.insert("camera".to_owned(), Value::Bool(true));
+                }
+                Value::Object(o)
+            })
+            .collect();
+        let mut core = Map::new();
+        core.insert("measurements".to_owned(), Value::Array(measurements));
+        core.extend(self.analysis_rest()?);
+        Ok(core)
+    }
+
+    /// What tells whether the analysis has changed, cheaply (asked every frame): the measurements as they are, and
+    /// the rest as saved.
+    pub(crate) fn analysis_state(&self) -> Option<Seen> {
+        let doc = self.doc.as_ref()?;
+        Some((doc.measurements.clone(), self.analysis_rest().ok()?))
+    }
+
+    /// The analysis as saved, but for its measurements.
+    fn analysis_rest(&self) -> Result<Map<String, Value>, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let t = &doc.t;
+        let v = &self.view;
+        let mut scale = Map::new();
+        scale.insert("palette".to_owned(), Value::String(crate::cmd::palette_id(v.palette)));
+        scale.insert("auto".to_owned(), Value::Bool(v.auto_range));
+        if !v.auto_range {
+            scale.insert("low".to_owned(), num(v.range.0));
+            scale.insert("high".to_owned(), num(v.range.1));
+        }
+        if self.breaks_placed() {
+            scale.insert("breaks".to_owned(), Value::Array(self.breaks().into_iter().map(num).collect()));
+        } else {
+            scale.insert("colours".to_owned(), json!(v.colours));
+        }
+        scale.insert("below".to_owned(), v.below.map_or(Value::Null, num));
+        scale.insert("above".to_owned(), v.above.map_or(Value::Null, num));
+        let mut core = Map::new();
+        core.insert(
+            "parameters".to_owned(),
+            t.metadata.radiometry.filter(|_| t.is_radiometric()).map_or(Value::Null, |r| Value::Object(params_json(&r))),
+        );
+        core.insert("scale".to_owned(), Value::Object(scale));
+        core.insert(
+            "alignment".to_owned(),
+            if doc.stored_geometry.is_some() { json!({ "auto": v.auto_align, "shift": point(v.shift.0, v.shift.1) }) } else { Value::Null },
+        );
+        Ok(core)
+    }
+
+    /// The open file's analysis as a sidecar holds it.
+    pub fn analysis_json(&self) -> Result<Value, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let mut o = Map::new();
+        o.insert("planck".to_owned(), Value::String("analysis".to_owned()));
+        o.insert("version".to_owned(), json!(VERSION));
+        o.insert("savedBy".to_owned(), Value::String(format!("planck {}", env!("CARGO_PKG_VERSION"))));
+        o.insert(
+            "file".to_owned(),
+            json!({
+                "name": file_name(&doc.path),
+                "width": doc.t.width(),
+                "height": doc.t.height(),
+                "fingerprint": format!("fnv1a64:{:016x}", doc.fingerprint),
+            }),
+        );
+        o.extend(self.analysis_core()?);
+        Ok(Value::Object(o))
+    }
+
+    /// The sidecar's text for the open file (pretty JSON, ending in a line break; without spaces when that is
+    /// too large). Refused when it would still be larger than a sidecar may be ([`MAX_LEN`]).
+    pub fn analysis_text(&self) -> Result<String, String> {
+        let v = self.analysis_json()?;
+        let mut text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+        if text.len() as u64 >= MAX_LEN {
+            text = serde_json::to_string(&v).map_err(|e| e.to_string())?;
+        }
+        if text.len() as u64 >= MAX_LEN {
+            return Err(format!("the analysis is too large to save (over {} MiB): remove some measurements", MAX_LEN >> 20));
+        }
+        // Saved only as it would be read back: a value the reader refuses (a range end past its bounds, an ellipse
+        // on a file without one) or parameters that give no temperatures would make the whole sidecar refused.
+        self.parse_analysis(&text).map_err(|e| format!("planck couldn't read this analysis back ({e}); change that before saving"))?;
+        if let Some(doc) = self.doc.as_ref()
+            && let Some(r) = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric())
+            && doc.file_state.as_ref().is_some_and(|s| s.radiometry != Some(r))
+            && let Some(p) = r.problem()
+        {
+            return Err(format!("the parameters give no temperatures ({p}); change them before saving"));
+        }
+        Ok(text + "\n")
+    }
+
+    /// The analysis has changed since the file was opened, its sidecar applied, or the analysis saved.
+    pub fn unsaved(&self) -> bool {
+        let Some(doc) = self.doc.as_ref() else { return false };
+        match (&doc.baseline, self.analysis_state()) {
+            (Some(base), Some(now)) => *base != now,
+            _ => false,
+        }
+    }
+
+    /// What became of the open file's sidecar.
+    pub fn sidecar_state(&self) -> SidecarState {
+        self.doc.as_ref().map_or(SidecarState::None, |d| d.sidecar.clone())
+    }
+
+    /// The analysis as it is now counts as saved.
+    pub(crate) fn mark_saved(&mut self) {
+        let state = self.analysis_state();
+        if let Some(doc) = self.doc.as_mut() {
+            doc.baseline = state;
+        }
+    }
+
+    /// The changes not saved are let go of (the window closes without them): [`Session::unsaved`] is false until the
+    /// next change. Nothing is written.
+    pub fn let_go_of_changes(&mut self) {
+        self.mark_saved();
+    }
+
+    /// Saves the analysis to `path` (Save analysis as…: one saved elsewhere is applied with
+    /// [`Session::apply_analysis_file`], it isn't found when the file opens), or next to the thermogram
+    /// (`<file>.planck.json`). A sidecar there that couldn't
+    /// be applied when the file opened (another image's, a newer planck's) is kept unless `replace`. Written to a
+    /// temporary file first, then renamed over the old one, so a failed save leaves the old one whole.
+    pub fn save_analysis(&mut self, path: Option<&Path>, replace: bool) -> Result<String, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        if matches!(self.files, crate::folder::Files::Memory(..)) && path.is_none() {
+            return Err("these files were given without a folder: save the analysis as a download".to_owned());
+        }
+        let target = match path {
+            Some(p) => p.to_path_buf(),
+            None => sidecar_path(&doc.path),
+        };
+        if path.is_none()
+            && !replace
+            && let SidecarState::Refused(why) = &doc.sidecar
+        {
+            return Err(format!(
+                "{} was not applied ({why}); planck keeps it: Save analysis as… to that name, or analysis.save with replace, writes over it",
+                file_name(&target)
+            ));
+        }
+        // A sidecar there that this session never read (opened without sidecars, or written by another program
+        // since): kept unless asked to replace it.
+        if path.is_none() && !replace && doc.sidecar == SidecarState::None && std::fs::symlink_metadata(&target).is_ok() {
+            return Err(format!(
+                "{} is there, and this file was opened without it; planck keeps it: Save analysis as… to that name, or analysis.save with replace, writes over it",
+                file_name(&target)
+            ));
+        }
+        if planck_thermogram::same_file(&target, &doc.path) {
+            return Err("refusing to write the analysis over the thermogram".to_owned());
+        }
+        // Nor over another one: a name with a thermogram's extension is refused.
+        let ext = target.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+        if planck_thermogram::EXTENSIONS.contains(&ext.as_str()) {
+            return Err(format!("refusing to write the analysis to {}: that is a thermogram's name", file_name(&target)));
+        }
+        // A file already there is replaced only when it is a sidecar (JSON): never a thermogram under any name.
+        if let Some(why) = not_a_sidecar(&target) {
+            return Err(format!("refusing to write the analysis over {}: {why}", file_name(&target)));
+        }
+        let text = self.analysis_text()?;
+        write_replacing(&target, text.as_bytes()).map_err(|e| format!("cannot save {}: {e}", file_name(&target)))?;
+        // Written where it is read from (also when that place was chosen by name): what the folder holds now.
+        let beside = path.is_none_or(|p| p == sidecar_path(&doc.path) || planck_thermogram::same_file(p, &sidecar_path(&doc.path)));
+        if beside && let Some(doc) = self.doc.as_mut() {
+            doc.sidecar = SidecarState::Applied;
+        }
+        self.mark_saved();
+        Ok(format!("Saved the analysis to {}", file_name(&target)))
+    }
+
+    /// The sidecar's name and bytes for a download (a browser saves it so), counting the analysis as saved.
+    pub fn analysis_download(&mut self) -> Result<(String, Vec<u8>), String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let name = file_name(&sidecar_path(&doc.path));
+        let text = self.analysis_text()?;
+        self.mark_saved();
+        Ok((name, text.into_bytes()))
+    }
+
+    /// Applies a sidecar's text to the open file, all or nothing, and counts it as saved.
+    pub fn apply_analysis(&mut self, text: &str) -> Result<String, String> {
+        let parsed = self.parse_analysis(text)?;
+        let before = self.snapshot().ok_or("no file is open")?;
+        if let Err(e) = self.apply_parsed(parsed) {
+            self.restore(before);
+            return Err(e);
+        }
+        let after = self.snapshot();
+        if let Some(doc) = self.doc.as_mut()
+            && let Some(after) = after
+        {
+            let first = doc.applied.take().map_or(before, |(first, _)| first);
+            doc.applied = Some((first, after));
+        }
+        self.replaced = self.replaced.wrapping_add(1);
+        self.mark_saved();
+        Ok(String::new())
+    }
+
+    /// Reads a sidecar file and applies it ([`Session::apply_analysis`]).
+    pub fn apply_analysis_file(&mut self, path: &Path) -> Result<String, String> {
+        let text = read_capped(path)?.ok_or_else(|| format!("{} does not exist", file_name(path)))?;
+        self.apply_analysis(&text).map_err(|e| format!("{}: {e}", file_name(path)))?;
+        // The file's own sidecar, applied by hand: read now, so a plain save may write over it.
+        if let Some(doc) = self.doc.as_mut()
+            && planck_thermogram::same_file(path, &sidecar_path(&doc.path))
+        {
+            doc.sidecar = SidecarState::Applied;
+        }
+        Ok(format!("Applied the analysis from {}", file_name(path)))
+    }
+
+    /// Back to the file's own measurements, parameters, colour scale and alignment, as they were before its
+    /// sidecar was applied. The sidecar stays until the analysis is saved again.
+    pub fn revert_analysis(&mut self) -> Result<String, String> {
+        let s = self.doc.as_ref().ok_or("no file is open")?.file_state.clone().ok_or("no file is open")?;
+        self.restore(s);
+        if let Some(doc) = self.doc.as_mut() {
+            doc.applied = None;
+        }
+        self.replaced = self.replaced.wrapping_add(1);
+        Ok("Back to the file's own measurements and settings".to_owned())
+    }
+
+    /// Before another file is shown: each setting of the colour scale and alignment that an applied analysis set,
+    /// and that wasn't changed since, goes back to what it was before (so it doesn't go on to the next file). One
+    /// chosen after the analysis was applied stays, as any choice goes on with the folder's next file.
+    pub(crate) fn leave_analysis(&mut self) {
+        let Some((before, after)) = self.doc.as_ref().and_then(|d| d.applied.clone()) else { return };
+        let v = self.view;
+        if v.palette == after.palette {
+            self.set_palette(before.palette);
+        }
+        // A range following the image moves with it (new parameters): only whether it follows counts then.
+        let range_kept = if after.auto_range { v.auto_range } else { (v.auto_range, v.range) == (false, after.range) };
+        if range_kept {
+            self.view.auto_range = before.auto_range;
+            self.view.range = before.range;
+        }
+        if (v.colours, &self.breaks) == (after.colours, &after.breaks) {
+            self.view.colours = before.colours;
+            self.breaks = before.breaks;
+        }
+        // The thresholds go back only as a pair that makes sense (below under above); else they stay as chosen.
+        let below = if v.below == after.below { before.below } else { v.below };
+        let above = if v.above == after.above { before.above } else { v.above };
+        if !matches!((below, above), (Some(b), Some(a)) if b >= a) {
+            self.view.below = below;
+            self.view.above = above;
+        }
+        if v.auto_align == after.auto_align {
+            self.view.auto_align = before.auto_align;
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> Option<Snapshot> {
+        let doc = self.doc.as_ref()?;
+        let v = &self.view;
+        Some(Snapshot {
+            palette: v.palette,
+            auto_range: v.auto_range,
+            range: v.range,
+            colours: v.colours,
+            breaks: self.breaks.clone(),
+            below: v.below,
+            above: v.above,
+            auto_align: v.auto_align,
+            shift: v.shift,
+            measurements: doc.measurements.clone(),
+            radiometry: doc.t.metadata.radiometry,
+        })
+    }
+
+    fn restore(&mut self, s: Snapshot) {
+        self.set_palette(s.palette);
+        let View { mode, unit, edges, mark_extremes, interpolate, .. } = self.view;
+        self.view = View {
+            palette: s.palette,
+            unit,
+            auto_range: s.auto_range,
+            range: s.range,
+            mode,
+            edges,
+            auto_align: s.auto_align,
+            shift: s.shift,
+            mark_extremes,
+            interpolate,
+            colours: s.colours,
+            below: s.below,
+            above: s.above,
+        };
+        self.breaks = s.breaks;
+        let recompute = self.doc.as_ref().is_some_and(|d| d.t.is_radiometric() && d.t.metadata.radiometry != s.radiometry);
+        if let Some(doc) = self.doc.as_mut() {
+            doc.measurements = s.measurements;
+        }
+        if recompute && let Some(r) = s.radiometry {
+            let auto = self.view.auto_range;
+            self.apply_radiometry(r);
+            // The range restored stays (apply_radiometry fits a following one, which is the same image's fit).
+            self.view.auto_range = auto;
+            if !auto {
+                self.view.range = s.range;
+            }
+        }
+        self.invalidate();
+    }
+
+    fn parse_analysis(&self, text: &str) -> Result<Parsed, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let t = &doc.t;
+        let v: Value = serde_json::from_str(text).map_err(|e| format!("not a planck analysis ({e})"))?;
+        let o = object(&v, "an analysis")?;
+        if o.get("planck").and_then(Value::as_str) != Some("analysis") {
+            return Err("not a planck analysis".to_owned());
+        }
+        let version = o.get("version").and_then(Value::as_u64).ok_or("the analysis has no version")?;
+        if version != VERSION {
+            return Err(format!("analysis version {version}: this planck reads version {VERSION} (a newer planck saved it?)"));
+        }
+        only(o, "analysis", &["planck", "version", "savedBy", "file", "measurements", "parameters", "scale", "alignment"])?;
+        // The image.
+        let f = object(o.get("file").ok_or("the analysis names no file")?, "file")?;
+        only(f, "file", &["name", "width", "height", "fingerprint"])?;
+        // Kept only to be read by people, but of the type the format gives them.
+        if [o.get("savedBy"), f.get("name")].into_iter().flatten().any(|v| !v.is_string()) {
+            return Err("savedBy and file.name are text".to_owned());
+        }
+        let fingerprint = format!("fnv1a64:{:016x}", doc.fingerprint);
+        if f.get("fingerprint").and_then(Value::as_str) != Some(fingerprint.as_str())
+            || f.get("width").and_then(Value::as_u64) != Some(t.width() as u64)
+            || f.get("height").and_then(Value::as_u64) != Some(t.height() as u64)
+        {
+            let name = f.get("name").and_then(Value::as_str).unwrap_or("another file");
+            return Err(format!("it was saved for another image ({}), or the image has changed since", short(name)));
+        }
+        // Measurements.
+        let items = o.get("measurements").and_then(Value::as_array).ok_or("measurements: a list is required")?;
+        if items.len() > MAX_MEASUREMENTS {
+            return Err(format!("at most {MAX_MEASUREMENTS} measurements"));
+        }
+        let (w, h) = (t.width() as f32, t.height() as f32);
+        let mut measurements: Vec<Measurement> = Vec::with_capacity(items.len());
+        // A name the file itself shows more than once (a camera may name two alike) may be used as often; any
+        // other only once.
+        let alike = |lower: &str| t.measurements.iter().filter(|f| f.display_label().to_lowercase() == lower).count().max(1);
+        for item in items {
+            let it = object(item, "a measurement")?;
+            only(it, "a measurement", &["name", "shape", "camera"])?;
+            let name = it.get("name").and_then(Value::as_str).ok_or("each measurement needs a name")?;
+            if bool_of(it, "camera")? == Some(false) {
+                return Err("camera: true, or left out".to_owned());
+            }
+            let shape = parse_shape(it.get("shape").ok_or("each measurement needs a shape")?)?;
+            // Ellipses come from the camera (planck draws none, but one may be moved).
+            if matches!(shape, Shape::Ellipse { .. }) && !t.measurements.iter().any(|m| matches!(m.shape, Shape::Ellipse { .. })) {
+                return Err("an ellipse, but the file has none".to_owned());
+            }
+            if !t.measurements.iter().any(|m| m.shape == shape) && !touches(&shape, w, h) {
+                return Err(format!("{} lies outside the {}×{} image", short(name), t.width(), t.height()));
+            }
+            // A name the file itself shows is taken as the file has it (a camera's label may be longer than one
+            // typed may be).
+            let label =
+                match t.measurements.iter().find(|f| f.display_label() == name && std::mem::discriminant(&f.shape) == std::mem::discriminant(&shape))
+                {
+                    Some(f) => f.label.clone(),
+                    None => measure::check_name(name)?,
+                };
+            let m = Measurement { label, shape };
+            let shown = m.display_label();
+            let lower = shown.to_lowercase();
+            if measurements.iter().filter(|o| o.display_label().to_lowercase() == lower).count() >= alike(&lower) {
+                return Err(format!("two measurements are named {}", short(format!("{name:?}"))));
+            }
+            measurements.push(m);
+        }
+        // Parameters: as `params.set` takes them, for radiometric files; none for the others.
+        let params = match o.get("parameters") {
+            None | Some(Value::Null) => None,
+            Some(p) => {
+                let p = object(p, "parameters")?;
+                only(p, "parameters", &["emissivity", "distance", "reflected", "air", "humidity", "window"])?;
+                if !t.is_radiometric() {
+                    return Err("it sets measurement parameters, but this file holds finished temperatures".to_owned());
+                }
+                Some(p.clone())
+            }
+        };
+        // Colour scale.
+        let s = object(o.get("scale").ok_or("the analysis has no colour scale")?, "scale")?;
+        only(s, "scale", &["palette", "auto", "low", "high", "colours", "breaks", "below", "above"])?;
+        let palette = s.get("palette").and_then(Value::as_str).ok_or("scale: a palette is required")?;
+        let palette = Palette::parse(palette).ok_or_else(|| format!("unknown palette {}", short(format!("{palette:?}"))))?;
+        let auto = bool_of(s, "auto")?.ok_or("scale: auto (true or false) is required")?;
+        let range = match (auto, f32_of(s, "low")?, f32_of(s, "high")?) {
+            (true, None, None) => None,
+            (false, Some(lo), Some(hi)) if (hi - lo).abs() > f32::EPSILON => Some((lo, hi)),
+            (false, Some(lo), Some(hi)) => return Err(format!("range {lo} to {hi} °C is empty")),
+            _ => return Err("scale: low and high exactly when auto is false".to_owned()),
+        };
+        let (colours, breaks) = match (s.get("breaks").filter(|b| !b.is_null()), s.get("colours").filter(|c| !c.is_null())) {
+            (Some(_), Some(_)) => return Err("scale: colours or breaks, not both".to_owned()),
+            (Some(b), None) => {
+                let b = b.as_array().ok_or("breaks: a list of numbers")?;
+                if b.is_empty() || b.len() >= planck_thermogram::palette::MAX_COLOURS {
+                    return Err(format!("give 1 to {} breaks", planck_thermogram::palette::MAX_COLOURS - 1));
+                }
+                let b: Vec<f32> = b
+                    .iter()
+                    .map(|v| temperature(v).ok_or_else(|| format!("breaks: temperatures in °C, not {}", short(v))))
+                    .collect::<Result<_, _>>()?;
+                if b.windows(2).any(|w| w.first() >= w.get(1)) {
+                    return Err("each break needs to be above the one before".to_owned());
+                }
+                #[allow(clippy::cast_possible_truncation)] // below 64
+                (b.len() as u8 + 1, Some(b))
+            }
+            (None, c) => {
+                let n = c.map_or(Some(0), Value::as_u64).ok_or("colours: a whole number")?;
+                let n = usize::try_from(n).map_err(|_| "colours: too many".to_owned())?;
+                crate::check_colours(n)?;
+                #[allow(clippy::cast_possible_truncation)] // at most 64
+                (n as u8, None)
+            }
+        };
+        let (below, above) = (f32_of(s, "below")?, f32_of(s, "above")?);
+        if let (Some(b), Some(a)) = (below, above)
+            && b >= a
+        {
+            return Err("transparent below must be under transparent above".to_owned());
+        }
+        // Photo alignment, for files with a photo.
+        let alignment = match o.get("alignment") {
+            None | Some(Value::Null) => None,
+            Some(a) => {
+                let a = object(a, "alignment")?;
+                only(a, "alignment", &["auto", "shift"])?;
+                let auto = bool_of(a, "auto")?.ok_or("alignment: auto (true or false) is required")?;
+                let shift = match a.get("shift").and_then(Value::as_array).map(Vec::as_slice) {
+                    Some([x, y]) => (coord(x)?, coord(y)?),
+                    _ => return Err("alignment: shift [x, y] is required".to_owned()),
+                };
+                if doc.stored_geometry.is_none() {
+                    return Err("it sets a photo alignment, but this file has no photo alignment".to_owned());
+                }
+                Some((auto, shift))
+            }
+        };
+        Ok(Parsed { measurements, params, palette, range, colours, breaks, below, above, alignment })
+    }
+
+    fn apply_parsed(&mut self, p: Parsed) -> Result<(), String> {
+        // Parameters first: a range following the image fits the temperatures they give.
+        if let Some(params) = &p.params {
+            let doc = self.doc.as_ref().ok_or("no file is open")?;
+            let current = doc.t.metadata.radiometry.map(|r| params_json(&r)).unwrap_or_default();
+            // Only what differs: equal parameters leave the temperatures exactly as they are.
+            let changed = |key: &str| params.get(key).filter(|v| current.get(key) != Some(*v)).and_then(Value::as_f64);
+            let change = ParamsChange {
+                emissivity: changed("emissivity"),
+                distance: changed("distance"),
+                reflected: changed("reflected"),
+                air: changed("air"),
+                humidity: changed("humidity"),
+                window_transmission: changed("window"),
+            };
+            if params.values().any(|v| !v.as_f64().is_some_and(f64::is_finite)) {
+                return Err("parameters: numbers only".to_owned());
+            }
+            if !change.is_empty() {
+                let msg = self.set_params(&change)?;
+                if msg.starts_with("No temperatures") {
+                    return Err(format!("its parameters give {}", msg.to_lowercase()));
+                }
+            }
+        }
+        self.set_palette(p.palette);
+        match p.range {
+            None => self.fit_range(),
+            Some((lo, hi)) => {
+                self.set_range(lo, hi)?;
+            }
+        }
+        match p.breaks {
+            Some(b) => {
+                self.set_breaks(&b)?;
+            }
+            None => {
+                self.breaks = None;
+                self.view.colours = p.colours;
+            }
+        }
+        self.set_transparent(p.below, p.above)?;
+        if let Some((auto, (x, y))) = p.alignment {
+            self.set_auto_align(auto);
+            self.set_shift(x, y)?;
+        }
+        if let Some(doc) = self.doc.as_mut() {
+            doc.measurements = p.measurements;
+        }
+        self.invalidate();
+        Ok(())
+    }
+
+    /// The open file's sidecar applied as it opens (when there is one and sidecars are read): what to add to the
+    /// status.
+    pub(crate) fn apply_sidecar_on_open(&mut self) -> String {
+        let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) else { return String::new() };
+        let mut side = sidecar_path(&path);
+        let text = if !self.read_sidecars {
+            Ok(None)
+        } else {
+            match &self.files {
+                crate::folder::Files::Disk => read_capped(&side),
+                crate::folder::Files::Memory(_, given) => {
+                    let image = self.doc.as_ref().map(|d| (d.fingerprint, d.t.width(), d.t.height()));
+                    match image.and_then(|image| given.find(&side, image)) {
+                        Some((p, data)) if data.len() as u64 > MAX_LEN => Err(format!("{} is too large", file_name(p))),
+                        Some((p, data)) => {
+                            side = p.clone();
+                            String::from_utf8(data.to_vec()).map(Some).map_err(|_| format!("{} is not text", file_name(&side)))
+                        }
+                        None => Ok(None),
+                    }
+                }
+            }
+        };
+        let (state, msg) = match text {
+            Ok(None) => (SidecarState::None, String::new()),
+            Ok(Some(text)) => match self.apply_analysis(&text) {
+                Ok(_) => (SidecarState::Applied, format!("; analysis from {}", file_name(&side))),
+                Err(e) => (SidecarState::Refused(e.clone()), format!("; {} not applied: {e}", file_name(&side))),
+            },
+            Err(e) => (SidecarState::Refused(e.clone()), format!("; {e}")),
+        };
+        if let Some(doc) = self.doc.as_mut() {
+            doc.sidecar = state;
+        }
+        msg
+    }
+}
+
+/// The image a sidecar was saved for: fingerprint (as written), width, height.
+type Image = (String, u64, u64);
+
+/// The analysis in a form that is cheap to compare: the measurements, and the rest as saved.
+pub(crate) type Seen = (Vec<Measurement>, Map<String, Value>);
+
+/// Analyses given as bytes with thermograms (a browser's pick or drop): by name, and those whose name fits none
+/// of the files (a browser renames a download whose name is taken: `a.jpg.planck (1).json`) by the image they
+/// say they were saved for, read once when given.
+pub(crate) struct Given {
+    by_name: std::collections::HashMap<PathBuf, std::sync::Arc<Vec<u8>>>,
+    strays: Vec<(PathBuf, Image, std::sync::Arc<Vec<u8>>)>,
+}
+
+impl Given {
+    /// `sidecars` given with the files named `files` (the last of a name given twice counts).
+    pub(crate) fn new(sidecars: Vec<(PathBuf, Vec<u8>)>, files: &[PathBuf]) -> Given {
+        let mut by_name = std::collections::HashMap::new();
+        let mut strays = Vec::new();
+        for (path, data) in sidecars {
+            if files.iter().any(|f| sidecar_path(f) == path) {
+                by_name.insert(path, std::sync::Arc::new(data));
+            } else if let Some(image) = recorded(&data) {
+                strays.push((path, image, std::sync::Arc::new(data)));
+            }
+        }
+        strays.sort_by(|a, b| a.0.cmp(&b.0));
+        Given { by_name, strays }
+    }
+
+    /// The analysis for the file whose sidecar is named `side`, showing this image (fingerprint, width, height).
+    fn find(&self, side: &Path, (fingerprint, width, height): (u64, usize, usize)) -> Option<(&PathBuf, &std::sync::Arc<Vec<u8>>)> {
+        let image = (format!("fnv1a64:{fingerprint:016x}"), width as u64, height as u64);
+        self.by_name.get_key_value(side).or_else(|| self.strays.iter().find(|(_, i, _)| *i == image).map(|(p, _, d)| (p, d)))
+    }
+}
+
+/// The image a sidecar says it was saved for (fingerprint, width, height); `None` for anything else (another
+/// `.json`, one too large).
+fn recorded(data: &[u8]) -> Option<Image> {
+    if data.len() as u64 > MAX_LEN {
+        return None;
+    }
+    let v = serde_json::from_slice::<Value>(data).ok()?;
+    let f = v.get("file")?;
+    Some((f.get("fingerprint")?.as_str()?.to_owned(), f.get("width")?.as_u64()?, f.get("height")?.as_u64()?))
+}
+
+/// Writes `data` to `target` through a temporary file beside it, renamed over it once whole, so a failed write
+/// leaves the old one as it was. The temporary file is new (never one that is there already, such as a
+/// thermogram of that name): created only where nothing has the name, else the next name is tried.
+fn write_replacing(target: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    // Not the process id: WASI has none.
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    let mut last = None;
+    for n in 0..100u32 {
+        let mut name = target.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+        name.push(format!(".{stamp:08x}-{n}.planck-tmp"));
+        let tmp = target.with_file_name(name);
+        let written = match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            // Closed at the end of this arm, before the rename.
+            Ok(mut file) => file.write_all(data).and_then(|()| file.sync_all()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last = Some(e);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let r = written.and_then(|()| std::fs::rename(&tmp, target));
+        if r.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return r;
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("no free temporary name")))
+}
+
+/// Why the file at `path`, when there is one, must not be replaced by an analysis: it isn't a plain file, or it
+/// begins as a thermogram or an image does, whatever its name. `None` when there is none, or it may be replaced
+/// (a sidecar, a damaged one, other text).
+fn not_a_sidecar(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let meta = if meta.file_type().is_symlink() { std::fs::metadata(path).ok()? } else { meta };
+    if !meta.is_file() {
+        return Some("it is not a file".to_owned());
+    }
+    let mut start = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut start));
+    match read {
+        Err(e) => Some(format!("it can't be read ({e})")),
+        Ok(_) if planck_thermogram::Thermogram::looks_like_one(&start) => Some("it is a thermogram or an image".to_owned()),
+        Ok(_) => None,
+    }
+}
+
+/// A sidecar's text: `None` when there is no such file; refused when larger than [`MAX_LEN`] or not text.
+fn read_capped(path: &Path) -> Result<Option<String>, String> {
+    use std::io::Read;
+    // A pipe or a device would block the open, or never end: only a plain file is read.
+    match std::fs::metadata(path) {
+        Ok(m) if !m.is_file() => return Err(format!("{} is not a file", file_name(path))),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read {}: {e}", file_name(path))),
+    }
+    // Opened without waiting (a pipe put there since the check would block an open), then checked again.
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = match options.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read {}: {e}", file_name(path))),
+    };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(format!("{} is not a file", file_name(path)));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_LEN + 1).read_to_end(&mut bytes).map_err(|e| format!("cannot read {}: {e}", file_name(path)))?;
+    if bytes.len() as u64 > MAX_LEN {
+        return Err(format!("{} is too large", file_name(path)));
+    }
+    String::from_utf8(bytes).map(Some).map_err(|_| format!("{} is not text", file_name(path)))
+}
