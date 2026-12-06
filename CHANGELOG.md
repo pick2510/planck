@@ -10,7 +10,9 @@
   `"separator"`. `planck-cli compare` reads it back ([docs/formats.md](docs/formats.md)).
 - Export › Picture… and Temperatures… on the desktop ask for the format first, as in the browser, then open the
   save dialog with a matching name. Choosing a type in the save dialog left the suggested `.tiff` name, so the
-  file was written as TIFF; now the temperatures are written in the format chosen, whatever the name.
+  file was written as TIFF; now the file is written in the format chosen, and a name not ending in its extension
+  (`.csv` for CSV, say) is refused with a message, so another kind of file (another thermogram, a saved analysis)
+  can't be picked and written over.
 - No export (temperatures, picture, profile CSV, profile plot) writes over a `.json` file: a saved analysis may
   have any name ending in `.json`, and no export is JSON.
 

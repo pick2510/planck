@@ -268,6 +268,21 @@ impl ExportFormat {
         }
     }
 
+    /// A name the save dialog returned, if it ends in one of the format's extensions; else why not. The dialog
+    /// doesn't enforce its filter, and the format is written whatever the name: without this a file of another
+    /// kind (another thermogram, a saved analysis) could be picked and written over.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the browser has no save dialog
+    fn check_name(self, path: &Path) -> Result<(), String> {
+        let (_, extensions) = self.name("");
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+        if ext.as_deref().is_some_and(|e| extensions.contains(&e)) {
+            Ok(())
+        } else {
+            let list: Vec<String> = extensions.iter().map(|e| format!(".{e}")).collect();
+            Err(format!("for {}, the name must end in {}; nothing saved", self.label(), list.join(" or ")))
+        }
+    }
+
     /// The format's label, in the chooser and the save dialog's filter.
     fn label(self) -> &'static str {
         match self {
@@ -1630,9 +1645,8 @@ impl App {
         }
     }
 
-    /// Asks where to save, suggesting a name in the chosen format. The temperatures are written in that format
-    /// whatever the name; the picture follows the name's extension (.png or .jpg), and any other is refused with a
-    /// message, nothing written.
+    /// Asks where to save, suggesting a name in the chosen format. A name not ending in one of the format's
+    /// extensions is refused with a message, nothing written ([`ExportFormat::check_name`]).
     #[cfg(not(target_arch = "wasm32"))]
     fn export_dialog_native(&mut self, format: ExportFormat) {
         let Some(doc) = self.session.doc() else { return };
@@ -1643,7 +1657,11 @@ impl App {
             d = d.set_directory(dir);
         }
         let Some(path) = d.save_file() else { return };
-        // The engine refuses to write over the thermogram being viewed.
+        if let Err(e) = format.check_name(&path) {
+            self.session.status = format!("error: {e}");
+            return;
+        }
+        // The engine refuses to write over the thermogram being viewed, or a saved analysis.
         self.export(&path, format);
     }
 
@@ -2415,4 +2433,25 @@ fn write_screenshot(path: &Path, image: &egui::ColorImage) -> Result<(), String>
     let data: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
     let img = image::RgbaImage::from_raw(w, h, data).ok_or("screenshot size mismatch")?;
     img.save_with_format(path, image::ImageFormat::Png).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_save_dialog_name_must_end_in_the_formats_extension() {
+        let csv = ExportFormat::Temperatures(TemperatureFormat::Csv(CsvSeparator::Semicolon));
+        let tiff = ExportFormat::Temperatures(TemperatureFormat::Tiff);
+        let jpeg = ExportFormat::Render(RenderFormat::Jpeg);
+        for (f, ok) in [(csv, "t.csv"), (csv, "T.CSV"), (tiff, "t.tif"), (tiff, "t.tiff"), (jpeg, "r.jpeg"), (jpeg, "r.JPG")] {
+            assert!(f.check_name(Path::new(ok)).is_ok(), "{ok}");
+        }
+        // Another thermogram, a saved analysis, another format, no extension: refused, saying what fits.
+        for (f, bad) in [(csv, "IR_0002.bmt"), (csv, "notes.txt"), (csv, "site.json"), (tiff, "t.png"), (jpeg, "r"), (tiff, "a.irb")] {
+            assert!(f.check_name(Path::new(bad)).is_err(), "{bad}");
+        }
+        let e = tiff.check_name(Path::new("x.bmt")).unwrap_err();
+        assert!(tiff.name("").1.iter().all(|x| e.contains(&format!(".{x}"))), "names what fits: {e}");
+    }
 }
