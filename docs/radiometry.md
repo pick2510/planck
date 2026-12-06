@@ -33,8 +33,8 @@ signal a black body at temperature `T` gives. planck knows two kinds.
     W(T) = R1 / (R2 · (exp(B / T) − F)) − O          T(W) = B / ln(R1 / (R2 · (W + O)) + F)
 
 This is the Planck-shaped calibration curve of infrared cameras, `V = R / (exp(B / T) − F) + O`, with `R`, `B`,
-`F` and `O` fitted to black-body measurements [2, eq. 10 and 12; after 3]. `B` plays the part of `c₂/λ` at the
-band's effective wavelength [2, eq. 11]. The file splits `R` into `R1 / R2` and stores `O` with the opposite sign
+`F` and `O` fitted to black-body measurements [2, eq. 10 and 11; after 3]. `B` plays the part of `c₂/λ` at the
+band's effective wavelength [2, eq. 12]. The file splits `R` into `R1 / R2` and stores `O` with the opposite sign
 [F1]. Raw values are this signal directly.
 
 **Calibration table** (InfraTec IRB files). The file lists raw values for up to five black-body temperatures and
@@ -101,8 +101,9 @@ have all of them zero, which gives `τ = 1` at every distance.
 
 **Range.** With typical constants (`X = 1.9`, so the second band enters with a negative weight, and negative
 `β`), `τ` falls with distance and stays within 0..1 up to 500 m from −20 to 40 °C at any humidity. Further away
-in warm, humid air it eventually rises again or falls below zero (from about 870 m in saturated air at 40 °C).
-planck keeps `τ` within 0..1 and refuses parameters with `τ` near zero (section 5).
+in warm, humid air it eventually falls below zero (from about 870 m in saturated air at 40 °C, 1 700 m at 30 °C,
+3 800 m at 20 °C). planck keeps `τ` within 0..1 and refuses parameters once almost nothing reaches the camera
+(section 5); just short of that, temperatures are still computed but mean little.
 
 ## 5. Numerical behaviour and bounds
 
@@ -115,7 +116,9 @@ temperatures). Every result is a temperature above absolute zero or no temperatu
 | `ε·τ·w` at or below `2.2·10⁻¹⁶` (the rounding of a double): almost nothing of the object reaches the camera | refused with that reason |
 | A raw value smaller than the reflection, the air and the window alone give (`W(T_obj) ≤ 0`) | no temperature at that pixel |
 | A raw value outside a calibration table's points | no temperature at that pixel |
-| A fitted curve's raw value at or below its zero (`W + O ≤ 0`) | no temperature at that pixel |
+| A fitted curve's signal at or below its zero (`W + O ≤ 0`), also where `F > 1` would give a temperature from beyond the curve's pole | no temperature at that pixel |
+| With `F < 1`, a signal at or above the curve's limit for infinite temperature, `R1 / (R2 · (1 − F)) − O` | no temperature at that pixel |
+| Constants that would give a temperature beyond floating point or at absolute zero (e.g. an absurd `B`) | no temperature at that pixel |
 | Very small `ε` or `w`, very hot or cold surroundings | a temperature, possibly far outside the camera's range: the equations hold, the result is only as good as the parameters |
 
 Pixels without a temperature are counted and named: when a file opens ("N pixels have no temperature with the
@@ -170,8 +173,8 @@ The table is computed by a test, which fails if it differs from what planck comp
 |---|---|---|
 | Each correction (emissivity, reflected temperature, atmospheric transmission, window, calibration table) | planck against worked examples computed independently by `docs/radiometry-reference.py` (plain Python from the equations above, not from planck's code) | 10⁻⁶ K; raw values 10⁻⁴ |
 | Round trip `T → raw → T` | 1 620 synthetic scenes per calibration (−40 to 500 °C, `ε` 0.1 to 1, surroundings colder and warmer, no air to 100 m of humid air, no window to one passing 30 %) through a second implementation of the measurement equation in the tests and back through planck, for a fitted curve and a table | 0.001 K (raw values outside the table are skipped) |
-| Files | every pixel of a generated radiometric JPEG and IRB file against the reference for its stored raw value; and against the scene it was made from | 0.001 K; plus half a raw step |
-| Bounds | the cases in section 5; every raw value 0 to 65535 under extreme parameters | as stated |
+| Files | every pixel of a generated radiometric JPEG and IRB file against the reference for its stored raw value; for the JPEG also against the scene it was made from (at 1 m, so the air plays little part) | 0.001 K; plus half a raw step |
+| Bounds | the cases in section 5, with fitted curves of `F` below, at and above 1; every raw value 0 to 65535 under extreme parameters | as stated |
 | Atmosphere model | `τ` against the reference, and its range (section 4) | 10⁻¹² |
 | Units | a scene read with changed parameters gives the same object temperature through curves with other `R1`, `R2` and `O` (section 2) | 10⁻⁶, relative |
 | Sensitivity | the table in section 6 | exact text |
@@ -185,7 +188,7 @@ Comparisons with camera makers' software and physical validation are separate st
    Temperature Measurement and Non-Destructive Testing.* Sensors 14 (2014) 12305–12348.
    [doi:10.3390/s140712305](https://doi.org/10.3390/s140712305) (open access).
 2. H. Budzier, G. Gerlach: *Calibration of Infrared Cameras with Microbolometers.* AMA Conferences 2015, IRS²
-   2015, 890–894. [doi:10.5162/irs2015/1.1](https://doi.org/10.5162/irs2015/1.1) (open access).
+   2015, 889–894. [doi:10.5162/irs2015/1.1](https://doi.org/10.5162/irs2015/1.1) (open access).
 3. N. Horny: *FPA camera standardisation.* Infrared Physics & Technology 44 (2003) 109–119. Cited by [2]; not
    read for planck.
 4. CODATA 2018 recommended values: second radiation constant `c₂ = 1.438 776 877 · 10⁻² m·K` (exact since the 2019

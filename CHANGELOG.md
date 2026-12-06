@@ -10,7 +10,9 @@
   Parameters under which almost none of the object's radiation reaches the camera (`ε·τ·w` at the rounding of a
   double, e.g. very long distances in humid air) are refused with that reason, instead of giving no temperatures
   without one. Pixels left without a temperature are counted: in the file's notes when it opens, and in the status
-  message when parameters change.
+  message when parameters change (pixels outside an InfraTec calibration table, which have none under any
+  parameters, only in the notes). A fitted curve with F above 1 no longer gives a temperature from beyond the
+  curve's pole for signals below its zero.
 
 - Transparency: temperatures below or above a threshold get no colour (Transparent below and Transparent above on
   the inspector's colour scale, each switched on and off). The photo shows through in the Overlay view, the

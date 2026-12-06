@@ -1157,7 +1157,8 @@ impl Session {
             self.fit_range();
         }
         self.invalidate();
-        let without = self.doc.as_ref().map_or(0, |d| d.t.without_temperature());
+        // Pixels outside a calibration table have none under any parameters; the file's notes name them.
+        let without = self.doc.as_ref().map_or(0, |d| d.t.without_temperature().saturating_sub(d.t.outside_calibration()));
         match r.problem() {
             None if without == 0 => "Temperatures recomputed".to_owned(),
             None if without == 1 => "Temperatures recomputed (1 pixel has none with these parameters)".to_owned(),

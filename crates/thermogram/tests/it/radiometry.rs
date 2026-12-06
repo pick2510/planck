@@ -222,7 +222,7 @@ fn the_external_window_correction_matches_the_worked_example() {
 #[test]
 fn the_calibration_table_matches_the_worked_example() {
     let r = plain(table(), 0.9, 20.0);
-    close(r.converter().raw(30.0), 29377.37, 1e-2, "raw of 30 °C");
+    close(r.converter().raw(30.0), 29377.37, 1e-4, "raw of 30 °C");
     close(r.converter().celsius(30000.0), 32.9118912, 1e-6, "object at raw 30000");
 }
 
@@ -394,9 +394,9 @@ fn parameters_that_cannot_give_temperatures_are_refused_with_a_reason() {
         (Radiometry { window_transmission: 0.5, window_c: -300.0, ..ok }, "window temperature"),
         (Radiometry { atmosphere_c: f64::NAN, ..with_air(ok, 10.0, 0.5, 20.0) }, "air temperature"),
         // Air that lets (almost) nothing through: the object cannot be told apart from rounding.
-        (with_tau(ok, 1e-17, 10.0), "hardly any"),
-        (Radiometry { window_transmission: 1e-17, ..ok }, "hardly any"),
-        (Radiometry { emissivity: 1e-17, ..ok }, "hardly any"),
+        (with_tau(ok, 1e-17, 10.0), "= 9.5e-18; air transmission 0.000 at 10 m"),
+        (Radiometry { window_transmission: 1e-17, ..ok }, "= 9.5e-18; air transmission 1.000 at 0 m"),
+        (Radiometry { emissivity: 1e-17, ..ok }, "hardly any of the object's radiation reaches the camera (emissivity × air"),
         (plain(Calibration::Planck { r1: 0.0, r2: 1.0, b: 1430.0, f: 1.0, o: 0.0 }, 0.95, 20.0), "calibration"),
         (plain(Calibration::Planck { r1: 1.0, r2: 1.0, b: -1.0, f: 1.0, o: 0.0 }, 0.95, 20.0), "calibration"),
     ];
@@ -419,12 +419,18 @@ fn every_raw_value_gives_a_temperature_above_absolute_zero_or_none() {
         with_air(plain(CURVE, 0.95, 20.0), 1000.0, 0.5, 20.0),
         plain(table(), 0.95, 20.0),
         plain(table(), 0.1, 60.0),
+        // Curves with F above and below 1: no temperature from beyond the pole, none past the curve's top.
+        plain(Calibration::Planck { r1: 16716.381, r2: 0.018422224, b: 1430.9, f: 1.5, o: -1351.0 }, 0.01, 150.0),
+        plain(Calibration::Planck { r1: 16716.381, r2: 0.018422224, b: 1430.9, f: 0.5, o: -1351.0 }, 0.95, 20.0),
+        // Hostile constants: temperatures beyond f64's reach or at absolute zero are none.
+        plain(Calibration::Planck { r1: 1.0, r2: 1.0, b: 1e300, f: 1.0, o: 0.0 }, 0.95, 20.0),
+        plain(Calibration::Planck { r1: 1.0, r2: 1.0, b: 1e-300, f: 1.0, o: 0.0 }, 0.95, 20.0),
     ];
     for r in conditions {
         assert!(r.problem().is_none(), "{:?}", r.problem());
         let conv = r.converter();
         let mut last = f64::NEG_INFINITY;
-        for raw in (0..=65535).step_by(5) {
+        for raw in 0..=65535 {
             let t = conv.celsius(f64::from(raw));
             assert!(defined(t), "raw {raw} → {t} with {r:?}");
             // Where there is a temperature, a larger raw value never means a colder object.

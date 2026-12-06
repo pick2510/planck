@@ -94,10 +94,12 @@ pub fn read(data: &[u8]) -> Result<Thermogram> {
         notes.push(format!("stored {problem}: no temperatures"));
     } else {
         thermogram.set_radiometry(radiometry);
-        if let Some((lo, hi)) = radiometry.calibration.raw_range() {
-            let outside = thermogram.raw.as_deref().unwrap_or_default().iter().filter(|&&v| f64::from(v) < lo || f64::from(v) > hi).count();
-            if outside > 0 {
-                notes.push(format!("{outside} pixels lie outside the calibration table: no temperature there"));
+        if radiometry.calibration.raw_range().is_some() {
+            let outside = thermogram.outside_calibration();
+            match outside {
+                0 => {}
+                1 => notes.push("1 pixel lies outside the calibration table: no temperature there".to_owned()),
+                n => notes.push(format!("{n} pixels lie outside the calibration table: no temperature there")),
             }
             match thermogram.without_temperature().saturating_sub(outside) {
                 0 => {}

@@ -111,6 +111,11 @@ impl Calibration {
     fn kelvin_of_signal(&self, s: f64) -> f64 {
         match *self {
             Self::Planck { r1, r2, b, f, o } => {
+                // At or below the curve's zero there is no temperature; with F > 1 the formula would otherwise
+                // give one from the branch beyond the curve's pole.
+                if s.is_nan() || s + o <= 0.0 {
+                    return f64::NAN;
+                }
                 let arg = r1 / (r2 * (s + o)) + f;
                 if arg.is_nan() || arg <= 0.0 {
                     return f64::NAN;
@@ -119,7 +124,7 @@ impl Calibration {
                 if !ln.is_finite() || ln <= 0.0 {
                     return f64::NAN;
                 }
-                b / ln
+                above_zero(b / ln)
             }
             Self::Table { wavelength_um, .. } => {
                 if s.is_nan() || s <= 0.0 {
@@ -129,7 +134,7 @@ impl Calibration {
                 if !ln.is_finite() || ln <= 0.0 {
                     return f64::NAN;
                 }
-                C2_UM_K / (wavelength_um * ln)
+                above_zero(C2_UM_K / (wavelength_um * ln))
             }
         }
     }
@@ -155,6 +160,11 @@ impl Calibration {
             }
         }
     }
+}
+
+/// A temperature in kelvin if it is one: finite and above absolute zero (hostile constants can give neither).
+fn above_zero(k: f64) -> f64 {
+    if k.is_finite() && k > 0.0 { k } else { f64::NAN }
 }
 
 /// Spectral radiance of a black body at `kelvin` and `wavelength_um`, without Planck's constant factor.
@@ -286,7 +296,9 @@ impl Radiometry {
             Some(format!("window temperature {:.1} °C is not above absolute zero", self.window_c))
         } else if !self.converter().reaches_camera() {
             Some(format!(
-                "hardly any of the object's radiation reaches the camera (air transmission {:.3e} at {} m)",
+                "hardly any of the object's radiation reaches the camera (emissivity × air transmission × window \
+                 transmission = {:.1e}; air transmission {:.3} at {} m)",
+                self.converter().gain,
                 self.transmission(self.distance_m),
                 self.distance_m
             ))
