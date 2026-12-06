@@ -137,6 +137,8 @@ fn run_script(script: &Path) -> Result<(), Failure> {
             Failure::Step(e) => Failure::Step(format!("{at}: {e}")),
             Failure::Script(e) => Failure::Script(format!("{at}: {e}")),
         })?;
+        // A browser's saved files, dropped rather than kept until the end.
+        drop(h.state_mut().take_downloads());
     }
     Ok(())
 }

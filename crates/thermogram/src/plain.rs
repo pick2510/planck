@@ -126,7 +126,8 @@ pub fn write_csv(t: &Thermogram, path: &Path, separator: CsvSeparator) -> Result
 /// The temperatures as CSV text, in °C: one image row per line (top first), values separated as `separator` says
 /// (a comma with a decimal point, a semicolon with a decimal comma, or a tab with a decimal point), no header.
 /// Each value is the shortest decimal that reads back as the same 32-bit float, so the text holds the temperatures
-/// exactly; a pixel without a temperature is `NaN`. Lines end with `\n`.
+/// exactly; a pixel without a temperature is `NaN`. Lines end with `\n`. An image one pixel wide, with a decimal
+/// comma, has its values in quotes (`"12,5"`): otherwise the comma would read as a separator.
 /// [`crate::compare::read_csv`] reads it back.
 ///
 /// Refused when the text would be larger than [`crate::MAX_FILE_LEN`] (a hostile file's huge image), rather than
@@ -164,6 +165,10 @@ pub fn csv_bytes(t: &Thermogram, separator: CsvSeparator) -> Result<Vec<u8>> {
                     && let Some(dot) = out.get(at..).and_then(|v| v.find('.'))
                 {
                     out.replace_range(at + dot..at + dot + 1, ",");
+                    if w == 1 {
+                        out.insert(at, '"');
+                        out.push('"');
+                    }
                 }
             } else {
                 out.push_str("NaN");

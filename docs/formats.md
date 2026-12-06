@@ -250,7 +250,8 @@ Not used yet: `FileInfo/DateTime` (seconds since 1970 of the camera's local time
 - **CSV** (written, not opened as a thermogram): text in °C, one image row per line from the top, no header,
   lines ending in `\n`. The values are separated by `,` with a decimal point (the default), by `;` with a decimal
   comma, or by a tab with a decimal point (`planck-cli export --separator comma|semicolon|tab`, the command's
-  `"separator"`, the viewer's Separator box beside CSV). Each value is the shortest decimal that reads back as the
+  `"separator"`, the viewer's Separator box beside CSV); in an image one pixel wide, a value with a decimal comma is
+  quoted (`"12,5"`), so that its comma isn't read as a separator. Each value is the shortest decimal that reads back as the
   same 32-bit float, so the file holds the temperatures exactly; `NaN` is a pixel without a temperature (an empty
   field would make a first row without temperatures look like a header). `planck-cli compare` reads all three back
   (up to its 512 MiB limit; an export larger than that is refused). Excel opens a file by double-click with the
