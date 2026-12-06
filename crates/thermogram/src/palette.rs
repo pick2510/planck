@@ -204,9 +204,14 @@ pub const NO_DATA: [u8; 4] = [0, 0, 0, 0];
 
 /// Renders temperatures to RGBA with `lut`, mapping `lo..=hi` °C onto it (values outside clamp).
 pub fn render_lut(t: &Thermogram, lut: &Lut, lo: f32, hi: f32) -> Vec<u8> {
+    render_scale(t, &Scale::new(lut, lo, hi, &[]))
+}
+
+/// Renders temperatures to RGBA on `scale`.
+pub fn render_scale(t: &Thermogram, scale: &Scale<'_>) -> Vec<u8> {
     let mut out = Vec::with_capacity(t.celsius().len().saturating_mul(4));
     for &c in t.celsius() {
-        match color_of(lut, c, lo, hi) {
+        match scale.color(c) {
             Some([r, g, b]) => out.extend_from_slice(&[r, g, b, 255]),
             None => out.extend_from_slice(&NO_DATA),
         }
@@ -229,6 +234,83 @@ pub fn color_of(lut: &Lut, c: f32, lo: f32, hi: f32) -> Option<[u8; 3]> {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to 0..=255
     let i = ((c - lo) * scale).round().clamp(0.0, 255.0) as usize;
     Some(lut.get(i).copied().unwrap_or([0, 0, 0]))
+}
+
+/// Most colours a stepped palette has (one more than its breaks).
+pub const MAX_COLOURS: usize = 64;
+
+/// Even breaks for `colours` colours over `lo..hi` °C (either order), ascending; none for fewer than two.
+pub fn even_breaks(lo: f32, hi: f32, colours: usize) -> Vec<f32> {
+    let (a, b) = (lo.min(hi), lo.max(hi));
+    let n = colours.min(MAX_COLOURS);
+    // Between the ends rather than from one by the span, which may not fit an f32 for extreme ranges.
+    #[allow(clippy::cast_precision_loss)] // at most 64
+    let mut breaks: Vec<f32> = (1..n)
+        .map(|k| {
+            let t = k as f32 / n as f32;
+            a * (1.0 - t) + b * t
+        })
+        .collect();
+    // A range a few floats wide rounds them back and forth: ascending all the same (some may then be equal).
+    breaks.sort_by(f32::total_cmp);
+    breaks
+}
+
+/// The colours of a picture: `lut` spanning `lo..=hi` °C, smooth, or in flat bands between `breaks`.
+///
+/// Each band takes the palette's colour at its middle (as far as it lies inside the range), so a stepped palette
+/// looks like its smooth one.
+#[derive(Debug, Clone)]
+pub struct Scale<'a> {
+    lut: &'a Lut,
+    lo: f32,
+    hi: f32,
+    /// Ascending, finite.
+    breaks: Vec<f32>,
+    /// One per band: below the first break, between each two, above the last.
+    bands: Vec<[u8; 3]>,
+}
+
+impl<'a> Scale<'a> {
+    /// The scale for `lut` over `lo..=hi`; `breaks` (°C) make it stepped. Breaks that aren't finite are left out,
+    /// the rest sorted, and at most [`MAX_COLOURS`]` - 1` kept.
+    pub fn new(lut: &'a Lut, lo: f32, hi: f32, breaks: &[f32]) -> Self {
+        let mut breaks: Vec<f32> = breaks.iter().copied().filter(|b| b.is_finite()).take(MAX_COLOURS - 1).collect();
+        breaks.sort_by(f32::total_cmp);
+        let (a, b) = (lo.min(hi), lo.max(hi));
+        let bands = if breaks.is_empty() {
+            Vec::new()
+        } else {
+            let inside = |v: f32| if a <= b { v.clamp(a, b) } else { v };
+            let edges: Vec<f32> = std::iter::once(a).chain(breaks.iter().copied()).chain(std::iter::once(b)).map(inside).collect();
+            // The middle in f64: the sum of two large temperatures overflows an f32.
+            #[allow(clippy::cast_possible_truncation)] // between two f32
+            let middle = |x: f32, y: f32| ((f64::from(x) + f64::from(y)) / 2.0) as f32;
+            edges
+                .windows(2)
+                .map(|w| color_of(lut, middle(w.first().copied().unwrap_or(a), w.get(1).copied().unwrap_or(b)), lo, hi).unwrap_or([0, 0, 0]))
+                .collect()
+        };
+        Scale { lut, lo, hi, breaks, bands }
+    }
+
+    /// The colour of temperature `c`; `None` for a missing temperature.
+    pub fn color(&self, c: f32) -> Option<[u8; 3]> {
+        if self.bands.is_empty() {
+            return color_of(self.lut, c, self.lo, self.hi);
+        }
+        if !c.is_finite() {
+            return None;
+        }
+        // A temperature on a break belongs to the band above it.
+        let band = self.breaks.partition_point(|&b| b <= c);
+        self.bands.get(band).copied()
+    }
+
+    /// The breaks, ascending (none: smooth).
+    pub fn breaks(&self) -> &[f32] {
+        &self.breaks
+    }
 }
 
 /// Image formats a render can be saved as.

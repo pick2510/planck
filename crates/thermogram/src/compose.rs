@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::align::{Geometry, Plane};
-use crate::palette::{Lut, color_of};
+use crate::palette::{Lut, Scale};
 use crate::{Error, MAX_PIXELS, Result, Thermogram, checked_pixels};
 
 /// How the thermogram is shown.
@@ -51,6 +51,8 @@ pub struct Options<'a> {
     /// Temperature span of the palette, °C.
     pub lo: f32,
     pub hi: f32,
+    /// Where the colours step, °C (none: smooth); see [`Scale`].
+    pub breaks: &'a [f32],
     /// Edge strength 0..1 (0 = off).
     pub edges: f32,
     /// Where the thermal image lies on the photo (stored or corrected).
@@ -135,10 +137,11 @@ pub fn compose(t: &Thermogram, opts: &Options<'_>) -> Result<Composite> {
     let edges = if opts.edges > 0.0 { opts.geometry.zip(opts.edge_plane) } else { None };
     let strength = opts.edges.clamp(0.0, 1.0) * EDGE_GAIN;
     let full = [0.0, 0.0, t.width() as f32, t.height() as f32];
+    let scale = Scale::new(opts.lut, opts.lo, opts.hi, opts.breaks);
     match opts.mode {
         Mode::Thermal => {
             let Some((g, plane)) = edges else {
-                let rgba = crate::palette::render_lut(t, opts.lut, opts.lo, opts.hi);
+                let rgba = crate::palette::render_scale(t, &scale);
                 let thermal = Some(ThermalMap { origin: (0.0, 0.0), scale: 1.0, area: full });
                 return Ok(Composite { width: t.width(), height: t.height(), rgba, thermal });
             };
@@ -152,7 +155,7 @@ pub fn compose(t: &Thermogram, opts: &Options<'_>) -> Result<Composite> {
             for y in 0..h {
                 for x in 0..w {
                     let (tx, ty) = ((x as f32 + 0.5) / ff, (y as f32 + 0.5) / ff);
-                    let Some(c) = temperature(t, tx, ty, opts.interpolate).and_then(|c| color_of(opts.lut, c, opts.lo, opts.hi)) else {
+                    let Some(c) = temperature(t, tx, ty, opts.interpolate).and_then(|c| scale.color(c)) else {
                         rgba.extend_from_slice(&crate::palette::NO_DATA);
                         continue;
                     };
@@ -193,7 +196,7 @@ pub fn compose(t: &Thermogram, opts: &Options<'_>) -> Result<Composite> {
             for y in y0..y1 {
                 for x in x0..x1 {
                     let (tx, ty) = g.to_thermal(x as f32 + 0.5, y as f32 + 0.5);
-                    let Some(c) = temperature(t, tx, ty, opts.interpolate).and_then(|c| color_of(opts.lut, c, opts.lo, opts.hi)) else { continue };
+                    let Some(c) = temperature(t, tx, ty, opts.interpolate).and_then(|c| scale.color(c)) else { continue };
                     let c = match edges {
                         Some((_, plane)) => plane.sample(x as f32 + 0.5, y as f32 + 0.5).map_or(c, |e| add_edge(c, e * strength)),
                         None => c,

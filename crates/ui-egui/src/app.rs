@@ -179,9 +179,12 @@ pub struct App {
     quit: bool,
     /// The inspector's cards hidden on the View tab.
     hidden_cards: Vec<Card>,
-    /// Settings chosen in this window whose save failed, each with what the file held then (`None`: it couldn't be
-    /// read): saved with the next one, unless another window has saved that setting since.
+    /// Settings chosen in this window whose save failed, each with what the file held then (when it couldn't be
+    /// read, what it held when last read or written here; `None`: never): saved with the next one, unless another
+    /// window has saved that setting since.
     unsaved: Vec<(Pref, Option<String>)>,
+    /// The settings file as this window last read or wrote it (`None` until it could be read).
+    last_read: Option<Prefs>,
     /// Picture pixels per pixel of what is shown (edges enlarge the thermal image): the zoom shown and 1:1 count
     /// the image's own pixels.
     detail: f32,
@@ -212,6 +215,7 @@ enum Pref {
     Strip,
     Palette,
     Unit,
+    Colours,
     Card(Card),
 }
 
@@ -375,9 +379,11 @@ impl App {
         let store: Option<std::rc::Rc<dyn SettingsStore>> =
             start.store.map(std::rc::Rc::from).or_else(|| start.prefs.clone().map(|p| std::rc::Rc::new(p) as std::rc::Rc<dyn SettingsStore>));
         let prefs = store.as_ref().map(|s| s.load()).unwrap_or_default();
+        let last_read = (store.is_some() && prefs.unread().is_none()).then(|| prefs.clone());
         let palette = start.palette.or_else(|| prefs.palette.as_deref().and_then(Palette::parse)).unwrap_or(Palette::Camera);
         let unit = prefs.unit.as_deref().and_then(Unit::parse).unwrap_or(View::default().unit);
-        let view = View { mode: start.mode, edges: start.edges, palette, unit, interpolate: start.interpolate, ..View::default() };
+        let colours = prefs.colours.unwrap_or(0);
+        let view = View { mode: start.mode, edges: start.edges, palette, unit, interpolate: start.interpolate, colours, ..View::default() };
         let mut session = Session::new(view);
         session.status = "Open a thermogram (Ctrl+O) or drop one on the window".to_owned();
         let mut app = Self {
@@ -421,6 +427,7 @@ impl App {
             cursor_reading: None,
             quit: false,
             unsaved: Vec::new(),
+            last_read,
             hidden_cards: prefs.hidden_cards.clone().unwrap_or_default().into_iter().filter_map(|c| Card::parse(&c)).collect(),
             detail: 1.0,
             drawing: None,
@@ -592,6 +599,9 @@ impl App {
         // A failed choice another window has since replaced doesn't make this one save over it.
         if let Some(store) = &self.store {
             let now = store.load();
+            if now.unread().is_none() {
+                self.last_read = Some(now.clone());
+            }
             self.drop_superseded(&now, &[]);
         }
         let mut save = Vec::new();
@@ -631,9 +641,12 @@ impl App {
             return Ok(String::new());
         }
         let before = store.load();
+        if before.unread().is_none() {
+            self.last_read = Some(before.clone());
+        }
         self.drop_superseded(&before, what);
         let pending: Vec<Pref> = self.unsaved.iter().map(|(p, _)| *p).collect();
-        let write = |this: &Self, prefs: &[Pref]| -> Result<(), String> {
+        let write = |this: &Self, prefs: &[Pref]| -> Result<Prefs, String> {
             let mut p = before.clone();
             for &pref in prefs {
                 this.write_pref(&mut p, pref);
@@ -641,34 +654,38 @@ impl App {
             if p != before || before.unread().is_some() {
                 store.save(&p).map_err(|e| format!("setting not saved: {e}"))?;
             }
-            Ok(())
+            Ok(p)
         };
         let all: Vec<Pref> = what.iter().copied().chain(pending.iter().copied()).collect();
         let result = match write(self, &all) {
-            Ok(()) => {
+            Ok(p) => {
                 self.unsaved.clear();
-                Ok(())
+                Ok(p)
             }
             Err(e) if !pending.is_empty() && !what.is_empty() => write(self, what).map_err(|_| e),
             Err(e) => Err(e),
         };
         match result {
-            Ok(()) => Ok(String::new()),
+            Ok(p) => {
+                self.last_read = Some(p);
+                Ok(String::new())
+            }
             Err(e) => {
-                for &p in what {
-                    let was = before.unread().is_none().then(|| Self::saved_value(&before, p));
-                    self.unsaved.push((p, was));
-                }
+                // What the file held: as read now, else as last read or written here.
+                let held = if before.unread().is_none() { Some(&before) } else { self.last_read.as_ref() };
+                let was: Vec<_> = what.iter().map(|&p| (p, held.map(|h| Self::saved_value(h, p)))).collect();
+                self.unsaved.extend(was);
                 Err(e)
             }
         }
     }
 
     /// Forgets failed choices another window has saved over since (theirs is newer), and those about to be made
-    /// again (`what`). A file that can't be read shows no change, so nothing else is forgotten then.
+    /// again (`what`). A file that can't be read shows no change, so nothing else is forgotten then; once it can,
+    /// a choice whose file value was never known is forgotten too (it may be older than what is there now).
     fn drop_superseded(&mut self, now: &Prefs, what: &[Pref]) {
         let readable = now.unread().is_none();
-        self.unsaved.retain(|(p, was)| !what.contains(p) && (!readable || was.as_ref().is_none_or(|was| Self::saved_value(now, *p) == *was)));
+        self.unsaved.retain(|(p, was)| !what.contains(p) && (!readable || was.as_ref().is_some_and(|was| Self::saved_value(now, *p) == *was)));
     }
 
     /// What the settings file holds for one setting, to tell whether another window has changed it.
@@ -680,6 +697,7 @@ impl App {
             Pref::Strip => format!("{:?}", p.strip),
             Pref::Palette => format!("{:?}", p.palette),
             Pref::Unit => format!("{:?}", p.unit),
+            Pref::Colours => format!("{:?}", p.colours),
             // Hidden or not: another card's change, or a list written for the first time, doesn't count.
             Pref::Card(card) => p.hidden_cards.as_ref().is_some_and(|h| h.iter().any(|c| Card::parse(c) == Some(card))).to_string(),
         }
@@ -695,6 +713,7 @@ impl App {
             Pref::Strip => p.strip = Some(self.strip),
             Pref::Palette => p.palette = Some(planck_engine::cmd::palette_id(view.palette)),
             Pref::Unit => p.unit = Some(planck_engine::cmd::unit_id(view.unit).to_owned()),
+            Pref::Colours => p.colours = Some(view.colours),
             // Only this card changes in the file: another window's choices stay as it saved them.
             Pref::Card(card) => {
                 let hide = self.hidden_cards.contains(&card);
@@ -738,6 +757,7 @@ impl App {
     fn run_engine(&mut self, id: &str, params: &Value) -> Result<String, String> {
         // Which one goes, resolved as the engine resolves it.
         let removing = (id == "measure.remove").then(|| planck_engine::cmd::measurement_target(&self.session, params).ok()).flatten();
+        let colours_before = self.session.view().colours;
         let r = self.session.run(id, params);
         // Copied text goes to the clipboard, not the status bar.
         if id == "edit.copy" {
@@ -751,15 +771,22 @@ impl App {
         if let Some(i) = removing.filter(|_| r.is_ok()) {
             self.removed(i);
         }
-        // The palette and unit chosen are kept for the next start; a failed save is the command's error (the
-        // window shows the choice all the same).
+        // The palette, unit and colours chosen are kept for the next start (breaks placed by hand are not); a failed
+        // save is the command's error (the window shows the choice all the same).
         let pref = match id {
             "view.palette" => Some(Pref::Palette),
             "view.unit" => Some(Pref::Unit),
+            // Breaks moved (each frame of a drag) change no setting; one removed changes the number of colours.
+            "scale.steps" | "scale.breaks" if self.session.view().colours != colours_before => Some(Pref::Colours),
             _ => None,
         };
         match (r, pref) {
             (Ok(msg), Some(pref)) => self.save_pref(pref).map(|_| msg).map_err(|e| format!("shown, but {e}")),
+            // The same number chosen again while its save failed: tried again, unless another window has saved one
+            // since (as with the next save). Not for breaks moved, which come every frame of a drag.
+            (Ok(msg), None) if id == "scale.steps" && self.pending(Pref::Colours) => {
+                self.save_prefs(&[]).map(|_| msg).map_err(|e| format!("shown, but {e}"))
+            }
             (r, _) => r,
         }
     }

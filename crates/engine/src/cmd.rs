@@ -286,6 +286,38 @@ static COMMANDS: &[CommandSpec] = &[
         let (lo, hi) = (required(p, "low")? as f32, required(p, "high")? as f32);
         s.set_range(lo, hi)
     }),
+    spec("scale.steps", "Colours", "Home › Colours", "n: number (0 smooth, else 2 to 64 colours)", &["n"], always, |s, p| {
+        let n = required(p, "n")?;
+        if n.fract() != 0.0 || !(0.0..=1000.0).contains(&n) {
+            return Err(format!("n: a whole number of colours, not {n}"));
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // whole, 0..=1000
+        s.set_colours(n as usize)
+    }),
+    spec(
+        "scale.breaks",
+        "Set breaks",
+        "Inspector › Image › Breaks",
+        "breaks: [number] (°C, ascending; 1 to 63: the colours are one more)",
+        &["breaks"],
+        always,
+        |s, p| {
+            let Some(Value::Array(list)) = p.get("breaks") else { return Err("breaks: a list of numbers is required".to_owned()) };
+            if list.len() >= planck_thermogram::palette::MAX_COLOURS {
+                return Err(format!("give 1 to {} breaks", planck_thermogram::palette::MAX_COLOURS - 1));
+            }
+            #[allow(clippy::cast_possible_truncation)] // temperatures fit f32; too large becomes infinite and is refused
+            let breaks = list
+                .iter()
+                .map(|v| v.as_f64().map(|v| v as f32).ok_or_else(|| format!("breaks: numbers, not {v}")))
+                .collect::<Result<Vec<f32>, String>>()?;
+            s.set_breaks(&breaks)
+        },
+    ),
+    spec("scale.even", "Even breaks", "Inspector › Image › Breaks", "", &[], always, |s, _| {
+        s.even_breaks();
+        Ok(String::new())
+    }),
     spec(
         "measure.add",
         "Add measurements",

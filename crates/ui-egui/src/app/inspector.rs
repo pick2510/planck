@@ -56,7 +56,14 @@ impl App {
                     row(ui, "Mean", &unit.format(Some(s.mean)));
                 }
             });
-            scale_change = scale::show(ui, &view.palette.lut_for(t), view.range, view.auto_range, unit, self.session.generation());
+            let look = scale::Look {
+                range: view.range,
+                auto: view.auto_range,
+                colours: view.colours,
+                breaks: self.session.breaks(),
+                placed: self.session.breaks_placed(),
+            };
+            scale_change = scale::show(ui, &view.palette.lut_for(t), &look, unit, self.session.generation());
         });
 
         // Measurements (working copy).
@@ -334,6 +341,15 @@ impl App {
             }
             Some(scale::Change::Fit) => {
                 self.run("range.fit", &Value::Null);
+            }
+            Some(scale::Change::Colours(n)) => {
+                self.run("scale.steps", &json!({ "n": n }));
+            }
+            Some(scale::Change::Breaks(breaks)) => {
+                self.run("scale.breaks", &json!({ "breaks": breaks }));
+            }
+            Some(scale::Change::Even) => {
+                self.run("scale.even", &Value::Null);
             }
             None => {}
         }

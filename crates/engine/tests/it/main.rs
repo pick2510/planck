@@ -465,6 +465,21 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
     assert_eq!(back, json!({"folderStrip": true}));
     std::fs::write(&path, r#"{"folderStrip": "below"}"#).unwrap();
     assert_eq!(Prefs::load(&path).strip, None);
+    // The number of colours: kept; one this planck can't show is left as it was.
+    std::fs::write(&path, r#"{"colours": 6}"#).unwrap();
+    let mut p = Prefs::load(&path);
+    assert_eq!(p.colours, Some(6));
+    p.colours = Some(0);
+    p.save(&path).unwrap();
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(back, json!({"colours": 0}));
+    for bad in ["1", "65", "-2", "2.5", "\"8\""] {
+        std::fs::write(&path, format!(r#"{{"colours": {bad}}}"#)).unwrap();
+        let p = Prefs::load(&path);
+        assert_eq!(p.colours, None, "{bad}");
+        p.save(&path).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains(bad), "kept as it was: {bad}");
+    }
     // Palette, unit and hidden cards: kept; one this planck doesn't know is left as it was.
     std::fs::write(&path, r#"{"palette": "turbo", "unit": "f", "hiddenCards": ["Camera"]}"#).unwrap();
     let p = Prefs::load(&path);
@@ -976,5 +991,117 @@ fn values_are_copied_as_text_and_pasted_back() {
     // Parameters need a file that takes them.
     assert!(s.run("edit.paste", &json!({ "text": params })).is_err());
     assert!(s.run("edit.copy", &json!({"what": "parameters"})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The distinct colours of the opened file's picture.
+fn colours_shown(s: &mut Session) -> std::collections::HashSet<[u8; 4]> {
+    s.update_picture().unwrap();
+    let c = s.doc().unwrap().composite().unwrap();
+    c.rgba.as_chunks::<4>().0.iter().copied().collect()
+}
+
+#[test]
+fn colours_step_evenly_or_at_breaks_placed_by_hand() {
+    let dir = temp_dir("colours");
+    let a = dir.join("a.tiff");
+    tiff(&a, 40, 4, 0.0); // 0 … 39 °C across
+    let mut s = opened(&a);
+    assert!(s.breaks().is_empty() && colours_shown(&mut s).len() > 30, "smooth by default");
+    // Even: as many colours as asked, breaks spread over the range and following it.
+    s.run("scale.steps", &json!({"n": 4})).unwrap();
+    assert_eq!(s.breaks(), vec![9.75, 19.5, 29.25]);
+    assert_eq!(colours_shown(&mut s).len(), 4);
+    assert!(!s.breaks_placed());
+    s.run("range.set", &json!({"low": 0, "high": 80})).unwrap();
+    assert_eq!(s.breaks(), vec![20.0, 40.0, 60.0]);
+    // Placed by hand: they stay when the range changes, and the colours are one more.
+    s.run("scale.breaks", &json!({"breaks": [10, 15, 30]})).unwrap();
+    assert!(s.breaks_placed());
+    s.run("range.fit", &Value::Null).unwrap();
+    assert_eq!(s.breaks(), vec![10.0, 15.0, 30.0]);
+    assert_eq!(s.view().colours, 4);
+    // One colour more splits the widest band (15 … 30) and keeps the others; one fewer merges the narrowest.
+    s.run("scale.steps", &json!({"n": 5})).unwrap();
+    assert_eq!(s.breaks(), vec![10.0, 15.0, 22.5, 30.0]);
+    s.run("scale.steps", &json!({"n": 4})).unwrap();
+    assert_eq!(s.breaks(), vec![10.0, 22.5, 30.0]);
+    // Even again; smooth forgets the breaks placed.
+    s.run("scale.even", &Value::Null).unwrap();
+    assert!(!s.breaks_placed());
+    assert_eq!(s.breaks(), vec![9.75, 19.5, 29.25]);
+    s.run("scale.breaks", &json!({"breaks": [10]})).unwrap();
+    s.run("scale.steps", &json!({"n": 0})).unwrap();
+    assert!(s.breaks().is_empty());
+    s.run("scale.steps", &json!({"n": 3})).unwrap();
+    assert!(!s.breaks_placed(), "placed breaks don't come back");
+    // Refused, and nothing changes.
+    for (id, p) in [
+        ("scale.steps", json!({"n": 1})),
+        ("scale.steps", json!({"n": 65})),
+        ("scale.steps", json!({"n": 2.5})),
+        ("scale.steps", json!({"n": -2})),
+        ("scale.breaks", json!({"breaks": []})),
+        ("scale.breaks", json!({"breaks": [20, 10]})),
+        ("scale.breaks", json!({"breaks": [10, 10]})),
+        ("scale.breaks", json!({"breaks": [10, "x"]})),
+        ("scale.breaks", json!({"breaks": [1e300]})),
+        ("scale.breaks", json!({"breaks": (0..64).collect::<Vec<i32>>()})),
+    ] {
+        let before = (s.breaks(), s.view().colours);
+        assert!(s.run(id, &p).is_err(), "{id} {p}");
+        assert_eq!((s.breaks(), s.view().colours), before, "{id} {p}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reversed_range_steps_too() {
+    let dir = temp_dir("colours-reversed");
+    let a = dir.join("a.tiff");
+    tiff(&a, 40, 4, 0.0);
+    let mut s = opened(&a);
+    s.run("range.set", &json!({"low": 40, "high": 0})).unwrap();
+    s.run("scale.steps", &json!({"n": 4})).unwrap();
+    assert_eq!(s.breaks(), vec![10.0, 20.0, 30.0], "ascending temperatures");
+    assert_eq!(colours_shown(&mut s).len(), 4);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn colours_too_many_for_a_narrow_range_are_refused_and_extreme_ranges_split() {
+    let dir = temp_dir("colours-narrow");
+    let a = dir.join("a.tiff");
+    tiff(&a, 4, 1, 20.0);
+    let mut s = opened(&a);
+    // A range a few floats wide can't take three more breaks: refused, nothing changes.
+    let hi = 20.0f32.next_up().next_up().next_up().next_up();
+    s.set_range(20.0, hi).unwrap();
+    s.run("scale.breaks", &json!({"breaks": [20.0]})).unwrap();
+    assert!(s.run("scale.steps", &json!({"n": 8})).is_err());
+    assert_eq!((s.breaks(), s.view().colours), (vec![20.0], 2));
+    s.run("scale.even", &Value::Null).unwrap();
+    assert!(s.run("scale.steps", &json!({"n": 8})).is_err(), "even breaks too");
+    assert_eq!(s.view().colours, 2);
+    // Even colours, then the range narrowed to a few floats: the count stays, the breaks ascend inside the range
+    // (some equal: empty bands).
+    for (lo, floats) in [(20.0f32, 4), (19.999996, 6), (-3.5, 9), (1e7, 2)] {
+        for n in [3usize, 8, 15, 64] {
+            s.set_range(20.0, 30.0).unwrap();
+            s.run("scale.steps", &json!({"n": n})).unwrap();
+            let hi = (0..floats).fold(lo, |v, _| v.next_up());
+            s.set_range(lo, hi).unwrap();
+            let b = s.breaks();
+            assert_eq!(b.len() + 1, n);
+            assert!(b.iter().all(|&v| lo <= v && v <= hi) && b.windows(2).all(|w| w[0] <= w[1]), "{lo} {hi} {n}: {b:?}");
+        }
+    }
+    // Extreme but finite: split at a finite middle.
+    s.set_range(2e38, 3e38).unwrap();
+    s.run("scale.breaks", &json!({"breaks": [2.5e38]})).unwrap();
+    s.run("scale.steps", &json!({"n": 4})).unwrap();
+    let b = s.breaks();
+    assert_eq!(b.len(), 3);
+    assert!(b.iter().all(|v| v.is_finite()) && b.windows(2).all(|w| w[0] < w[1]), "{b:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

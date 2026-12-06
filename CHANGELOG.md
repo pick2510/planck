@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Discrete colours: the palette in 2 to 64 flat bands instead of a smooth gradient (Home › Colours, or Discrete
+  colours on the inspector's colour scale, with − and + or any number). The breaks between the bands start even
+  over the range and follow it. Once one is dragged on the colour bar (its markers) or typed in its field, the
+  breaks stay where they are, also for the folder's next file; a right-click removes one, a colour more then splits
+  the widest band and a colour fewer merges the narrowest, and Even breaks spreads them again. Each band takes
+  the palette's colour at its middle. The picture, the colour bar and saved renders show the bands; thumbnails stay
+  smooth. The number of colours is kept for the next start (the breaks placed by hand are not). Commands
+  `scale.steps`, `scale.breaks` and `scale.even`; `planck-cli render --steps N` and `--breaks 20,25,30`.
+  Changed defaults: none (smooth, as before).
+
 - The inspector's Image card sets the range: the high and low as fields, Fit to image, and the colour bar between
   them, whose ends drag that bound and whose middle drags both; a double-click fits the range to the image again.
   They run `range.set` and `range.fit`, as the Home tab's Range group does; a reversed range (low above high) stays

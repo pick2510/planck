@@ -244,6 +244,12 @@ fn invalid_values_are_usage_errors_checked_before_reading() {
         vec!["inspect", "/nonexistent.jpg", "--emissivity", "1e-300"],
         vec!["render", "/nonexistent.jpg", "-o", "x.png", "--min", "NaN"],
         vec!["render", "/nonexistent.jpg", "-o", "x.png", "--max", "inf"],
+        vec!["render", "/nonexistent.jpg", "-o", "x.png", "--steps", "1"],
+        vec!["render", "/nonexistent.jpg", "-o", "x.png", "--steps", "65"],
+        vec!["render", "/nonexistent.jpg", "-o", "x.png", "--breaks", "30,20"],
+        vec!["render", "/nonexistent.jpg", "-o", "x.png", "--breaks", "20,20"],
+        vec!["render", "/nonexistent.jpg", "-o", "x.png", "--breaks", "20,x"],
+        vec!["render", "/nonexistent.jpg", "-o", "x.png", "--steps", "4", "--breaks", "20"],
     ] {
         assert_eq!(cli(&args).status.code(), Some(2), "{args:?}");
     }
@@ -367,4 +373,32 @@ fn errors_name_the_file_as_given_and_buttons_work_from_scripts() {
     let o = cli(&["run", &thermal_png(), "--cmd", "measure.addSpot", "--cmd", "measure.addBox"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(String::from_utf8_lossy(&o.stdout).lines().collect::<Vec<_>>(), ["Added Sp1", "Added Bx1"]);
+}
+
+#[test]
+fn render_steps_the_palette_evenly_or_at_breaks() {
+    // 8 × 4 pixels from 20 °C to 34 °C, 2 °C apart across.
+    let path = dir().join("ramp.png");
+    let ck = |c: f32| ((c + 273.15) * 100.0).round() as u16;
+    image::ImageBuffer::<image::Luma<u16>, _>::from_fn(8, 4, |x, _| image::Luma([ck(20.0 + 2.0 * x as f32)])).save(&path).unwrap();
+    let input = path.to_string_lossy().into_owned();
+    let colours = |extra: &[&str]| {
+        let out = dir().join(format!("steps-{}.png", extra.join("_").replace(',', "-")));
+        let o = cli(&[&["render", input.as_str(), "-o", out.to_str().unwrap()], extra].concat());
+        assert!(o.status.success(), "{extra:?}: {}", String::from_utf8_lossy(&o.stderr));
+        let img = image::open(&out).unwrap().to_rgba8();
+        // Colours along the top row, left to right, in order, without repeats.
+        let mut row: Vec<[u8; 4]> = (0..8).map(|x| img.get_pixel(x, 0).0).collect();
+        row.dedup();
+        row
+    };
+    assert_eq!(colours(&[]).len(), 8, "smooth: each temperature its own colour");
+    assert_eq!(colours(&["--steps", "2"]).len(), 2);
+    assert_eq!(colours(&["--steps", "4"]).len(), 4);
+    // 20 22 24 | 26 28 30 32 | 34: three colours, the middle band 26 … 32.
+    let row = colours(&["--breaks", "25,33"]);
+    assert_eq!(row.len(), 3);
+    assert_eq!(colours(&["--breaks", "25"]).len(), 2);
+    // Below zero, as written (not taken for an option).
+    assert_eq!(colours(&["--breaks", "-5,25"]).len(), 2);
 }

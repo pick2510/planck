@@ -491,6 +491,7 @@ fn overlay_maps_thermal_points_onto_the_photo_and_back() {
         lut: &lut,
         lo: 0.0,
         hi: 50.0,
+        breaks: &[],
         edges: 0.0,
         geometry: Geometry::stored(&t),
         edge_plane: None,
@@ -517,6 +518,7 @@ fn edges_in_thermal_mode_upscale_and_change_the_picture() {
         lut: &lut,
         lo: 0.0,
         hi: 50.0,
+        breaks: &[],
         edges,
         geometry: Geometry::stored(&t),
         edge_plane: Some(&plane),
@@ -544,6 +546,7 @@ fn without_smoothing_each_thermal_pixel_is_a_block() {
         lut: &lut,
         lo: 0.0,
         hi: 63.0,
+        breaks: &[],
         edges: 1.0,
         geometry: Geometry::stored(&t),
         edge_plane: Some(&flat),
@@ -956,6 +959,7 @@ fn hostile_input_sweep_never_panics() {
                             lut: &lut,
                             lo: 0.0,
                             hi: 1.0,
+                            breaks: &[],
                             edges: 0.5,
                             geometry: Some(g),
                             edge_plane: None,
@@ -1108,4 +1112,40 @@ fn a_thumbnail_of_a_very_long_image_and_of_gaps() {
     let t = Thermogram::new(4, 4, c, SourceFormat::Tiff).unwrap();
     let (_, _, small) = planck_thermogram::palette::thumbnail(&t, Palette::HotMetal, 2, 2).unwrap();
     assert_eq!(&small[0..4], &[Palette::HotMetal.color(0.0)[0], Palette::HotMetal.color(0.0)[1], Palette::HotMetal.color(0.0)[2], 255]);
+}
+
+#[test]
+fn a_stepped_scale_gives_each_band_the_palette_colour_at_its_middle() {
+    use planck_thermogram::palette::{MAX_COLOURS, Scale, color_of, even_breaks};
+    let lut = Palette::Inferno.lut();
+    let smooth = Scale::new(&lut, 0.0, 40.0, &[]);
+    for c in [0.0, 13.3, 40.0, 55.0] {
+        assert_eq!(smooth.color(c), color_of(&lut, c, 0.0, 40.0), "smooth is the palette as before");
+    }
+    let s = Scale::new(&lut, 0.0, 40.0, &[30.0, 10.0, f32::NAN]);
+    assert_eq!(s.breaks(), &[10.0, 30.0], "sorted, not-a-number left out");
+    // Bands 0…10, 10…30, 30…40: the middles 5, 20, 35; a temperature on a break belongs to the band above.
+    let mid = |c: f32| color_of(&lut, c, 0.0, 40.0);
+    assert_eq!((s.color(-5.0), s.color(0.0), s.color(9.9)), (mid(5.0), mid(5.0), mid(5.0)));
+    assert_eq!((s.color(10.0), s.color(29.9)), (mid(20.0), mid(20.0)));
+    assert_eq!((s.color(30.0), s.color(99.0)), (mid(35.0), mid(35.0)));
+    assert_eq!(s.color(f32::NAN), None);
+    // A break outside the range: its band's middle as far as it lies inside.
+    // (0…50 shows as 0…40, middle 20; above 50 is all past the range, its end's colour.)
+    let s = Scale::new(&lut, 0.0, 40.0, &[50.0]);
+    assert_eq!((s.color(45.0), s.color(55.0)), (mid(20.0), mid(40.0)));
+    // Reversed: the same temperatures, the palette the other way round.
+    let r = Scale::new(&lut, 40.0, 0.0, &[10.0, 30.0]);
+    assert_eq!(r.color(5.0), color_of(&lut, 5.0, 40.0, 0.0));
+    // Even breaks, either order; at most 64 colours.
+    assert_eq!(even_breaks(0.0, 40.0, 4), vec![10.0, 20.0, 30.0]);
+    assert_eq!(even_breaks(40.0, 0.0, 4), vec![10.0, 20.0, 30.0]);
+    assert!(even_breaks(0.0, 40.0, 1).is_empty());
+    assert!(even_breaks(-3e38, 3e38, 4).iter().all(|b| b.is_finite()), "a span too large for an f32");
+    // Band middles of extreme (finite) ranges: their sums overflow an f32, the middles don't.
+    let x = Scale::new(&lut, 2e38, 3e38, &[2.5e38]);
+    assert_eq!(x.color(2.1e38), color_of(&lut, 2.25e38, 2e38, 3e38));
+    assert_eq!(x.color(2.9e38), color_of(&lut, 2.75e38, 2e38, 3e38));
+    assert_eq!(even_breaks(0.0, 1.0, 1000).len(), MAX_COLOURS - 1);
+    assert_eq!(Scale::new(&lut, 0.0, 1.0, &(0..200).map(|i| i as f32).collect::<Vec<_>>()).breaks().len(), MAX_COLOURS - 1);
 }
