@@ -29,7 +29,7 @@ pub(crate) enum Found {
 pub(crate) enum Files {
     Disk,
     /// Sorted by name; with the analysis sidecars given among them, by their names.
-    Memory(Arc<Vec<(PathBuf, Arc<Vec<u8>>)>>, Arc<std::collections::HashMap<PathBuf, Arc<Vec<u8>>>>),
+    Memory(Arc<Vec<(PathBuf, Arc<Vec<u8>>)>>, Arc<crate::analysis::Given>),
 }
 
 impl Files {

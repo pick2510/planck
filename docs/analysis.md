@@ -37,19 +37,28 @@ file back as the camera wrote it.
     `.planck.json` alone to apply it to the file shown, or together with its thermogram to apply it when the file
     opens. Picked or dropped with thermograms, any `.json` may be an analysis: one whose name fits none of the
     files (the browser renamed a download whose name was taken, `IR_0001.jpg.planck (1).json`) goes to the image
-    it was saved for, by the fingerprint below.
+    it was saved for, by the fingerprint below. On the desktop, a `.json` dropped on the window applies to the file
+    shown.
   - `planck-cli` applies the sidecar in every command that opens a file, except `thumbnail`, which shows the file as
     the folder strip does. `--analysis PATH` applies another sidecar instead; `--no-analysis` ignores it.
+  - The colour scale and the alignment setting an analysis brings belong to its file. Going on to the next file,
+    they return to what they were before it was applied (as the range set by hand otherwise goes on with the
+    folder's next file).
+  - A file asked for is read in the background. If the analysis shown changes while it is read, the file read is
+    not shown, so the change isn't lost; the status bar says so.
 - **Refused sidecars.** A sidecar is applied whole or not at all. One that can't be applied is reported (status bar;
-  `planck-cli` exits with an error naming `--no-analysis`), and the file shows as it is. This happens when the
+  `planck-cli` exits with an error naming `--no-analysis`, except `run`, which says so on stderr and goes on without
+  it, so a script can write over it), and the file shows as it is. This happens when the
   sidecar:
   - was saved for another image;
   - comes from a newer planck;
   - is damaged;
   - holds anything planck doesn't take.
 
-  Such a sidecar is not written over by a plain save. The command `analysis.save` with `"replace": true` replaces
-  it.
+  Such a sidecar is not written over by a plain save. *Save analysis as…* to its name, or the command
+  `analysis.save` with `"replace": true`, replaces it.
+- **Never a thermogram.** planck refuses to save an analysis to the open file, or to any name with a thermogram's
+  extension. The temporary file it writes first has a new name of its own, so no file already there is touched.
 
 ## Which image a sidecar belongs to
 
@@ -115,6 +124,8 @@ pixel.
 - **`alignment`**: whether the photo alignment fit is used (`auto`), and the shift by hand (`shift`). `null` for
   files without a photo alignment.
 
-Any other key, a value of the wrong type, a number that isn't finite or reaches 10⁹, or a sidecar over 16 MiB is
-refused. A later version that changes the meaning of a key gets a new `version`. This planck refuses a version it
+Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
+coordinate or shift that isn't finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`)
+that isn't finite or reaches 10⁶ °C; parameters that `params.set` refuses; a sidecar over 16 MiB. A refusal quotes
+at most 40 characters of the sidecar. A later version that changes the meaning of a key gets a new `version`. This planck refuses a version it
 doesn't know, rather than guessing.

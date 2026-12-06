@@ -84,10 +84,25 @@ fn shape_json(shape: &Shape) -> Value {
     }
 }
 
+/// Part of a sidecar quoted in a message: at most 40 characters (a hostile sidecar may hold megabytes in one).
+fn short(v: impl std::fmt::Display) -> String {
+    let text = v.to_string();
+    match text.char_indices().nth(40) {
+        Some((at, _)) => format!("{}…", text.get(..at).unwrap_or_default()),
+        None => text,
+    }
+}
+
+/// A temperature as saved: a finite number of sensible size (°C).
+fn temperature(v: &Value) -> Option<f32> {
+    #[allow(clippy::cast_possible_truncation)] // bounded
+    v.as_f64().filter(|v| v.is_finite() && v.abs() < 1e6).map(|v| v as f32)
+}
+
 /// A coordinate as saved: a finite number of sensible size.
 fn coord(v: &Value) -> Result<f32, String> {
     #[allow(clippy::cast_possible_truncation)] // bounded below
-    v.as_f64().filter(|v| v.is_finite() && v.abs() < 1e9).map(|v| v as f32).ok_or_else(|| format!("{v} is not a coordinate"))
+    v.as_f64().filter(|v| v.is_finite() && v.abs() < 1e9).map(|v| v as f32).ok_or_else(|| format!("{} is not a coordinate", short(v)))
 }
 
 fn parse_shape(v: &Value) -> Result<Shape, String> {
@@ -100,7 +115,7 @@ fn parse_shape(v: &Value) -> Result<Shape, String> {
                 .iter()
                 .map(|p| match p.as_array().map(Vec::as_slice) {
                     Some([x, y]) => Ok((coord(x)?, coord(y)?)),
-                    _ => Err(format!("{p} is not a point [x, y]")),
+                    _ => Err(format!("{} is not a point [x, y]", short(p))),
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             measure::path_shape(points)
@@ -108,13 +123,13 @@ fn parse_shape(v: &Value) -> Result<Shape, String> {
         Value::Array(a) => match a.as_slice() {
             [x, y] => Ok(Shape::Spot { x: coord(x)?, y: coord(y)? }),
             [x, y, w, h] => Ok(Shape::Area { x: coord(x)?, y: coord(y)?, w: coord(w)?, h: coord(h)? }),
-            _ => Err(format!("{v} is not a shape")),
+            _ => Err(format!("{} is not a shape", short(v))),
         },
         Value::Object(o) if o.len() == 1 => match o.get("ellipse").and_then(Value::as_array).map(Vec::as_slice) {
             Some([x1, y1, x2, y2]) => Ok(Shape::Ellipse { x1: coord(x1)?, y1: coord(y1)?, x2: coord(x2)?, y2: coord(y2)? }),
-            _ => Err(format!("{v} is not a shape")),
+            _ => Err(format!("{} is not a shape", short(v))),
         },
-        _ => Err(format!("{v} is not a shape")),
+        _ => Err(format!("{} is not a shape", short(v))),
     }
 }
 
@@ -144,18 +159,32 @@ fn params_json(r: &Radiometry) -> Map<String, Value> {
     if r.models_atmosphere() {
         p.insert("distance".to_owned(), json!(r.distance_m));
         p.insert("air".to_owned(), json!(r.atmosphere_c));
-        // Without the float noise of the scaling (0.37 → 37, not 37.00000000000001).
-        p.insert("humidity".to_owned(), json!((r.humidity * 100.0 * 1e6).round() / 1e6));
+        p.insert("humidity".to_owned(), json!(percent(r.humidity)));
     }
     p.insert("reflected".to_owned(), json!(r.reflected_c));
     p.insert("window".to_owned(), json!(r.window_transmission));
     p
 }
 
+/// A fraction as the percentage that gives it back exactly when divided by 100 (as `params.set` does), and the
+/// shortest such: 0.37 → 37, not 37.00000000000001. A humidity set in percent always has one near `f × 100`; for
+/// the rare fraction with none, `f × 100`.
+fn percent(f: f64) -> f64 {
+    let p = f * 100.0;
+    let (mut up, mut down) = (p, p);
+    let mut near = vec![p];
+    for _ in 0..8 {
+        up = up.next_up();
+        down = down.next_down();
+        near.extend([up, down]);
+    }
+    near.into_iter().filter(|c| (c / 100.0).to_bits() == f.to_bits()).min_by_key(|c| format!("{c}").len()).unwrap_or(p)
+}
+
 /// Refuses keys other than `keys` in `o` (`what` names the object).
 fn only(o: &Map<String, Value>, what: &str, keys: &[&str]) -> Result<(), String> {
     match o.keys().find(|k| !keys.contains(&k.as_str())) {
-        Some(k) => Err(format!("{what}: unknown key {k:?}")),
+        Some(k) => Err(format!("{what}: unknown key {}", short(format!("{k:?}")))),
         None => Ok(()),
     }
 }
@@ -167,8 +196,7 @@ fn object<'a>(v: &'a Value, what: &str) -> Result<&'a Map<String, Value>, String
 fn f32_of(o: &Map<String, Value>, key: &str) -> Result<Option<f32>, String> {
     match o.get(key) {
         None | Some(Value::Null) => Ok(None),
-        #[allow(clippy::cast_possible_truncation)] // temperatures fit f32; too large becomes infinite and is refused
-        Some(v) => v.as_f64().filter(|v| v.is_finite()).map(|v| Some(v as f32)).ok_or_else(|| format!("{key}: a number, not {v}")),
+        Some(v) => temperature(v).map(Some).ok_or_else(|| format!("{key}: a temperature in °C, not {}", short(v))),
     }
 }
 
@@ -176,7 +204,7 @@ fn bool_of(o: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
     match o.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
-        Some(v) => Err(format!("{key}: true or false, not {v}")),
+        Some(v) => Err(format!("{key}: true or false, not {}", short(v))),
     }
 }
 
@@ -196,7 +224,7 @@ struct Parsed {
 
 impl Session {
     /// The open file's analysis as saved, without the `file` part (what tells whether it has changed).
-    fn analysis_core(&self) -> Result<Map<String, Value>, String> {
+    pub(crate) fn analysis_core(&self) -> Result<Map<String, Value>, String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let t = &doc.t;
         let measurements: Vec<Value> = doc
@@ -314,19 +342,21 @@ impl Session {
             && !replace
             && let SidecarState::Refused(why) = &doc.sidecar
         {
-            return Err(format!("{} was not applied ({why}); planck keeps it: save with replace to write over it", file_name(&target)));
+            return Err(format!(
+                "{} was not applied ({why}); planck keeps it: Save analysis as… to that name, or analysis.save with replace, writes over it",
+                file_name(&target)
+            ));
         }
         if planck_thermogram::same_file(&target, &doc.path) {
             return Err("refusing to write the analysis over the thermogram".to_owned());
         }
+        // Nor over another one: a name with a thermogram's extension is refused.
+        let ext = target.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+        if planck_thermogram::EXTENSIONS.contains(&ext.as_str()) {
+            return Err(format!("refusing to write the analysis to {}: that is a thermogram's name", file_name(&target)));
+        }
         let text = self.analysis_text()?;
-        let mut tmp = target.clone().into_os_string();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, text.as_bytes()).and_then(|()| std::fs::rename(&tmp, &target)).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("cannot save {}: {e}", file_name(&target))
-        })?;
+        write_replacing(&target, text.as_bytes()).map_err(|e| format!("cannot save {}: {e}", file_name(&target)))?;
         // Written where it is read from (also when that place was chosen by name): what the folder holds now.
         let beside = path.is_none_or(|p| p == sidecar_path(&doc.path) || planck_thermogram::same_file(p, &sidecar_path(&doc.path)));
         if beside && let Some(doc) = self.doc.as_mut() {
@@ -353,6 +383,9 @@ impl Session {
             self.restore(before);
             return Err(e);
         }
+        if let Some(doc) = self.doc.as_mut() {
+            doc.analysis_applied = true;
+        }
         self.mark_saved();
         Ok(String::new())
     }
@@ -369,7 +402,25 @@ impl Session {
     pub fn revert_analysis(&mut self) -> Result<String, String> {
         let s = self.doc.as_ref().ok_or("no file is open")?.file_state.clone().ok_or("no file is open")?;
         self.restore(s);
+        if let Some(doc) = self.doc.as_mut() {
+            doc.analysis_applied = false;
+        }
         Ok("Back to the file's own measurements and settings".to_owned())
+    }
+
+    /// Before another file is shown: the colour scale and alignment setting an applied analysis brought go back to
+    /// the session's (what they were before it), so they don't go on to the next file.
+    pub(crate) fn leave_analysis(&mut self) {
+        let Some(s) = self.doc.as_ref().filter(|d| d.analysis_applied).and_then(|d| d.file_state.clone()) else { return };
+        self.set_palette(s.palette);
+        self.view.palette = s.palette;
+        self.view.auto_range = s.auto_range;
+        self.view.range = s.range;
+        self.view.colours = s.colours;
+        self.view.below = s.below;
+        self.view.above = s.above;
+        self.view.auto_align = s.auto_align;
+        self.breaks = s.breaks;
     }
 
     pub(crate) fn snapshot(&self) -> Option<Snapshot> {
@@ -441,13 +492,17 @@ impl Session {
         // The image.
         let f = object(o.get("file").ok_or("the analysis names no file")?, "file")?;
         only(f, "file", &["name", "width", "height", "fingerprint"])?;
+        // Kept only to be read by people, but of the type the format gives them.
+        if [o.get("savedBy"), f.get("name")].into_iter().flatten().any(|v| !v.is_string()) {
+            return Err("savedBy and file.name are text".to_owned());
+        }
         let fingerprint = format!("fnv1a64:{:016x}", doc.fingerprint);
         if f.get("fingerprint").and_then(Value::as_str) != Some(fingerprint.as_str())
             || f.get("width").and_then(Value::as_u64) != Some(t.width() as u64)
             || f.get("height").and_then(Value::as_u64) != Some(t.height() as u64)
         {
             let name = f.get("name").and_then(Value::as_str).unwrap_or("another file");
-            return Err(format!("it was saved for another image ({name}), or the image has changed since"));
+            return Err(format!("it was saved for another image ({}), or the image has changed since", short(name)));
         }
         // Measurements.
         let items = o.get("measurements").and_then(Value::as_array).ok_or("measurements: a list is required")?;
@@ -460,18 +515,21 @@ impl Session {
             let it = object(item, "a measurement")?;
             only(it, "a measurement", &["name", "shape", "camera"])?;
             let name = it.get("name").and_then(Value::as_str).ok_or("each measurement needs a name")?;
+            if bool_of(it, "camera")? == Some(false) {
+                return Err("camera: true, or left out".to_owned());
+            }
             let shape = parse_shape(it.get("shape").ok_or("each measurement needs a shape")?)?;
             // The camera's ellipses come from the file; one can't be drawn in planck.
             if matches!(shape, Shape::Ellipse { .. }) && !t.measurements.iter().any(|m| m.shape == shape) {
                 return Err("an ellipse that isn't one of the camera's".to_owned());
             }
             if !t.measurements.iter().any(|m| m.shape == shape) && !touches(&shape, w, h) {
-                return Err(format!("{name} lies outside the {}×{} image", t.width(), t.height()));
+                return Err(format!("{} lies outside the {}×{} image", short(name), t.width(), t.height()));
             }
             let label = measure::check_name(name)?;
             let shown = Measurement { label: label.clone(), shape: shape.clone() }.display_label().to_lowercase();
             if measurements.iter().any(|m| m.display_label().to_lowercase() == shown) {
-                return Err(format!("two measurements are named {name:?}"));
+                return Err(format!("two measurements are named {}", short(format!("{name:?}"))));
             }
             measurements.push(Measurement { label, shape });
         }
@@ -491,7 +549,7 @@ impl Session {
         let s = object(o.get("scale").ok_or("the analysis has no colour scale")?, "scale")?;
         only(s, "scale", &["palette", "auto", "low", "high", "colours", "breaks", "below", "above"])?;
         let palette = s.get("palette").and_then(Value::as_str).ok_or("scale: a palette is required")?;
-        let palette = Palette::parse(palette).ok_or_else(|| format!("unknown palette {palette:?}"))?;
+        let palette = Palette::parse(palette).ok_or_else(|| format!("unknown palette {}", short(format!("{palette:?}"))))?;
         let auto = bool_of(s, "auto")?.ok_or("scale: auto (true or false) is required")?;
         let range = match (auto, f32_of(s, "low")?, f32_of(s, "high")?) {
             (true, None, None) => None,
@@ -506,10 +564,9 @@ impl Session {
                 if b.is_empty() || b.len() >= planck_thermogram::palette::MAX_COLOURS {
                     return Err(format!("give 1 to {} breaks", planck_thermogram::palette::MAX_COLOURS - 1));
                 }
-                #[allow(clippy::cast_possible_truncation)] // temperatures fit f32
                 let b: Vec<f32> = b
                     .iter()
-                    .map(|v| v.as_f64().filter(|v| v.is_finite()).map(|v| v as f32).ok_or_else(|| format!("breaks: numbers, not {v}")))
+                    .map(|v| temperature(v).ok_or_else(|| format!("breaks: temperatures in °C, not {}", short(v))))
                     .collect::<Result<_, _>>()?;
                 if b.windows(2).any(|w| w.first() >= w.get(1)) {
                     return Err("each break needs to be above the one before".to_owned());
@@ -614,17 +671,9 @@ impl Session {
         } else {
             match &self.files {
                 crate::folder::Files::Disk => read_capped(&side),
-                crate::folder::Files::Memory(files, sidecars) => {
-                    // By name; else one whose name fits none of the files given (a browser renames a download
-                    // whose name is taken: `a.jpg.planck (1).json`) and that names this image.
-                    let given = sidecars.get_key_value(&side).or_else(|| {
-                        let claimed = |p: &PathBuf| files.iter().any(|(f, _)| &sidecar_path(f) == p);
-                        let fingerprint = self.doc.as_ref().map(|d| (d.fingerprint, d.t.width(), d.t.height()));
-                        let mut strays: Vec<_> = sidecars.iter().filter(|(p, _)| !claimed(p)).collect();
-                        strays.sort_by(|a, b| a.0.cmp(b.0));
-                        strays.into_iter().take(MAX_STRAYS).find(|(_, d)| fingerprint.is_some_and(|f| recorded_for(d, f)))
-                    });
-                    match given {
+                crate::folder::Files::Memory(_, given) => {
+                    let image = self.doc.as_ref().map(|d| (d.fingerprint, d.t.width(), d.t.height()));
+                    match image.and_then(|image| given.find(&side, image)) {
                         Some((p, data)) if data.len() as u64 > MAX_LEN => Err(format!("{} is too large", file_name(p))),
                         Some((p, data)) => {
                             side = p.clone();
@@ -650,21 +699,79 @@ impl Session {
     }
 }
 
-/// Sidecars given without their file's name that are looked into for the file opened (each is read whole).
-const MAX_STRAYS: usize = 16;
+/// The image a sidecar was saved for: fingerprint (as written), width, height.
+type Image = (String, u64, u64);
 
-/// The sidecar `data` says it was saved for the image with this fingerprint, width and height (it may still be
-/// refused when applied).
-fn recorded_for(data: &[u8], (fingerprint, width, height): (u64, usize, usize)) -> bool {
-    if data.len() as u64 > MAX_LEN {
-        return false;
+/// Analyses given as bytes with thermograms (a browser's pick or drop): by name, and those whose name fits none
+/// of the files (a browser renames a download whose name is taken: `a.jpg.planck (1).json`) by the image they
+/// say they were saved for, read once when given.
+pub(crate) struct Given {
+    by_name: std::collections::HashMap<PathBuf, std::sync::Arc<Vec<u8>>>,
+    strays: Vec<(PathBuf, Image, std::sync::Arc<Vec<u8>>)>,
+}
+
+impl Given {
+    /// `sidecars` given with the files named `files` (the last of a name given twice counts).
+    pub(crate) fn new(sidecars: Vec<(PathBuf, Vec<u8>)>, files: &[PathBuf]) -> Given {
+        let mut by_name = std::collections::HashMap::new();
+        let mut strays = Vec::new();
+        for (path, data) in sidecars {
+            if files.iter().any(|f| sidecar_path(f) == path) {
+                by_name.insert(path, std::sync::Arc::new(data));
+            } else if let Some(image) = recorded(&data) {
+                strays.push((path, image, std::sync::Arc::new(data)));
+            }
+        }
+        strays.sort_by(|a, b| a.0.cmp(&b.0));
+        Given { by_name, strays }
     }
-    let Ok(v) = serde_json::from_slice::<Value>(data) else { return false };
-    let f = v.get("file");
-    let field = |k: &str| f.and_then(|f| f.get(k));
-    field("fingerprint").and_then(Value::as_str) == Some(format!("fnv1a64:{fingerprint:016x}").as_str())
-        && field("width").and_then(Value::as_u64) == Some(width as u64)
-        && field("height").and_then(Value::as_u64) == Some(height as u64)
+
+    /// The analysis for the file whose sidecar is named `side`, showing this image (fingerprint, width, height).
+    fn find(&self, side: &Path, (fingerprint, width, height): (u64, usize, usize)) -> Option<(&PathBuf, &std::sync::Arc<Vec<u8>>)> {
+        let image = (format!("fnv1a64:{fingerprint:016x}"), width as u64, height as u64);
+        self.by_name.get_key_value(side).or_else(|| self.strays.iter().find(|(_, i, _)| *i == image).map(|(p, _, d)| (p, d)))
+    }
+}
+
+/// The image a sidecar says it was saved for (fingerprint, width, height); `None` for anything else (another
+/// `.json`, one too large).
+fn recorded(data: &[u8]) -> Option<Image> {
+    if data.len() as u64 > MAX_LEN {
+        return None;
+    }
+    let v = serde_json::from_slice::<Value>(data).ok()?;
+    let f = v.get("file")?;
+    Some((f.get("fingerprint")?.as_str()?.to_owned(), f.get("width")?.as_u64()?, f.get("height")?.as_u64()?))
+}
+
+/// Writes `data` to `target` through a temporary file beside it, renamed over it once whole, so a failed write
+/// leaves the old one as it was. The temporary file is new (never one that is there already, such as a
+/// thermogram of that name): created only where nothing has the name, else the next name is tried.
+fn write_replacing(target: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    // Not the process id: WASI has none.
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    let mut last = None;
+    for n in 0..100u32 {
+        let mut name = target.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+        name.push(format!(".{stamp:08x}-{n}.planck-tmp"));
+        let tmp = target.with_file_name(name);
+        let written = match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            // Closed at the end of this arm, before the rename.
+            Ok(mut file) => file.write_all(data).and_then(|()| file.sync_all()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last = Some(e);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let r = written.and_then(|()| std::fs::rename(&tmp, target));
+        if r.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return r;
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("no free temporary name")))
 }
 
 /// A sidecar's text: `None` when there is no such file; refused when larger than [`MAX_LEN`] or not text.

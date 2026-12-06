@@ -142,7 +142,10 @@ fn hostile_parameters_never_panic() {
     let dir = temp_dir("hostile");
     let file = dir.join("a.tiff");
     tiff(&file, 8, 6, 20.0);
-    for open in [file, flir()] {
+    // A copy of the sample: commands that save without a path (the analysis) write beside the file.
+    let sample = dir.join("flir_c2.jpg");
+    std::fs::copy(flir(), &sample).unwrap();
+    for open in [file, sample] {
         let mut s = opened(&open);
         let _ = s.update_picture();
         for c in commands() {

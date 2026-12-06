@@ -42,7 +42,8 @@ pub fn start() {
             if warn.get() {
                 event.prevent_default();
                 if let Some(e) = event.dyn_ref::<web_sys::BeforeUnloadEvent>() {
-                    e.set_return_value("");
+                    // Older browsers ask only when this is set to some text (they show their own words).
+                    e.set_return_value("unsaved");
                 }
             }
         });
@@ -173,7 +174,7 @@ impl eframe::App for WebApp {
             self.app.report(format!("error: {}", problems.join("; ")));
         }
         self.app.ui(ui, frame);
-        self.unsaved.set(self.app.session().unsaved());
+        self.unsaved.set(self.app.unsaved());
         if self.app.take_open_request()
             && let Err(e) = self.pick()
         {

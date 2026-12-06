@@ -125,6 +125,8 @@ enum Command {
         file: PathBuf,
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        saved: Saved,
     },
     /// Temperatures along a line or polyline, as CSV (distance_px, x, y, celsius; one row per pixel step, the
     /// viewer's Save profile writes the same) or JSON.
@@ -166,6 +168,8 @@ enum Command {
         /// Print each command's outcome as JSON.
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        saved: Saved,
     },
     /// The commands `run` takes: id, what it does, where the viewer offers it, and its parameters.
     Commands {
@@ -285,6 +289,13 @@ struct Params {
     /// Relative humidity in percent.
     #[arg(long, value_parser = parse_percent)]
     humidity: Option<f64>,
+    #[command(flatten)]
+    saved: Saved,
+}
+
+/// Which saved analysis applies when the file opens.
+#[derive(Args, Default)]
+struct Saved {
     /// Apply this saved analysis (a .planck.json saved for the same image) instead of the one next to the file.
     #[arg(long, value_name = "PATH", conflicts_with = "no_analysis")]
     analysis: Option<PathBuf>,
@@ -437,15 +448,20 @@ fn load(path: &Path, params: &Params) -> Result<Session, String> {
     load_with(path, params, true)
 }
 
+/// `strict` false (`run`): a saved analysis that can't be applied is said on stderr and the file opens without it,
+/// so a script can write over it (`analysis.save` with replace).
 fn load_with(path: &Path, params: &Params, strict: bool) -> Result<Session, String> {
     let mut s = Session::default();
-    s.set_read_sidecars(!params.no_analysis && params.analysis.is_none());
+    s.set_read_sidecars(!params.saved.no_analysis && params.saved.analysis.is_none());
     s.open(path, false).map_err(|e| e.to_string())?;
-    if strict && let planck_engine::analysis::SidecarState::Refused(why) = s.sidecar_state() {
+    if let planck_engine::analysis::SidecarState::Refused(why) = s.sidecar_state() {
         let side = planck_engine::file_name(&planck_engine::analysis::sidecar_path(path));
-        return Err(format!("{side} not applied: {why} (--no-analysis opens the file without it)"));
+        if strict {
+            return Err(format!("{side} not applied: {why} (--no-analysis opens the file without it)"));
+        }
+        eprintln!("warning: {side} not applied: {why}");
     }
-    if let Some(a) = &params.analysis {
+    if let Some(a) = &params.saved.analysis {
         s.apply_analysis_file(a)?;
     }
     params.apply(&mut s)?;
@@ -534,7 +550,7 @@ fn run(command: Command) -> Result<String, String> {
         }
         Command::Thumbnail { file, output, palette: pal } => {
             // As the folder strip shows it: the file as read, without a saved analysis.
-            let s = load(&file, &Params { no_analysis: true, ..Params::default() })?;
+            let s = load(&file, &Params { saved: Saved { no_analysis: true, analysis: None }, ..Params::default() })?;
             let (w, h, rgba) = planck_engine::thumbs::render(&doc(&s)?.t, pal).ok_or("the file has no temperatures to show")?;
             planck_thermogram::palette::save_rgba(w, h, rgba, &output).map_err(|e| e.to_string())?;
             Ok(String::new())
@@ -594,8 +610,8 @@ fn run(command: Command) -> Result<String, String> {
             s.export_render(&output)?;
             Ok(String::new())
         }
-        Command::Align { file, json: as_json } => {
-            let mut s = load(&file, &Params::default())?;
+        Command::Align { file, json: as_json, saved } => {
+            let mut s = load(&file, &Params { saved, ..Params::default() })?;
             let stored = doc(&s)?.stored_geometry.ok_or("the file has no visible photo with alignment data")?;
             let fit = s.fit_now()?;
             #[derive(Serialize)]
@@ -654,10 +670,8 @@ fn run(command: Command) -> Result<String, String> {
             s.export_temperatures(&output, None)?;
             Ok(String::new())
         }
-        Command::Run { file, cmds, json: as_json } => {
-            // A saved analysis that can't be applied doesn't stop a script: `analysis.save` with replace can write
-            // over it.
-            let mut s = load_with(&file, &Params::default(), false)?;
+        Command::Run { file, cmds, json: as_json, saved } => {
+            let mut s = load_with(&file, &Params { saved, ..Params::default() }, false)?;
             #[derive(Serialize)]
             struct Outcome {
                 id: String,

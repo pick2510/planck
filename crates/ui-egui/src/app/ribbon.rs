@@ -214,9 +214,11 @@ impl App {
                 ui.allocate_ui(vec2(room, 24.0), |ui| ui.add(egui::Label::new(egui::RichText::new(&name).strong()).truncate()).on_hover_text(&name));
                 ui.label(egui::RichText::new(format!("{} / {count}", i.saturating_add(1))).color(t.muted))
                     .on_hover_text("Position among the folder's files with thermogram extensions; ←/→ skip ordinary images");
-                if self.session.unsaved() {
-                    ui.label(egui::RichText::new("● unsaved").color(t.muted))
-                        .on_hover_text("The measurements, parameters or colour scale differ from the analysis saved (Ctrl+S saves it)");
+                if self.unsaved_shown {
+                    ui.label(egui::RichText::new("● unsaved").color(t.muted)).on_hover_text(format!(
+                        "The measurements, parameters or colour scale differ from the analysis saved ({} saves it)",
+                        key_label("Mod+S")
+                    ));
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -691,10 +693,14 @@ impl App {
             ui.set_max_width(360.0);
             ui.label(egui::RichText::new("Save the analysis?").strong().size(15.0));
             ui.add_space(4.0);
-            ui.label(format!(
-                "The measurements, parameters or colour scale of {name} have changes not saved. They are kept beside it in {name}{}, never in the file itself.",
-                planck_engine::analysis::SUFFIX
-            ));
+            let suffix = planck_engine::analysis::SUFFIX;
+            ui.label(if self.browser {
+                format!("The measurements, parameters or colour scale of {name} have changes not saved. Download them as {name}{suffix} to keep them.")
+            } else {
+                format!(
+                    "The measurements, parameters or colour scale of {name} have changes not saved. They are kept beside it in {name}{suffix}, never in the file itself."
+                )
+            });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 for (which, label) in [(0, Some(save)), (3, save_as), (1, Some(discard)), (2, Some(cancel))] {

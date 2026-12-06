@@ -151,6 +151,8 @@ pub struct App {
     leave: Option<Leave>,
     /// What was held is being done now (the changes were saved or let go).
     leaving: bool,
+    /// The analysis had changes not saved when this frame began (shown in the header).
+    unsaved_shown: bool,
     /// The ribbon's tab shown.
     tab: Tab,
     /// The ribbon shows only its tabs.
@@ -360,8 +362,6 @@ impl SettingsStore for PathBuf {
     }
 }
 
-/// A file saved in a browser, to be handed to it as a download.
-#[derive(Debug, Clone, PartialEq, Eq)]
 /// What leaves the file shown, held until its unsaved analysis is saved or let go.
 pub(crate) enum Leave {
     /// An engine command that opens another file.
@@ -371,6 +371,8 @@ pub(crate) enum Leave {
     Quit,
 }
 
+/// A file saved in a browser, to be handed to it as a download.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Download {
     pub name: String,
     pub bytes: Vec<u8>,
@@ -430,6 +432,7 @@ impl App {
             export_choice: None,
             leave: None,
             leaving: false,
+            unsaved_shown: false,
             tab: Tab::Home,
             ribbon_minimized: prefs.ribbon_minimized.unwrap_or(false),
             peek: false,
@@ -783,10 +786,11 @@ impl App {
 
     /// Runs an engine command, keeping the window's hold on measurements right when one is removed.
     fn run_engine(&mut self, id: &str, params: &Value) -> Result<String, String> {
-        // At either end of the folder, ← or → stays on the file: nothing to ask.
+        // At either end of the folder ← or → stays on the file, as a click on it in the strip does: nothing to ask.
         let at_end = match (id, self.session.position()) {
             ("file.previous", Some((i, _))) => i == 0,
             ("file.next", Some((i, n))) => i + 1 >= n,
+            ("file.openAt", Some((i, _))) => params.get("index").and_then(Value::as_u64) == Some(i as u64),
             _ => false,
         };
         if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open")
@@ -820,13 +824,17 @@ impl App {
         // save is the command's error (the window shows the choice all the same).
         // The number of colours and the thresholds whatever changed them (a paste of a colour scale too). Breaks moved
         // (each frame of a drag) change no setting; one removed changes the number of colours.
+        // A saved analysis applied or gone back from (also by opening a file) brings its file's scale: not a choice
+        // to keep for the next start.
+        let analysis = id.starts_with("analysis.") || id.starts_with("file.");
         let pref = match id {
+            _ if analysis => None,
             "view.palette" => Some(Pref::Palette),
             "view.unit" => Some(Pref::Unit),
             _ if self.session.view().colours != colours_before => Some(Pref::Colours),
             _ => None,
         };
-        let transparent_changed = (self.session.view().below, self.session.view().above) != transparent_before;
+        let transparent_changed = !analysis && (self.session.view().below, self.session.view().above) != transparent_before;
         // Thresholds come every frame of a field's drag: then saved once the pointer is let go (see `frame`).
         let transparent_now = transparent_changed && r.is_ok() && !self.threshold_drag;
         if transparent_changed && self.threshold_drag {
@@ -944,7 +952,9 @@ impl App {
     pub fn open_files(&mut self, files: Vec<(String, Vec<u8>)>) {
         // A saved analysis given alone is applied to the file shown, which stays.
         let alone = !files.is_empty() && files.iter().all(|(name, _)| planck_engine::analysis::may_be_sidecar(name));
-        if !alone && self.hold(Leave::Files(files.clone())) {
+        // Held without a copy: the files may be large (asked only when there is something to save).
+        if !alone && self.must_ask() {
+            self.leave = Some(Leave::Files(files));
             return;
         }
         match self.session.open_files(files) {
@@ -967,6 +977,11 @@ impl App {
     /// In a browser: the files saved since the last call, to hand to the browser as downloads.
     pub fn take_downloads(&mut self) -> Vec<Download> {
         std::mem::take(&mut self.downloads)
+    }
+
+    /// The analysis shown had changes not saved in the last frame (cheaper than asking the session).
+    pub fn unsaved(&self) -> bool {
+        self.unsaved_shown
     }
 
     /// The session behind the window.
@@ -1068,11 +1083,16 @@ impl App {
 
     /// Holds `leave` while the analysis shown has changes not saved (the window then asks); true when held.
     fn hold(&mut self, leave: Leave) -> bool {
-        if self.leaving || !self.session.unsaved() {
+        if !self.must_ask() {
             return false;
         }
         self.leave = Some(leave);
         true
+    }
+
+    /// Leaving the file shown now would lose changes to its analysis.
+    fn must_ask(&self) -> bool {
+        !self.leaving && self.session.unsaved()
     }
 
     /// Does what was held, now that the changes were saved or let go.
@@ -1266,6 +1286,8 @@ impl App {
         let count = self.session.doc().map_or(0, |d| d.measurements.len());
         self.selected = self.selected.filter(|&i| i < count);
         self.ensure_picture(&ctx);
+        // Found once a frame (it compares the whole analysis, which may be large).
+        self.unsaved_shown = self.session.unsaved();
         self.top(root);
         self.status_bar(root);
         // Above the status bar, the window's full width.
@@ -1313,7 +1335,14 @@ impl App {
             })
         });
         if let Some(path) = dropped.filter(|_| !self.browser) {
-            self.open(&path);
+            // A saved analysis dropped is applied to the file shown, which stays.
+            if planck_engine::analysis::may_be_sidecar(&path.to_string_lossy()) && self.session.doc().is_some() {
+                let r = self.session.apply_analysis_file(&path);
+                self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
+                self.follow_session();
+            } else {
+                self.open(&path);
+            }
         }
         // Ctrl+F1 and F1 work wherever the keyboard is.
         // A held key repeats: these toggle once per press.

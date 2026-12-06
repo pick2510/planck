@@ -2074,3 +2074,34 @@ fn in_a_browser_the_analysis_is_downloaded_and_given_back() {
     assert!(h.query_all_by_role_and_label(Role::Button, "Download").count() == 1);
     assert!(h.query_by_label("Save as…").is_none());
 }
+
+#[test]
+fn a_saved_analysis_is_not_kept_as_a_preference() {
+    let dir = temp_dir("analysis-prefs");
+    let prefs = dir.join("prefs.json");
+    let (a, b) = (dir.join("a.png"), dir.join("b.png"));
+    png16(&a, 20.0);
+    png16(&b, 30.0);
+    std::fs::write(&prefs, "{}").unwrap();
+    // b.png's analysis: its own colours and a threshold.
+    let mut h = harness(Start { file: Some(b.clone()), prefs: Some(dir.join("other.json")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("scale.steps", &json!({"n": 5})).unwrap();
+    h.state_mut().command("scale.transparent", &json!({"below": 25})).unwrap();
+    h.state_mut().command("analysis.save", &json!(null)).unwrap();
+    // Opened in a window that keeps its settings: shown, but not kept.
+    let mut h = harness(Start { file: Some(a), prefs: Some(prefs.clone()), ..Start::default() });
+    settle(&mut h);
+    h.key_press(Key::ArrowRight);
+    settle(&mut h);
+    assert_eq!(h.state().session().doc().unwrap().path, b);
+    assert_eq!(h.state().session().view().colours, 5);
+    let kept = std::fs::read_to_string(&prefs).unwrap();
+    assert!(!kept.contains("\"colours\": 5") && !kept.contains("25"), "{kept}");
+    // Its strip entry clicked again changes nothing, and asks nothing.
+    h.state_mut().command("measure.add", &json!({"items": [{"shape": "1,1"}]})).unwrap();
+    h.state_mut().command("file.openAt", &json!({"index": 1})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Save the analysis?").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

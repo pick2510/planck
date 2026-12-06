@@ -497,3 +497,25 @@ fn a_folder_that_cant_be_written_keeps_nothing_and_the_analysis_goes_elsewhere()
     assert!(String::from_utf8_lossy(&o.stdout).contains("measurement Here"));
     std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
+
+#[test]
+fn every_command_that_opens_a_file_can_leave_its_analysis_out() {
+    let file = thermal_png();
+    std::fs::write(format!("{file}.planck.json"), r#"{"planck":"analysis","version":99}"#).unwrap();
+    // Refused: an error naming the way out, which each command takes.
+    for args in [vec!["inspect", &file], vec!["align", &file], vec!["at", &file, "1", "1"]] {
+        let o = cli(&args);
+        assert_eq!(o.status.code(), Some(1), "{args:?}");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("--no-analysis"), "{args:?}");
+    }
+    assert!(cli(&["inspect", &file, "--no-analysis"]).status.success());
+    // `align` then fails for its own reason (a PNG has no photo), not for the flag.
+    let o = cli(&["align", &file, "--no-analysis"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no visible photo"));
+    // `run` goes on, saying so.
+    let o = cli(&["run", &file, "--cmd", "range.fit"]);
+    assert!(o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("warning: ") && String::from_utf8_lossy(&o.stderr).contains("not applied"));
+    assert!(cli(&["run", &file, "--no-analysis", "--cmd", "range.fit"]).status.success());
+}

@@ -160,7 +160,7 @@ fn refused(path: &Path, why: &str) {
     assert!(!s.unsaved());
     // Not written over unless asked.
     let before = std::fs::read(sidecar_path(path)).unwrap();
-    assert!(s.run("analysis.save", &Value::Null).unwrap_err().contains("save with replace"));
+    assert!(s.run("analysis.save", &Value::Null).unwrap_err().contains("Save analysis as… to that name"));
     assert_eq!(std::fs::read(sidecar_path(path)).unwrap(), before);
     s.run("analysis.save", &json!({"replace": true})).unwrap();
     assert_eq!(opened(path).sidecar_state(), SidecarState::Applied);
@@ -372,4 +372,121 @@ fn a_sidecar_renamed_by_a_browser_finds_its_image() {
     super::settle(&mut web);
     assert_eq!(planck_engine::file_name(&web.doc().unwrap().path), "copy.jpg");
     assert_eq!(web.sidecar_state(), SidecarState::Applied);
+}
+
+#[test]
+fn an_analysis_stays_with_its_file() {
+    let dir = temp_dir("analysis-scale");
+    let (a, b) = (dir.join("a.tiff"), dir.join("b.tiff"));
+    super::tiff(&a, 20, 10, 10.0);
+    super::tiff(&b, 20, 10, 15.0);
+    // a.tiff's analysis has a range and colours of its own.
+    let mut s = opened(&a);
+    s.run("range.set", &json!({"low": 12, "high": 14})).unwrap();
+    s.run("scale.steps", &json!({"n": 4})).unwrap();
+    s.run("analysis.save", &Value::Null).unwrap();
+
+    let mut s = opened(&a);
+    assert_eq!((s.view().range, s.view().colours), ((12.0, 14.0), 4));
+    // The next file, without one, shows the session's scale, not a.tiff's; its own is that.
+    s.run("file.next", &Value::Null).unwrap();
+    super::settle(&mut s);
+    assert_eq!(planck_engine::file_name(&s.doc().unwrap().path), "b.tiff");
+    assert!(s.view().auto_range && s.view().colours == 0, "{:?}", s.view());
+    s.run("analysis.revert", &Value::Null).unwrap();
+    assert!(s.view().auto_range && s.view().colours == 0);
+}
+
+#[test]
+fn a_change_made_while_another_file_is_read_is_kept() {
+    let dir = temp_dir("analysis-while-reading");
+    let (a, b) = (dir.join("a.tiff"), dir.join("b.tiff"));
+    super::tiff(&a, 20, 10, 10.0);
+    super::tiff(&b, 20, 10, 15.0);
+    let mut s = opened(&a);
+    // Nothing to save when the next file is asked for; a spot added while it is read.
+    s.run("file.next", &Value::Null).unwrap();
+    s.run("measure.add", &json!({"items": [{"shape": "3,3", "name": "Here"}]})).unwrap();
+    super::settle(&mut s);
+    assert_eq!(planck_engine::file_name(&s.doc().unwrap().path), "a.tiff", "{}", s.status);
+    assert!(s.status.contains("b.tiff not opened"), "{}", s.status);
+    assert!(s.unsaved());
+}
+
+#[test]
+fn saving_never_writes_a_thermogram_or_a_file_already_there() {
+    let dir = temp_dir("analysis-safe-save");
+    let path = radiometric(&dir, "a.jpg");
+    let mut s = opened(&path);
+    // Another thermogram by name, or the open one: refused, untouched.
+    let other = radiometric(&dir, "b.jpg");
+    let before = std::fs::read(&other).unwrap();
+    for to in [&other, &path] {
+        assert!(s.run("analysis.save", &json!({"path": to.to_str().unwrap()})).is_err());
+    }
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+    // A file by the old temporary name stays as it was; nothing else is left beside the sidecar.
+    let lookalike = dir.join("a.jpg.planck.json.tmp");
+    std::fs::write(&lookalike, b"mine").unwrap();
+    s.run("analysis.save", &Value::Null).unwrap();
+    assert_eq!(std::fs::read(&lookalike).unwrap(), b"mine");
+    let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["a.jpg", "a.jpg.planck.json", "a.jpg.planck.json.tmp", "b.jpg"]);
+}
+
+#[test]
+fn a_humidity_typed_comes_back_bit_for_bit() {
+    let dir = temp_dir("analysis-humidity");
+    let path = radiometric(&dir, "a.jpg");
+    for h in [33.33333333333, 12.3456789, 37.0, 0.1, 99.99999999] {
+        let mut s = opened(&path);
+        s.run("params.set", &json!({"humidity": h})).unwrap();
+        let shown = state(&s);
+        s.run("analysis.save", &Value::Null).unwrap();
+        assert_eq!(state(&opened(&path)), shown, "humidity {h}");
+    }
+}
+
+#[test]
+fn a_refusal_quotes_little_of_a_sidecar() {
+    let dir = temp_dir("analysis-quote");
+    let path = radiometric(&dir, "a.jpg");
+    let mut s = opened(&path);
+    s.run("analysis.save", &Value::Null).unwrap();
+    let good: Value = serde_json::from_str(&std::fs::read_to_string(sidecar_path(&path)).unwrap()).unwrap();
+    let long = "x".repeat(1_000_000);
+    let mut cases = Vec::new();
+    let mut v = good.clone();
+    v["file"]["name"] = json!(long);
+    v["file"]["width"] = json!(1);
+    cases.push(v);
+    let mut v = good.clone();
+    v[long.as_str()] = json!(1);
+    cases.push(v);
+    let mut v = good.clone();
+    v["measurements"] = json!([{"name": long, "shape": [-5, -5]}]);
+    cases.push(v);
+    let mut v = good.clone();
+    v["scale"]["palette"] = json!(long);
+    cases.push(v);
+    // Not refused for their size: out of range, or of the wrong type.
+    for (key, value) in [("low", json!(1e39)), ("below", json!(5e9))] {
+        let mut v = good.clone();
+        v["scale"]["auto"] = json!(false);
+        v["scale"]["low"] = json!(0);
+        v["scale"]["high"] = json!(10);
+        v["scale"][key] = value;
+        cases.push(v);
+    }
+    let mut v = good.clone();
+    v["savedBy"] = json!(5);
+    cases.push(v);
+    for (i, v) in cases.iter().enumerate() {
+        std::fs::write(sidecar_path(&path), v.to_string()).unwrap();
+        let mut s = Session::default();
+        let status = s.open(&path, false).unwrap();
+        assert!(matches!(s.sidecar_state(), SidecarState::Refused(_)), "case {i}");
+        assert!(status.len() < 400, "case {i}: {} bytes", status.len());
+    }
 }

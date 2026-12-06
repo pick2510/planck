@@ -82,8 +82,14 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
     file over the size limit is refused before it is read, and a batch reads at most 512 MiB (all of it stays in the
     page's memory while browsing). A newer pick or drop stops an older one still reading. Opening the batch passes
     over ordinary images and stops after as many files that fail to open as a search does.
-  - *Commands with a path* (`file.open`, `export.*`, `measure.saveProfile`, as `planck-cli run` uses them) refuse in a browser, saying
-    where files come from and go instead; the ribbon's Open and Export don't use a path there.
+  - *Commands with a path* (`file.open`, `export.*`, `measure.saveProfile`, `analysis.apply`, `analysis.save` with
+    a path, as `planck-cli run` uses them) refuse in a browser, saying where files come from and go instead; the
+    ribbon's Open and Export don't use a path there.
+  - *The saved analysis* (`docs/analysis.md`): Save analysis and Save analysis as… download the sidecar (the page
+    can't see a cancelled browser dialog, so a download counts as saved and the status bar says so); the question
+    before leaving a file offers Download, not Save as…. A `.json` picked or dropped alone applies to the file
+    shown; given with thermograms, one whose name fits none goes to the image it was saved for. Closing or reloading
+    the tab with changes not saved makes the browser ask (`beforeunload`), as quitting the desktop window asks.
   - *The profile's picture* (Save PNG in the profile window) is the plot as drawn on screen, cut from a picture of
     the window: its pixels depend on the renderer, the display's scale and the theme, so it is the one save whose
     bytes may differ from the desktop's (and not an engine command: the engine draws no text). Its samples are saved

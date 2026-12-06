@@ -123,6 +123,9 @@ pub struct Doc {
     file_state: Option<analysis::Snapshot>,
     /// What became of its sidecar.
     sidecar: analysis::SidecarState,
+    /// A saved analysis was applied to it (its sidecar or one chosen), and not gone back from: its colour scale is
+    /// the analysis's, not the session's, and doesn't go on to the next file.
+    analysis_applied: bool,
     fit: FitJob,
     edge_plane: Option<Plane>,
     composite: Option<Composite>,
@@ -148,6 +151,7 @@ impl Doc {
             baseline: None,
             file_state: None,
             sidecar: analysis::SidecarState::None,
+            analysis_applied: false,
             fit: FitJob::NotNeeded,
             edge_plane: None,
             composite: None,
@@ -197,6 +201,8 @@ struct Search {
     rx: mpsc::Receiver<folder::Found>,
     /// The file being read, for a file chosen from the folder (`delta` 0).
     opening: Option<PathBuf>,
+    /// The analysis shown when the read began: changed by the time it ends, the file read is not shown.
+    analysis: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// The open thermogram, its folder, and how it is shown and measured.
@@ -367,7 +373,8 @@ impl Session {
             self.opening.fetch_sub(1, Ordering::Relaxed);
             return Err(format!("cannot open the file: {e}"));
         }
-        self.search = Some(Search { delta: 0, cancel: Arc::new(AtomicBool::new(false)), rx, opening: Some(target) });
+        let analysis = self.analysis_core().ok();
+        self.search = Some(Search { delta: 0, cancel: Arc::new(AtomicBool::new(false)), rx, opening: Some(target), analysis });
         Ok(String::new())
     }
 
@@ -442,14 +449,21 @@ impl Session {
             .into_iter()
             .map(|(name, data)| (PathBuf::from(name), data))
             .partition(|(path, _)| analysis::may_be_sidecar(&path.to_string_lossy()));
-        let sidecars: std::collections::HashMap<PathBuf, Arc<Vec<u8>>> = sidecars.into_iter().map(|(p, d)| (p, Arc::new(d))).collect();
         let files: Vec<(PathBuf, Vec<u8>)> = files.into_iter().filter(|(path, _)| opens(path)).collect();
         // A saved analysis given alone is applied to the file shown (the browser's Apply analysis).
-        if files.is_empty() && self.doc.is_some() && sidecars.len() == 1 {
-            let data = sidecars.values().next().map(Arc::clone).unwrap_or_default();
-            let text = std::str::from_utf8(&data).map_err(|_| "not a planck analysis (not UTF-8 text)".to_owned())?;
-            return self.apply_analysis(text);
+        if files.is_empty()
+            && self.doc.is_some()
+            && let [(name, data)] = sidecars.as_slice()
+        {
+            if data.len() as u64 > analysis::MAX_LEN {
+                return Err(format!("{} is too large", file_name(name)));
+            }
+            let text = std::str::from_utf8(data).map_err(|_| format!("{}: not a planck analysis (not UTF-8 text)", file_name(name)))?;
+            self.apply_analysis(text).map_err(|e| format!("{}: {e}", file_name(name)))?;
+            return Ok(format!("Applied the analysis from {}", file_name(name)));
         }
+        let names: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
+        let sidecars = analysis::Given::new(sidecars, &names);
         let mut kept: Vec<(PathBuf, Arc<Vec<u8>>)> = Vec::new();
         // Every name given is reserved for its first file, so a number given to a repeat never takes one.
         let mut taken: std::collections::HashSet<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
@@ -511,6 +525,7 @@ impl Session {
         if let Some(old) = self.doc.as_mut() {
             old.cancel_fit();
         }
+        self.leave_analysis();
         // A file opened another way ends a folder search, and a choice waiting to be opened.
         if let Some(search) = self.search.take() {
             search.cancel.store(true, Ordering::Relaxed);
@@ -569,7 +584,8 @@ impl Session {
             let _ = tx.send(found);
         })
         .map_err(|e| format!("cannot start the folder search: {e}"))?;
-        self.search = Some(Search { delta, cancel, rx, opening: None });
+        let analysis = self.analysis_core().ok();
+        self.search = Some(Search { delta, cancel, rx, opening: None, analysis });
         Ok(String::new())
     }
 
@@ -605,7 +621,7 @@ impl Session {
             Err(mpsc::TryRecvError::Disconnected) => folder::Found::Failed("the folder search stopped unexpectedly".to_owned()),
         };
         let delta = search.delta;
-        self.search = None;
+        let changed = self.search.take().is_some_and(|s| s.analysis != self.analysis_core().ok());
         // A newer choice waits: what this read gave is dropped, and the poll goes on to open that one.
         if delta == 0 && self.next_open.is_some() {
             return;
@@ -614,6 +630,14 @@ impl Session {
             if skipped > 0 { format!(" (skipped {skipped} file{} planck cannot open)", if skipped == 1 { "" } else { "s" }) } else { String::new() }
         };
         match found {
+            // The analysis shown was changed while this file was read: it stays, and the file read is dropped (the
+            // window asked about changes made before the read began).
+            folder::Found::Opened { path, .. } if changed => {
+                self.status = format!(
+                    "{} not opened: the analysis shown changed while it was read (save it, or open it again to let the change go)",
+                    file_name(&path)
+                );
+            }
             folder::Found::Opened { path, t, folder, skipped } => {
                 let msg = self.install(path, *t, folder);
                 self.status = format!("{msg}{}", note(skipped));

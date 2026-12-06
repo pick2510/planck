@@ -22,13 +22,16 @@
     opens, also when the browser renamed it (it goes to the image it was saved for); picked alone, it applies to
     the file shown. Closing or reloading the tab with changes not saved makes the browser ask first.
   - **Command line.** `planck-cli` applies the sidecar next to the file in every command that opens one, except
-    `thumbnail`. `--analysis PATH` takes another sidecar, and `--no-analysis` ignores it.
+    `thumbnail`. `--analysis PATH` takes another sidecar, and `--no-analysis` ignores it (`run` and `align` too).
+  - **Safety.** planck never saves an analysis to a thermogram's name, and its temporary file never touches a file
+    already there. A change made while another file is read keeps the file shown. An analysis's colour scale stays
+    with its file and is not kept as a preference.
 
   Changed defaults:
   - `planck-cli` reads a `<file>.planck.json` beside the file and applies it. Before, there was no such file, so
     readings of files without one are unchanged.
-  - A sidecar that can't be applied makes `planck-cli` exit with an error, except in `run`, which goes on without
-    it.
+  - A sidecar that can't be applied makes `planck-cli` exit with an error, except in `run`, which warns on stderr
+    and goes on without it.
   - The viewer asks before leaving a file with changes not saved. Before, the changes were dropped silently.
 
 - Radiometry documented and verified (roadmap P0, mathematical verification): `docs/radiometry.md` states every
