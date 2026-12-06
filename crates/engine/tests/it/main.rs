@@ -1083,6 +1083,19 @@ fn colours_too_many_for_a_narrow_range_are_refused_and_extreme_ranges_split() {
     s.run("scale.even", &Value::Null).unwrap();
     assert!(s.run("scale.steps", &json!({"n": 8})).is_err(), "even breaks too");
     assert_eq!(s.view().colours, 2);
+    // Even colours, then the range narrowed to a few floats: the count stays, the breaks ascend inside the range
+    // (some equal: empty bands).
+    for (lo, floats) in [(20.0f32, 4), (19.999996, 6), (-3.5, 9), (1e7, 2)] {
+        for n in [3usize, 8, 15, 64] {
+            s.set_range(20.0, 30.0).unwrap();
+            s.run("scale.steps", &json!({"n": n})).unwrap();
+            let hi = (0..floats).fold(lo, |v, _| v.next_up());
+            s.set_range(lo, hi).unwrap();
+            let b = s.breaks();
+            assert_eq!(b.len() + 1, n);
+            assert!(b.iter().all(|&v| lo <= v && v <= hi) && b.windows(2).all(|w| w[0] <= w[1]), "{lo} {hi} {n}: {b:?}");
+        }
+    }
     // Extreme but finite: split at a finite middle.
     s.set_range(2e38, 3e38).unwrap();
     s.run("scale.breaks", &json!({"breaks": [2.5e38]})).unwrap();

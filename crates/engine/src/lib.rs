@@ -650,6 +650,7 @@ impl Session {
         match (&self.breaks, self.view.colours) {
             (_, 0) => Vec::new(),
             (Some(b), _) => b.clone(),
+            // (A range narrowed afterwards to a few floats gives equal ones: their bands are empty, the count stays.)
             (None, n) => palette::even_breaks(self.view.range.0, self.view.range.1, usize::from(n)),
         }
     }

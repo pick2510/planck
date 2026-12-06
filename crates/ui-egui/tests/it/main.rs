@@ -1740,5 +1740,46 @@ fn a_colour_count_not_saved_is_saved_when_asked_again() {
     assert_eq!(saved(), json!(10));
     h.state_mut().command("scale.steps", &json!({"n": 5})).unwrap();
     assert_eq!(saved(), json!(10));
+    // The file unreadable when the save failed (what it held unknown then): a count another window saved meanwhile
+    // stays too. (Not where permissions don't stop reading, as for root.)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&prefs, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&prefs).is_err() {
+            assert!(h.state_mut().command("scale.steps", &json!({"n": 7})).is_err());
+            std::fs::set_permissions(&prefs, std::fs::Permissions::from_mode(0o644)).unwrap();
+            other.state_mut().command("scale.steps", &json!({"n": 12})).unwrap();
+            h.state_mut().command("scale.steps", &json!({"n": 7})).unwrap();
+            assert_eq!(saved(), json!(12));
+        }
+        std::fs::set_permissions(&prefs, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_colour_count_not_saved_while_the_settings_could_not_be_read_does_not_overwrite_a_newer_one() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("colours-unread");
+        let prefs = dir.join("prefs.json");
+        std::fs::write(&prefs, "{}").unwrap();
+        // Unreadable from the start: what it holds was never known here. (Not where permissions don't stop reading,
+        // as for root.)
+        std::fs::set_permissions(&prefs, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&prefs).is_err() {
+            let mut h = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+            assert!(h.state_mut().command("scale.steps", &json!({"n": 7})).is_err());
+            std::fs::set_permissions(&prefs, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let mut other = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+            other.state_mut().command("scale.steps", &json!({"n": 12})).unwrap();
+            h.state_mut().command("scale.steps", &json!({"n": 7})).unwrap();
+            let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+            assert_eq!(saved["colours"], json!(12));
+        }
+        std::fs::set_permissions(&prefs, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -245,12 +245,15 @@ pub fn even_breaks(lo: f32, hi: f32, colours: usize) -> Vec<f32> {
     let n = colours.min(MAX_COLOURS);
     // Between the ends rather than from one by the span, which may not fit an f32 for extreme ranges.
     #[allow(clippy::cast_precision_loss)] // at most 64
-    (1..n)
+    let mut breaks: Vec<f32> = (1..n)
         .map(|k| {
             let t = k as f32 / n as f32;
             a * (1.0 - t) + b * t
         })
-        .collect()
+        .collect();
+    // A range a few floats wide rounds them back and forth: ascending all the same (some may then be equal).
+    breaks.sort_by(f32::total_cmp);
+    breaks
 }
 
 /// The colours of a picture: `lut` spanning `lo..=hi` °C, smooth, or in flat bands between `breaks`.
