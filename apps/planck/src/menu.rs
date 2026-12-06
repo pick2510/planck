@@ -125,6 +125,7 @@ impl MenuBar {
                     app.show_open_dialog();
                 } else if it.command == "ui.quit" {
                     // Closed now: `ui.quit` would close the window only in its next frame, and none comes while it is minimised.
+                    app.save_before_closing();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else {
                     // An error shows in the status bar, as for a ribbon button.

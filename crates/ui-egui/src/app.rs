@@ -801,11 +801,20 @@ impl App {
         if transparent_changed && self.threshold_drag {
             self.transparent_to_save = true;
         }
-        let pref = match (pref, transparent_now) {
-            (Some(p), true) => return r.and_then(|msg| self.save_prefs(&[p, Pref::Transparent]).map(|_| msg).map_err(|e| format!("shown, but {e}"))),
-            (None, true) => Some(Pref::Transparent),
-            (p, false) => p,
+        let out = match (pref, transparent_now) {
+            (Some(p), true) => r.and_then(|msg| self.save_prefs(&[p, Pref::Transparent]).map(|_| msg).map_err(|e| format!("shown, but {e}"))),
+            (None, true) => r.and_then(|msg| self.save_pref(Pref::Transparent).map(|_| msg).map_err(|e| format!("shown, but {e}"))),
+            (p, false) => self.save_after(id, params, r, p),
         };
+        // Saved now: a save put off from an earlier drag has nothing left to do (and would write the same).
+        if transparent_now && out.is_ok() {
+            self.transparent_to_save = false;
+        }
+        out
+    }
+
+    /// The save after a command that changed `pref` (if any), or the retry of one that failed before.
+    fn save_after(&mut self, id: &str, params: &Value, r: Result<String, String>, pref: Option<Pref>) -> Result<String, String> {
         match (r, pref) {
             (Ok(msg), Some(pref)) => self.save_pref(pref).map(|_| msg).map_err(|e| format!("shown, but {e}")),
             // The same number chosen again while its save failed: tried again, unless another window has saved one
@@ -820,6 +829,16 @@ impl App {
                 self.save_prefs(&[]).map(|_| msg).map_err(|e| format!("shown, but {e}"))
             }
             (r, _) => r,
+        }
+    }
+
+    /// Before the window closes: thresholds still to be saved, and any save that failed (tried once more; the window
+    /// closes all the same, as asked). A front end that closes the window itself calls this first.
+    pub fn save_before_closing(&mut self) {
+        if std::mem::take(&mut self.transparent_to_save) {
+            let _ = self.save_pref(Pref::Transparent);
+        } else if !self.unsaved.is_empty() {
+            let _ = self.save_prefs(&[]);
         }
     }
 
@@ -1118,11 +1137,12 @@ impl App {
         }
         self.windows(&ctx);
         self.profile_window(&ctx);
+        // Closed by the window's close button or the system: what is still to be saved goes first.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.save_before_closing();
+        }
         if std::mem::take(&mut self.quit) {
-            // Thresholds still to be saved go before the window does.
-            if std::mem::take(&mut self.transparent_to_save) {
-                let _ = self.save_pref(Pref::Transparent);
-            }
+            self.save_before_closing();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas)).show(root, |ui| self.canvas(ui));

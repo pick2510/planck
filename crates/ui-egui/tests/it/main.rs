@@ -1901,3 +1901,61 @@ fn thresholds_from_a_script_are_saved_at_once_and_a_failed_save_is_tried_again()
     assert_eq!(saved(), json!(31.0));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_threshold_saved_at_once_ends_a_drags_save_and_quitting_tries_a_failed_save_once_more() {
+    let dir = temp_dir("transparent-quit");
+    let prefs = dir.join("prefs.json");
+    let start = || Start { file: Some(radiometric(&dir)), prefs: Some(prefs.clone()), ..Start::default() };
+    let mut h = harness(start());
+    settle(&mut h);
+    let saved = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&prefs).unwrap()).unwrap()["transparentAbove"].clone();
+    h.state_mut().command("scale.transparent", &json!({"above": 30})).unwrap();
+    h.run_steps(3);
+    // A drag of the field puts its save off; a script then sets the threshold, saved at once; another window saves
+    // its own. Letting go writes nothing over it.
+    let field = h.get_by_label("Transparent above temperature").rect().center();
+    h.hover_at(field);
+    h.run_steps(1);
+    h.drag_at(field);
+    h.run_steps(1);
+    for i in 1..=4 {
+        h.hover_at(field + egui::vec2(-4.0 * i as f32, 0.0));
+        h.run_steps(1);
+    }
+    h.state_mut().command("scale.transparent", &json!({"above": 25})).unwrap();
+    assert_eq!(saved(), json!(25.0));
+    let mut other = harness(start());
+    other.state_mut().command("scale.transparent", &json!({"above": 35})).unwrap();
+    h.drop_at(field);
+    h.run_steps(2);
+    assert_eq!(saved(), json!(35.0));
+    // A save that failed is tried once more on quitting.
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(h.state_mut().command("scale.transparent", &json!({"above": 28})).is_err());
+    std::fs::remove_dir(&prefs).unwrap();
+    h.state_mut().command("ui.quit", &json!(null)).unwrap();
+    h.run_steps(1);
+    assert_eq!(saved(), json!(28.0));
+    // Likewise when the window is closed by its close button; a newer value from another window stays.
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    let mut h = harness(start());
+    h.run_steps(2);
+    assert!(h.state_mut().command("scale.transparent", &json!({"above": 27})).is_err());
+    std::fs::remove_dir(&prefs).unwrap();
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    h.run_steps(1);
+    assert_eq!(saved(), json!(27.0));
+    h.state_mut().command("scale.transparent", &json!({"above": 26})).unwrap();
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(h.state_mut().command("scale.transparent", &json!({"above": 24})).is_err());
+    std::fs::remove_dir(&prefs).unwrap();
+    other.state_mut().command("scale.transparent", &json!({"above": 33})).unwrap();
+    h.state_mut().command("ui.quit", &json!(null)).unwrap();
+    h.run_steps(1);
+    assert_eq!(saved(), json!(33.0), "the other window's newer value stays");
+    let _ = std::fs::remove_dir_all(&dir);
+}
