@@ -1376,9 +1376,10 @@ impl Session {
         if planck_thermogram::same_file(path, &doc.path) {
             return Err("refusing to overwrite the open thermogram; choose another name".to_owned());
         }
-        // Its saved analysis too, also before it exists or given relative (the open file's path is absolute).
+        // Its saved analysis too, also before it exists or given relative (an opened file's path is absolute; one
+        // given as bytes keeps its bare name).
         let sidecar = analysis::sidecar_path(&doc.path);
-        if std::path::absolute(path).is_ok_and(|p| p == sidecar) || planck_thermogram::same_file(path, &sidecar) {
+        if path == sidecar || std::path::absolute(path).is_ok_and(|p| p == sidecar) || planck_thermogram::same_file(path, &sidecar) {
             return Err("refusing to overwrite the open thermogram's saved analysis; choose another name".to_owned());
         }
         Ok(())
