@@ -1554,9 +1554,17 @@ impl Session {
             return Err("refusing to overwrite the open thermogram; choose another name".to_owned());
         }
         // Any saved analysis, by its name: a .json file (this file's or another's, saved beside it or elsewhere by
-        // Save Analysis As), before it exists, however the path is spelled (relative, through a link, in other case).
-        // No export is JSON. Its own under another name too, if it exists.
-        let named = path.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(".json"));
+        // Save Analysis As), before it exists, however the path is spelled (relative, in other case), and also when
+        // the name given is a link, or a chain of links, to one (the write would follow them, and create it if it is
+        // missing). No export is JSON. Its own under another name too, if it exists.
+        let json = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(".json"));
+        let mut named = json(path) || std::fs::canonicalize(path).is_ok_and(|p| json(&p));
+        let mut hop = path.to_path_buf();
+        for _ in 0..40 {
+            let Ok(target) = std::fs::read_link(&hop) else { break };
+            hop = hop.parent().map_or_else(|| target.clone(), |dir| dir.join(&target));
+            named |= json(&hop);
+        }
         let own = self.doc.as_ref().is_some_and(|doc| planck_thermogram::same_file(path, &analysis::sidecar_path(&doc.path)));
         if named || own {
             return Err("refusing to write over a .json file (a saved analysis); choose another name".to_owned());

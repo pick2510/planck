@@ -408,6 +408,20 @@ fn exports_write_new_files_and_never_the_open_one() {
         assert!(s.run("export.temperatures", &json!({ "path": p, "format": "csv" })).unwrap_err().contains("saved analysis"), "{name}");
         assert!(!p.exists());
     }
+    // Nor through a link to one, whether it exists yet or not.
+    #[cfg(unix)]
+    for (link, target) in [
+        ("via.csv", sidecar.clone()),
+        ("dangling.csv", dir.join("later.json")),
+        ("chain.csv", dir.join("dangling.csv")),
+        ("relative.csv", std::path::PathBuf::from("relative.json")),
+    ] {
+        let link = dir.join(link);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(s.run("export.temperatures", &json!({ "path": link })).unwrap_err().contains("saved analysis"), "{}", link.display());
+    }
+    assert_eq!(std::fs::read(&sidecar).unwrap(), saved);
+    assert!(!dir.join("later.json").exists());
 }
 
 #[test]
