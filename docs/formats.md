@@ -247,5 +247,9 @@ Not used yet: `FileInfo/DateTime` (seconds since 1970 of the camera's local time
   writes 32-bit float °C, with NaN where there is no temperature.
 - **PNG:** 16-bit grayscale in centikelvin (`value / 100 − 273.15` °C; 0.01 K steps up to 382.2 °C). 0 means
   "no temperature".
+- **CSV** (written only): text in °C, one image row per line from the top, values separated by `,` with a decimal
+  point, no header, lines ending in `\n`. Each value is the shortest decimal that reads back as the same 32-bit
+  float, so the file holds the temperatures exactly; `NaN` is a pixel without a temperature (an empty field would
+  make a first row without temperatures look like a header). `planck-cli compare` reads it back.
 
 These are planck's own conventions, documented here so other tools can read the files.

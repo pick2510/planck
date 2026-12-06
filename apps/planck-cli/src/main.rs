@@ -169,10 +169,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Write the temperatures: .tif/.tiff as 32-bit float °C, .png as 16-bit centikelvin.
+    /// Write the temperatures: .tif/.tiff as 32-bit float °C, .png as 16-bit centikelvin, .csv as text in °C (one
+    /// image row per line, exact; NaN where a pixel has none).
     Export {
         file: PathBuf,
-        /// Output file: .tif, .tiff or .png.
+        /// Output file: .tif, .tiff, .png or .csv.
         #[arg(short, long, value_parser = parse_export_output)]
         output: PathBuf,
         #[command(flatten)]
@@ -398,8 +399,8 @@ fn parse_render_output(s: &str) -> Result<PathBuf, String> {
 fn parse_export_output(s: &str) -> Result<PathBuf, String> {
     let p = PathBuf::from(s);
     match p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("tif" | "tiff" | "png") => Ok(p),
-        _ => Err("temperatures are exported as .tif, .tiff or .png".to_owned()),
+        Some("tif" | "tiff" | "png" | "csv") => Ok(p),
+        _ => Err("temperatures are exported as .tif, .tiff, .png or .csv".to_owned()),
     }
 }
 

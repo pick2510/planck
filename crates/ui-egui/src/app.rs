@@ -81,7 +81,7 @@ impl Tab {
 enum Export {
     /// The picture as shown (PNG or JPEG).
     Picture,
-    /// The temperatures (TIFF in °C or 16-bit PNG in centikelvin).
+    /// The temperatures (TIFF in °C, 16-bit PNG in centikelvin, or CSV text in °C).
     Temperatures,
 }
 
@@ -247,6 +247,7 @@ fn export_formats(what: Export) -> &'static [(ExportFormat, &'static str)] {
         Export::Temperatures => &[
             (ExportFormat::Temperatures(TemperatureFormat::Tiff), "TIFF, °C (32-bit float)"),
             (ExportFormat::Temperatures(TemperatureFormat::Png16), "PNG, centikelvin (16-bit)"),
+            (ExportFormat::Temperatures(TemperatureFormat::Csv), "CSV, °C (text, for spreadsheets)"),
         ],
     }
 }
@@ -1565,6 +1566,7 @@ impl App {
                 let ext = match f {
                     TemperatureFormat::Tiff => "tiff",
                     TemperatureFormat::Png16 => "png",
+                    TemperatureFormat::Csv => "csv",
                 };
                 (format!("{stem}.{ext}"), self.session.temperatures_bytes(f))
             }
@@ -1594,7 +1596,8 @@ impl App {
             Export::Temperatures => d
                 .set_file_name(format!("{stem}.tiff"))
                 .add_filter("TIFF, °C (32-bit float)", &["tiff", "tif"])
-                .add_filter("PNG, centikelvin (16-bit)", &["png"]),
+                .add_filter("PNG, centikelvin (16-bit)", &["png"])
+                .add_filter("CSV, °C (text, for spreadsheets)", &["csv"]),
         };
         let Some(path) = d.save_file() else { return };
         // The engine refuses to write over the thermogram being viewed, and names it doesn't know the format of.

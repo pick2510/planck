@@ -968,6 +968,15 @@ fn in_a_browser_files_come_as_bytes_and_leave_as_downloads() {
     h.run_steps(2);
     let downloads = h.state_mut().take_downloads();
     assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r.tiff"], "as the desktop's dialog suggests");
+    // As CSV for a spreadsheet: the bytes the desktop's command writes.
+    h.get_by_role_and_label(Role::Button, "Temperatures…").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "CSV, °C (text, for spreadsheets)").click();
+    h.run_steps(2);
+    let downloads = h.state_mut().take_downloads();
+    assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r.csv"]);
+    desktop.state_mut().command("export.temperatures", &json!({ "path": dir.join("d.csv") })).unwrap();
+    assert_eq!(downloads[0].bytes, std::fs::read(dir.join("d.csv")).unwrap());
 }
 
 #[test]

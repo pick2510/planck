@@ -363,7 +363,13 @@ fn exports_write_new_files_and_never_the_open_one() {
     tiff(&file, 8, 6, 20.0);
     let original = std::fs::read(&file).unwrap();
     let mut s = opened(&file);
-    for (id, out) in [("export.render", "r.png"), ("export.render", "r.jpg"), ("export.temperatures", "t.tiff"), ("export.temperatures", "t.png")] {
+    for (id, out) in [
+        ("export.render", "r.png"),
+        ("export.render", "r.jpg"),
+        ("export.temperatures", "t.tiff"),
+        ("export.temperatures", "t.png"),
+        ("export.temperatures", "t.csv"),
+    ] {
         let path = dir.join(out);
         s.run(id, &json!({ "path": path })).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0, "{out}");
@@ -719,6 +725,7 @@ fn saving_as_bytes_gives_the_bytes_a_file_gets() {
     s.export_render(&dir.join("r.jpg")).unwrap();
     s.export_temperatures(&dir.join("t.tiff"), None).unwrap();
     s.export_temperatures(&dir.join("t.png"), None).unwrap();
+    s.export_temperatures(&dir.join("t.csv"), None).unwrap();
     let file = |n: &str| std::fs::read(dir.join(n)).unwrap();
     use planck_engine::TemperatureFormat;
     use planck_thermogram::palette::RenderFormat;
@@ -726,10 +733,12 @@ fn saving_as_bytes_gives_the_bytes_a_file_gets() {
     assert_eq!(s.render_bytes(RenderFormat::Jpeg).unwrap(), file("r.jpg"));
     assert_eq!(s.temperatures_bytes(TemperatureFormat::Tiff).unwrap(), file("t.tiff"));
     assert_eq!(s.temperatures_bytes(TemperatureFormat::Png16).unwrap(), file("t.png"));
+    assert_eq!(s.temperatures_bytes(TemperatureFormat::Csv).unwrap(), file("t.csv"));
     // The same file given as bytes reads the same.
     let mut b = Session::default();
     b.open_files(vec![("flir_c2.jpg".to_owned(), std::fs::read(flir()).unwrap())]).unwrap();
     assert_eq!(b.temperatures_bytes(TemperatureFormat::Tiff).unwrap(), file("t.tiff"));
+    assert_eq!(b.temperatures_bytes(TemperatureFormat::Csv).unwrap(), file("t.csv"));
 }
 
 #[test]

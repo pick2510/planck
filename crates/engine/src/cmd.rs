@@ -592,7 +592,7 @@ static COMMANDS: &[CommandSpec] = &[
         "export.temperatures",
         "Save temperatures…",
         "Export › Temperatures",
-        "path: string, format?: \"tiff\" (32-bit float °C) | \"png16\" (16-bit centikelvin) (default: by extension)",
+        "path: string, format?: \"tiff\" (32-bit float °C) | \"png16\" (16-bit centikelvin) | \"csv\" (text, °C) (default: by extension)",
         &["path", "format"],
         need_file,
         |s, p| {
@@ -600,7 +600,8 @@ static COMMANDS: &[CommandSpec] = &[
                 None => None,
                 Some("tiff") => Some(TemperatureFormat::Tiff),
                 Some("png16") => Some(TemperatureFormat::Png16),
-                Some(f) => return Err(format!("unknown format {f:?} (use tiff or png16)")),
+                Some("csv") => Some(TemperatureFormat::Csv),
+                Some(f) => return Err(format!("unknown format {f:?} (use tiff, png16 or csv)")),
             };
             s.export_temperatures(&path(p)?, format)
         },

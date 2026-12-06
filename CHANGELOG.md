@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Temperatures can be exported as CSV (roadmap P1): text in °C, one image row per line, comma-separated, exact to
+  the bit (each value the shortest decimal that reads back the same), `NaN` where a pixel has none. Export ›
+  Temperatures… › CSV in the viewer (a download in the browser), `planck-cli export FILE -o temps.csv`, command
+  `export.temperatures` with `.csv` or `"format": "csv"`. `planck-cli compare` reads it back
+  ([docs/formats.md](docs/formats.md)).
+
 - The analysis can be saved (roadmap P1, project persistence). *Save analysis* (Home › File, the File menu,
   Ctrl+S / Cmd+S; command `analysis.save`) writes the measurements, measurement parameters, colour scale and photo
   alignment beside the thermogram, as `<file>.planck.json` ([docs/analysis.md](docs/analysis.md)). The thermogram

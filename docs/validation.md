@@ -23,7 +23,7 @@ planck-cli compare IR_0001.jpg exported.csv --check --json        # exit 1 unles
 ```
 
 - **References:** a TIFF (32-bit float °C or 16-bit centikelvin) or 16-bit PNG (centikelvin) in planck's own formats
-  ([formats.md](formats.md)), or a CSV or text file with one image row per line. CSV fields are separated by `;`, a
+  ([formats.md](formats.md)), or a CSV or text file with one image row per line (planck's own CSV export among them). CSV fields are separated by `;`, a
   tab, `,` or spaces, and may be quoted (except with spaces); a decimal comma is allowed, with `,` separating the
   fields only in quotes. Header lines before the first all-number line are skipped, as are spacer lines of quoted
   empty fields (`"";""`) there, and so are lines of separators only; an empty field or `NaN` is a pixel without a

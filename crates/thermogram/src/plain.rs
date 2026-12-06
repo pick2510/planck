@@ -90,6 +90,36 @@ pub fn tiff_bytes(t: &Thermogram) -> Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
+/// Writes the temperatures as CSV text ([`csv_bytes`]).
+pub fn write_csv(t: &Thermogram, path: &Path) -> Result<()> {
+    std::fs::write(path, csv_bytes(t)?).map_err(|e| write_err(path, e))
+}
+
+/// The temperatures as CSV text, in °C: one image row per line (top first), values separated by commas, with a
+/// decimal point and no header. Each value is the shortest decimal that reads back as the same 32-bit float, so
+/// the text holds the temperatures exactly; a pixel without a temperature is `NaN`. Lines end with `\n`.
+/// [`crate::compare::read_csv`] reads it back.
+pub fn csv_bytes(t: &Thermogram) -> Result<Vec<u8>> {
+    use std::fmt::Write;
+    let w = t.width();
+    let mut out = String::with_capacity(t.celsius().len().saturating_mul(8));
+    for row in t.celsius().chunks(w.max(1)) {
+        for (i, c) in row.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            if c.is_finite() {
+                // Display gives the shortest text that parses back to the same f32 (never an exponent).
+                let _ = write!(out, "{c}");
+            } else {
+                out.push_str("NaN");
+            }
+        }
+        out.push('\n');
+    }
+    Ok(out.into_bytes())
+}
+
 /// Writes the temperatures as a 16-bit grayscale PNG (centikelvin).
 pub fn write_png16(t: &Thermogram, path: &Path) -> Result<()> {
     std::fs::write(path, png16_bytes(t)?).map_err(|e| write_err(path, e))

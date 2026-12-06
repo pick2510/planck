@@ -1264,7 +1264,7 @@ impl Session {
     }
 
     /// Saves the temperatures in `format`, or by extension when `None`: .tif/.tiff as 32-bit float °C, .png as
-    /// 16-bit centikelvin.
+    /// 16-bit centikelvin, .csv as text in °C.
     pub fn export_temperatures(&mut self, path: &Path, format: Option<TemperatureFormat>) -> Result<String, String> {
         self.refuse_input(path)?;
         let doc = self.doc.as_ref().ok_or("no file is open")?;
@@ -1273,12 +1273,14 @@ impl Session {
             None => match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
                 Some("png") => TemperatureFormat::Png16,
                 Some("tif" | "tiff") => TemperatureFormat::Tiff,
-                _ => return Err("temperatures are exported as .tif, .tiff or .png".to_owned()),
+                Some("csv") => TemperatureFormat::Csv,
+                _ => return Err("temperatures are exported as .tif, .tiff, .png or .csv".to_owned()),
             },
         };
         match format {
             TemperatureFormat::Png16 => plain::write_png16(&doc.t, path),
             TemperatureFormat::Tiff => plain::write_tiff(&doc.t, path),
+            TemperatureFormat::Csv => plain::write_csv(&doc.t, path),
         }
         .map_err(|e| e.to_string())?;
         Ok(format!("Saved {}", path.display()))
@@ -1362,6 +1364,7 @@ impl Session {
         match format {
             TemperatureFormat::Png16 => plain::png16_bytes(&doc.t),
             TemperatureFormat::Tiff => plain::tiff_bytes(&doc.t),
+            TemperatureFormat::Csv => plain::csv_bytes(&doc.t),
         }
         .map_err(|e| e.to_string())
     }
@@ -1400,6 +1403,8 @@ pub enum TemperatureFormat {
     Tiff,
     /// 16-bit grayscale PNG, centikelvin.
     Png16,
+    /// CSV text, °C, one image row per line ([`plain::csv_bytes`]).
+    Csv,
 }
 
 /// A shape to place: inside the image (a line's or polyline's every point), and a box covering at least one whole

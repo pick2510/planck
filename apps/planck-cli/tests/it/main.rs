@@ -613,3 +613,23 @@ fn the_testo_variants_saved_with_other_parameters_hold_the_cameras_temperatures(
         assert_eq!((v["compared"].as_u64(), v["largest_deviation_k"].as_f64()), (Some(320 * 240), Some(0.0)), "{variant}");
     }
 }
+
+#[test]
+fn a_csv_export_compares_back_exactly() {
+    let file = thermal_png();
+    let csv = dir().join(format!("{}.csv", std::path::Path::new(&file).file_stem().unwrap().to_string_lossy()));
+    let o = cli(&["export", &file, "-o", csv.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let text = std::fs::read_to_string(&csv).unwrap();
+    assert_eq!(text.lines().count(), 4, "{text}");
+    assert!(text.lines().all(|l| l.split(',').count() == 8), "{text}");
+    let o = cli(&["compare", &file, csv.to_str().unwrap(), "--json", "--check"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((v["compared"].as_u64(), v["largest_deviation_k"].as_f64()), (Some(32), Some(0.0)), "{v}");
+    // The command with a format named writes the same text under another name.
+    let named = dir().join("named.txt");
+    let cmd = format!(r#"export.temperatures={{"path":{},"format":"csv"}}"#, serde_json::to_string(named.to_str().unwrap()).unwrap());
+    assert!(cli(&["run", &file, "--cmd", &cmd]).status.success());
+    assert_eq!(std::fs::read(&named).unwrap(), std::fs::read(&csv).unwrap());
+}
