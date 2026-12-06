@@ -616,7 +616,7 @@ static COMMANDS: &[CommandSpec] = &[
                 }
             };
             if separator.is_some() && !matches!(format, Some(TemperatureFormat::Csv(_))) {
-                return Err("separator: only for CSV".to_owned());
+                return Err("separator: only for CSV (format \"csv\" or a .csv path)".to_owned());
             }
             s.export_temperatures(&path(p)?, format)
         },

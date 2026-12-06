@@ -660,4 +660,5 @@ fn a_csv_export_compares_back_exactly() {
     let cmd = format!(r#"export.temperatures={{"path":{},"separator":"tab"}}"#, serde_json::to_string(tiff.to_str().unwrap()).unwrap());
     let o = cli(&["run", &file, "--cmd", &cmd]);
     assert!(!o.status.success() && !tiff.exists(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains(r#"only for CSV (format "csv" or a .csv path)"#), "{}", String::from_utf8_lossy(&o.stderr));
 }
