@@ -18,7 +18,19 @@
   reaches past its image doesn't fit on the other image. A box a camera stores backwards (negative width or height)
   reads its pixels, where it showed no temperature. Ctrl+Shift+drag (Cmd+Shift+drag) draws an ellipse, where it drew
   a box as Shift+drag still does.
-
+- Temperatures can be exported as CSV (roadmap P1): text in °C, one image row per line, exact to the bit (each
+  value the shortest decimal that reads back the same), `NaN` where a pixel has none. Separated by commas with a
+  decimal point, by semicolons with a decimal comma (as Excel in German or French opens it), or by tabs. Export ›
+  Temperatures… › CSV in the viewer, with a Separator box (a download in the browser), `planck-cli export FILE -o
+  temps.csv [--separator semicolon]`, command `export.temperatures` with `.csv` or `"format": "csv"` and
+  `"separator"`. `planck-cli compare` reads it back ([docs/formats.md](docs/formats.md)).
+- Export › Picture… and Temperatures… on the desktop ask for the format first, as in the browser, then open the
+  save dialog with a matching name. Choosing a type in the save dialog left the suggested `.tiff` name, so the
+  file was written as TIFF; now the file is written in the format chosen, and a name not ending in its extension
+  (`.csv` for CSV, say) is refused with a message, so another kind of file (another thermogram, a saved analysis)
+  can't be picked and written over.
+- No export (temperatures, picture, profile CSV, profile plot) writes over a `.json` file: a saved analysis may
+  have any name ending in `.json`, and no export is JSON.
 - Uncertainty (roadmap P0): give the measurement parameters' standard uncertainties as you assume them (emissivity,
   reflected and air temperature, distance, humidity, window transmission and temperature) and planck propagates
   them to every temperature (first order, as the GUM describes it; each contribution from moving its input by its

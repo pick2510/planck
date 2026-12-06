@@ -20,6 +20,7 @@ use planck_engine::{FitStatus, Prefs, Session, TemperatureFormat, View};
 use planck_thermogram::compose::{Composite, Mode};
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::palette::RenderFormat;
+use planck_thermogram::plain::CsvSeparator;
 use planck_thermogram::{Palette, Radiometry, Unit, palette};
 use serde_json::{Value, json};
 
@@ -81,7 +82,7 @@ impl Tab {
 enum Export {
     /// The picture as shown (PNG or JPEG).
     Picture,
-    /// The temperatures (TIFF in °C or 16-bit PNG in centikelvin).
+    /// The temperatures (TIFF in °C, 16-bit PNG in centikelvin, or CSV text in °C).
     Temperatures,
     /// Each pixel's propagated uncertainty (TIFF in kelvin).
     Uncertainty,
@@ -149,8 +150,12 @@ pub struct App {
     open_requested: bool,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
-    /// In a browser: the export whose format is being chosen, and the file it was asked for (another file closes it).
+    /// The export whose format is being chosen, and the file it was asked for (another file closes it).
     export_choice: Option<(Export, u64)>,
+    /// The formats last picked for the picture and the temperatures, and the separator of a CSV, in this window.
+    picture_format: ExportFormat,
+    temperature_format: ExportFormat,
+    csv_separator: CsvSeparator,
     /// Leaving a file whose analysis has changes not saved: what was asked, held while the window asks what to do.
     leave: Option<Leave>,
     /// What was held is being done now (the changes were saved or let go).
@@ -237,7 +242,7 @@ enum Pref {
     Card(Card),
 }
 
-/// A format to save in, chosen in a browser.
+/// A format to save in, chosen before the file's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExportFormat {
     Render(RenderFormat),
@@ -245,15 +250,76 @@ enum ExportFormat {
     Uncertainty,
 }
 
-/// The formats offered for an export, with their labels (the desktop dialog's choices).
-fn export_formats(what: Export) -> &'static [(ExportFormat, &'static str)] {
+impl ExportFormat {
+    /// The name suggested for a file of `stem`, and the extensions of the format.
+    fn name(self, stem: &str) -> (String, &'static [&'static str]) {
+        match self {
+            ExportFormat::Render(RenderFormat::Png) => (format!("{stem}-render.png"), &["png"]),
+            ExportFormat::Render(RenderFormat::Jpeg) => (format!("{stem}-render.jpg"), &["jpg", "jpeg"]),
+            ExportFormat::Temperatures(TemperatureFormat::Tiff) => (format!("{stem}.tiff"), &["tiff", "tif"]),
+            ExportFormat::Temperatures(TemperatureFormat::Png16) => (format!("{stem}.png"), &["png"]),
+            ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => (format!("{stem}.csv"), &["csv"]),
+            ExportFormat::Uncertainty => (format!("{stem}-uncertainty.tiff"), &["tiff", "tif"]),
+        }
+    }
+
+    /// What the format is for, under its label in the chooser.
+    fn detail(self) -> &'static str {
+        match self {
+            ExportFormat::Render(RenderFormat::Png) => "Lossless; transparent parts stay transparent",
+            ExportFormat::Render(RenderFormat::Jpeg) => "Smaller; transparent parts on the background colour",
+            ExportFormat::Temperatures(TemperatureFormat::Tiff) => "Exact; for ImageJ, QGIS, Python",
+            ExportFormat::Temperatures(TemperatureFormat::Png16) => "0.01 K steps, up to 382 °C; small files",
+            ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => "Exact; one image row per line, no header",
+            ExportFormat::Uncertainty => "Each pixel's standard uncertainty (k = 1); never opened as temperatures",
+        }
+    }
+
+    /// A name the save dialog returned, if it ends in one of the format's extensions; else why not. The dialog
+    /// doesn't enforce its filter, and the format is written whatever the name: without this a file of another
+    /// kind (another thermogram, a saved analysis) could be picked and written over.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the browser has no save dialog
+    fn check_name(self, path: &Path) -> Result<(), String> {
+        let (_, extensions) = self.name("");
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+        if ext.as_deref().is_some_and(|e| extensions.contains(&e)) {
+            Ok(())
+        } else {
+            let list: Vec<String> = extensions.iter().map(|e| format!(".{e}")).collect();
+            Err(format!("for {}, the name must end in {}; nothing saved", self.label(), list.join(" or ")))
+        }
+    }
+
+    /// The format's label, in the chooser and the save dialog's filter.
+    fn label(self) -> &'static str {
+        match self {
+            ExportFormat::Render(RenderFormat::Png) => "PNG image",
+            ExportFormat::Render(RenderFormat::Jpeg) => "JPEG image",
+            ExportFormat::Temperatures(TemperatureFormat::Tiff) => "TIFF, °C (32-bit float)",
+            ExportFormat::Temperatures(TemperatureFormat::Png16) => "PNG, centikelvin (16-bit)",
+            ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => "CSV, °C (text, for spreadsheets)",
+            ExportFormat::Uncertainty => "TIFF, kelvin (32-bit float)",
+        }
+    }
+}
+
+/// The CSV separators offered, with their labels.
+const CSV_SEPARATORS: [(CsvSeparator, &str); 3] = [
+    (CsvSeparator::Comma, "Comma, decimal point"),
+    (CsvSeparator::Semicolon, "Semicolon, decimal comma (Excel in German, French)"),
+    (CsvSeparator::Tab, "Tab, decimal point"),
+];
+
+/// The formats offered for an export (the CSV's separator is chosen beside it).
+fn export_formats(what: Export) -> &'static [ExportFormat] {
     match what {
-        Export::Picture => &[(ExportFormat::Render(RenderFormat::Png), "PNG image"), (ExportFormat::Render(RenderFormat::Jpeg), "JPEG image")],
+        Export::Picture => &[ExportFormat::Render(RenderFormat::Png), ExportFormat::Render(RenderFormat::Jpeg)],
         Export::Temperatures => &[
-            (ExportFormat::Temperatures(TemperatureFormat::Tiff), "TIFF, °C (32-bit float)"),
-            (ExportFormat::Temperatures(TemperatureFormat::Png16), "PNG, centikelvin (16-bit)"),
+            ExportFormat::Temperatures(TemperatureFormat::Tiff),
+            ExportFormat::Temperatures(TemperatureFormat::Png16),
+            ExportFormat::Temperatures(TemperatureFormat::Csv(CsvSeparator::Comma)),
         ],
-        Export::Uncertainty => &[(ExportFormat::Uncertainty, "TIFF, kelvin (32-bit float)")],
+        Export::Uncertainty => &[ExportFormat::Uncertainty],
     }
 }
 
@@ -448,6 +514,9 @@ impl App {
             open_requested: false,
             downloads: Vec::new(),
             export_choice: None,
+            picture_format: ExportFormat::Render(RenderFormat::Png),
+            temperature_format: ExportFormat::Temperatures(TemperatureFormat::Tiff),
+            csv_separator: CsvSeparator::default(),
             leave: None,
             leaving: false,
             unsaved_shown: false,
@@ -1001,6 +1070,11 @@ impl App {
         std::mem::take(&mut self.downloads)
     }
 
+    /// Shown as the web page does (files given as bytes, choosers and downloads instead of the system's dialogs).
+    pub fn is_browser(&self) -> bool {
+        self.browser
+    }
+
     /// The analysis shown had changes not saved in the last frame (cheaper than asking the session).
     pub fn unsaved(&self) -> bool {
         self.unsaved_shown
@@ -1234,14 +1308,14 @@ impl App {
         }
     }
 
-    /// Saves the picture or the temperatures (in the format of the name's extension), with the outcome in the
+    /// Saves the picture (by the name's extension) or the temperatures (in `format`), with the outcome in the
     /// status bar.
     #[cfg(not(target_arch = "wasm32"))]
-    fn export(&mut self, path: &Path, what: Export) {
-        let r = match what {
-            Export::Picture => self.session.export_render(path),
-            Export::Temperatures => self.session.export_temperatures(path, None),
-            Export::Uncertainty => self.session.export_uncertainty(path),
+    fn export(&mut self, path: &Path, format: ExportFormat) {
+        let r = match format {
+            ExportFormat::Render(_) => self.session.export_render(path),
+            ExportFormat::Temperatures(f) => self.session.export_temperatures(path, Some(f)),
+            ExportFormat::Uncertainty => self.session.export_uncertainty(path),
         };
         self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
     }
@@ -1465,8 +1539,10 @@ impl App {
             ]
         });
         let [open, save, save_as, prev, next, fit, thermal, overlay, visible, smooth, escape, enter, backspace] = keys;
-        // While drawing: Enter ends it, Backspace takes back a point, Esc cancels it (before anything else).
-        let drawing = self.drawing.is_some() && !self.keyboard_busy;
+        // While drawing: Enter ends it, Backspace takes back a point, Esc cancels it (before anything else), unless a
+        // window over the picture (shortcuts, About, export) has the keys.
+        let window_open = self.show_shortcuts || self.show_about || self.export_choice.is_some();
+        let drawing = self.drawing.is_some() && !self.keyboard_busy && !window_open;
         if drawing && enter {
             self.finish_drawing();
         }
@@ -1476,6 +1552,8 @@ impl App {
         // Esc cancels a drawing, then closes the shortcuts, About, format or profile window, then stops a search.
         if escape && drawing {
             self.cancel_drawing();
+        } else if escape && egui::Popup::is_any_open(ctx) {
+            // The popup (a list opened in a window) closes, not the window under it.
         } else if escape && (self.show_shortcuts || self.show_about || self.export_choice.is_some()) {
             self.show_shortcuts = false;
             self.show_about = false;
@@ -1554,17 +1632,29 @@ impl App {
         }
     }
 
-    /// Asks where to save the picture or the temperatures. The format follows the name's extension (the dialog
-    /// can't say which type was chosen): .png or .jpg for the picture; .tif/.tiff (°C) or .png (centikelvin) for
-    /// the temperatures. Any other extension is refused with a message, nothing is written.
+    /// Asks in which format to save the picture or the temperatures (and, for CSV, with which separator); then
+    /// [`App::save_export`] asks where.
     fn export_dialog(&mut self, what: Export) {
+        if self.session.doc().is_none() {
+            return;
+        }
+        // One format only (the uncertainty map): the desktop asks where right away, as before.
+        if let [only] = export_formats(what)
+            && !self.browser
+        {
+            self.save_export(*only);
+        } else {
+            self.export_choice = Some((what, self.session.generation()));
+        }
+    }
+
+    /// Saves in the chosen format: in a browser as a download, on the desktop where the system's dialog says.
+    fn save_export(&mut self, format: ExportFormat) {
         if self.browser {
-            if self.session.doc().is_some() {
-                self.export_choice = Some((what, self.session.generation()));
-            }
+            self.download(format);
         } else {
             #[cfg(not(target_arch = "wasm32"))]
-            self.export_dialog_native(what);
+            self.export_dialog_native(format);
         }
     }
 
@@ -1572,22 +1662,11 @@ impl App {
     fn download(&mut self, format: ExportFormat) {
         let Some(doc) = self.session.doc() else { return };
         let stem = doc.path.file_stem().and_then(|s| s.to_str()).unwrap_or("thermogram").to_owned();
-        let (name, bytes) = match format {
-            ExportFormat::Render(f) => {
-                let ext = match f {
-                    RenderFormat::Png => "png",
-                    RenderFormat::Jpeg => "jpg",
-                };
-                (format!("{stem}-render.{ext}"), self.session.render_bytes(f))
-            }
-            ExportFormat::Temperatures(f) => {
-                let ext = match f {
-                    TemperatureFormat::Tiff => "tiff",
-                    TemperatureFormat::Png16 => "png",
-                };
-                (format!("{stem}.{ext}"), self.session.temperatures_bytes(f))
-            }
-            ExportFormat::Uncertainty => (format!("{stem}-uncertainty.tiff"), self.session.uncertainty_bytes()),
+        let (name, _) = format.name(&stem);
+        let bytes = match format {
+            ExportFormat::Render(f) => self.session.render_bytes(f),
+            ExportFormat::Temperatures(f) => self.session.temperatures_bytes(f),
+            ExportFormat::Uncertainty => self.session.uncertainty_bytes(),
         };
         match bytes {
             Ok(bytes) => {
@@ -1599,27 +1678,24 @@ impl App {
         }
     }
 
+    /// Asks where to save, suggesting a name in the chosen format. A name not ending in one of the format's
+    /// extensions is refused with a message, nothing written ([`ExportFormat::check_name`]).
     #[cfg(not(target_arch = "wasm32"))]
-    fn export_dialog_native(&mut self, what: Export) {
+    fn export_dialog_native(&mut self, format: ExportFormat) {
         let Some(doc) = self.session.doc() else { return };
         let stem = doc.path.file_stem().and_then(|s| s.to_str()).unwrap_or("thermogram").to_owned();
-        let mut d = rfd::FileDialog::new();
+        let (name, extensions) = format.name(&stem);
+        let mut d = rfd::FileDialog::new().set_file_name(name).add_filter(format.label(), extensions);
         if let Some(dir) = doc.path.parent() {
             d = d.set_directory(dir);
         }
-        let d = match what {
-            Export::Picture => {
-                d.set_file_name(format!("{stem}-render.png")).add_filter("PNG image", &["png"]).add_filter("JPEG image", &["jpg", "jpeg"])
-            }
-            Export::Temperatures => d
-                .set_file_name(format!("{stem}.tiff"))
-                .add_filter("TIFF, °C (32-bit float)", &["tiff", "tif"])
-                .add_filter("PNG, centikelvin (16-bit)", &["png"]),
-            Export::Uncertainty => d.set_file_name(format!("{stem}-uncertainty.tiff")).add_filter("TIFF, kelvin (32-bit float)", &["tiff", "tif"]),
-        };
         let Some(path) = d.save_file() else { return };
-        // The engine refuses to write over the thermogram being viewed, and names it doesn't know the format of.
-        self.export(&path, what);
+        if let Err(e) = format.check_name(&path) {
+            self.session.status = format!("error: {e}");
+            return;
+        }
+        // The engine refuses to write over the thermogram being viewed, or a saved analysis.
+        self.export(&path, format);
     }
 
     fn status_bar(&mut self, root: &mut egui::Ui) {
@@ -2113,7 +2189,10 @@ impl App {
         // Apply edits after drawing (the document was borrowed). A drag moves the shape directly; adding runs the
         // command.
         if let Some((i, shape)) = edited {
-            let _ = self.session.drag_shape(i, shape);
+            // Refused (an ellipse or polygon that would hold no pixel's centre there): it stays, and says why.
+            if let Err(e) = self.session.drag_shape(i, shape) {
+                self.session.status = format!("error: {e}");
+            }
         }
         if let Some(place) = menu_at {
             self.menu_at = Some((self.session.generation(), place));
@@ -2542,7 +2621,23 @@ fn write_screenshot(path: &Path, image: &egui::ColorImage) -> Result<(), String>
 
 #[cfg(test)]
 mod tests {
-    use super::plus_minus_text;
+    use super::*;
+
+    #[test]
+    fn a_save_dialog_name_must_end_in_the_formats_extension() {
+        let csv = ExportFormat::Temperatures(TemperatureFormat::Csv(CsvSeparator::Semicolon));
+        let tiff = ExportFormat::Temperatures(TemperatureFormat::Tiff);
+        let jpeg = ExportFormat::Render(RenderFormat::Jpeg);
+        for (f, ok) in [(csv, "t.csv"), (csv, "T.CSV"), (tiff, "t.tif"), (tiff, "t.tiff"), (jpeg, "r.jpeg"), (jpeg, "r.JPG")] {
+            assert!(f.check_name(Path::new(ok)).is_ok(), "{ok}");
+        }
+        // Another thermogram, a saved analysis, another format, no extension: refused, saying what fits.
+        for (f, bad) in [(csv, "IR_0002.bmt"), (csv, "notes.txt"), (csv, "site.json"), (tiff, "t.png"), (jpeg, "r"), (tiff, "a.irb")] {
+            assert!(f.check_name(Path::new(bad)).is_err(), "{bad}");
+        }
+        let e = tiff.check_name(Path::new("x.bmt")).unwrap_err();
+        assert!(tiff.name("").1.iter().all(|x| e.contains(&format!(".{x}"))), "names what fits: {e}");
+    }
 
     #[test]
     fn small_uncertainties_do_not_read_as_none() {

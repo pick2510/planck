@@ -266,16 +266,8 @@ fn polygon_pixels(points: &[(f32, f32)], width: usize, height: usize, mut f: imp
     }
     // In double precision: the differences of the largest f32 coordinates stay finite.
     let points: Vec<(f64, f64)> = points.iter().map(|&(x, y)| (f64::from(x), f64::from(y))).collect();
-    // All corners on one line: no area, so no pixel (rounding could otherwise let a crossing pair through). For
-    // coordinates of sensible size the differences and products are exact in f64, so corners truly on one line are
-    // caught; a sliver flagged by rounding holds no pixel's centre anyway.
-    let Some(&(x0, y0)) = points.first() else { return };
-    if let Some(&(xq, yq)) = points.iter().find(|&&p| p != (x0, y0))
-        && points.iter().all(|&(x, y)| (xq - x0) * (y - y0) == (yq - y0) * (x - x0))
-    {
-        return;
-    }
-    if points.iter().all(|&p| p == (x0, y0)) {
+    // All corners on one line: no area, so no pixel (rounding could otherwise let a crossing pair through).
+    if on_one_line(&points) {
         return;
     }
     let (lo, hi) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(_, y)| (lo.min(y), hi.max(y)));
@@ -306,6 +298,43 @@ fn polygon_pixels(points: &[(f32, f32)], width: usize, height: usize, mut f: imp
             }
         }
     }
+}
+
+/// Whether all `points` (f32 coordinates, held as f64) lie exactly on one line. The orientation of corners a, b, c,
+/// (bx − ax)(cy − ay) − (by − ay)(cx − ax), is expanded into six products of coordinates. Each is exact in f64 (two
+/// 24-bit significands, exponents well inside f64's range), and their sum is tested for zero exactly, so the answer
+/// never depends on rounding or on which corner comes first.
+fn on_one_line(points: &[(f64, f64)]) -> bool {
+    let Some(&a) = points.first() else { return true };
+    let Some(&b) = points.iter().find(|&&p| p != a) else { return true };
+    points.iter().all(|&c| {
+        let (ax, ay, bx, by, cx, cy) = (a.0, a.1, b.0, b.1, c.0, c.1);
+        exactly_zero(&[bx * cy, -(bx * ay), -(ax * cy), -(by * cx), by * ax, ay * cx])
+    })
+}
+
+/// Whether the exact sum of `terms` (each exact, finite) is zero. They are summed into parts that add up exactly to
+/// the sum, each addition's rounding error kept as a part of its own (Shewchuk's growing expansion). The parts don't
+/// overlap, so the largest nonzero one outweighs all smaller ones: the sum is zero exactly when every part is.
+fn exactly_zero(terms: &[f64]) -> bool {
+    let mut parts: Vec<f64> = Vec::with_capacity(terms.len());
+    for &t in terms {
+        let mut q = t;
+        let mut kept = Vec::with_capacity(parts.len() + 1);
+        for &e in &parts {
+            // TwoSum: s + err == q + e exactly.
+            let s = q + e;
+            let bv = s - q;
+            let err = (q - (s - bv)) + (e - bv);
+            if err != 0.0 {
+                kept.push(err);
+            }
+            q = s;
+        }
+        kept.push(q);
+        parts = kept;
+    }
+    parts.iter().all(|&p| p == 0.0)
 }
 
 #[derive(Default)]

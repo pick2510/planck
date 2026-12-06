@@ -162,6 +162,98 @@ pub fn tiff_bytes(t: &Thermogram) -> Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
+/// How the values of a CSV export are separated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CsvSeparator {
+    /// `,` with a decimal point: the international form (Python, R, LibreOffice, English Excel).
+    #[default]
+    Comma,
+    /// `;` with a decimal comma: what Excel opens directly in German, French or Swiss settings.
+    Semicolon,
+    /// A tab with a decimal point.
+    Tab,
+}
+
+impl CsvSeparator {
+    /// The separator's id in commands and on the command line.
+    pub fn id(self) -> &'static str {
+        match self {
+            CsvSeparator::Comma => "comma",
+            CsvSeparator::Semicolon => "semicolon",
+            CsvSeparator::Tab => "tab",
+        }
+    }
+
+    /// The separator for an id ([`CsvSeparator::id`]).
+    pub fn parse(id: &str) -> Option<Self> {
+        [CsvSeparator::Comma, CsvSeparator::Semicolon, CsvSeparator::Tab].into_iter().find(|s| s.id() == id)
+    }
+}
+
+/// Writes the temperatures as CSV text ([`csv_bytes`]).
+pub fn write_csv(t: &Thermogram, path: &Path, separator: CsvSeparator) -> Result<()> {
+    std::fs::write(path, csv_bytes(t, separator)?).map_err(|e| write_err(path, e))
+}
+
+/// The temperatures as CSV text, in °C: one image row per line (top first), values separated as `separator` says
+/// (a comma with a decimal point, a semicolon with a decimal comma, or a tab with a decimal point), no header.
+/// Each value is the shortest decimal that reads back as the same 32-bit float, so the text holds the temperatures
+/// exactly; a pixel without a temperature is `NaN`. Lines end with `\n`. An image one pixel wide, with a decimal
+/// comma, has its values in quotes (`"12,5"`): otherwise the comma would read as a separator.
+/// [`crate::compare::read_csv`] reads it back.
+///
+/// Refused when the text would be larger than [`crate::MAX_FILE_LEN`] (a hostile file's huge image), rather than
+/// running out of memory.
+pub fn csv_bytes(t: &Thermogram, separator: CsvSeparator) -> Result<Vec<u8>> {
+    use std::fmt::Write;
+    let w = t.width();
+    let cap = usize::try_from(crate::MAX_FILE_LEN).unwrap_or(usize::MAX);
+    let too_large = || Error::Unsupported(format!("the temperatures as CSV would be larger than {} MiB", crate::MAX_FILE_LEN >> 20));
+    // About 11 bytes a value with its separator; more for unusual values (up to 49), found as it goes. Grown only
+    // by fallible reservations, and checked at every value, so a hostile image (one row of millions of pixels, say)
+    // ends in an error, not in memory running out.
+    let mut out = String::new();
+    out.try_reserve(t.celsius().len().saturating_mul(12).min(cap)).map_err(|_| too_large())?;
+    for row in t.celsius().chunks(w.max(1)) {
+        for (i, c) in row.iter().enumerate() {
+            if out.len() > cap {
+                return Err(too_large());
+            }
+            if out.capacity() - out.len() < 64 {
+                out.try_reserve(out.len().max(4096)).map_err(|_| too_large())?;
+            }
+            if i > 0 {
+                out.push(match separator {
+                    CsvSeparator::Comma => ',',
+                    CsvSeparator::Semicolon => ';',
+                    CsvSeparator::Tab => '\t',
+                });
+            }
+            if c.is_finite() {
+                // Display gives the shortest text that parses back to the same f32 (never an exponent).
+                let at = out.len();
+                let _ = write!(out, "{c}");
+                if separator == CsvSeparator::Semicolon
+                    && let Some(dot) = out.get(at..).and_then(|v| v.find('.'))
+                {
+                    out.replace_range(at + dot..at + dot + 1, ",");
+                    if w == 1 {
+                        out.insert(at, '"');
+                        out.push('"');
+                    }
+                }
+            } else {
+                out.push_str("NaN");
+            }
+        }
+        out.push('\n');
+    }
+    if out.len() > cap {
+        return Err(too_large());
+    }
+    Ok(out.into_bytes())
+}
+
 /// The bytes of an uncertainty map: `t`'s values (standard uncertainties in kelvin) as a 32-bit float TIFF, marked
 /// with [`UNCERTAINTY_DESCRIPTION`].
 pub fn uncertainty_tiff_bytes(t: &Thermogram) -> Result<Vec<u8>> {

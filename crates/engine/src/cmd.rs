@@ -689,16 +689,32 @@ static COMMANDS: &[CommandSpec] = &[
         "export.temperatures",
         "Save temperatures…",
         "Export › Temperatures",
-        "path: string, format?: \"tiff\" (32-bit float °C) | \"png16\" (16-bit centikelvin) (default: by extension)",
-        &["path", "format"],
+        "path: string, format?: \"tiff\" (32-bit float °C) | \"png16\" (16-bit centikelvin) | \"csv\" (text, °C) (default: by extension), separator?: \"comma\" (decimal point, default) | \"semicolon\" (decimal comma) | \"tab\" (CSV only: format csv or a .csv path)",
+        &["path", "format", "separator"],
         need_file,
         |s, p| {
-            let format = match text(p, "format")? {
+            let separator = match text(p, "separator")? {
                 None => None,
+                Some(id) => Some(
+                    planck_thermogram::plain::CsvSeparator::parse(id)
+                        .ok_or_else(|| format!("unknown separator {id:?} (use comma, semicolon or tab)"))?,
+                ),
+            };
+            let csv = |sep: Option<_>| TemperatureFormat::Csv(sep.unwrap_or_default());
+            let format = match text(p, "format")? {
                 Some("tiff") => Some(TemperatureFormat::Tiff),
                 Some("png16") => Some(TemperatureFormat::Png16),
-                Some(f) => return Err(format!("unknown format {f:?} (use tiff or png16)")),
+                Some("csv") => Some(csv(separator)),
+                Some(f) => return Err(format!("unknown format {f:?} (use tiff, png16 or csv)")),
+                // A separator says CSV, for a .csv name (as `planck-cli export --separator`).
+                None => {
+                    let named_csv = path(p)?.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csv"));
+                    separator.filter(|_| named_csv).map(|s| csv(Some(s)))
+                }
             };
+            if separator.is_some() && !matches!(format, Some(TemperatureFormat::Csv(_))) {
+                return Err("separator: only for CSV (format \"csv\" or a .csv path)".to_owned());
+            }
             s.export_temperatures(&path(p)?, format)
         },
     ),

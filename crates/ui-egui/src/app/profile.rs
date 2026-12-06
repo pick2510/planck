@@ -274,9 +274,9 @@ impl App {
                     d = d.set_directory(dir);
                 }
                 let Some(path) = d.save_file() else { return };
-                // Never over the thermogram being viewed, as the other saves.
-                if self.session.doc().is_some_and(|doc| planck_thermogram::same_file(&path, &doc.path)) {
-                    self.session.status = "error: refusing to overwrite the open thermogram; choose another name".to_owned();
+                // Never over the thermogram being viewed or its saved analysis, as the other saves.
+                if let Err(e) = self.session.refuse_input(&path) {
+                    self.session.status = format!("error: {e}");
                     return;
                 }
                 ShotTarget::File(path)
@@ -317,9 +317,7 @@ impl App {
             }
             // Checked again: another file may have opened since the name was chosen.
             #[cfg(not(target_arch = "wasm32"))]
-            (Ok(_), ShotTarget::File(path)) if self.session.doc().is_some_and(|doc| planck_thermogram::same_file(&path, &doc.path)) => {
-                "error: refusing to overwrite the open thermogram; choose another name".to_owned()
-            }
+            (Ok(_), ShotTarget::File(path)) if let Err(e) = self.session.refuse_input(&path) => format!("error: {e}"),
             #[cfg(not(target_arch = "wasm32"))]
             (Ok(bytes), ShotTarget::File(path)) => match std::fs::write(&path, bytes) {
                 Ok(()) => format!("Saved {}", path.display()),

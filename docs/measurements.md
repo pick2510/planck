@@ -76,8 +76,9 @@ sample. A profile has at most 100 000 samples.
   reads nothing is refused rather than shown empty.
 - A camera's own shapes are read as stored, even where they reach past the image: they read the pixels that lie on
   it.
-- A polygon dragged (whole, or by a corner) so that it holds no pixel's centre (its corners on one line, say) is
-  not taken: the polygon stays where it was.
+- An ellipse or polygon dragged (whole, or by a corner) so that it holds no pixel's centre (a polygon's corners on
+  one line, a tiny ellipse between pixel centres) is not taken: it stays where it was, and the status bar says why.
+  A camera's ellipse exactly as the file holds it is always taken.
 
 ## Drawing them in the viewer
 

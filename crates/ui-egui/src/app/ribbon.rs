@@ -8,10 +8,11 @@ use planck_thermogram::compose::Mode;
 use planck_thermogram::{Palette, Unit};
 use serde_json::{Value, json};
 
-use super::{App, Card, Export, MAX_SHIFT, Tab, UI_COMMANDS, named};
+use super::{App, Card, Export, ExportFormat, MAX_SHIFT, Tab, UI_COMMANDS, named};
 use crate::icons::{self, Icon, IconColors};
 use crate::theme;
 use crate::widgets::{self, Look};
+use planck_engine::TemperatureFormat;
 
 /// The size of a ribbon control.
 #[derive(Clone, Copy)]
@@ -707,6 +708,76 @@ impl App {
         });
     }
 
+    /// The format of an export: a list to pick from (with the CSV's separator under it), then Save… asks where
+    /// (a browser downloads it).
+    fn export_window(&mut self, ctx: &egui::Context, what: Export) {
+        let t = theme::tokens(ctx);
+        let (title, mut picked) = match what {
+            Export::Picture => ("Save the picture", self.picture_format),
+            Export::Temperatures => ("Save the temperatures", self.temperature_format),
+            Export::Uncertainty => ("Save the uncertainty map", ExportFormat::Uncertainty),
+        };
+        let csv = |f: ExportFormat| matches!(f, ExportFormat::Temperatures(TemperatureFormat::Csv(_)));
+        let mut save = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::unique(("export format", title))).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(egui::RichText::new(title).strong().size(15.0));
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Format").color(t.muted));
+            ui.add_space(2.0);
+            for &format in super::export_formats(what) {
+                // Each format's lines together, the formats apart.
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.radio_value(&mut picked, format, format.label());
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.label(egui::RichText::new(format.detail()).color(t.muted).size(12.0));
+                });
+                if csv(format) {
+                    ui.add_enabled_ui(csv(picked), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            let id = ui.label("Separator").id;
+                            let shown = super::CSV_SEPARATORS.iter().find(|(s, _)| *s == self.csv_separator).map_or("", |(_, l)| l);
+                            egui::ComboBox::from_id_salt("csv-separator")
+                                .selected_text(shown)
+                                .width(280.0)
+                                .show_ui(ui, |ui| {
+                                    for (s, l) in super::CSV_SEPARATORS {
+                                        ui.selectable_value(&mut self.csv_separator, s, l);
+                                    }
+                                })
+                                .response
+                                .labelled_by(id);
+                        });
+                    });
+                }
+                ui.add_space(8.0);
+            }
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.separator();
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                save = ui.button(if self.browser { "Download" } else { "Save…" }).clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        match what {
+            Export::Picture => self.picture_format = picked,
+            Export::Temperatures => self.temperature_format = picked,
+            Export::Uncertainty => {}
+        }
+        if save {
+            let format = if csv(picked) { ExportFormat::Temperatures(TemperatureFormat::Csv(self.csv_separator)) } else { picked };
+            // The chooser goes with the next frame; the desktop's save dialog blocks until answered, with this
+            // frame's chooser still drawn behind it.
+            self.export_choice = None;
+            self.save_export(format);
+        } else if cancel || modal.should_close() {
+            self.export_choice = None;
+        }
+    }
+
     /// Asks what to do with an analysis not saved before leaving its file: save it, let it go, or stay.
     fn leave_window(&mut self, ctx: &egui::Context) {
         if self.leave.is_none() {
@@ -775,34 +846,12 @@ impl App {
     pub(super) fn windows(&mut self, ctx: &egui::Context) {
         let t = theme::tokens(ctx);
         self.leave_window(ctx);
-        // In a browser a save is a download in a format chosen here (a desktop dialog takes it from the name).
+        // The format is chosen here; then a browser downloads it, and the desktop asks where to save it.
         if self.export_choice.is_some_and(|(_, g)| g != self.session.generation()) {
             self.export_choice = None;
         }
         if let Some((what, _)) = self.export_choice {
-            let mut open = true;
-            let mut chosen = None;
-            let title = match what {
-                Export::Picture => "Save the picture",
-                Export::Temperatures => "Save the temperatures",
-                Export::Uncertainty => "Save the uncertainty map",
-            };
-            egui::Window::new(title).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(
-                ctx,
-                |ui| {
-                    for &(format, label) in super::export_formats(what) {
-                        if ui.button(label).clicked() {
-                            chosen = Some(format);
-                        }
-                    }
-                },
-            );
-            if let Some(format) = chosen {
-                self.download(format);
-            }
-            if !open || chosen.is_some() {
-                self.export_choice = None;
-            }
+            self.export_window(ctx, what);
         }
         let mut open = self.show_shortcuts;
         egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {

@@ -208,3 +208,47 @@ fn corners_on_one_line_read_nothing_and_a_backwards_box_reads_as_drawn_forwards(
     assert_eq!(pixels(Shape::Area { x: 7.0, y: 4.0, w: -5.0, h: -3.0 }, &t), forwards);
     assert_eq!(forwards.len(), 15);
 }
+
+#[test]
+fn a_polygon_reads_the_same_whichever_corner_comes_first() {
+    let t = numbered(20, 10);
+    let mut points = vec![(1e30, 1e30), (0.0, 0.0), (10.0, 0.0), (0.0, 10.0)];
+    let first = pixels(Shape::Polygon { points: points.clone() }, &t);
+    assert!(!first.is_empty(), "coordinates of very different size are no proof of a line");
+    for _ in 0..points.len() {
+        points.rotate_left(1);
+        assert_eq!(pixels(Shape::Polygon { points: points.clone() }, &t), first, "{points:?}");
+        let mut back = points.clone();
+        back.reverse();
+        assert_eq!(pixels(Shape::Polygon { points: back }, &t), first);
+    }
+}
+
+#[test]
+fn fractional_corners_on_one_line_read_nothing_in_any_order() {
+    let t = numbered(64, 64);
+    let mut seed = 0xdead_beef_cafe_f00du64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        #[allow(clippy::cast_precision_loss)]
+        let u = (seed >> 40) as f32 / (1u64 << 24) as f32;
+        u * 60.0
+    };
+    let mut cases = vec![
+        vec![(34.192093, 34.192093), (1.1558818, 1.1558818), (10.987377, 10.987377)],
+        vec![(0.0, 0.0), (10.0, 10.0), (2f32.powi(-29), 2f32.powi(-29))],
+    ];
+    for k in 0..20_000 {
+        let x: [f32; 3] = [next(), next(), next()];
+        // y = x or y = x / 2: exactly on one line in f32.
+        cases.push(x.iter().map(|&x| if k % 2 == 0 { (x, x) } else { (x, x / 2.0) }).collect());
+    }
+    for mut points in cases {
+        for _ in 0..3 {
+            points.rotate_left(1);
+            assert!(pixels(Shape::Polygon { points: points.clone() }, &t).is_empty(), "{points:?}");
+        }
+    }
+}

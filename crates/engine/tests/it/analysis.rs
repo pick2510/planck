@@ -716,6 +716,11 @@ fn drawn_ellipses_and_polygons_are_added_moved_saved_and_copied() {
     let held = s.doc().unwrap().measurements[roof].shape.clone();
     assert!(s.drag_shape(roof, Shape::Polygon { points: vec![(0.0, 10.0), (0.0, 20.0), (0.0, 25.0)] }).is_err());
     assert_eq!(s.doc().unwrap().measurements[roof].shape, held);
+    // An ellipse moved where it holds no pixel's centre: refused too.
+    s.run("measure.add", &json!({"items": [{"shape": {"ellipse": [4.4, 4.4, 4.6, 4.6]}, "name": "Dot"}]})).unwrap();
+    let dot = s.doc().unwrap().measurements.len() - 1;
+    assert!(s.drag_shape(dot, Shape::Ellipse { x1: 5.0, y1: 5.0, x2: 5.2, y2: 5.2 }).is_err());
+    s.run("measure.remove", &json!({"name": "Dot"})).unwrap();
     // The readings follow a change of shape and of parameters.
     let before = s.readings()[roof].0;
     s.drag_shape(roof, Shape::Polygon { points: vec![(2.0, 2.0), (10.0, 2.0), (6.0, 9.0)] }).unwrap();

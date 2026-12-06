@@ -55,7 +55,7 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   and keys in the viewer and `planck-cli run --cmd` run commands by id; `planck-cli commands` lists them. A
   command never opens a dialog: paths and names come in its parameters. A continuous gesture (dragging a
   measurement) may call a `Session` method made for it (`drag_shape`: the gesture keeps the shape on the image, so
-  it skips the placement check `measure.setShape` makes; it still refuses a polygon, moved or reshaped, that holds no pixel's centre). Open and Export with a path the user chose in a dialog
+  it skips the placement check `measure.setShape` makes; it still refuses an ellipse or polygon, moved or reshaped, that holds no pixel's centre). Open and Export with a path the user chose in a dialog
   or dropped on the window call the method the command runs (`open`, `export_*`): a command's parameters are JSON,
   which can't carry a file name that isn't valid UTF-8.
 - **Ids are stable:** renaming or moving a control never changes its command's id or parameters.
@@ -110,7 +110,7 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   `the_browser_offers_what_the_desktop_does` (headless, both modes: same controls, same reasons, downloads with the
   desktop's bytes) and `cargo xtask web-parity` check this; CI runs both. `web-parity` runs the engine's tests built
   for WebAssembly under WASI (by Node; all but the Unix-only one), then compares `planck-cli` built for WASI and
-  natively on every sample: readings, a profile, a thumbnail, parallax fit, renders and both exports must be exactly the same bytes (no
+  natively on every sample: readings, a profile, a thumbnail, parallax fit, renders and the three temperature exports must be exactly the same bytes (no
   tolerance). WASI shares the code and compiler with the browser's build, not its C library. A failing test there
   aborts its program (no unwinding), so the tests after it don't run; the tests run on Unix hosts only (they use
   absolute paths); elsewhere they are compiled, not run. Tests that need a temporary folder take it from `PLANCK_TEST_TMP` when set (WASI has none, nor process ids or threads).

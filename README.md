@@ -100,7 +100,7 @@ file, and hovering it says why).*
   next start like the ribbon and inspector choices, the palette and the unit (`planck --palette` picks one for a
   run)
 - **Export:** the current view as PNG or JPEG (exactly what is shown: view, palette, range, edges, alignment), and
-  the temperatures as 32-bit float TIFF (°C) or 16-bit PNG (centikelvin)
+  the temperatures as 32-bit float TIFF (°C), 16-bit PNG (centikelvin) or CSV text (°C, for spreadsheets)
 - **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, check alignment, profiles along
   lines, and run any of the viewer's actions by id
 
@@ -130,6 +130,7 @@ hottest and coldest pixels marked.*
 | Radiometric JPEG from FLIR cameras, FFF  | ✓            | ✓             | ✓            | ✓       | ✓   |       |
 | Single-band TIFF (°C as float, or cK)    | ✓            |               |              |         |     | ✓     |
 | 16-bit grayscale PNG (centikelvin)       | ✓            |               |              |         |     | ✓     |
+| CSV text, °C (export; `compare` reads it)|              |               |              |         |     | ✓     |
 | InfraTec IRB from VarioSCAN cameras      | ✓            |               |              |         |     |       |
 | Testo BMT (testo 865 … 883)              | ✓            | ✓             | ✓            | ✓       |     |       |
 
@@ -160,7 +161,8 @@ the browser. Releases also carry `planck-VERSION-web.zip` to host it yourself: a
 planck-cli inspect IR_0001.jpg                    # format, temperatures, camera, measurements (--json)
 planck-cli at IR_0001.jpg 240 320 --unit f        # temperature of one pixel
 planck-cli render IR_0001.jpg -o view.jpg --mode overlay --edges 50 --palette turbo
-planck-cli export IR_0001.jpg -o temps.tiff       # 32-bit float °C (.png: 16-bit centikelvin)
+planck-cli export IR_0001.jpg -o temps.tiff       # 32-bit float °C (.png: 16-bit centikelvin; .csv: text, °C,
+                                                  # --separator semicolon for Excel in German or French)
 planck-cli align IR_0001.jpg                      # stored vs. fitted photo alignment
 planck-cli inspect IR_0001.jpg --emissivity 0.9 --distance 3
 planck-cli inspect IR_0001.jpg --box 40,30,80,60 --spot 120,90   # own measurements (thermal pixels)
