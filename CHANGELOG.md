@@ -17,8 +17,10 @@
   - **Read-only folders.** A save there fails with the reason, and nothing is written. *Save analysis as…*
     (File menu, Ctrl+Shift+S / Cmd+Shift+S) saves the analysis elsewhere, to apply with *Apply analysis…* or
     `--analysis PATH`.
-  - **Browser.** Saving downloads the sidecar. A sidecar picked or dropped with its thermogram is applied when the
-    file opens; picked alone, it applies to the file shown.
+  - **Browser.** Saving downloads the sidecar; a download counts as saved (the page can't see a cancelled browser
+    dialog, and the status bar says so). A sidecar picked or dropped with its thermogram is applied when the file
+    opens, also when the browser renamed it (it goes to the image it was saved for); picked alone, it applies to
+    the file shown. Closing or reloading the tab with changes not saved makes the browser ask first.
   - **Command line.** `planck-cli` applies the sidecar next to the file in every command that opens one, except
     `thumbnail`. `--analysis PATH` takes another sidecar, and `--no-analysis` ignores it.
 

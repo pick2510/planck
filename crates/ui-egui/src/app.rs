@@ -943,7 +943,7 @@ impl App {
     /// reads is shown; ← and → go through the others.
     pub fn open_files(&mut self, files: Vec<(String, Vec<u8>)>) {
         // A saved analysis given alone is applied to the file shown, which stays.
-        let alone = !files.is_empty() && files.iter().all(|(name, _)| name.ends_with(planck_engine::analysis::SUFFIX));
+        let alone = !files.is_empty() && files.iter().all(|(name, _)| planck_engine::analysis::may_be_sidecar(name));
         if !alone && self.hold(Leave::Files(files.clone())) {
             return;
         }
@@ -1096,7 +1096,8 @@ impl App {
     /// The analysis as a browser download, `<file>.planck.json`.
     fn download_analysis(&mut self) -> Result<(), String> {
         let (name, bytes) = self.session.analysis_download()?;
-        self.session.status = format!("Downloading {name}");
+        // The page can't tell whether the browser's own dialog was cancelled: counted as saved, and said so.
+        self.session.status = format!("Downloading {name}; counted as saved (cancelled in the browser? save again)");
         self.downloads.push(Download { name, bytes });
         Ok(())
     }

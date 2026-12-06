@@ -20,7 +20,11 @@ file back as the camera wrote it.
   When a file with changes not saved is left (another file opened, ←/→, the folder strip, quitting), the viewer
   asks: Save, Save as…, Don't save, or Cancel. The header shows *● unsaved* while there are such changes. The
   sidecar is first written under a temporary name, then renamed over the old one, so a failed save leaves the old
-  sidecar whole. In a browser, saving downloads the sidecar instead.
+  sidecar whole.
+- **In a browser** there is no folder planck can write to, so saving (and *Save analysis as…*) downloads the
+  sidecar under its usual name. The page can't tell whether the browser's own save dialog was cancelled, so a
+  download counts as saved, and the status bar says to save again if it was. Closing or reloading the tab with
+  changes not saved makes the browser ask first.
 - **A folder that can't be written** (a camera card, a read-only share): the save fails with the reason in the
   status bar (`planck-cli` exits with 1), nothing is written, and the changes stay on screen. *Save analysis as…*
   (File menu, Ctrl+Shift+S / Cmd+Shift+S, or *Save as…* when the viewer asks before leaving a file) saves it
@@ -31,7 +35,9 @@ file back as the camera wrote it.
     the next save.
   - *Apply analysis…* applies a sidecar saved elsewhere (command `analysis.apply`). In a browser, pick or drop the
     `.planck.json` alone to apply it to the file shown, or together with its thermogram to apply it when the file
-    opens.
+    opens. Picked or dropped with thermograms, any `.json` may be an analysis: one whose name fits none of the
+    files (the browser renamed a download whose name was taken, `IR_0001.jpg.planck (1).json`) goes to the image
+    it was saved for, by the fingerprint below.
   - `planck-cli` applies the sidecar in every command that opens a file, except `thumbnail`, which shows the file as
     the folder strip does. `--analysis PATH` applies another sidecar instead; `--no-analysis` ignores it.
 - **Refused sidecars.** A sidecar is applied whole or not at all. One that can't be applied is reported (status bar;

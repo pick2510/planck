@@ -22,6 +22,12 @@ pub const VERSION: u64 = 1;
 /// A sidecar larger than this is refused unread (500 polylines of 1000 points stay well under it).
 pub const MAX_LEN: u64 = 16 << 20;
 
+/// A name given with thermograms (a browser's pick or drop) that may be an analysis: `<file>.planck.json`, or any
+/// `.json` (a browser renames a download whose name is taken: `a.jpg.planck (1).json`). What it holds decides.
+pub fn may_be_sidecar(name: &str) -> bool {
+    name.get(name.len().saturating_sub(5)..).is_some_and(|end| end.eq_ignore_ascii_case(".json"))
+}
+
 /// The sidecar's path for a thermogram: its whole name with [`SUFFIX`] after it, in the same folder.
 pub fn sidecar_path(path: &Path) -> PathBuf {
     let mut name = path.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
@@ -602,17 +608,31 @@ impl Session {
     /// status.
     pub(crate) fn apply_sidecar_on_open(&mut self) -> String {
         let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) else { return String::new() };
-        let side = sidecar_path(&path);
+        let mut side = sidecar_path(&path);
         let text = if !self.read_sidecars {
             Ok(None)
         } else {
             match &self.files {
                 crate::folder::Files::Disk => read_capped(&side),
-                crate::folder::Files::Memory(_, sidecars) => match sidecars.get(&side) {
-                    Some(data) if data.len() as u64 > MAX_LEN => Err(format!("{} is too large", file_name(&side))),
-                    Some(data) => String::from_utf8(data.to_vec()).map(Some).map_err(|_| format!("{} is not text", file_name(&side))),
-                    None => Ok(None),
-                },
+                crate::folder::Files::Memory(files, sidecars) => {
+                    // By name; else one whose name fits none of the files given (a browser renames a download
+                    // whose name is taken: `a.jpg.planck (1).json`) and that names this image.
+                    let given = sidecars.get_key_value(&side).or_else(|| {
+                        let claimed = |p: &PathBuf| files.iter().any(|(f, _)| &sidecar_path(f) == p);
+                        let fingerprint = self.doc.as_ref().map(|d| (d.fingerprint, d.t.width(), d.t.height()));
+                        let mut strays: Vec<_> = sidecars.iter().filter(|(p, _)| !claimed(p)).collect();
+                        strays.sort_by(|a, b| a.0.cmp(b.0));
+                        strays.into_iter().take(MAX_STRAYS).find(|(_, d)| fingerprint.is_some_and(|f| recorded_for(d, f)))
+                    });
+                    match given {
+                        Some((p, data)) if data.len() as u64 > MAX_LEN => Err(format!("{} is too large", file_name(p))),
+                        Some((p, data)) => {
+                            side = p.clone();
+                            String::from_utf8(data.to_vec()).map(Some).map_err(|_| format!("{} is not text", file_name(&side)))
+                        }
+                        None => Ok(None),
+                    }
+                }
             }
         };
         let (state, msg) = match text {
@@ -628,6 +648,23 @@ impl Session {
         }
         msg
     }
+}
+
+/// Sidecars given without their file's name that are looked into for the file opened (each is read whole).
+const MAX_STRAYS: usize = 16;
+
+/// The sidecar `data` says it was saved for the image with this fingerprint, width and height (it may still be
+/// refused when applied).
+fn recorded_for(data: &[u8], (fingerprint, width, height): (u64, usize, usize)) -> bool {
+    if data.len() as u64 > MAX_LEN {
+        return false;
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(data) else { return false };
+    let f = v.get("file");
+    let field = |k: &str| f.and_then(|f| f.get(k));
+    field("fingerprint").and_then(Value::as_str) == Some(format!("fnv1a64:{fingerprint:016x}").as_str())
+        && field("width").and_then(Value::as_u64) == Some(width as u64)
+        && field("height").and_then(Value::as_u64) == Some(height as u64)
 }
 
 /// A sidecar's text: `None` when there is no such file; refused when larger than [`MAX_LEN`] or not text.

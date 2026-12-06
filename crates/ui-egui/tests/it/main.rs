@@ -2041,3 +2041,36 @@ fn leaving_a_changed_analysis_asks_first() {
     assert!(!h.state().session().unsaved());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn in_a_browser_the_analysis_is_downloaded_and_given_back() {
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.run_steps(2);
+    let data = std::fs::read(testfile("flir_c2.jpg")).unwrap();
+    h.state_mut().open_files(vec![("flir_c2.jpg".to_owned(), data.clone())]);
+    settle(&mut h);
+    h.state_mut().command("measure.add", &json!({"items": [{"shape": "5,5", "name": "Here"}]})).unwrap();
+    // Ctrl+S downloads it, under the name it is looked for by.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::S);
+    h.run_steps(2);
+    let downloads = h.state_mut().take_downloads();
+    let [d] = downloads.as_slice() else { panic!("one download: {}", downloads.len()) };
+    assert_eq!(d.name, "flir_c2.jpg.planck.json");
+    assert!(h.state().session().status.contains("save again"), "{}", h.state().session().status);
+    assert!(!h.state().session().unsaved());
+    // Given back renamed, as a browser does when the name is taken, with the image: applied.
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.run_steps(2);
+    h.state_mut().open_files(vec![("flir_c2.jpg".to_owned(), data), ("flir_c2.jpg.planck (1).json".to_owned(), d.bytes.clone())]);
+    settle(&mut h);
+    assert!(h.state().session().doc().unwrap().measurements.iter().any(|m| m.display_label() == "Here"));
+    // A change, then leaving: the question offers a download, not a place to choose.
+    h.state_mut().command("measure.remove", &json!({"name": "Here"})).unwrap();
+    h.state_mut().command("ui.quit", &json!(null)).ok();
+    h.run_steps(3);
+    assert!(h.query_by_label("Save the analysis?").is_none(), "a browser closes the tab instead");
+    h.state_mut().open_files(vec![("other.png".to_owned(), Vec::new())]);
+    h.run_steps(3);
+    assert!(h.query_all_by_role_and_label(Role::Button, "Download").count() == 1);
+    assert!(h.query_by_label("Save as…").is_none());
+}

@@ -35,12 +35,35 @@ pub fn start() {
             return;
         };
         let start = Start { store: Some(Box::new(BrowserStore)), browser: true, ..Start::default() };
+        // Closing or reloading the tab with an analysis not saved: the browser asks first (in its own words).
+        let unsaved = Rc::new(std::cell::Cell::new(false));
+        let warn = Rc::clone(&unsaved);
+        let before_unload = Handler::new(move |event: web_sys::Event| {
+            if warn.get() {
+                event.prevent_default();
+                if let Some(e) = event.dyn_ref::<web_sys::BeforeUnloadEvent>() {
+                    e.set_return_value("");
+                }
+            }
+        });
+        if let Some(w) = web_sys::window() {
+            let _ = w.add_event_listener_with_callback("beforeunload", before_unload.as_ref().unchecked_ref());
+        }
+        // Wanted for as long as the page is open.
+        before_unload.forget();
         let result = eframe::WebRunner::new()
             .start(
                 canvas,
                 eframe::WebOptions::default(),
                 Box::new(|cc| {
-                    Ok(Box::new(WebApp { app: App::new(start), inbox: Rc::default(), ctx: cc.egui_ctx.clone(), revoke: Vec::new(), picker: None }))
+                    Ok(Box::new(WebApp {
+                        app: App::new(start),
+                        inbox: Rc::default(),
+                        ctx: cc.egui_ctx.clone(),
+                        revoke: Vec::new(),
+                        picker: None,
+                        unsaved,
+                    }))
                 }),
             )
             .await;
@@ -92,6 +115,8 @@ struct WebApp {
     revoke: Vec<(String, f64)>,
     /// The file picker's input while it is open, and its handler (freed with the next pick).
     picker: Option<(web_sys::HtmlInputElement, Handler)>,
+    /// The analysis shown has changes not saved (read by the page's `beforeunload` handler).
+    unsaved: Rc<std::cell::Cell<bool>>,
 }
 
 /// A page event's handler.
@@ -148,6 +173,7 @@ impl eframe::App for WebApp {
             self.app.report(format!("error: {}", problems.join("; ")));
         }
         self.app.ui(ui, frame);
+        self.unsaved.set(self.app.session().unsaved());
         if self.app.take_open_request()
             && let Err(e) = self.pick()
         {
@@ -201,7 +227,7 @@ const NOTHING: &str = "none of the files given is of a kind planck opens";
 /// A thermogram, or an analysis saved for one (`<file>.planck.json`, applied when its file opens, or alone to the
 /// file shown).
 fn opens(name: &str) -> bool {
-    name.ends_with(planck_engine::analysis::SUFFIX)
+    planck_engine::analysis::may_be_sidecar(name)
         || std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 

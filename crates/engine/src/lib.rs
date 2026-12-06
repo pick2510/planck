@@ -441,7 +441,7 @@ impl Session {
         let (sidecars, files): (Vec<_>, Vec<_>) = files
             .into_iter()
             .map(|(name, data)| (PathBuf::from(name), data))
-            .partition(|(path, _)| path.to_string_lossy().ends_with(analysis::SUFFIX));
+            .partition(|(path, _)| analysis::may_be_sidecar(&path.to_string_lossy()));
         let sidecars: std::collections::HashMap<PathBuf, Arc<Vec<u8>>> = sidecars.into_iter().map(|(p, d)| (p, Arc::new(d))).collect();
         let files: Vec<(PathBuf, Vec<u8>)> = files.into_iter().filter(|(path, _)| opens(path)).collect();
         // A saved analysis given alone is applied to the file shown (the browser's Apply analysis).

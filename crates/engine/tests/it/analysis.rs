@@ -338,3 +338,38 @@ fn an_analysis_saved_elsewhere_is_applied_by_hand() {
     assert_eq!(s.sidecar_state(), SidecarState::Applied);
     assert_eq!(opened(&path).sidecar_state(), SidecarState::Applied);
 }
+
+#[test]
+fn a_sidecar_renamed_by_a_browser_finds_its_image() {
+    let dir = temp_dir("analysis-renamed");
+    let a = radiometric(&dir, "a.jpg");
+    let mut s = opened(&a);
+    s.run("measure.add", &json!({"items": [{"shape": "9,9", "name": "Here"}]})).unwrap();
+    s.run("analysis.save", &Value::Null).unwrap();
+    let saved = state(&s);
+    let side = std::fs::read(sidecar_path(&a)).unwrap();
+    // Another image, given with it.
+    let mut b = fixture::Builder::gradient(40, 30, 0.0, 50.0);
+    b.realistic_atmosphere = true;
+    let b = b.jpeg();
+    let given = |name: &str| {
+        vec![("a.jpg.planck (1).json".to_owned(), side.clone()), (name.to_owned(), std::fs::read(&a).unwrap()), ("b.jpg".to_owned(), b.clone())]
+    };
+    let mut web = Session::default();
+    web.open_files(given("a.jpg")).unwrap();
+    assert_eq!(web.sidecar_state(), SidecarState::Applied);
+    assert_eq!(state(&web), saved);
+    // The other file isn't given it.
+    web.run("file.next", &Value::Null).unwrap();
+    super::settle(&mut web);
+    assert_eq!(planck_engine::file_name(&web.doc().unwrap().path), "b.jpg");
+    assert_eq!(web.sidecar_state(), SidecarState::None);
+    // Renamed image too: the fingerprint still pairs them.
+    let mut web = Session::default();
+    web.open_files(given("copy.jpg")).unwrap();
+    assert_eq!(planck_engine::file_name(&web.doc().unwrap().path), "b.jpg", "first by name");
+    web.run("file.next", &Value::Null).unwrap();
+    super::settle(&mut web);
+    assert_eq!(planck_engine::file_name(&web.doc().unwrap().path), "copy.jpg");
+    assert_eq!(web.sidecar_state(), SidecarState::Applied);
+}
