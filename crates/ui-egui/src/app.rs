@@ -984,6 +984,11 @@ impl App {
         std::mem::take(&mut self.downloads)
     }
 
+    /// Shown as the web page does (files given as bytes, downloads instead of the system's save dialogs).
+    pub fn is_browser(&self) -> bool {
+        self.browser
+    }
+
     /// The analysis shown had changes not saved in the last frame (cheaper than asking the session).
     pub fn unsaved(&self) -> bool {
         self.unsaved_shown
