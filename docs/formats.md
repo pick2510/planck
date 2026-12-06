@@ -125,9 +125,9 @@ inverts W(T). See `radiometry.rs`.
 
 Atmospheric transmission uses the two-band model whose coefficients (X, α1, α2, β1, β2) the camera stores [tags]:
 `τ(d) = X·exp(−√d·(α1 + β1·√h)) + (1−X)·exp(−√d·(α2 + β2·√h))`, with `h` the water-vapour content from humidity
-and air temperature. Source: Aubrecht et al. 2016, eq. 6 and 7, after Minkina and Dudzik 2009 (see
-[radiometry.md](radiometry.md)); the camera maker does not publish the model, so it is not confirmed for a given
-camera. Size of the effect in our files
+and air temperature. Printed in Aubrecht et al. 2016, eq. 6 and 7 (see
+[radiometry.md](radiometry.md)); the camera maker does not publish the model (Minkina and Dudzik 2009, eq. 3.15),
+so it is not confirmed for a given camera. Size of the effect in our files
 (object about 5 °C, air set to 20 °C): 5.1 °C at 0 m, 4.9 °C at 1 m, 4.6 °C at 10 m.
 
 ## InfraTec IRB

@@ -34,7 +34,8 @@ signal a black body at temperature `T` gives. planck knows two kinds.
 
 This is the Planck-shaped calibration curve of infrared cameras, `V = R / (exp(B / T) − F) + O`, with `R`, `B`,
 `F` and `O` fitted to black-body measurements [2, eq. 10 and 11; after 3]. The form with `R1`, `R2` and `−O`,
-as the file stores it, is printed in [6, eq. 5 and 8]. `B` plays the part of `c₂/λ` at the
+as the file stores it, is printed in [6, eq. 5 and 8]; [7] gives it as the camera's calibration (eq. 3.12, 3.16,
+4.3 and 4.4) and derives its shape from Planck's law integrated over the camera's spectral sensitivity (eq. 4.5). `B` plays the part of `c₂/λ` at the
 band's effective wavelength [2, eq. 12]. The file splits `R` into `R1 / R2` and stores `O` with the opposite sign
 [F1]. Raw values are this signal directly.
 
@@ -55,11 +56,11 @@ already applied [F3]. planck shows them as stored and cannot recompute them; not
 ## 2. The measurement equation
 
 The detector receives the object's own radiation and the surroundings' radiation reflected by it, both weakened by
-the air, and the air's own radiation [1, eq. 11 to 15]:
+the air, and the air's own radiation [1, eq. 11 to 15; 7, eq. 3.11]:
 
     S = ε·τ·W(T_obj) + (1 − ε)·τ·W(T_refl) + (1 − τ)·W(T_atm)
 
-solved for the object [1, eq. 16]:
+solved for the object [1, eq. 16; 7, eq. 3.13]:
 
     W(T_obj) = (S − (1 − ε)·τ·W(T_refl) − (1 − τ)·W(T_atm)) / (ε·τ)
 
@@ -77,9 +78,12 @@ shape it.
 
 ## 3. An external infrared window
 
-planck's own model, not from a published source. FLIR files store a window temperature and transmission [F1];
-how the camera itself uses them is not known. The window sits halfway between object and camera, reflects
-nothing, passes `w` and emits `(1 − w)·W(T_win)`; each half of the air path passes `√τ`:
+FLIR files store a window temperature and transmission [F1]; how the camera itself uses them is not known.
+planck uses the window model of [7, eq. 3.18 and 3.19, after the maker's training material]: object, air, window,
+air, camera, each layer passing part of what comes from behind it and adding its own radiation. planck takes the
+special case its parameters can describe: the window reflects nothing (`R_w = 0`), so it emits `1 − w`; one
+reflected temperature and one air temperature on both sides; and the window halfway, each half of the air path
+passing `√τ` ([7] has a transmission for each half):
 
     S = √τ · ( w · ( √τ · (ε·W(T_obj) + (1 − ε)·W(T_refl)) + (1 − √τ)·W(T_atm) ) + (1 − w)·W(T_win) ) + (1 − √τ)·W(T_atm)
 
@@ -94,10 +98,13 @@ two-band model, with `t` the air temperature in °C:
     h = RH · exp(1.5587 + 0.06939·t − 0.00027816·t² + 0.00000068455·t³)
     τ(d) = X · exp(−√d · (α1 + β1·√h)) + (1 − X) · exp(−√d · (α2 + β2·√h))
 
-`h` is the water-vapour concentration in g/m³. Both equations are printed in [6, eq. 6 and 7], which takes them
-from Minkina and Dudzik's monograph [7]; [6] adds that `X, α1, α2, β1, β2` come from curve fits to LOWTRAN
-simulations and are stored in each image's header. The camera maker does not publish the model itself [5], so
-whether a given camera computes exactly this is not confirmed; the size of its effect in the maintainer's files is
+`h` is the water-vapour concentration in g/m³. Both equations are printed in [6, eq. 6 and 7], which attributes
+them to Minkina and Dudzik's monograph [7] and adds that `X, α1, α2, β1, β2` come from curve fits to LOWTRAN
+simulations and are stored in each image's header. [7] itself does not print them: it describes the maker's model
+as a function of humidity, distance and air temperature with nine empirically adjusted coefficients, which the
+maker made available to its authors for research only (section 3.2, eq. 3.15; also [5]). planck's form has nine
+such numbers (five per camera, four in the water-vapour polynomial), which fits, but [6] is the only published
+text of the equations, and whether a given camera computes exactly this is not confirmed; the size of its effect in the maintainer's files is
 in [formats.md](formats.md). Files without these constants have all of them zero, which gives `τ = 1` at every
 distance.
 
@@ -205,8 +212,10 @@ Comparisons with camera makers' software and physical validation are separate st
    [doi:10.1016/j.agrformet.2016.07.017](https://doi.org/10.1016/j.agrformet.2016.07.017). Section 3.2, eq. 5 to
    8: the calibration curve, water vapour and transmission as planck uses them. Read in the authors' copy,
    <https://harvardforest1.fas.harvard.edu/publications/pdfs/Aubrecht_AgrForMeteor_2016.pdf>.
-7. W. Minkina, S. Dudzik: *Infrared Thermography: Errors and Uncertainties.* Wiley, Chichester 2009. Cited by
-   [6] for the atmosphere model; not read for planck.
+7. W. Minkina, S. Dudzik: *Infrared Thermography: Errors and Uncertainties.* Wiley, Chichester 2009.
+   [doi:10.1002/9780470682234](https://doi.org/10.1002/9780470682234). Read: chapter 3 (measurement model, eq.
+   3.11 to 3.19, including the window, and the statement that the atmosphere model is not published), chapter 4
+   (calibration curve, eq. 4.3 to 4.5) and chapter 5.
 
 File-format sources, as in [formats.md](formats.md):
 
