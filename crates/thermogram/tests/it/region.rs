@@ -72,6 +72,22 @@ fn a_traced_outline_reads_exactly_its_pixels() {
             .sum();
         assert_eq!(drawn, border, "case {case}");
     }
+    // A side passed more often one way than back: the extra passes stay drawn (A→B twice, B→A once: one A→B shown).
+    let (a, b, c) = ((1.0, 1.0), (5.0, 1.0), (1.0, 5.0));
+    let runs = measure::drawn_sides(&[a, b, a, b, c]);
+    let pts = [a, b, a, b, c];
+    let mut drawn: Vec<((f32, f32), (f32, f32))> =
+        runs.iter().flat_map(|r| r.windows(2).map(|w| (pts[w[0]], pts[w[1]])).collect::<Vec<_>>()).collect();
+    drawn.sort_by(|p, q| p.partial_cmp(q).unwrap());
+    assert_eq!(drawn, [(a, b), (c, a), (b, c)], "{runs:?}");
+    // Exactly the most corners an outline may have: taken. A 9999×2 mask, its bottom row whole and every other pixel
+    // of its top row, has 20 000.
+    let (w, h) = (9999, 2);
+    let comb = Mask { width: w, height: h, on: (0..w * h).map(|i| i >= w || i % 2 == 0).collect() };
+    let Some(Shape::Polygon { points }) = region::outline(&comb) else { panic!("refused") };
+    assert_eq!(points.len(), measure::MAX_CORNERS);
+    let longer = Mask { width: w + 2, height: h, on: (0..(w + 2) * h).map(|i| i >= w + 2 || i % 2 == 0).collect() };
+    assert!(region::outline(&longer).is_none());
     // A polygon drawn by hand is drawn whole, as one closed run.
     assert_eq!(measure::drawn_sides(&[(0.0, 0.0), (4.0, 0.0), (2.0, 3.0)]), [vec![0, 1, 2, 0]]);
     // A plain rectangle is its four corners.

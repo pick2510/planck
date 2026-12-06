@@ -51,7 +51,7 @@ file, and hovering it says why).*
   label to move the whole polygon. Both show their maximum, minimum and mean, read from the pixels whose centre lies
   inside ([docs/measurements.md](docs/measurements.md)).
 - **Magic wand, hot and cold spots:** Measure › **Magic wand**, then click the image: the pixels connected to the
-  clicked one within the tolerance (±2 K unless set beside the button) become a polygon. Each click adds one; Esc or
+  clicked one within the tolerance (±2 K unless set beside the button) become a polygon. Each click adds one (a double-click's second click adds none); Esc or
   the button again stops. Measure › **Hot spots** and **Cold spots** add the warmest and coldest regions (at or
   above the image's 95th, or at or below its 5th percentile) as polygons `Hot1`, `Cold1`, ….
 - **Profiles:** draw a straight line (Measure › **Line**: click its start and end) or a polyline (Measure ›

@@ -484,7 +484,22 @@ pub fn drawn_sides(points: &[(f32, f32)]) -> Vec<Vec<usize>> {
     for i in 0..n {
         *sides.entry((key(i), key(i + 1))).or_default() += 1;
     }
-    let shown = |i: usize| !sides.contains_key(&(key(i + 1), key(i)));
+    // Each way, as many passes are hidden as the other way has (a pass along it more often than back stays drawn);
+    // a side of no length is no line.
+    let mut used: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
+    let hidden: Vec<bool> = (0..n)
+        .map(|i| {
+            let (a, b) = (key(i), key(i + 1));
+            if a == b {
+                return true;
+            }
+            let pairs = sides.get(&(a, b)).copied().unwrap_or(0).min(sides.get(&(b, a)).copied().unwrap_or(0));
+            let u = used.entry((a, b)).or_default();
+            *u += 1;
+            *u <= pairs
+        })
+        .collect();
+    let shown = |i: usize| !hidden.get(i % n.max(1)).copied().unwrap_or(true);
     // Start after a hidden side, so a run doesn't break at the wrap.
     let start = (0..n).find(|&i| !shown(i)).map_or(0, |i| i + 1);
     let mut runs: Vec<Vec<usize>> = Vec::new();

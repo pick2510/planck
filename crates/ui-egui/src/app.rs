@@ -942,6 +942,11 @@ impl App {
         let colours_before = self.session.view().colours;
         let transparent_before = (self.session.view().below, self.session.view().above);
         let r = self.session.run(id, params);
+        // Another file on its way (it may come later, from a folder search): the wand stops now, so no click adds to
+        // the file still shown meanwhile. Not when nothing goes (an end of the folder, a failed open).
+        if r.is_ok() && !at_end && matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open") {
+            self.wand = false;
+        }
         // Copied text goes to the clipboard, not the status bar.
         if id == "edit.copy" {
             return r.map(|text| {

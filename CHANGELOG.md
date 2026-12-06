@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Magic wand and hot and cold spots (roadmap P1): Measure › Magic wand, then a click on the image adds the pixels
-  connected to it within a tolerance (±2 K unless set beside the button) as a polygon; each click adds one, Esc or
+  connected to it within a tolerance (±2 K unless set beside the button) as a polygon; each click adds one (a double-click's second click adds none), Esc or
   the button again stops. Measure › Hot spots and Cold spots add up to three regions of 4 pixels or more at or
   above the image's 95th (at or below its 5th) percentile, hottest (coldest) first, named `Hot1`, … and `Cold1`, …. The polygons
   read exactly the region's pixels (`docs/measurements.md`). Commands `measure.wand` (`x`, `y`, `tolerance`,

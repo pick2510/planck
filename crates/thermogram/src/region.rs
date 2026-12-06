@@ -177,7 +177,12 @@ pub fn outline(mask: &Mask) -> Option<Shape> {
             rings.push(corners(&ring));
         }
     }
-    let total: usize = rings.iter().map(|r| r.len() + 2).sum();
+    // As many as are emitted below: one ring alone, its corners; several, each closed and all but the first with the
+    // way back.
+    let total: usize = match rings.len() {
+        1 => rings.iter().map(Vec::len).sum(),
+        n => rings.iter().map(|r| r.len() + 1).sum::<usize>() + n - 1,
+    };
     if total > MAX_CORNERS {
         return None;
     }
@@ -197,6 +202,7 @@ pub fn outline(mask: &Mask) -> Option<Shape> {
             }
         }
     }
+    debug_assert_eq!(points.len(), total);
     (points.len() >= 3).then_some(Shape::Polygon { points })
 }
 
