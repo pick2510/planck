@@ -431,3 +431,56 @@ fn render_leaves_temperatures_past_a_threshold_transparent() {
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("--transparent-below"));
 }
+
+#[test]
+fn compare_measures_a_file_against_a_reference_and_checks_the_targets() {
+    let file = thermal_png();
+    let d = dir();
+    let csv = |name: &str, text: &str| {
+        let p = d.join(name);
+        std::fs::write(&p, text).unwrap();
+        p.to_string_lossy().into_owned()
+    };
+    // The same temperatures as CSV, in kelvin with decimal commas: every target met.
+    let row = |k: &str, right: &str| format!("{k};{k};{k};{k};{right};{right};{right};{right}\n");
+    let same = csv("same.csv", &format!("Exported temperatures\n{}", row("293,15", "303,15").repeat(4)));
+    let o = cli(&["compare", &file, &same, "--csv-unit", "k", "--check"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let text = String::from_utf8(o.stdout).unwrap();
+    assert!(text.starts_with("compared  32 of 8×4 pixels") && text.lines().filter(|l| l.ends_with(" met")).count() == 4, "{text}");
+    // 0.3 K off on the right half: bias and mean error 0.15 K, so two targets fail; --check makes that exit 1.
+    let off = csv("off.csv", &row("20", "30.3").repeat(4));
+    let o = cli(&["compare", &file, &off, "--json"]);
+    assert!(o.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["compared"], 32);
+    assert!((v["mean_bias_k"].as_f64().unwrap() + 0.15).abs() < 1e-3, "{v}");
+    assert_eq!(v["all_met"], false);
+    let met: Vec<bool> = v["targets"].as_array().unwrap().iter().map(|t| t["met"].as_bool().unwrap()).collect();
+    assert_eq!(met, [false, false, false, true]);
+    assert_eq!((v["worst"]["x"].as_u64(), v["worst"]["y"].as_u64()), (Some(4), Some(0)));
+    let o = cli(&["compare", &file, &off, "--check"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("NOT MET"));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("not every target is met"));
+    // A reference of another size, or of a kind planck can't read, is an error.
+    let small = csv("small.csv", "1,2\n3,4\n");
+    assert_eq!(cli(&["compare", &file, &small]).status.code(), Some(1));
+    assert_eq!(cli(&["compare", &file, &file.replace(".png", ".bmp")]).status.code(), Some(1));
+}
+
+#[test]
+fn the_testo_variants_saved_with_other_parameters_hold_the_cameras_temperatures() {
+    // testo's PC software saves changed parameters next to the camera's data, which it leaves alone
+    // (docs/formats.md); planck reads the camera's temperatures from every variant.
+    let dir = format!("{}/../../testfiles", env!("CARGO_MANIFEST_DIR"));
+    let reference = self::dir().join("IR000574.tif");
+    let reference = reference.to_string_lossy();
+    assert!(cli(&["export", &format!("{dir}/IR000574.BMT"), "-o", &reference]).status.success());
+    for variant in ["epsilon_0.3", "epsilon_0.6", "epsilon_0.6_ambchanged", "epsilon_0.6_refl0", "epsilon_0.6_refl40"] {
+        let o = cli(&["compare", &format!("{dir}/IR000574_{variant}.BMT"), &reference, "--json", "--check"]);
+        assert!(o.status.success(), "{variant}: {}", String::from_utf8_lossy(&o.stderr));
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!((v["compared"].as_u64(), v["largest_deviation_k"].as_f64()), (Some(320 * 240), Some(0.0)), "{variant}");
+    }
+}

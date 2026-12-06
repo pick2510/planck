@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use planck_thermogram::align::{self, Fit, Geometry, Plane};
+use planck_thermogram::compare;
 use planck_thermogram::compose::{self, Composite, Mode};
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::{Palette, Radiometry, Stats, Thermogram, Unit, palette, plain};
@@ -1198,6 +1199,26 @@ impl Session {
         }
         .map_err(|e| e.to_string())?;
         Ok(format!("Saved {}", path.display()))
+    }
+
+    /// Compares the open file's temperatures, pixel by pixel, with a reference image of the same size: a TIFF or
+    /// 16-bit PNG in planck's formats, or a CSV file whose values are in `csv_unit` ([`compare::read_csv`]).
+    pub fn compare(&self, reference: &Path, csv_unit: Unit) -> Result<compare::Comparison, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let len = std::fs::metadata(reference).map_err(|e| format!("{}: {e}", reference.display()))?.len();
+        if len > planck_thermogram::MAX_FILE_LEN {
+            return Err(format!("{}: larger than {} bytes", reference.display(), planck_thermogram::MAX_FILE_LEN));
+        }
+        let data = std::fs::read(reference).map_err(|e| format!("{}: {e}", reference.display()))?;
+        let ext = reference.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        let raster = match ext.as_deref() {
+            Some("tif" | "tiff") => plain::read_tiff(&data).map(|t| compare::Raster::from(&t)),
+            Some("png") => plain::read_png16(&data).map(|t| compare::Raster::from(&t)),
+            Some("csv" | "txt") => compare::read_csv(&data, csv_unit),
+            _ => return Err("a reference is a .tif, .tiff, .png, .csv or .txt file".to_owned()),
+        }
+        .map_err(|e| format!("{}: {e}", reference.display()))?;
+        compare::compare(&compare::Raster::from(&doc.t), &raster).map_err(|e| e.to_string())
     }
 
     /// The temperatures along measurement `index`, a line or polyline ([`measure::profile`]).

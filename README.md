@@ -152,6 +152,7 @@ planck-cli inspect IR_0001.jpg --line "10,10;70,50" --polyline "Pipe=5,5;40,30;7
 planck-cli profile IR_0001.jpg --path "10,10;70,50"   # temperature along a line or polyline, as CSV (-o, --json)
 planck-cli profile IR_0001.jpg --name Li1 -o li1.csv # along one of the file's lines
 planck-cli thumbnail IR_0001.jpg -o thumb.png      # the folder strip's thumbnail
+planck-cli compare IR_0001.jpg exported.csv       # pixel by pixel against other software's temperatures
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
 ```
@@ -161,6 +162,8 @@ Exit status: 0 success, 1 failure, 2 usage error. With `--json`, stdout holds on
 ## Documentation
 
 - [docs/formats.md](docs/formats.md): how the files are read and where each fact comes from
+- [docs/radiometry.md](docs/radiometry.md): from raw values to temperatures, with sources, bounds and verification
+- [docs/validation.md](docs/validation.md): how planck's temperatures are checked against other software
 - [AGENTS.md](AGENTS.md): rules for contributors
 - [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md)
 

@@ -1,0 +1,139 @@
+//! Comparison with a reference raster, and reading references from CSV files.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use planck_thermogram::Unit;
+use planck_thermogram::compare::{Raster, TARGETS, compare, read_csv};
+
+fn raster(width: usize, celsius: &[f32]) -> Raster {
+    Raster { width, height: celsius.len() / width, celsius: celsius.to_vec() }
+}
+
+#[test]
+fn the_four_measures_follow_their_definitions() {
+    let reference = raster(3, &[10.0, 20.0, 30.0, 40.0, 50.0, 60.0]);
+    let d = [0.1f32, -0.3, 0.2, 0.0, 0.05, -0.05];
+    let file = raster(3, &reference.celsius.iter().zip(d).map(|(r, d)| r + d).collect::<Vec<_>>());
+    let c = compare(&file, &reference).unwrap();
+    // Computed in f64 from the f32 values actually compared.
+    let diffs: Vec<f64> = file.celsius.iter().zip(&reference.celsius).map(|(a, b)| f64::from(*a) - f64::from(*b)).collect();
+    let n = diffs.len() as f64;
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+    assert_eq!(c.compared, 6);
+    assert!(close(c.mean_bias_k, diffs.iter().sum::<f64>() / n));
+    assert!(close(c.mean_absolute_error_k, diffs.iter().map(|d| d.abs()).sum::<f64>() / n));
+    assert!(close(c.rms_error_k, (diffs.iter().map(|d| d * d).sum::<f64>() / n).sqrt()));
+    let worst = diffs.iter().map(|d| d.abs()).fold(0.0, f64::max);
+    assert!(close(c.largest_deviation_k, worst));
+    let w = c.worst.unwrap();
+    assert_eq!((w.x, w.y), (1, 0), "the pixel 0.3 K off");
+    assert!(close(w.reference_celsius, 20.0));
+    // The measures' relations: |bias| ≤ MAE ≤ RMS ≤ largest.
+    assert!(c.mean_bias_k.abs() <= c.mean_absolute_error_k && c.mean_absolute_error_k <= c.rms_error_k && c.rms_error_k <= c.largest_deviation_k);
+}
+
+#[test]
+fn pixels_without_a_temperature_are_left_out_and_counted() {
+    let reference = raster(2, &[1.0, f32::NAN, 3.0, f32::NAN]);
+    let file = raster(2, &[1.0, 2.0, f32::NAN, f32::NAN]);
+    let c = compare(&file, &reference).unwrap();
+    assert_eq!((c.compared, c.missing, c.missing_in_reference), (1, 1, 1));
+    assert_eq!(c.largest_deviation_k, 0.0);
+    // Nothing compared meets no target.
+    let none = compare(&raster(1, &[f32::NAN]), &raster(1, &[1.0])).unwrap();
+    assert_eq!(none.compared, 0);
+    assert!(none.worst.is_none() && !none.meets_targets());
+}
+
+#[test]
+fn targets_are_met_up_to_their_limits_and_the_bias_by_its_size() {
+    for (i, target) in TARGETS.iter().enumerate() {
+        let c = |offset: f32| {
+            // A uniform offset makes all four measures equal to it.
+            let reference = raster(2, &[0.0, 0.0]);
+            compare(&raster(2, &[offset, offset]), &reference).unwrap().against_targets()[i]
+        };
+        let limit = target.limit_k as f32;
+        assert!(c(limit * 0.99).2, "{}: just inside", target.name);
+        assert!(!c(limit * 1.01).2, "{}: just outside", target.name);
+        assert!(!c(-limit * 1.01).2, "{}: just outside, negative", target.name);
+    }
+}
+
+#[test]
+fn images_of_different_sizes_are_refused() {
+    let e = compare(&raster(2, &[1.0; 4]), &raster(4, &[1.0; 4])).unwrap_err().to_string();
+    assert!(e.contains("2×2") && e.contains("4×1"), "{e}");
+}
+
+#[test]
+fn csv_exports_in_their_usual_forms_are_read() {
+    let want = raster(3, &[20.5, 21.0, -3.25, 22.0, 23.5, 24.0]);
+    for (what, text) in [
+        ("commas", "20.5,21,-3.25\n22,23.5,24\n"),
+        ("semicolons with decimal commas", "20,5;21;-3,25\r\n22;23,5;24\r\n"),
+        ("semicolons with decimal points", "20.5;21;-3.25\n22;23.5;24\n"),
+        ("tabs", "20.5\t21\t-3.25\n22\t23.5\t24\n"),
+        ("spaces", "  20.5  21 -3.25\n22 23.5   24\n"),
+        ("a header and a blank line", "Temperature [°C]\nImage: test\n\n20.5,21,-3.25\n22,23.5,24\n"),
+        ("trailing separators", "20.5;21;-3.25;\n22;23.5;24;\n"),
+        ("quotes and a byte-order mark", "\u{feff}\"20.5\",\"21\",\"-3.25\"\n\"22\",\"23.5\",\"24\"\n"),
+    ] {
+        assert_eq!(read_csv(text.as_bytes(), Unit::Celsius).unwrap(), want, "{what}");
+    }
+}
+
+#[test]
+fn csv_values_are_read_in_their_unit_and_empty_fields_have_no_temperature() {
+    let k = read_csv(b"273.15,373.15\n", Unit::Kelvin).unwrap();
+    assert!((k.celsius[0] - 0.0).abs() < 1e-4 && (k.celsius[1] - 100.0).abs() < 1e-3);
+    let f = read_csv(b"32;212\n", Unit::Fahrenheit).unwrap();
+    assert!((f.celsius[0] - 0.0).abs() < 1e-4 && (f.celsius[1] - 100.0).abs() < 1e-3);
+    let gaps = read_csv(b"1,,3\n4,5,6\n", Unit::Celsius).unwrap();
+    assert!(gaps.celsius[1].is_nan() && gaps.celsius.iter().filter(|c| c.is_finite()).count() == 5);
+}
+
+#[test]
+fn malformed_csv_is_refused_with_the_line() {
+    for (text, says) in [
+        (&b"1,2,3\n4,5\n"[..], "line 2 has 2 values"),
+        (b"1,2\nx,y\n", "line 2 is not all numbers"),
+        (b"Header only\n", "no temperatures"),
+        (b"", "no temperatures"),
+        (b"1,2\n\xff\xfe\n", "not UTF-8"),
+        (b"1,inf\n", "no temperatures"),
+    ] {
+        let e = read_csv(text, Unit::Celsius).unwrap_err().to_string();
+        assert!(e.contains(says), "{text:?}: {e}");
+    }
+}
+
+#[test]
+fn hostile_csv_never_panics() {
+    let input = b"Temperature\n20,5;21;-3,25;\n22;23,5;24;\n".to_vec();
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut cases: Vec<Vec<u8>> = (0..input.len()).map(|n| input[..n].to_vec()).collect();
+    for _ in 0..2000 {
+        let mut v = input.clone();
+        for _ in 0..1 + next() % 4 {
+            let i = (next() as usize) % v.len();
+            v[i] ^= 1 << (next() % 8);
+        }
+        cases.push(v);
+    }
+    for case in cases {
+        let ok = catch_unwind(AssertUnwindSafe(|| {
+            if let Ok(r) = read_csv(&case, Unit::Celsius) {
+                assert_eq!(r.celsius.len(), r.width * r.height);
+                let _ = compare(&r, &r);
+            }
+        }));
+        assert!(ok.is_ok(), "{case:?}");
+    }
+}
