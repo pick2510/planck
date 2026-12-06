@@ -49,8 +49,16 @@ enum Command {
         /// Also measure the polyline through three or more points X,Y;X,Y;X,Y;… (repeatable), named NAME if given.
         #[arg(long = "polyline", value_name = "[NAME=]X,Y;X,Y;X,Y…", value_parser = parse_polyline, allow_hyphen_values = true)]
         polylines: Vec<(Option<String>, Shape)>,
+        /// Also measure the ellipse inside the box X,Y,W,H (thermal pixels; repeatable), named NAME if given. It
+        /// reads the pixels whose centre lies inside it.
+        #[arg(long = "ellipse", value_name = "[NAME=]X,Y,W,H", value_parser = parse_ellipse, allow_hyphen_values = true)]
+        ellipses: Vec<(Option<String>, Shape)>,
+        /// Also measure the polygon with three or more corners X,Y;X,Y;X,Y;… (thermal pixels; repeatable), named NAME
+        /// if given. It reads the pixels whose centre lies inside it.
+        #[arg(long = "polygon", value_name = "[NAME=]X,Y;X,Y;X,Y…", value_parser = parse_polygon, allow_hyphen_values = true)]
+        polygons: Vec<(Option<String>, Shape)>,
         /// Rename the measurement shown as OLD (ignoring case; OLD can't hold "=") to NEW. Applies after --spot,
-        /// --box, --line and --polyline, so it can rename the file's measurements or added ones; repeatable, in the order given.
+        /// --box, --line, --polyline, --ellipse and --polygon, so it can rename the file's measurements or added ones; repeatable, in the order given.
         #[arg(long = "rename", value_name = "OLD=NEW", value_parser = parse_rename, allow_hyphen_values = true)]
         renames: Vec<(String, String)>,
         #[arg(long)]
@@ -291,6 +299,16 @@ fn parse_polyline(s: &str) -> Result<(Option<String>, Shape), String> {
         poly @ Shape::Polyline { .. } => Ok((name, poly)),
         _ => Err("use [NAME=]X,Y;X,Y;X,Y… (three or more points)".to_owned()),
     }
+}
+
+fn parse_ellipse(s: &str) -> Result<(Option<String>, Shape), String> {
+    let (name, numbers) = named(s)?;
+    Ok((name, measure::parse_ellipse(numbers)?))
+}
+
+fn parse_polygon(s: &str) -> Result<(Option<String>, Shape), String> {
+    let (name, numbers) = named(s)?;
+    Ok((name, measure::parse_polygon(numbers)?))
 }
 
 fn parse_path(s: &str) -> Result<Shape, String> {
@@ -655,11 +673,12 @@ struct MeasurementReport {
 
 fn run(command: Command) -> Result<String, String> {
     match command {
-        Command::Inspect { file, params, u, spots, boxes, lines, polylines, renames, json: as_json } => {
+        Command::Inspect { file, params, u, spots, boxes, lines, polylines, ellipses, polygons, renames, json: as_json } => {
             let mut s = load(&file, &params)?;
             u.apply(&mut s)?;
             // Added after the file's own, named as given or like the viewer names them.
-            let added: Vec<(Option<String>, Shape)> = spots.into_iter().chain(boxes).chain(lines).chain(polylines).collect();
+            let added: Vec<(Option<String>, Shape)> =
+                spots.into_iter().chain(boxes).chain(lines).chain(polylines).chain(ellipses).chain(polygons).collect();
             s.add_measurements(&added)?;
             // Then renames, of the file's measurements or added ones, in the order given.
             for (old, new) in renames {

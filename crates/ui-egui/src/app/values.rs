@@ -5,7 +5,7 @@
 
 use eframe::egui;
 use planck_engine::clip;
-use planck_thermogram::measure::{Measurement, Shape};
+use planck_thermogram::measure::Measurement;
 use serde_json::{Value, json};
 
 use super::App;
@@ -36,24 +36,20 @@ pub(super) enum Chosen {
 /// What the menu offers, worked out before it is drawn (the inspector draws it while it borrows the document).
 pub(super) struct Menu {
     place: Place,
-    /// The measurement it is for: index, name, and why it can't be copied (a camera's ellipse).
-    measurement: Option<(usize, String, Option<&'static str>)>,
+    /// The measurement it is for: index and name.
+    measurement: Option<(usize, String)>,
     /// The temperature under the pointer, and where.
     temperature: Option<((f32, f32), String)>,
     /// Why all measurements can't be copied (there are none).
     no_measurements: Option<&'static str>,
-    /// What copying all measurements copies, for the status bar: a camera's ellipses are left out.
-    all_measurements: String,
     /// Why the parameters can't be copied.
     no_parameters: Option<&'static str>,
     /// What a paste sets ("parameters", …), or why there is nothing to paste.
     paste: Result<&'static str, String>,
 }
 
-const ELLIPSE: &str = "The camera's ellipses can't be added to a file, so they can't be pasted";
-
-fn about(i: usize, m: &Measurement) -> (usize, String, Option<&'static str>) {
-    (i, m.display_label(), matches!(m.shape, Shape::Ellipse { .. }).then_some(ELLIPSE))
+fn about(i: usize, m: &Measurement) -> (usize, String) {
+    (i, m.display_label())
 }
 
 impl Menu {
@@ -64,7 +60,6 @@ impl Menu {
             measurement: Some(about(i, m)),
             temperature: None,
             no_measurements: self.no_measurements,
-            all_measurements: self.all_measurements.clone(),
             no_parameters: self.no_parameters,
             paste: self.paste.clone(),
         }
@@ -101,17 +96,10 @@ impl App {
                 }
             }
         };
-        let (n, ellipses) =
-            doc.map_or((0, 0), |d| (d.measurements.len(), d.measurements.iter().filter(|m| matches!(m.shape, Shape::Ellipse { .. })).count()));
-        let all_measurements = match ellipses {
-            0 => "all measurements".to_owned(),
-            e => format!("{} of {n} measurements (the camera's ellipses can't be pasted)", n - e),
-        };
         Menu {
             place,
             measurement,
             temperature,
-            all_measurements,
             no_measurements: self.session.disabled_reason("measure.remove"),
             no_parameters: self.session.disabled_reason("params.set"),
             paste,
@@ -161,12 +149,12 @@ pub(super) fn show(ui: &mut egui::Ui, menu: &Menu) -> Option<Chosen> {
     const SHEET: &str = "As text for a spreadsheet or a report";
     const AGAIN: &str = "To paste onto this or another image";
     let image = matches!(menu.place, Place::Image { .. });
-    if let Some((i, name, why)) = &menu.measurement {
+    if let Some((i, name)) = &menu.measurement {
         let i = *i;
         item(ui, &format!("Copy readings of {name}"), None, SHEET, &mut || {
             copy(&format!("readings of {name}"), json!({ "what": "readings", "index": i }))
         });
-        item(ui, &format!("Copy {name}"), *why, AGAIN, &mut || copy(name, json!({ "what": "measurements", "index": i })));
+        item(ui, &format!("Copy {name}"), None, AGAIN, &mut || copy(name, json!({ "what": "measurements", "index": i })));
         ui.separator();
     }
     if let Some(((x, y), t)) = &menu.temperature {
@@ -177,7 +165,7 @@ pub(super) fn show(ui: &mut egui::Ui, menu: &Menu) -> Option<Chosen> {
     }
     if image || matches!(menu.place, Place::Measurements(_)) {
         item(ui, "Copy all readings", menu.no_measurements, SHEET, &mut || copy("all readings", json!({ "what": "readings" })));
-        item(ui, "Copy all measurements", menu.no_measurements, AGAIN, &mut || copy(&menu.all_measurements, json!({ "what": "measurements" })));
+        item(ui, "Copy all measurements", menu.no_measurements, AGAIN, &mut || copy("all measurements", json!({ "what": "measurements" })));
     }
     if image || menu.place == Place::Parameters {
         item(ui, "Copy parameters", menu.no_parameters, AGAIN, &mut || copy("parameters", json!({ "what": "parameters" })));

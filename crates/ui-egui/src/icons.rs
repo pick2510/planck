@@ -31,6 +31,8 @@ pub enum Icon {
     Zoom100,
     Spot,
     Box,
+    Ellipse,
+    Polygon,
     Line,
     Polyline,
     Profile,
@@ -68,7 +70,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 49] = [
+    pub const ALL: [Icon; 51] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -85,6 +87,8 @@ impl Icon {
         Icon::Zoom100,
         Icon::Spot,
         Icon::Box,
+        Icon::Ellipse,
+        Icon::Polygon,
         Icon::Line,
         Icon::Polyline,
         Icon::Profile,
@@ -348,6 +352,11 @@ impl Grid {
     fn line(&self, pts: &[(f32, f32)], width: f32, color: Color32) {
         let pts = rounded(pts, CORNER, false);
         self.painter.add(Shape::line(self.pts(&pts), self.stroke(width, color)));
+    }
+    /// A closed line, its corners slightly rounded.
+    fn outline(&self, pts: &[(f32, f32)], width: f32, color: Color32) {
+        let pts = rounded(pts, CORNER, true);
+        self.painter.add(Shape::closed_line(self.pts(&pts), self.stroke(width, color)));
     }
     fn nav(&self, pts: &[(f32, f32)]) {
         self.line(pts, NAV, self.c.line);
@@ -640,6 +649,30 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.frame(2.5, 3.0, 14.0, 13.0, 0.6, ACTION, c.line);
             for (x, y) in [(2.5, 3.0), (14.0, 3.0), (2.5, 13.0)] {
                 g.block(x - 1.6, y - 1.6, x + 1.6, y + 1.6, 0.3, p1);
+            }
+            g.badge_plus();
+        }
+        Icon::Ellipse => {
+            // An ellipse measurement, the handles of the box around it, and "+".
+            let pts: Vec<(f32, f32)> = (0..48)
+                .map(|i| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let a = i as f32 / 48.0 * std::f32::consts::TAU;
+                    (8.5 + 6.5 * a.cos(), 8.5 + 5.0 * a.sin())
+                })
+                .collect();
+            g.outline(&pts, ACTION, c.line);
+            for (x, y) in [(2.0, 3.5), (15.0, 3.5), (2.0, 13.5)] {
+                g.block(x - 1.5, y - 1.5, x + 1.5, y + 1.5, 0.3, p1);
+            }
+            g.badge_plus();
+        }
+        Icon::Polygon => {
+            // A closed region through five corners, its corners as handles, and "+".
+            let pts = [(2.0, 6.0), (8.5, 1.8), (16.0, 4.5), (13.0, 14.0), (4.5, 14.5)];
+            g.outline(&pts, ACTION, c.line);
+            for (x, y) in pts {
+                g.block(x - 1.5, y - 1.5, x + 1.5, y + 1.5, 0.3, p1);
             }
             g.badge_plus();
         }

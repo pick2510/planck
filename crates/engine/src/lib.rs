@@ -219,6 +219,19 @@ struct Search {
     analysis: Option<analysis::Seen>,
 }
 
+/// What a measurement's reading depends on: the file opened, its parameters, the measurements, and the
+/// uncertainties propagated.
+type ReadingsKey = (u64, Option<Radiometry>, Vec<Measurement>, Option<Vec<(uncertainty::Input, f64)>>);
+
+/// Each measurement's reading and the uncertainties of it, for [`Session::readings`].
+pub type Readings = Arc<[(Option<measure::Reading>, Option<ReadingBudget>)]>;
+
+#[derive(Default)]
+struct ReadingsCache {
+    key: Option<ReadingsKey>,
+    readings: Option<Readings>,
+}
+
 /// The open thermogram, its folder, and how it is shown and measured.
 pub struct Session {
     doc: Option<Doc>,
@@ -258,6 +271,9 @@ pub struct Session {
     /// Reads started by [`Session::open_at`] (for tests).
     #[cfg(test)]
     reads: usize,
+    /// The measurements' readings and their uncertainties, kept until what they depend on changes (the viewer asks
+    /// for them every frame; a large polygon costs a scan of its edges).
+    readings: std::cell::RefCell<ReadingsCache>,
 }
 
 impl Default for Session {
@@ -287,6 +303,7 @@ impl Session {
             uncertainties: Uncertainties::default(),
             replaced: 0,
             status: String::new(),
+            readings: std::cell::RefCell::default(),
         }
     }
 
@@ -1095,6 +1112,24 @@ impl Session {
         self.invalidate();
     }
 
+    /// Each measurement's reading, and its uncertainties when they are propagated, in the order shown; worked out
+    /// again only when the file, its parameters, the measurements or the uncertainties change.
+    pub fn readings(&self) -> Readings {
+        let Some(doc) = self.doc.as_ref() else { return Readings::from([]) };
+        let key: ReadingsKey =
+            (self.generation, doc.t.metadata.radiometry, doc.measurements.clone(), doc.propagation.as_ref().map(|p| p.inputs().to_vec()));
+        let mut cache = self.readings.borrow_mut();
+        if let (Some(k), Some(r)) = (&cache.key, &cache.readings)
+            && *k == key
+        {
+            return Arc::clone(r);
+        }
+        let readings: Readings =
+            doc.measurements.iter().map(|m| (m.read(&doc.t), doc.propagation.as_ref().and_then(|p| p.reading(m, &doc.t)))).collect();
+        *cache = ReadingsCache { key: Some(key), readings: Some(Arc::clone(&readings)) };
+        readings
+    }
+
     /// The uncertainties of measurement `index`'s reading, where uncertainties are given.
     pub fn reading_uncertainty(&self, index: usize) -> Option<ReadingBudget> {
         let doc = self.doc.as_ref()?;
@@ -1306,6 +1341,20 @@ impl Session {
         self.add_measurements(&[(None, shape)])
     }
 
+    /// Adds an ellipse in the middle of the shown area, as [`Session::add_box_in_view`] adds a box.
+    pub fn add_ellipse_in_view(&mut self) -> Result<String, String> {
+        let [x0, y0, x1, y1] = self.current_shown_area()?;
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let shape = measure::ellipse_between(
+            ((3.0 * x0 + x1) / 4.0, (3.0 * y0 + y1) / 4.0),
+            ((x0 + 3.0 * x1) / 4.0 - 1.0, (y0 + 3.0 * y1) / 4.0 - 1.0),
+            doc.t.width(),
+            doc.t.height(),
+        )
+        .ok_or("the shown area is too small for an ellipse")?;
+        self.add_measurements(&[(None, shape)])
+    }
+
     /// Replaces a measurement's shape (moving or resizing it); it stays the kind it is, inside the image.
     pub fn set_shape(&mut self, index: usize, shape: Shape) -> Result<String, String> {
         check_placed(&self.doc_mut()?.t, &shape)?;
@@ -1323,6 +1372,22 @@ impl Session {
         let m = doc.measurements.get_mut(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?;
         if std::mem::discriminant(&m.shape) != std::mem::discriminant(&shape) {
             return Err(format!("{} is a {}, not a {}", m.display_label(), kind(&m.shape), kind(&shape)));
+        }
+        // An ellipse or polygon moved or reshaped so that it holds no pixel's centre (a polygon's corners on one
+        // line, a tiny ellipse between centres) is not taken: it would read nothing, and a saved analysis holding it
+        // would be refused. A camera's ellipse as the file holds it stays acceptable.
+        // An ellipse made flat (no width or no height) likewise, as a saved analysis refuses it, unless the file
+        // holds one so.
+        let flat = |s: &Shape| matches!(*s, Shape::Ellipse { x1, y1, x2, y2 } if x1 == x2 || y1 == y2);
+        if flat(&shape) && !doc.t.measurements.iter().any(|f| flat(&f.shape)) {
+            return Err("an ellipse needs a width and a height".to_owned());
+        }
+        if matches!(shape, Shape::Ellipse { .. } | Shape::Polygon { .. }) && !doc.t.measurements.iter().any(|f| f.shape == shape) {
+            let mut any = false;
+            Measurement { label: String::new(), shape: shape.clone() }.for_each_pixel(&doc.t, |_, _| any = true);
+            if !any {
+                return Err(format!("a {} needs to hold a pixel's centre", kind(&shape)));
+            }
         }
         m.shape = shape;
         Ok(String::new())
@@ -1597,8 +1662,9 @@ pub enum TemperatureFormat {
     Csv(plain::CsvSeparator),
 }
 
-/// A shape to place: inside the image (a line's or polyline's every point), and a box covering at least one whole
-/// pixel.
+/// A shape to place: inside the image (a line's, polyline's or polygon's every point; a box's, ellipse's or
+/// polygon's far edge may be the image's), a box covering at least one
+/// whole pixel, and an ellipse or polygon at least one pixel's centre.
 fn check_placed(t: &Thermogram, shape: &Shape) -> Result<(), String> {
     let (w, h) = (t.width() as f32, t.height() as f32);
     let on = |x: f32, y: f32| (0.0..w).contains(&x) && (0.0..h).contains(&y);
@@ -1606,19 +1672,37 @@ fn check_placed(t: &Thermogram, shape: &Shape) -> Result<(), String> {
         Shape::Spot { x, y } => on(x, y),
         Shape::Line { x1, y1, x2, y2 } => on(x1, y1) && on(x2, y2),
         Shape::Polyline { ref points } => points.iter().all(|&(x, y)| on(x, y)),
+        // A region's corners may lie on the image's far edges, as a box's do.
+        Shape::Polygon { ref points } => points.iter().all(|&(x, y)| (0.0..=w).contains(&x) && (0.0..=h).contains(&y)),
         // The origin on a pixel too: a tiny width can round `x + bw` back to `w`.
         Shape::Area { x, y, w: bw, h: bh } => (0.0..w).contains(&x) && (0.0..h).contains(&y) && x + bw <= w && y + bh <= h,
-        _ => true,
+        Shape::Ellipse { .. } => match shape.normalized() {
+            Shape::Ellipse { x1, y1, x2, y2 } => (0.0..w).contains(&x1) && (0.0..h).contains(&y1) && x2 <= w && y2 <= h,
+            _ => false,
+        },
     };
     if !inside {
         let what = match *shape {
             Shape::Spot { x, y } => format!("spot {x},{y}"),
             Shape::Area { x, y, w, h } => format!("box {x},{y},{w},{h}"),
             Shape::Line { x1, y1, x2, y2 } => format!("line {x1},{y1};{x2},{y2}"),
+            Shape::Ellipse { x1, y1, x2, y2 } => format!("ellipse {x1},{y1} to {x2},{y2}"),
             Shape::Polyline { .. } => "polyline".to_owned(),
-            _ => "measurement".to_owned(),
+            Shape::Polygon { .. } => "polygon".to_owned(),
         };
         return Err(format!("{what} is not inside the {}×{} image", t.width(), t.height()));
+    }
+    if let &Shape::Ellipse { x1, y1, x2, y2 } = shape
+        && (x1 == x2 || y1 == y2)
+    {
+        return Err(format!("ellipse {x1},{y1} to {x2},{y2} has no width or no height"));
+    }
+    if matches!(shape, Shape::Ellipse { .. } | Shape::Polygon { .. }) {
+        let mut any = false;
+        Measurement { label: String::new(), shape: shape.clone() }.for_each_pixel(t, |_, _| any = true);
+        if !any {
+            return Err(format!("this {} holds no pixel's centre", kind(shape)));
+        }
     }
     // A box reads the pixels from floor(x) to floor(x + w): one inside a single pixel reads none.
     if let &Shape::Area { x, y, w: bw, h: bh } = shape
@@ -1662,6 +1746,7 @@ fn kind(shape: &Shape) -> &'static str {
         Shape::Ellipse { .. } => "ellipse",
         Shape::Line { .. } => "line",
         Shape::Polyline { .. } => "polyline",
+        Shape::Polygon { .. } => "polygon",
     }
 }
 

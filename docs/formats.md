@@ -271,7 +271,7 @@ are written only when the parameters' uncertainties are given.
 - **CSV:** a header row, then one row per measurement, lines ending in `\r\n` (as RFC 4180 has it):
   `name,kind,camera,pixels,min_celsius,max_celsius,mean_celsius`, then `u_min_k,u_max_k,u_mean_k` with
   uncertainties. Separated as the temperature CSV (comma, semicolon with a decimal comma, or tab). `kind` is
-  `spot`, `box`, `ellipse`, `line` or `polyline`; `camera` is `true` for a measurement as the camera stored it (one
+  `spot`, `box`, `ellipse`, `polygon`, `line` or `polyline`; `camera` is `true` for a measurement as the camera stored it (one
   moved or renamed in planck is one's own); `pixels` is how many temperatures were read (an area's pixels with a
   temperature; a line's or polyline's samples along it, so a pixel may count more than once). A measurement that
   covers no pixel with a temperature has `0` and empty fields. A name holding the separator, a quote or a line break

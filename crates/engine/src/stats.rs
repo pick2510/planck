@@ -180,9 +180,13 @@ impl Session {
     }
 }
 
-/// The bytes are a JSON measurements export (`"planck": "measurements"`).
+/// The bytes are a JSON measurements export: `"planck": "measurements"`, a version, and its measurements.
 fn is_export(bytes: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v.get("planck").and_then(Value::as_str) == Some(JSON_KIND))
+    serde_json::from_slice::<Value>(bytes).is_ok_and(|v| {
+        v.get("planck").and_then(Value::as_str) == Some(JSON_KIND)
+            && v.get("version").is_some_and(Value::is_u64)
+            && v.get("measurements").is_some_and(Value::is_array)
+    })
 }
 
 /// The table as CSV: a header row, then one row per measurement. Temperatures in °C and uncertainties in kelvin, each

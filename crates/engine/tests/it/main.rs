@@ -1454,6 +1454,15 @@ fn measurement_statistics_are_exported_as_csv_and_json() {
     );
     assert_eq!(v["measurements"][1]["name"], "=1+1, \"x\"", "JSON keeps the name as it is");
     assert!(v["measurements"][0].get("uncertainty").is_none(), "none given");
+    // A polygon drawn by hand: its kind, its shape as a saved analysis holds it, and the pixels it reads.
+    s.run("measure.add", &json!({ "items": [{ "shape": { "polygon": [[1, 1], [4, 1], [4, 3], [1, 3]] }, "name": "Pg" }] })).unwrap();
+    let d = s.doc().unwrap();
+    let read = d.measurements.last().unwrap().read(&d.t).unwrap();
+    let v: Value = serde_json::from_slice(&s.measurements_bytes(planck_engine::stats::StatsFormat::Json).unwrap()).unwrap();
+    let pg = v["measurements"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((pg["kind"].as_str(), pg["pixels"].as_u64()), (Some("polygon"), Some(read.pixels as u64)));
+    assert_eq!(pg["shape"], json!({ "polygon": [[1.0, 1.0], [4.0, 1.0], [4.0, 3.0], [1.0, 3.0]] }));
+    assert!(read.pixels > 0);
     // Refused: a separator for JSON, an unknown format or name, and anything another export refuses.
     assert!(s.run("export.measurements", &json!({ "path": out, "separator": "tab" })).is_err());
     assert!(s.run("export.measurements", &json!({ "path": dir.join("m.png") })).is_err());
@@ -1483,7 +1492,10 @@ fn a_json_export_never_writes_over_a_saved_analysis_or_other_json() {
     s.run("analysis.save", &json!({ "path": elsewhere })).unwrap();
     let other = dir.join("package.json");
     std::fs::write(&other, b"{\"name\": \"x\"}").unwrap();
-    for p in [&elsewhere, &other] {
+    // One with the marker alone is not taken for an export.
+    let marked = dir.join("marked.json");
+    std::fs::write(&marked, b"{\"planck\": \"measurements\", \"notes\": \"mine\"}").unwrap();
+    for p in [&elsewhere, &other, &marked] {
         let before = std::fs::read(p).unwrap();
         assert!(export(&mut s, p).unwrap_err().contains("not a planck measurements export"), "{}", p.display());
         assert_eq!(std::fs::read(p).unwrap(), before);

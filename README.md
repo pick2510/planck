@@ -38,13 +38,18 @@ file, and hovering it says why).*
   the high and low, or drag the colour bar (an end moves that bound, the middle moves both; a double-click fits it
   to the image again)
 - **Measurements:** the camera's spots, boxes, ellipses and lines with their temperatures, plus your own spots,
-  boxes, lines and polylines. Double-click the image (or Measure › **Spot**) to add a spot; Shift+drag on the image
+  boxes, ellipses, polygons, lines and polylines. Double-click the image (or Measure › **Spot**) to add a spot; Shift+drag on the image
   (or Measure › **Box**) to draw a box, which shows its maximum, minimum and mean. Drag a spot, or a box's border or
   label, to move it; drag a box's corner to resize it. This works for the camera's boxes too, in the Thermal and
   Overlay views, for every file planck opens. Click a measurement on the image or its name in the inspector to select
   it (Measure tab: Rename, Remove); click its name in the inspector to rename it (Enter or clicking elsewhere applies
   the new name, Esc cancels); a name shows exactly as typed. Bare numbers stored by some cameras get their type prefix
   (`1` → `Sp1`). Changes stay on screen; the file is never modified.
+- **Ellipses and polygons:** Measure › **Ellipse** adds an ellipse in the middle (or Ctrl+Shift+drag on the image,
+  Cmd+Shift+drag on a Mac); drag its outline to move it, a corner of its box to resize it. Measure › **Polygon**: click
+  its corners; clicking the first again, a double-click or Enter closes it. Drag a corner to move it, an edge or the
+  label to move the whole polygon. Both show their maximum, minimum and mean, read from the pixels whose centre lies
+  inside ([docs/measurements.md](docs/measurements.md)).
 - **Profiles:** draw a straight line (Measure › **Line**: click its start and end) or a polyline (Measure ›
   **Polyline**: click its points; a double-click or Enter ends it, Backspace takes back a point, Esc or the button
   again cancels). Clicking one, on the image or in the inspector, opens its profile: the temperature along it against
@@ -72,7 +77,7 @@ file, and hovering it says why).*
   onto another image (the next file in the folder, say;
   measurements must fit on it). Ctrl+V pastes them from the clipboard, also when copied in another planck window. A
   pasted measurement in the very place of one already there (or pasted with it) is left out; one whose name is taken
-  gets a number after it. The camera's ellipses can't be pasted, so they are left out of a copy.
+  gets a number after it. Every kind of measurement can be copied, the camera's ellipses too.
 - **Save the analysis:** *Save analysis* (Home tab, File menu, Ctrl+S) keeps the measurements, measurement
   parameters, colour scale and photo alignment beside the thermogram, in `<file>.planck.json`. The thermogram is
   never written. When the file opens again, its analysis comes back, and *File's own* returns to what the file holds.
@@ -163,6 +168,7 @@ planck-cli inspect IR_0001.jpg --emissivity 0.9 --distance 3
 planck-cli inspect IR_0001.jpg --box 40,30,80,60 --spot 120,90   # own measurements (thermal pixels)
 planck-cli inspect IR_0001.jpg --box Door=40,30,80,60 --rename Sp1=Pipe   # named; renamed (by shown name)
 planck-cli inspect IR_0001.jpg --line "10,10;70,50" --polyline "Pipe=5,5;40,30;70,8"   # lines, polylines
+planck-cli inspect IR_0001.jpg --ellipse "20,10,30,20" --polygon "Roof=5,5;60,8;40,40"  # ellipses, polygons
 planck-cli profile IR_0001.jpg --path "10,10;70,50"   # temperature along a line or polyline, as CSV (-o, --json)
 planck-cli profile IR_0001.jpg --name Li1 -o li1.csv # along one of the file's lines
 planck-cli thumbnail IR_0001.jpg -o thumb.png      # the folder strip's thumbnail
@@ -181,6 +187,7 @@ Exit status: 0 success, 1 failure, 2 usage error. With `--json`, stdout holds on
 ## Documentation
 
 - [docs/formats.md](docs/formats.md): how the files are read and where each fact comes from
+- [docs/measurements.md](docs/measurements.md): which pixels each measurement reads, and how they are drawn
 - [docs/analysis.md](docs/analysis.md): the analysis saved beside a thermogram
 - [docs/radiometry.md](docs/radiometry.md): from raw values to temperatures, with sources, bounds and verification
 - [docs/validation.md](docs/validation.md): how planck's temperatures are checked against other software
