@@ -26,7 +26,8 @@
 //! Atmospheric transmission uses the two-band model whose coefficients (`X, α1, α2, β1, β2`) are stored in
 //! FLIR files: `τ(d) = X·exp(−√d·(α1 + β1·√h)) + (1−X)·exp(−√d·(α2 + β2·√h))`, with `h` the water-vapour
 //! content from relative humidity and air temperature. Files without these coefficients have all of them zero,
-//! which makes `τ = 1` at every distance ([`Radiometry::models_atmosphere`]). Sources: `docs/formats.md`.
+//! which makes `τ = 1` at every distance ([`Radiometry::models_atmosphere`]). Equations, sources, bounds
+//! and verification: `docs/radiometry.md`.
 
 use serde::Serialize;
 
@@ -75,6 +76,15 @@ impl Calibration {
         Some((p.first()?.raw, p.last()?.raw))
     }
 
+    /// Whether the calibration says anything about a raw value: always for a fitted curve, inside the points
+    /// (with the same hair of slack the conversion allows) for a table.
+    pub fn covers(&self, raw: f64) -> bool {
+        match self {
+            Self::Planck { .. } => true,
+            Self::Table { .. } => !self.signal(raw).is_nan(),
+        }
+    }
+
     /// Whether the constants can produce temperatures at all.
     pub fn is_usable(&self) -> bool {
         match *self {
@@ -110,15 +120,19 @@ impl Calibration {
     fn kelvin_of_signal(&self, s: f64) -> f64 {
         match *self {
             Self::Planck { r1, r2, b, f, o } => {
-                let arg = r1 / (r2 * (s + o)) + f;
-                if arg.is_nan() || arg <= 0.0 {
+                // On the curve `exp(B/T) − F = R1 / (R2·(s + O))` is positive, whatever the sign of R1/R2. Past the
+                // curve's zero it is not: no temperature there (with F > 1 the formula would otherwise give one
+                // from the branch beyond the curve's pole).
+                let q = r1 / (r2 * (s + o));
+                if q.is_nan() || q <= 0.0 {
                     return f64::NAN;
                 }
+                let arg = q + f;
                 let ln = arg.ln();
                 if !ln.is_finite() || ln <= 0.0 {
                     return f64::NAN;
                 }
-                b / ln
+                above_zero(b / ln)
             }
             Self::Table { wavelength_um, .. } => {
                 if s.is_nan() || s <= 0.0 {
@@ -128,7 +142,7 @@ impl Calibration {
                 if !ln.is_finite() || ln <= 0.0 {
                     return f64::NAN;
                 }
-                C2_UM_K / (wavelength_um * ln)
+                above_zero(C2_UM_K / (wavelength_um * ln))
             }
         }
     }
@@ -154,6 +168,11 @@ impl Calibration {
             }
         }
     }
+}
+
+/// A temperature in kelvin if it is one: finite and above absolute zero (hostile constants can give neither).
+fn above_zero(k: f64) -> f64 {
+    if k.is_finite() && k > 0.0 { k } else { f64::NAN }
 }
 
 /// Spectral radiance of a black body at `kelvin` and `wavelength_um`, without Planck's constant factor.
@@ -267,7 +286,8 @@ impl Radiometry {
     }
 
     /// Why these values cannot give temperatures (for the user), or `None` if they can: an unusable
-    /// calibration, an emissivity outside 0 < ε ≤ 1, or a temperature that takes part at or below absolute zero.
+    /// calibration, an emissivity outside 0 < ε ≤ 1, a temperature that takes part at or below absolute zero, or
+    /// so little of the object's radiation reaching the camera that it cannot be told apart from rounding.
     pub fn problem(&self) -> Option<String> {
         let possible = |c: f64| c.is_finite() && c > -KELVIN;
         if !self.calibration.is_usable() {
@@ -282,6 +302,14 @@ impl Radiometry {
             Some(format!("window transmission {} is not above 0 and at most 1", self.window_transmission))
         } else if (self.window_transmission - 1.0).abs() >= 1e-9 && !possible(self.window_c) {
             Some(format!("window temperature {:.1} °C is not above absolute zero", self.window_c))
+        } else if !self.converter().reaches_camera() {
+            Some(format!(
+                "hardly any of the object's radiation reaches the camera (emissivity × air transmission × window \
+                 transmission = {:.1e}; air transmission {:.3} at {} m)",
+                self.converter().gain,
+                self.transmission(self.distance_m),
+                self.distance_m
+            ))
         } else {
             None
         }
@@ -297,9 +325,15 @@ pub struct Converter {
 }
 
 impl Converter {
+    /// Whether enough of the object's radiation reaches the camera to solve for it: the share `ε·τ·w` is above
+    /// the rounding of a double (`f64::EPSILON`).
+    fn reaches_camera(&self) -> bool {
+        self.gain > f64::EPSILON
+    }
+
     /// Object temperature in °C for a raw sensor value; `NaN` where there is none.
     pub fn celsius(&self, raw: f64) -> f64 {
-        if self.gain.is_nan() || self.gain.abs() <= f64::EPSILON {
+        if !self.reaches_camera() {
             return f64::NAN;
         }
         let cal = &self.radiometry.calibration;

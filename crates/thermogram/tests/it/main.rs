@@ -1,6 +1,7 @@
 //! Integration tests for planck-thermogram. Every file is generated here; no real thermograms are used.
 
 mod fixture;
+mod radiometry;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;

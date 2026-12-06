@@ -180,9 +180,22 @@ impl Thermogram {
         let conv = radiometry.converter();
         #[allow(clippy::cast_possible_truncation)] // temperatures fit f32
         for (t, &s) in self.celsius.iter_mut().zip(raw) {
-            *t = if usable { conv.celsius(f64::from(s)) as f32 } else { f32::NAN };
+            let c = if usable { conv.celsius(f64::from(s)) as f32 } else { f32::NAN };
+            // A temperature too large for f32 is none, not infinite.
+            *t = if c.is_finite() { c } else { f32::NAN };
         }
         self.metadata.radiometry = Some(radiometry);
+    }
+
+    /// How many pixels have no temperature.
+    pub fn without_temperature(&self) -> usize {
+        self.celsius.iter().filter(|t| !t.is_finite()).count()
+    }
+
+    /// How many pixels have raw values outside the calibration table's points (none under any parameters).
+    pub fn outside_calibration(&self) -> usize {
+        let (Some(r), Some(raw)) = (self.metadata.radiometry, self.raw.as_deref()) else { return 0 };
+        raw.iter().filter(|&&v| !r.calibration.covers(f64::from(v))).count()
     }
 
     /// Raw sensor value at a pixel (radiometric files only).

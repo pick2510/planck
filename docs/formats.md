@@ -110,6 +110,8 @@ Byte offsets [tags]: valid flag 0 (u32, 1 = valid), latitude reference 8 (`N`/`S
 
 ## From raw values to temperatures
 
+The equations, their sources, their bounds and how they are verified: [radiometry.md](radiometry.md). In short:
+
 [physics] A radiometric camera's raw value is linear in the radiation reaching the detector. The camera stores a
 fitted calibration (Planck R1, R2, B, F, O) that maps black-body temperature T (kelvin) to raw value:
 
@@ -123,7 +125,9 @@ inverts W(T). See `radiometry.rs`.
 
 Atmospheric transmission uses the two-band model whose coefficients (X, α1, α2, β1, β2) the camera stores [tags]:
 `τ(d) = X·exp(−√d·(α1 + β1·√h)) + (1−X)·exp(−√d·(α2 + β2·√h))`, with `h` the water-vapour content from humidity
-and air temperature. **Not checked against a primary camera-maker document.** Size of the effect in our files
+and air temperature. Printed in Aubrecht et al. 2016, eq. 6 and 7 (see
+[radiometry.md](radiometry.md)); the camera maker does not publish the model (Minkina and Dudzik 2009, eq. 3.15),
+so it is not confirmed for a given camera. Size of the effect in our files
 (object about 5 °C, air set to 20 °C): 5.1 °C at 0 m, 4.9 °C at 1 m, 4.6 °C at 10 m.
 
 ## InfraTec IRB

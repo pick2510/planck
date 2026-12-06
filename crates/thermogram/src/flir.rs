@@ -174,7 +174,14 @@ pub fn read_fff(data: &[u8], format: SourceFormat) -> Result<Thermogram> {
         }
     }
     match thermogram.metadata.radiometry {
-        Some(r) if r.is_usable() => thermogram.set_radiometry(r),
+        Some(r) if r.is_usable() => {
+            thermogram.set_radiometry(r);
+            match thermogram.without_temperature() {
+                0 => {}
+                1 => notes.push("1 pixel has no temperature with the stored parameters".to_owned()),
+                n => notes.push(format!("{n} pixels have no temperature with the stored parameters")),
+            }
+        }
         Some(r) => notes.push(format!("stored {}: no temperatures", r.problem().unwrap_or_default())),
         None => {}
     }
