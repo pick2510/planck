@@ -1218,14 +1218,20 @@ impl Session {
         if !std::fs::metadata(reference).map_err(io)?.is_file() {
             return Err(format!("{} is not a regular file", reference.display()));
         }
+        let too_large = || format!("{}: larger than {} bytes", reference.display(), planck_thermogram::MAX_FILE_LEN);
         let file = std::fs::File::open(reference).map_err(io)?;
-        if !file.metadata().map_err(io)?.is_file() {
+        let meta = file.metadata().map_err(io)?;
+        if !meta.is_file() {
             return Err(format!("{} is not a regular file", reference.display()));
         }
+        if meta.len() > planck_thermogram::MAX_FILE_LEN {
+            return Err(too_large());
+        }
+        // Capped also if the file grows meanwhile.
         let mut data = Vec::new();
         std::io::Read::read_to_end(&mut std::io::Read::take(file, planck_thermogram::MAX_FILE_LEN + 1), &mut data).map_err(io)?;
         if data.len() as u64 > planck_thermogram::MAX_FILE_LEN {
-            return Err(format!("{}: larger than {} bytes", reference.display(), planck_thermogram::MAX_FILE_LEN));
+            return Err(too_large());
         }
         let raster = read(&data, csv_unit).map_err(|e| format!("{}: {e}", reference.display()))?;
         compare::compare(&compare::Raster::from(&doc.t), &raster).map_err(|e| e.to_string())

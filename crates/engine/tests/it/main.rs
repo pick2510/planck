@@ -1253,4 +1253,9 @@ fn a_reference_that_is_not_a_regular_file_is_refused_unread() {
     let s = opened(&flir());
     assert!(s.compare(&fifo, Unit::Celsius).unwrap_err().contains("not a regular file"));
     assert!(s.compare(&dir, Unit::Celsius).is_err());
+    // A file past the cap is refused by its size, unread: a sparse file of 1 GiB.
+    let big = std::fs::File::create(dir.join("big.csv")).unwrap();
+    big.set_len(1 << 30).unwrap();
+    let e = s.compare(&dir.join("big.csv"), Unit::Celsius).unwrap_err();
+    assert!(e.contains("larger than"), "{e}");
 }
