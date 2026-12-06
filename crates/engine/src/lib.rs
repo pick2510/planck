@@ -1369,18 +1369,20 @@ impl Session {
         .map_err(|e| e.to_string())
     }
 
-    /// Never write over the thermogram being viewed, or its saved analysis: an error naming which, for a save to
+    /// Never write over the thermogram being viewed, or a saved analysis: an error naming which, for a save to
     /// `path`. Every save the engine makes checks it; a screen saving bytes of its own calls it too.
     pub fn refuse_input(&self, path: &Path) -> Result<(), String> {
-        let Some(doc) = self.doc.as_ref() else { return Ok(()) };
-        if planck_thermogram::same_file(path, &doc.path) {
+        if let Some(doc) = self.doc.as_ref()
+            && planck_thermogram::same_file(path, &doc.path)
+        {
             return Err("refusing to overwrite the open thermogram; choose another name".to_owned());
         }
-        // Its saved analysis too, also before it exists or given relative (an opened file's path is absolute; one
-        // given as bytes keeps its bare name).
-        let sidecar = analysis::sidecar_path(&doc.path);
-        if path == sidecar || std::path::absolute(path).is_ok_and(|p| p == sidecar) || planck_thermogram::same_file(path, &sidecar) {
-            return Err("refusing to overwrite the open thermogram's saved analysis; choose another name".to_owned());
+        // Any saved analysis, by its name: this file's or another's, before it exists, however the path is spelled
+        // (relative, through a link, in other case). Its own under another name too, if it exists.
+        let named = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(analysis::SUFFIX));
+        let own = self.doc.as_ref().is_some_and(|doc| planck_thermogram::same_file(path, &analysis::sidecar_path(&doc.path)));
+        if named || own {
+            return Err(format!("refusing to write over a saved analysis ({}); choose another name", analysis::SUFFIX));
         }
         Ok(())
     }
