@@ -1,4 +1,4 @@
-# planck
+# planck – thermogram viewer
 
 A viewer for thermograms (thermal images) from FLIR, testo and InfraTec cameras. It shows the temperatures under the
 pointer, measures them with spots, boxes, lines and polylines (a line's profile plots the temperature along it),
@@ -176,6 +176,9 @@ logo while it loads; no RustGIS code was used.
 
 FLIR is a trademark of Teledyne FLIR LLC. planck is not affiliated with or endorsed by Teledyne FLIR; the name is
 used only to say which files planck opens.
+
+planck is named after Planck's law, which relates the radiation a camera measures to temperature. planck is not
+affiliated with any company, product or organisation named Planck.
 
 ## Licence
 
