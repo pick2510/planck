@@ -1809,9 +1809,44 @@ pub(crate) fn refuse_analysis(path: &Path) -> Result<(), String> {
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Ok(());
     }
-    let analysis =
-        serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|v| v.get("planck").and_then(serde_json::Value::as_str) == Some("analysis"));
-    if analysis { Err("refusing to write over a saved analysis; choose another name".to_owned()) } else { Ok(()) }
+    if marker(&bytes).as_deref() == Some("analysis") {
+        Err("refusing to write over a saved analysis; choose another name".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
+/// The `"planck"` field of a JSON object (`"analysis"`, `"measurements"`), read without building the rest: what else
+/// the file holds is only checked to be JSON, so a large or deep file costs no more memory than its bytes.
+/// A key given more than once counts by its last value, as the analysis loader reads it.
+pub(crate) fn marker(bytes: &[u8]) -> Option<String> {
+    use serde::de::{IgnoredAny, MapAccess, Visitor};
+    struct Marked(Option<String>);
+    impl<'de> serde::Deserialize<'de> for Marked {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = Marked;
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("a JSON object")
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Marked, A::Error> {
+                    let mut planck = None;
+                    while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                        if key == "planck" {
+                            // Not a string: as the loader, not a planck file (unless a later one is).
+                            planck = map.next_value::<serde_json::Value>()?.as_str().map(str::to_owned);
+                        } else {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                    Ok(Marked(planck))
+                }
+            }
+            d.deserialize_map(V)
+        }
+    }
+    serde_json::from_slice::<Marked>(bytes).ok()?.0
 }
 
 /// The names a write to `path` may land under: the path itself, what it resolves to, and each link on the way when

@@ -1524,6 +1524,11 @@ fn a_json_export_never_writes_over_a_saved_analysis_or_other_json() {
         assert!(s.run(id, &params).unwrap_err().contains("saved analysis"), "{id} {params}");
     }
     assert_eq!(std::fs::read(&notes).unwrap(), kept);
+    // Also one edited by hand to give "planck" twice: the last counts, as when it is applied.
+    let twice = dir.join("twice.txt");
+    let text = String::from_utf8(kept.clone()).unwrap().replacen('{', "{\"planck\": \"x\",", 1);
+    std::fs::write(&twice, &text).unwrap();
+    assert!(s.run("export.measurements", &json!({ "path": twice, "format": "csv" })).unwrap_err().contains("saved analysis"));
     // Nor a .json link on to a thermogram's name, even one not there yet.
     #[cfg(unix)]
     {
