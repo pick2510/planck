@@ -123,16 +123,17 @@ temperatures). Every result is a temperature above absolute zero or no temperatu
 |---|---|
 | `ε` not in `0 < ε ≤ 1`, `w` not in `0 < w ≤ 1`, a temperature taking part at or below absolute zero, an unusable calibration | refused: no temperatures, and the reason is shown |
 | `ε·τ·w` at or below `2.2·10⁻¹⁶` (the rounding of a double): almost nothing of the object reaches the camera | refused with that reason |
-| A raw value smaller than the reflection, the air and the window alone give (`W(T_obj) ≤ 0`) | no temperature at that pixel |
+| A raw value smaller than the reflection, the air and the window alone give: the object's share is past the calibration's zero (for a table `W(T_obj) ≤ 0`; for a fitted curve `R1 / (R2 · (W(T_obj) + O)) ≤ 0`, i.e. `W + O ≤ 0` when `R1/R2 > 0`) | no temperature at that pixel, also where `F > 1` would give one from beyond the curve's pole |
 | A raw value outside a calibration table's points | no temperature at that pixel |
-| A fitted curve's signal at or below its zero (`W + O ≤ 0`), also where `F > 1` would give a temperature from beyond the curve's pole | no temperature at that pixel |
 | With `F < 1`, a signal at or above the curve's limit for infinite temperature, `R1 / (R2 · (1 − F)) − O` | no temperature at that pixel |
 | Constants that would give a temperature beyond floating point or at absolute zero (e.g. an absurd `B`) | no temperature at that pixel |
 | Very small `ε` or `w`, very hot or cold surroundings | a temperature, possibly far outside the camera's range: the equations hold, the result is only as good as the parameters |
 
 Pixels without a temperature are counted and named: when a file opens ("N pixels have no temperature with the
 stored parameters") and when parameters change ("Temperatures recomputed (N pixels have none with these
-parameters)"). Where there is a temperature, a larger raw value never gives a colder object.
+parameters)"). Pixels outside an IRB file's calibration table have none under any parameters; they are named once,
+in the file's notes, and left out of the count when parameters change, which can then say only "Temperatures
+recomputed". Where there is a temperature, a larger raw value never gives a colder object.
 
 ## 6. Sensitivity
 
@@ -181,7 +182,7 @@ The table is computed by a test, which fails if it differs from what planck comp
 | What | How | Tolerance |
 |---|---|---|
 | Each correction (emissivity, reflected temperature, atmospheric transmission, window, calibration table) | planck against worked examples computed independently by `docs/radiometry-reference.py` (plain Python from the equations above, not from planck's code) | 10⁻⁶ K; raw values 10⁻⁴ |
-| Round trip `T → raw → T` | 1 620 synthetic scenes per calibration (−40 to 500 °C, `ε` 0.1 to 1, surroundings colder and warmer, no air to 100 m of humid air, no window to one passing 30 %) through a second implementation of the measurement equation in the tests and back through planck, for a fitted curve and a table | 0.001 K (raw values outside the table are skipped) |
+| Round trip `T → raw → T` | 1 620 synthetic scenes generated per calibration (all checked for the fitted curve, the 1 361 within range for the table) (−40 to 500 °C, `ε` 0.1 to 1, surroundings colder and warmer, no air to 100 m of humid air, no window to one passing 30 %) through a second implementation of the measurement equation in the tests and back through planck, for a fitted curve and a table | 0.001 K |
 | Files | every pixel of a generated radiometric JPEG and IRB file against the reference for its stored raw value; for the JPEG also against the scene it was made from (at 1 m, so the air plays little part) | 0.001 K; plus half a raw step |
 | Bounds | the cases in section 5, with fitted curves of `F` below, at and above 1; every raw value 0 to 65535 under extreme parameters | as stated |
 | Atmosphere model | `τ` against the reference, and its range (section 4) | 10⁻¹² |

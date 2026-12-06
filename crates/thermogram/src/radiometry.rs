@@ -76,6 +76,15 @@ impl Calibration {
         Some((p.first()?.raw, p.last()?.raw))
     }
 
+    /// Whether the calibration says anything about a raw value: always for a fitted curve, inside the points
+    /// (with the same hair of slack the conversion allows) for a table.
+    pub fn covers(&self, raw: f64) -> bool {
+        match self {
+            Self::Planck { .. } => true,
+            Self::Table { .. } => !self.signal(raw).is_nan(),
+        }
+    }
+
     /// Whether the constants can produce temperatures at all.
     pub fn is_usable(&self) -> bool {
         match *self {
@@ -111,15 +120,14 @@ impl Calibration {
     fn kelvin_of_signal(&self, s: f64) -> f64 {
         match *self {
             Self::Planck { r1, r2, b, f, o } => {
-                // At or below the curve's zero there is no temperature; with F > 1 the formula would otherwise
-                // give one from the branch beyond the curve's pole.
-                if s.is_nan() || s + o <= 0.0 {
+                // On the curve `exp(B/T) − F = R1 / (R2·(s + O))` is positive, whatever the sign of R1/R2. Past the
+                // curve's zero it is not: no temperature there (with F > 1 the formula would otherwise give one
+                // from the branch beyond the curve's pole).
+                let q = r1 / (r2 * (s + o));
+                if q.is_nan() || q <= 0.0 {
                     return f64::NAN;
                 }
-                let arg = r1 / (r2 * (s + o)) + f;
-                if arg.is_nan() || arg <= 0.0 {
-                    return f64::NAN;
-                }
+                let arg = q + f;
                 let ln = arg.ln();
                 if !ln.is_finite() || ln <= 0.0 {
                     return f64::NAN;

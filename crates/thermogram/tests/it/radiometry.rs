@@ -443,6 +443,23 @@ fn every_raw_value_gives_a_temperature_above_absolute_zero_or_none() {
 }
 
 #[test]
+fn a_curve_with_a_negative_scale_still_gives_temperatures() {
+    // R1/R2 < 0 turns the curve upside down; the inversion follows it.
+    let r = plain(Calibration::Planck { r1: -1.0, r2: 1.0, b: 1000.0, f: 1.0, o: 0.0 }, 1.0, 20.0);
+    close(r.celsius_from_raw(r.raw_from_celsius(20.0)), 20.0, 1e-9, "black body");
+    close(r.converter().celsius(r.converter().raw(60.0)), 60.0, 1e-9, "object");
+}
+
+#[test]
+fn temperatures_past_floating_point_or_at_absolute_zero_are_none() {
+    // An overflowing B, and a B so small the temperature rounds to 0 K.
+    let huge = plain(Calibration::Planck { r1: 1.0, r2: 1.0, b: 1e308, f: 1.0, o: 0.0 }, 0.95, 20.0);
+    assert!(huge.converter().celsius(2.0).is_nan());
+    let tiny = plain(Calibration::Planck { r1: 100.0, r2: 1.0, b: f64::from_bits(1), f: 0.5, o: 0.0 }, 0.95, 20.0);
+    assert!(tiny.converter().celsius(11.0).is_nan());
+}
+
+#[test]
 fn a_raw_value_the_reflection_alone_exceeds_has_no_temperature() {
     // Hot surroundings, low emissivity: a cold object's signal is less than the reflection alone gives.
     let r = plain(CURVE, 0.3, 80.0);

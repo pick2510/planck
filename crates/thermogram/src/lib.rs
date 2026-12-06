@@ -194,9 +194,8 @@ impl Thermogram {
 
     /// How many pixels have raw values outside the calibration table's points (none under any parameters).
     pub fn outside_calibration(&self) -> usize {
-        let range = self.metadata.radiometry.and_then(|r| r.calibration.raw_range());
-        let (Some((lo, hi)), Some(raw)) = (range, self.raw.as_deref()) else { return 0 };
-        raw.iter().filter(|&&v| f64::from(v) < lo || f64::from(v) > hi).count()
+        let (Some(r), Some(raw)) = (self.metadata.radiometry, self.raw.as_deref()) else { return 0 };
+        raw.iter().filter(|&&v| !r.calibration.covers(f64::from(v))).count()
     }
 
     /// Raw sensor value at a pixel (radiometric files only).
