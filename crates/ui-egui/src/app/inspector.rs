@@ -62,6 +62,8 @@ impl App {
                 colours: view.colours,
                 breaks: self.session.breaks(),
                 placed: self.session.breaks_placed(),
+                below: view.below,
+                above: view.above,
             };
             scale_change = scale::show(ui, &view.palette.lut_for(t), &look, unit, self.session.generation());
         });
@@ -341,6 +343,12 @@ impl App {
             }
             Some(scale::Change::Fit) => {
                 self.run("range.fit", &Value::Null);
+            }
+            Some(scale::Change::Transparent(below, above, dragged)) => {
+                // A field dragged sends a change every frame: saved once let go.
+                self.threshold_drag = dragged;
+                self.run("scale.transparent", &json!({ "below": below, "above": above }));
+                self.threshold_drag = false;
             }
             Some(scale::Change::Colours(n)) => {
                 self.run("scale.steps", &json!({ "n": n }));

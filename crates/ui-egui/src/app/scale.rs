@@ -7,6 +7,9 @@
 //! and as fields; a marker drags its break and a right-click removes it. Breaks moved by hand stay where they are
 //! when the range changes, until Even breaks spreads them again (`scale.steps`, `scale.breaks`, `scale.even`).
 //!
+//! Last, transparency: temperatures below or above a threshold get no colour, so the photo shows through in
+//! Overlay and the background in Thermal view (`scale.transparent`). The bar shows those parts as a checkerboard.
+//!
 //! A range may be reversed (low above high, which reverses the palette): the bar's left end is still the low
 //! bound, and dragging keeps the order.
 
@@ -30,6 +33,8 @@ pub(super) enum Change {
     Breaks(Vec<f32>),
     /// `scale.even`.
     Even,
+    /// Transparent below and above, °C (`None`: off), and whether a field is being dragged: `scale.transparent`.
+    Transparent(Option<f32>, Option<f32>, bool),
 }
 
 /// What the colour scale shows.
@@ -44,6 +49,9 @@ pub(super) struct Look {
     pub breaks: Vec<f32>,
     /// The breaks were placed by hand.
     pub placed: bool,
+    /// Transparent below and above, °C.
+    pub below: Option<f32>,
+    pub above: Option<f32>,
 }
 
 /// The colours a stepped palette gets when switched on.
@@ -117,6 +125,65 @@ pub(super) fn show(ui: &mut egui::Ui, lut: &Lut, look: &Look, unit: Unit, genera
     });
     if let Some(c) = colours(ui, look, unit) {
         change = Some(c);
+    }
+    if let Some(c) = transparent(ui, look, unit) {
+        change = Some(c);
+    }
+    change
+}
+
+/// Transparent below and above a temperature, each switched on and off. A threshold switched on again comes back
+/// where it was; the first time, a quarter of the range in from that end.
+fn transparent(ui: &mut egui::Ui, look: &Look, unit: Unit) -> Option<Change> {
+    let mut change = None;
+    let (lo, hi) = (look.range.0.min(look.range.1), look.range.0.max(look.range.1));
+    let key = egui::Id::unique("planck transparent last");
+    let (last_below, last_above) = ui.data(|d| d.get_temp::<(Option<f32>, Option<f32>)>(key)).unwrap_or_default();
+    ui.add_space(6.0);
+    // One threshold: its switch and field. `other` is the other one's value, which it must stay short of.
+    let row = |ui: &mut egui::Ui, name: &str, value: Option<f32>, last: Option<f32>, first: f32, other: Option<f32>, below: bool| {
+        let end = if below { lo } else { hi };
+        let mut out = None;
+        ui.horizontal(|ui| {
+            ui.add_space(INSET_LEFT);
+            let mut on = value.is_some();
+            let hover = if below { "Leave temperatures below this without colour" } else { "Leave temperatures above this without colour" };
+            let r = ui.add_sized(vec2(128.0, 20.0), egui::Checkbox::new(&mut on, format!("Transparent {name}"))).on_hover_text(hover);
+            let short_of = |v: f32| match other {
+                Some(o) if below => v.min(o.next_down()),
+                Some(o) => v.max(o.next_up()),
+                None => v,
+            };
+            if named(r, &format!("Transparent {name}")).changed() {
+                // Where it was, or a quarter in; past the other threshold, halfway between that and the range's end.
+                let v = last.unwrap_or(first);
+                let v = match other {
+                    Some(o) if (below && v >= o) || (!below && v <= o) => (o + end) / 2.0,
+                    _ => v,
+                };
+                out = Some((on.then(|| short_of(v)), false));
+            }
+            let mut v = unit.from_celsius(value.or(last).unwrap_or(first));
+            let field = egui::DragValue::new(&mut v).speed(0.1).fixed_decimals(1).suffix(format!(" {}", unit.symbol()));
+            let r = ui.add_enabled(value.is_some(), field);
+            let r = named(r, &format!("Transparent {name} temperature"));
+            if r.changed() {
+                out = Some((Some(short_of(unit.to_celsius(v))), r.dragged()));
+            }
+        });
+        out
+    };
+    let span = hi - lo;
+    if let Some((b, dragged)) = row(ui, "below", look.below, last_below, lo + span / 4.0, look.above, true) {
+        change = Some(Change::Transparent(b, look.above, dragged));
+    }
+    if let Some((a, dragged)) = row(ui, "above", look.above, last_above, hi - span / 4.0, look.below, false) {
+        change = Some(Change::Transparent(look.below, a, dragged));
+    }
+    // What was on, for switching it on again.
+    let keep = (look.below.or(last_below), look.above.or(last_above));
+    if keep != (last_below, last_above) {
+        ui.data_mut(|d| d.insert_temp(key, keep));
     }
     change
 }
@@ -246,6 +313,26 @@ fn bar(ui: &mut egui::Ui, lut: &Lut, look: &Look, generation: u64) -> Option<Cha
         let seg = Rect::from_min_max(pos2(x0, rect.top()), pos2(x1 + 0.5, rect.bottom()));
         ui.painter().rect_filled(seg, 0.0, Color32::from_rgb(cr, cg, cb));
     }
+    // The transparent parts as a checkerboard, behind a line at each threshold.
+    let clear = |c: f32, below: bool| {
+        let x = x_of(c).clamp(rect.left(), rect.right());
+        if !x.is_finite() {
+            return;
+        }
+        // Below the threshold lies left of it on a range from low to high, right of it on a reversed one.
+        let left = below == (hi > lo);
+        let part = if left { Rect::from_min_max(rect.min, pos2(x, rect.bottom())) } else { Rect::from_min_max(pos2(x, rect.top()), rect.max) };
+        checkerboard(ui.painter(), part, t.panel, t.border);
+        if x > rect.left() && x < rect.right() {
+            ui.painter().vline(x, rect.y_range(), Stroke::new(2.0, t.accent));
+        }
+    };
+    if let Some(b) = look.below {
+        clear(b, true);
+    }
+    if let Some(a) = look.above {
+        clear(a, false);
+    }
     // An outline, so a palette's pale end stays visible on a light panel; the ends as handles.
     ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, t.border), egui::StrokeKind::Outside);
     for x in [area.left(), area.right()] {
@@ -255,6 +342,24 @@ fn bar(ui: &mut egui::Ui, lut: &Lut, look: &Look, generation: u64) -> Option<Cha
     let markers = if look.colours > 0 { markers(ui, rect, look, generation) } else { None };
     let range = range_drag(ui, &r, area, rect, (lo, hi), generation);
     markers.or(range)
+}
+
+/// A checkerboard of `a` and `b` over `rect`, the sign of no colour.
+fn checkerboard(painter: &egui::Painter, rect: Rect, a: Color32, b: Color32) {
+    const CELL: f32 = 4.5;
+    if !(rect.width() > 0.0 && rect.height() > 0.0) {
+        return;
+    }
+    painter.rect_filled(rect, 0.0, a);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a bar's size in cells
+    let (cols, rows) = ((rect.width() / CELL).ceil() as usize, (rect.height() / CELL).ceil() as usize);
+    for row in 0..rows {
+        for col in (row % 2..cols).step_by(2) {
+            let min = pos2(rect.left() + col as f32 * CELL, rect.top() + row as f32 * CELL);
+            let cell = Rect::from_min_max(min, pos2((min.x + CELL).min(rect.right()), (min.y + CELL).min(rect.bottom())));
+            painter.rect_filled(cell, 0.0, b);
+        }
+    }
 }
 
 /// Dragging and double-clicking the bar (`r`, over `area`; the colours over `rect`).

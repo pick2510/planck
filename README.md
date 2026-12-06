@@ -16,8 +16,8 @@ Written in Rust with [egui](https://github.com/emilk/egui). Runs on Linux, Windo
 thumbnails](docs/images/main.png)
 
 *A BMT file with the camera's measurements (centre, hot and cold spot, a box) and an added spot "Pipe".
-The inspector on the right shows the image's range and every measurement; the folder strip at the bottom shows the
-folder's other thermograms (click one to open it; "–" marks a file planck cannot read, here a compressed IRB
+The inspector on the right shows the image's colour scale and its measurements; the folder strip at the bottom shows
+the folder's other thermograms (click one to open it; "–" marks a file planck cannot read, here a compressed IRB
 file, and hovering it says why).*
 
 ## Features
@@ -27,8 +27,13 @@ file, and hovering it says why).*
   viridis, cividis, white hot and black hot; smooth, or in 2 to 64 flat colours (Home tab, or *Discrete colours* on
   the inspector's colour scale). The breaks between the colours start even over the range and follow it; drag one on
   the colour bar or type it to place it (the breaks then stay where they are when the range changes, also for the
-  folder's next file), right-click one to remove it, and *Even breaks* spreads them again. Each colour is the palette's at the middle of its band. `planck-cli render --steps N`
-  or `--breaks 20,25,30` does the same
+  folder's next file), right-click one to remove it, and *Even breaks* spreads them again. Each colour is the
+  palette's at the middle of its band. `planck-cli render --steps N` or `--breaks 20,25,30` does the same
+- **Transparency:** *Transparent below* and *Transparent above* on the inspector's colour scale leave temperatures
+  past a threshold without colour. In the Overlay view the photo shows through there, in the Thermal view the
+  background; the colour bar shows those parts as a checkerboard. A saved PNG keeps them transparent, a JPEG shows
+  the background (Thermal) or the photo (Overlay). The thresholds are kept for the next start. `planck-cli render
+  --transparent-below 15 --transparent-above 45` does the same (a JPEG then shows black)
 - **Temperature range** fitted to the image or set by hand, on the Home tab or the inspector's colour scale: type
   the high and low, or drag the colour bar (an end moves that bound, the middle moves both; a double-click fits it
   to the image again)
@@ -58,7 +63,8 @@ file, and hovering it says why).*
   BMT files store finished temperatures, so theirs stay as the camera computed them)
 - **Copy and paste values:** right-click the image, a measurement, or the inspector's Measurements or Parameters
   card. Copy a temperature or readings (maximum, minimum, mean) as text for a spreadsheet; copy measurements, the
-  measurement parameters or the range, and paste them onto another image (the next file in the folder, say;
+  measurement parameters or the colour scale (the range with its colours, breaks and transparency), and paste them
+  onto another image (the next file in the folder, say;
   measurements must fit on it). Ctrl+V pastes them from the clipboard, also when copied in another planck window. A
   pasted measurement in the very place of one already there (or pasted with it) is left out; one whose name is taken
   gets a number after it. The camera's ellipses can't be pasted, so they are left out of a copy.

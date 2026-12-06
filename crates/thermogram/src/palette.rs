@@ -269,6 +269,9 @@ pub struct Scale<'a> {
     breaks: Vec<f32>,
     /// One per band: below the first break, between each two, above the last.
     bands: Vec<[u8; 3]>,
+    /// Temperatures below `below` or above `above` (°C) get no colour: what lies behind shows through.
+    below: Option<f32>,
+    above: Option<f32>,
 }
 
 impl<'a> Scale<'a> {
@@ -291,11 +294,28 @@ impl<'a> Scale<'a> {
                 .map(|w| color_of(lut, middle(w.first().copied().unwrap_or(a), w.get(1).copied().unwrap_or(b)), lo, hi).unwrap_or([0, 0, 0]))
                 .collect()
         };
-        Scale { lut, lo, hi, breaks, bands }
+        Scale { lut, lo, hi, breaks, bands, below: None, above: None }
     }
 
-    /// The colour of temperature `c`; `None` for a missing temperature.
+    /// The same scale with temperatures below `below` or above `above` °C transparent (each `None`: off; not
+    /// finite: off).
+    #[must_use]
+    pub fn with_transparent(mut self, below: Option<f32>, above: Option<f32>) -> Self {
+        self.below = below.filter(|v| v.is_finite());
+        self.above = above.filter(|v| v.is_finite());
+        self
+    }
+
+    /// Whether temperature `c` is past a transparency threshold (a temperature on one is not).
+    pub fn transparent(&self, c: f32) -> bool {
+        self.below.is_some_and(|b| c < b) || self.above.is_some_and(|a| c > a)
+    }
+
+    /// The colour of temperature `c`; `None` for a missing temperature, or one past a transparency threshold.
     pub fn color(&self, c: f32) -> Option<[u8; 3]> {
+        if self.transparent(c) {
+            return None;
+        }
         if self.bands.is_empty() {
             return color_of(self.lut, c, self.lo, self.hi);
         }
@@ -333,13 +353,37 @@ impl RenderFormat {
 
 /// Saves RGBA pixels as PNG (with transparency) or JPEG (transparent pixels black), by file extension.
 pub fn save_rgba(width: usize, height: usize, rgba: Vec<u8>, path: &std::path::Path) -> Result<()> {
-    let bytes = encode_rgba(width, height, rgba, RenderFormat::from_path(path)?)?;
+    save_rgba_on(width, height, rgba, path, [0, 0, 0])
+}
+
+/// As [`save_rgba`], with transparent pixels in a JPEG `background` instead of black.
+pub fn save_rgba_on(width: usize, height: usize, rgba: Vec<u8>, path: &std::path::Path, background: [u8; 3]) -> Result<()> {
+    let bytes = encode_rgba_on(width, height, rgba, RenderFormat::from_path(path)?, background)?;
     std::fs::write(path, bytes).map_err(|e| Error::Image(format!("cannot write {}: {e}", path.display())))
 }
 
 /// RGBA pixels encoded as PNG (with transparency) or JPEG (transparent pixels black): the bytes [`save_rgba`]
 /// writes.
 pub fn encode_rgba(width: usize, height: usize, rgba: Vec<u8>, format: RenderFormat) -> Result<Vec<u8>> {
+    encode_rgba_on(width, height, rgba, format, [0, 0, 0])
+}
+
+/// As [`encode_rgba`], with a JPEG's transparent pixels (and the transparent share of others) in `background`.
+pub fn encode_rgba_on(width: usize, height: usize, mut rgba: Vec<u8>, format: RenderFormat, background: [u8; 3]) -> Result<Vec<u8>> {
+    if format == RenderFormat::Jpeg {
+        for [r, g, b, a] in rgba.as_chunks_mut::<4>().0 {
+            {
+                let mix = |c: u8, under: u8| {
+                    let (c, under, a) = (u32::from(c), u32::from(under), u32::from(*a));
+                    #[allow(clippy::cast_possible_truncation)] // at most 255
+                    let v = ((c * a + under * (255 - a) + 127) / 255) as u8;
+                    v
+                };
+                let [br, bg, bb] = background;
+                (*r, *g, *b, *a) = (mix(*r, br), mix(*g, bg), mix(*b, bb), 255);
+            }
+        }
+    }
     let w = u32::try_from(width).map_err(|_| Error::Unsupported("image too wide".to_owned()))?;
     let h = u32::try_from(height).map_err(|_| Error::Unsupported("image too tall".to_owned()))?;
     let img = image::RgbaImage::from_raw(w, h, rgba).ok_or_else(|| Error::Malformed("pixel count does not match size".to_owned()))?;

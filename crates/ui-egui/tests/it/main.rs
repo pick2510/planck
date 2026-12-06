@@ -1249,6 +1249,8 @@ fn a_lines_statistics_in_the_inspector_open_its_profile_without_renaming_it() {
     let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
     settle(&mut h);
     h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "2,2;40,30" }] })).unwrap();
+    // The Image card hidden, so the Measurements card lies above the folder strip.
+    h.state_mut().command("ui.card", &json!({"card": "image", "on": false})).unwrap();
     h.run_steps(2);
     let stats = h.state().session().doc().unwrap().measurements.iter().position(|m| m.display_label() == "Li1").unwrap();
     h.get(egui_kittest::kittest::by().label_contains("max ").label_contains("mean ").include_labels()).click();
@@ -1782,4 +1784,178 @@ fn a_colour_count_not_saved_while_the_settings_could_not_be_read_does_not_overwr
         std::fs::set_permissions(&prefs, std::fs::Permissions::from_mode(0o644)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn the_inspector_makes_temperatures_past_a_threshold_transparent_and_keeps_the_choice() {
+    let dir = temp_dir("transparent-ui");
+    let prefs = dir.join("prefs.json");
+    let start = || Start { file: Some(radiometric(&dir)), prefs: Some(prefs.clone()), ..Start::default() };
+    let mut h = harness(start());
+    settle(&mut h);
+    h.run_steps(10);
+    let thresholds = |h: &Harness<'_, App>| (h.state().session().view().below, h.state().session().view().above);
+    assert_eq!(thresholds(&h), (None, None));
+    assert!(h.get_by_label("Transparent above temperature").accesskit_node().is_disabled(), "off: the field waits");
+    // Switched on: a quarter of the range in from the top.
+    let (lo, hi) = h.state().session().view().range;
+    h.get_by_label("Transparent above").click();
+    h.run_steps(3);
+    let above = thresholds(&h).1.unwrap();
+    assert!((above - (hi - (hi - lo) / 4.0)).abs() < 0.01, "{above} in {lo}…{hi}");
+    // Typed; then the other one, which can't pass it.
+    h.get_by_label("Transparent above temperature").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Transparent above temperature").type_text(&format!("{:.1}", hi - 1.0));
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!((thresholds(&h).1.unwrap() - (hi - 1.0)).abs() < 0.06);
+    h.get_by_label("Transparent below").click();
+    h.run_steps(3);
+    let (b, a) = thresholds(&h);
+    assert!(b.unwrap() < a.unwrap());
+    // Saved once let go, and back at the next start.
+    let saved = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+    assert!(saved()["transparentAbove"].as_f64().is_some_and(|v| (v - f64::from(hi - 1.0)).abs() < 0.06), "{}", saved());
+    let mut again = harness(start());
+    again.run_steps(3);
+    assert_eq!(thresholds(&again), thresholds(&h));
+    // Off again: the field keeps its value, switched on it comes back there.
+    h.get_by_label("Transparent above").click();
+    h.run_steps(3);
+    assert_eq!(thresholds(&h).1, None);
+    assert_eq!(saved()["transparentAbove"], json!(null));
+    h.get_by_label("Transparent above").click();
+    h.run_steps(3);
+    assert_eq!(thresholds(&h).1, a);
+    // Dragging its field changes the picture each frame, and the setting is saved once let go.
+    let field = h.get_by_label("Transparent above temperature").rect().center();
+    let saved_above = || saved()["transparentAbove"].as_f64();
+    let before = saved_above();
+    h.hover_at(field);
+    h.run_steps(1);
+    h.drag_at(field);
+    h.run_steps(1);
+    for i in 1..=6 {
+        h.hover_at(field + egui::vec2(-4.0 * i as f32, 0.0));
+        h.run_steps(1);
+    }
+    let dragged = thresholds(&h).1;
+    assert_ne!(dragged, a, "the drag moved it");
+    assert_eq!(saved_above(), before, "not saved while held");
+    h.drop_at(field + egui::vec2(-24.0, 0.0));
+    h.run_steps(2);
+    let after = thresholds(&h).1.map(f64::from);
+    assert!(saved_above().zip(after).is_some_and(|(s, v)| (s - v).abs() < 1e-3), "{:?} {after:?}", saved_above());
+    // A colour scale pasted: its colours and thresholds are kept too.
+    let text = r#"{"cmd":"scale.set","params":{"low":0,"high":40,"colours":6,"below":5,"above":null}}"#;
+    h.state_mut().command("edit.paste", &json!({ "text": text })).unwrap();
+    assert_eq!(
+        (saved()["colours"].clone(), saved()["transparentBelow"].clone(), saved()["transparentAbove"].clone()),
+        (json!(6), json!(5.0), json!(null))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_saved_jpeg_shows_the_canvas_where_the_picture_is_transparent() {
+    let dir = temp_dir("transparent-jpeg");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("ui.theme", &json!({"mode": "light"})).unwrap();
+    h.run_steps(2);
+    // Everything transparent but the hottest few pixels.
+    let stats = h.state().session().doc().unwrap().t.stats().unwrap();
+    h.state_mut().command("scale.transparent", &json!({"below": stats.max - 0.01})).unwrap();
+    h.run_steps(2);
+    let out = dir.join("out.jpg");
+    h.state_mut().command("export.render", &json!({ "path": out })).unwrap();
+    let img = image::open(&out).unwrap().to_rgb8();
+    let canvas = planck_ui_egui::theme::tokens(&h.ctx).canvas;
+    let px = img.get_pixel(0, 0).0;
+    assert!(px.iter().zip([canvas.r(), canvas.g(), canvas.b()]).all(|(&a, b)| a.abs_diff(b) < 12), "{px:?} not the canvas {canvas:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn thresholds_from_a_script_are_saved_at_once_and_a_failed_save_is_tried_again() {
+    let dir = temp_dir("transparent-script");
+    let prefs = dir.join("prefs.json");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), prefs: Some(prefs.clone()), ..Start::default() });
+    settle(&mut h);
+    let saved = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&prefs).unwrap()).unwrap()["transparentAbove"].clone();
+    // A pointer button held (not on a threshold's field): a script's change is saved all the same.
+    h.drag_at(egui::pos2(300.0, 300.0));
+    h.run_steps(1);
+    h.state_mut().command("scale.transparent", &json!({"above": 30})).unwrap();
+    assert_eq!(saved(), json!(30.0));
+    h.drop_at(egui::pos2(300.0, 300.0));
+    h.run_steps(1);
+    // The file can't be written: the command says so; asked the same again once it can, it is saved.
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(h.state_mut().command("scale.transparent", &json!({"above": 31})).is_err());
+    std::fs::remove_dir(&prefs).unwrap();
+    h.state_mut().command("scale.transparent", &json!({"above": 31})).unwrap();
+    assert_eq!(saved(), json!(31.0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_threshold_saved_at_once_ends_a_drags_save_and_quitting_tries_a_failed_save_once_more() {
+    let dir = temp_dir("transparent-quit");
+    let prefs = dir.join("prefs.json");
+    let start = || Start { file: Some(radiometric(&dir)), prefs: Some(prefs.clone()), ..Start::default() };
+    let mut h = harness(start());
+    settle(&mut h);
+    let saved = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&prefs).unwrap()).unwrap()["transparentAbove"].clone();
+    h.state_mut().command("scale.transparent", &json!({"above": 30})).unwrap();
+    h.run_steps(3);
+    // A drag of the field puts its save off; a script then sets the threshold, saved at once; another window saves
+    // its own. Letting go writes nothing over it.
+    let field = h.get_by_label("Transparent above temperature").rect().center();
+    h.hover_at(field);
+    h.run_steps(1);
+    h.drag_at(field);
+    h.run_steps(1);
+    for i in 1..=4 {
+        h.hover_at(field + egui::vec2(-4.0 * i as f32, 0.0));
+        h.run_steps(1);
+    }
+    h.state_mut().command("scale.transparent", &json!({"above": 25})).unwrap();
+    assert_eq!(saved(), json!(25.0));
+    let mut other = harness(start());
+    other.state_mut().command("scale.transparent", &json!({"above": 35})).unwrap();
+    h.drop_at(field);
+    h.run_steps(2);
+    assert_eq!(saved(), json!(35.0));
+    // A save that failed is tried once more on quitting.
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(h.state_mut().command("scale.transparent", &json!({"above": 28})).is_err());
+    std::fs::remove_dir(&prefs).unwrap();
+    h.state_mut().command("ui.quit", &json!(null)).unwrap();
+    h.run_steps(1);
+    assert_eq!(saved(), json!(28.0));
+    // Likewise when the window is closed by its close button; a newer value from another window stays.
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    let mut h = harness(start());
+    h.run_steps(2);
+    assert!(h.state_mut().command("scale.transparent", &json!({"above": 27})).is_err());
+    std::fs::remove_dir(&prefs).unwrap();
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    h.run_steps(1);
+    assert_eq!(saved(), json!(27.0));
+    h.state_mut().command("scale.transparent", &json!({"above": 26})).unwrap();
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    assert!(h.state_mut().command("scale.transparent", &json!({"above": 24})).is_err());
+    std::fs::remove_dir(&prefs).unwrap();
+    other.state_mut().command("scale.transparent", &json!({"above": 33})).unwrap();
+    h.state_mut().command("ui.quit", &json!(null)).unwrap();
+    h.run_steps(1);
+    assert_eq!(saved(), json!(33.0), "the other window's newer value stays");
+    let _ = std::fs::remove_dir_all(&dir);
 }

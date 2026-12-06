@@ -49,6 +49,10 @@ pub struct View {
     pub interpolate: bool,
     /// Colours of the palette: 0 smooth, else 2 to [`palette::MAX_COLOURS`] flat bands (one more than the breaks).
     pub colours: u8,
+    /// Temperatures below / above these (°C) are transparent: the photo shows through in Overlay, the background in
+    /// Thermal view. `None`: off.
+    pub below: Option<f32>,
+    pub above: Option<f32>,
 }
 
 impl Default for View {
@@ -65,8 +69,19 @@ impl Default for View {
             mark_extremes: false,
             interpolate: false,
             colours: 0,
+            below: None,
+            above: None,
         }
     }
+}
+
+/// How a colour scale steps (see [`Session::set_scale`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Steps {
+    /// 0: smooth; else this many colours with even breaks.
+    Even(usize),
+    /// Breaks placed by hand, °C.
+    Placed(Vec<f32>),
 }
 
 /// State of the automatic parallax correction for the open file.
@@ -183,6 +198,9 @@ pub struct Session {
     view: View,
     /// Breaks placed by hand, °C, ascending (`view.colours` is one more); `None`: even over the range.
     breaks: Option<Vec<f32>>,
+    /// What a saved JPEG shows where the picture is transparent (a JPEG has no transparency): the front end's
+    /// background; black unless set.
+    background: [u8; 3],
     /// Counts the files opened, so a front end can drop state that belonged to the previous one.
     generation: u64,
     /// The last thing that happened, for a status bar; `error: …` for failures.
@@ -220,6 +238,7 @@ impl Session {
             reads: 0,
             view: View { edges: view.edges.clamp(0.0, 1.0), colours: clamp_colours(view.colours), ..view },
             breaks: None,
+            background: [0, 0, 0],
             generation: 0,
             status: String::new(),
         }
@@ -663,9 +682,7 @@ impl Session {
     /// `n` colours: 0 smooth, else 2 to [`palette::MAX_COLOURS`]. Breaks placed by hand are kept: for each colour
     /// more the widest band is split at its middle, for each colour fewer the narrowest merges with a neighbour.
     pub fn set_colours(&mut self, n: usize) -> Result<String, String> {
-        if n == 1 || n > palette::MAX_COLOURS {
-            return Err(format!("{n} colours: use 0 (smooth) or 2 to {}", palette::MAX_COLOURS));
-        }
+        check_colours(n)?;
         #[allow(clippy::cast_possible_truncation)] // at most 64
         let n8 = n as u8;
         let (lo, hi) = (self.view.range.0.min(self.view.range.1), self.view.range.0.max(self.view.range.1));
@@ -725,6 +742,64 @@ impl Session {
         if self.breaks.take().is_some() && self.view.colours > 0 {
             self.invalidate();
         }
+    }
+
+    /// Temperatures below `below` and above `above` °C transparent (`None`: off). Refused (nothing changes) when one
+    /// isn't finite, or when below isn't under above.
+    pub fn set_transparent(&mut self, below: Option<f32>, above: Option<f32>) -> Result<String, String> {
+        if below.is_some_and(|v| !v.is_finite()) || above.is_some_and(|v| !v.is_finite()) {
+            return Err("a transparency threshold needs a number".to_owned());
+        }
+        if let (Some(b), Some(a)) = (below, above)
+            && b >= a
+        {
+            return Err(format!("transparent below {b} °C and above {a} °C would leave nothing: below must be under above"));
+        }
+        if (below, above) != (self.view.below, self.view.above) {
+            self.view.below = below;
+            self.view.above = above;
+            self.invalidate();
+        }
+        Ok(String::new())
+    }
+
+    /// The whole colour scale at once (as copied): the range, then `colours` with even breaks or `breaks` placed by
+    /// hand, then the transparency. All or nothing: a part refused leaves everything as it was.
+    pub fn set_scale(&mut self, range: (f32, f32), steps: Steps, below: Option<f32>, above: Option<f32>) -> Result<String, String> {
+        let (view, breaks) = (self.view, self.breaks.clone());
+        let r = self.set_range(range.0, range.1).and_then(|_| match &steps {
+            Steps::Even(n) => {
+                // Even over the new range: placed breaks of the old one don't carry over (the picture changes even
+                // when the count doesn't).
+                if self.breaks.take().is_some() {
+                    self.invalidate();
+                }
+                // As copied: also on a range too narrow for that many distinct breaks (some bands then empty, as
+                // on screen), which `set_colours` refuses when the count is chosen.
+                check_colours(*n)?;
+                #[allow(clippy::cast_possible_truncation)] // at most 64
+                let n8 = *n as u8;
+                if n8 != self.view.colours {
+                    self.view.colours = n8;
+                    self.invalidate();
+                }
+                Ok(String::new())
+            }
+            Steps::Placed(b) => self.set_breaks(b),
+        });
+        match r.and_then(|_| self.set_transparent(below, above)) {
+            Ok(m) => Ok(m),
+            Err(e) => {
+                (self.view, self.breaks) = (view, breaks);
+                self.invalidate();
+                Err(e)
+            }
+        }
+    }
+
+    /// The background a saved JPEG shows where the picture is transparent (see [`Session::export_render`]).
+    pub fn set_background(&mut self, rgb: [u8; 3]) {
+        self.background = rgb;
     }
 
     /// A range set by hand, °C. An inverted range (low above high) is allowed: it reverses the palette, as dragging
@@ -868,6 +943,8 @@ impl Session {
             lo: range.0,
             hi: range.1,
             breaks: &breaks,
+            below: self.view.below,
+            above: self.view.above,
             edges: if mode == Mode::Visible { 0.0 } else { edges },
             geometry,
             edge_plane: doc.edge_plane.as_ref(),
@@ -1088,12 +1165,13 @@ impl Session {
 
     // ---- Export ----
 
-    /// Saves the picture as shown (view, palette, range, edges, alignment) as PNG or JPEG, by extension.
+    /// Saves the picture as shown (view, palette, range, edges, alignment) as PNG or JPEG, by extension. A PNG keeps
+    /// the transparent parts transparent; a JPEG shows the background there (see [`Session::set_background`]).
     pub fn export_render(&mut self, path: &Path) -> Result<String, String> {
         self.refuse_input(path)?;
         self.update_picture()?;
         let c = self.doc.as_ref().and_then(Doc::composite).ok_or("nothing to save")?;
-        palette::save_rgba(c.width, c.height, c.rgba.clone(), path).map_err(|e| e.to_string())?;
+        palette::save_rgba_on(c.width, c.height, c.rgba.clone(), path, self.background).map_err(|e| e.to_string())?;
         Ok(format!("Saved {}", path.display()))
     }
 
@@ -1150,7 +1228,7 @@ impl Session {
     pub fn render_bytes(&mut self, format: palette::RenderFormat) -> Result<Vec<u8>, String> {
         self.update_picture()?;
         let c = self.doc.as_ref().and_then(Doc::composite).ok_or("nothing to save")?;
-        palette::encode_rgba(c.width, c.height, c.rgba.clone(), format).map_err(|e| e.to_string())
+        palette::encode_rgba_on(c.width, c.height, c.rgba.clone(), format, self.background).map_err(|e| e.to_string())
     }
 
     /// The temperatures encoded as `format`: the bytes [`Session::export_temperatures`] writes.
@@ -1289,6 +1367,14 @@ fn edges(breaks: &[f32], lo: f32, hi: f32) -> Vec<f32> {
 fn bands(breaks: &[f32], lo: f32, hi: f32) -> Vec<(f32, f32)> {
     let e = edges(breaks, lo, hi);
     e.iter().copied().zip(e.iter().copied().skip(1)).collect()
+}
+
+/// A number of colours the palette can show: 0 (smooth) or 2 to [`palette::MAX_COLOURS`].
+fn check_colours(n: usize) -> Result<(), String> {
+    if n == 1 || n > palette::MAX_COLOURS {
+        return Err(format!("{n} colours: use 0 (smooth) or 2 to {}", palette::MAX_COLOURS));
+    }
+    Ok(())
 }
 
 /// One break more: the widest band (inside `lo..=hi`) split at its middle. `false` when its middle is no number
