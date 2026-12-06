@@ -150,7 +150,9 @@ pub struct App {
     downloads: Vec<Download>,
     /// The export whose format is being chosen, and the file it was asked for (another file closes it).
     export_choice: Option<(Export, u64)>,
-    /// The separator a CSV export is written with, as last chosen in this window.
+    /// The formats last picked for the picture and the temperatures, and the separator of a CSV, in this window.
+    picture_format: ExportFormat,
+    temperature_format: ExportFormat,
     csv_separator: CsvSeparator,
     /// Leaving a file whose analysis has changes not saved: what was asked, held while the window asks what to do.
     leave: Option<Leave>,
@@ -252,6 +254,17 @@ impl ExportFormat {
             ExportFormat::Temperatures(TemperatureFormat::Tiff) => (format!("{stem}.tiff"), &["tiff", "tif"]),
             ExportFormat::Temperatures(TemperatureFormat::Png16) => (format!("{stem}.png"), &["png"]),
             ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => (format!("{stem}.csv"), &["csv"]),
+        }
+    }
+
+    /// What the format is for, under its label in the chooser.
+    fn detail(self) -> &'static str {
+        match self {
+            ExportFormat::Render(RenderFormat::Png) => "Lossless; transparent parts stay transparent",
+            ExportFormat::Render(RenderFormat::Jpeg) => "Smaller; transparent parts on the background colour",
+            ExportFormat::Temperatures(TemperatureFormat::Tiff) => "Exact; for ImageJ, QGIS, Python",
+            ExportFormat::Temperatures(TemperatureFormat::Png16) => "0.01 K steps, up to 382 °C; small files",
+            ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => "Exact; one image row per line, no header",
         }
     }
 
@@ -470,6 +483,8 @@ impl App {
             open_requested: false,
             downloads: Vec::new(),
             export_choice: None,
+            picture_format: ExportFormat::Render(RenderFormat::Png),
+            temperature_format: ExportFormat::Temperatures(TemperatureFormat::Tiff),
             csv_separator: CsvSeparator::default(),
             leave: None,
             leaving: false,

@@ -681,6 +681,73 @@ impl App {
     }
 
     /// Asks what to do with an analysis not saved before leaving its file: save it, let it go, or stay.
+    /// The format of an export: a list to pick from (with the CSV's separator under it), then Save… asks where
+    /// (a browser downloads it).
+    fn export_window(&mut self, ctx: &egui::Context, what: Export) {
+        let t = theme::tokens(ctx);
+        let (title, mut picked) = match what {
+            Export::Picture => ("Save the picture", self.picture_format),
+            Export::Temperatures => ("Save the temperatures", self.temperature_format),
+        };
+        let csv = |f: ExportFormat| matches!(f, ExportFormat::Temperatures(TemperatureFormat::Csv(_)));
+        let mut save = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::unique(("export format", title))).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(egui::RichText::new(title).strong().size(15.0));
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Format").color(t.muted));
+            ui.add_space(2.0);
+            for &format in super::export_formats(what) {
+                // Each format's lines together, the formats apart.
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.radio_value(&mut picked, format, format.label());
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.label(egui::RichText::new(format.detail()).color(t.muted).size(12.0));
+                });
+                if csv(format) {
+                    ui.add_enabled_ui(csv(picked), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            let id = ui.label("Separator").id;
+                            let shown = super::CSV_SEPARATORS.iter().find(|(s, _)| *s == self.csv_separator).map_or("", |(_, l)| l);
+                            egui::ComboBox::from_id_salt("csv-separator")
+                                .selected_text(shown)
+                                .width(280.0)
+                                .show_ui(ui, |ui| {
+                                    for (s, l) in super::CSV_SEPARATORS {
+                                        ui.selectable_value(&mut self.csv_separator, s, l);
+                                    }
+                                })
+                                .response
+                                .labelled_by(id);
+                        });
+                    });
+                }
+                ui.add_space(8.0);
+            }
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.separator();
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                save = ui.button(if self.browser { "Download" } else { "Save…" }).clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        match what {
+            Export::Picture => self.picture_format = picked,
+            Export::Temperatures => self.temperature_format = picked,
+        }
+        if save {
+            let format = if csv(picked) { ExportFormat::Temperatures(TemperatureFormat::Csv(self.csv_separator)) } else { picked };
+            // Closed first: the desktop's save dialog waits for its answer.
+            self.export_choice = None;
+            self.save_export(format);
+        } else if cancel || modal.should_close() {
+            self.export_choice = None;
+        }
+    }
+
     fn leave_window(&mut self, ctx: &egui::Context) {
         if self.leave.is_none() {
             return;
@@ -753,52 +820,7 @@ impl App {
             self.export_choice = None;
         }
         if let Some((what, _)) = self.export_choice {
-            let mut open = true;
-            let mut chosen = None;
-            let title = match what {
-                Export::Picture => "Save the picture",
-                Export::Temperatures => "Save the temperatures",
-            };
-            egui::Window::new(title).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(
-                ctx,
-                |ui| {
-                    for &format in super::export_formats(what) {
-                        let format = match format {
-                            ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => {
-                                ExportFormat::Temperatures(TemperatureFormat::Csv(self.csv_separator))
-                            }
-                            f => f,
-                        };
-                        if ui.button(format.label()).clicked() {
-                            chosen = Some(format);
-                        }
-                        if matches!(format, ExportFormat::Temperatures(TemperatureFormat::Csv(_))) {
-                            ui.horizontal(|ui| {
-                                ui.add_space(12.0);
-                                let id = ui.label("Separator").id;
-                                let shown = super::CSV_SEPARATORS.iter().find(|(s, _)| *s == self.csv_separator).map_or("", |(_, l)| l);
-                                egui::ComboBox::from_id_salt("csv-separator")
-                                    .selected_text(shown)
-                                    .show_ui(ui, |ui| {
-                                        for (s, l) in super::CSV_SEPARATORS {
-                                            ui.selectable_value(&mut self.csv_separator, s, l);
-                                        }
-                                    })
-                                    .response
-                                    .labelled_by(id);
-                            });
-                        }
-                    }
-                },
-            );
-            if let Some(format) = chosen {
-                // Closed first: the desktop's save dialog waits for its answer.
-                self.export_choice = None;
-                self.save_export(format);
-            }
-            if !open || chosen.is_some() {
-                self.export_choice = None;
-            }
+            self.export_window(ctx, what);
         }
         let mut open = self.show_shortcuts;
         egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {

@@ -952,7 +952,8 @@ fn in_a_browser_files_come_as_bytes_and_leave_as_downloads() {
     h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Picture…").click();
     h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "PNG image").click();
+    h.get_by_role_and_label(Role::RadioButton, "PNG image").click();
+    h.get_by_role_and_label(Role::Button, "Download").click();
     h.run_steps(2);
     let downloads = h.state_mut().take_downloads();
     assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r-render.png"]);
@@ -960,34 +961,39 @@ fn in_a_browser_files_come_as_bytes_and_leave_as_downloads() {
     settle(&mut desktop);
     desktop.state_mut().command("export.render", &json!({ "path": dir.join("d.png") })).unwrap();
     assert_eq!(downloads[0].bytes, std::fs::read(dir.join("d.png")).unwrap());
-    assert!(h.query_by_role_and_label(Role::Button, "PNG image").is_none(), "the chooser closed");
+    assert!(h.query_by_label("PNG image").is_none(), "the chooser closed");
     // Temperatures as TIFF.
     h.get_by_role_and_label(Role::Button, "Temperatures…").click();
     h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "TIFF, °C (32-bit float)").click();
+    h.get_by_role_and_label(Role::RadioButton, "TIFF, °C (32-bit float)").click();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::Button, "Download").click();
     h.run_steps(2);
     let downloads = h.state_mut().take_downloads();
     assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r.tiff"], "as the desktop's dialog suggests");
     // As CSV for a spreadsheet: the bytes the desktop's command writes.
     h.get_by_role_and_label(Role::Button, "Temperatures…").click();
     h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "CSV, °C (text, for spreadsheets)").click();
+    h.get_by_role_and_label(Role::RadioButton, "CSV, °C (text, for spreadsheets)").click();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::Button, "Download").click();
     h.run_steps(2);
     let downloads = h.state_mut().take_downloads();
     assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r.csv"]);
     desktop.state_mut().command("export.temperatures", &json!({ "path": dir.join("d.csv") })).unwrap();
     assert_eq!(downloads[0].bytes, std::fs::read(dir.join("d.csv")).unwrap());
-    // With semicolons for Excel in German or French, chosen beside it (and kept for the next export).
-    for _ in 0..2 {
+    // With semicolons for Excel in German or French, chosen under it; CSV and the separator are kept for the next
+    // export, so the second time it is only Download.
+    for first in [true, false] {
         h.get_by_role_and_label(Role::Button, "Temperatures…").click();
         h.run_steps(2);
-        if h.query_by_label("Semicolon, decimal comma (Excel in German, French)").is_none() {
+        if first {
             h.get_by_label("Separator").click();
             h.run_steps(2);
             h.get_by_label("Semicolon, decimal comma (Excel in German, French)").click();
             h.run_steps(2);
         }
-        h.get_by_role_and_label(Role::Button, "CSV, °C (text, for spreadsheets)").click();
+        h.get_by_role_and_label(Role::Button, "Download").click();
         h.run_steps(2);
         let downloads = h.state_mut().take_downloads();
         desktop.state_mut().command("export.temperatures", &json!({ "path": dir.join("s.csv"), "separator": "semicolon" })).unwrap();
@@ -999,10 +1005,15 @@ fn in_a_browser_files_come_as_bytes_and_leave_as_downloads() {
     desktop.run_steps(2);
     desktop.get_by_role_and_label(Role::Button, "Temperatures…").click();
     desktop.run_steps(2);
-    assert!(desktop.query_by_role_and_label(Role::Button, "CSV, °C (text, for spreadsheets)").is_some());
+    assert!(desktop.query_by_role_and_label(Role::Button, "Save…").is_some());
     desktop.key_press(egui::Key::Escape);
     desktop.run_steps(2);
-    assert!(desktop.query_by_role_and_label(Role::Button, "CSV, °C (text, for spreadsheets)").is_none());
+    assert!(desktop.query_by_role_and_label(Role::Button, "Save…").is_none(), "Escape closes it");
+    desktop.get_by_role_and_label(Role::Button, "Temperatures…").click();
+    desktop.run_steps(2);
+    desktop.get_by_role_and_label(Role::Button, "Cancel").click();
+    desktop.run_steps(2);
+    assert!(desktop.query_by_role_and_label(Role::Button, "Save…").is_none(), "and so does Cancel");
 }
 
 #[test]
