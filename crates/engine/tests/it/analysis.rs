@@ -720,6 +720,8 @@ fn drawn_ellipses_and_polygons_are_added_moved_saved_and_copied() {
     s.run("measure.add", &json!({"items": [{"shape": {"ellipse": [4.4, 4.4, 4.6, 4.6]}, "name": "Dot"}]})).unwrap();
     let dot = s.doc().unwrap().measurements.len() - 1;
     assert!(s.drag_shape(dot, Shape::Ellipse { x1: 5.0, y1: 5.0, x2: 5.2, y2: 5.2 }).is_err());
+    // Or made flat, though its half-pixel radius still holds a centre: a saved analysis would refuse it.
+    assert!(s.drag_shape(dot, Shape::Ellipse { x1: 5.5, y1: 4.0, x2: 5.5, y2: 7.0 }).unwrap_err().contains("width and a height"));
     s.run("measure.remove", &json!({"name": "Dot"})).unwrap();
     // The readings follow a change of shape and of parameters.
     let before = s.readings()[roof].0;

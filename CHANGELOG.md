@@ -17,7 +17,9 @@
   bottom edge were missed. Pasting all measurements fails, as with a box, when one of the camera's ellipses that
   reaches past its image doesn't fit on the other image. A box a camera stores backwards (negative width or height)
   reads its pixels, where it showed no temperature. Ctrl+Shift+drag (Cmd+Shift+drag) draws an ellipse, where it drew
-  a box as Shift+drag still does.
+  a box as Shift+drag still does. While a line, polyline or polygon is drawn and the shortcuts, About or export
+  window is open, Esc closes the window and keeps the drawing (it cancelled the drawing), and Enter and Backspace
+  leave the drawing alone (they ended it or took back a point).
 - Temperatures can be exported as CSV (roadmap P1): text in °C, one image row per line, exact to the bit (each
   value the shortest decimal that reads back the same), `NaN` where a pixel has none. Separated by commas with a
   decimal point, by semicolons with a decimal comma (as Excel in German or French opens it), or by tabs. Export ›

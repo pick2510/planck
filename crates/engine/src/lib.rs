@@ -1375,6 +1375,12 @@ impl Session {
         // An ellipse or polygon moved or reshaped so that it holds no pixel's centre (a polygon's corners on one
         // line, a tiny ellipse between centres) is not taken: it would read nothing, and a saved analysis holding it
         // would be refused. A camera's ellipse as the file holds it stays acceptable.
+        // An ellipse made flat (no width or no height) likewise, as a saved analysis refuses it, unless the file
+        // holds one so.
+        let flat = |s: &Shape| matches!(*s, Shape::Ellipse { x1, y1, x2, y2 } if x1 == x2 || y1 == y2);
+        if flat(&shape) && !doc.t.measurements.iter().any(|f| flat(&f.shape)) {
+            return Err("an ellipse needs a width and a height".to_owned());
+        }
         if matches!(shape, Shape::Ellipse { .. } | Shape::Polygon { .. }) && !doc.t.measurements.iter().any(|f| f.shape == shape) {
             let mut any = false;
             Measurement { label: String::new(), shape: shape.clone() }.for_each_pixel(&doc.t, |_, _| any = true);

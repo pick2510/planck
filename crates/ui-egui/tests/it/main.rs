@@ -2374,3 +2374,29 @@ fn an_ellipse_is_added_or_drawn_and_resized_by_its_box() {
     assert_eq!((nx1, ny1), (x1, y1));
     assert!(nx2 < x2 && ny2 < y2, "{x2},{y2} → {nx2},{ny2}");
 }
+
+#[test]
+fn a_polygon_off_the_canvas_is_not_grabbed_by_its_label() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    // At the image's right edge; zoomed in about the middle, it lies right of the canvas.
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": {"polygon": [[74, 20], [79.5, 20], [79.5, 30]]}, "name": "Far" }] })).unwrap();
+    let zoomed = |h: &mut Harness<'_, App>| {
+        h.state_mut().command("ui.fit", &json!(null)).unwrap();
+        for _ in 0..4 {
+            h.state_mut().command("ui.zoomIn", &json!(null)).unwrap();
+            h.run_steps(1);
+        }
+        h.run_steps(1);
+    };
+    let before = h.state().session().doc().unwrap().measurements[0].shape.clone();
+    // Drags across the canvas's right part, where its label would be pushed in: each pans, the polygon stays.
+    for x in (620..=700).step_by(40) {
+        for y in (165..=205).step_by(20) {
+            zoomed(&mut h);
+            let at = egui::pos2(x as f32, y as f32);
+            drag(&mut h, at, at - egui::vec2(60.0, -30.0));
+            assert_eq!(h.state().session().doc().unwrap().measurements[0].shape, before, "a drag from {at:?}");
+        }
+    }
+}

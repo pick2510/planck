@@ -1921,7 +1921,9 @@ impl App {
                         .windows(2)
                         .chain(closing.as_ref().map(<[Pos2; 2]>::as_slice))
                         .any(|w| matches!(w, [a, b] if hit::segment_distance(p, *a, *b) <= GRAB_RADIUS / 2.0 + 2.0));
+                    // Only where the label is drawn: a polygon off the canvas has none to grab.
                     let on_label = matches!(shape, Shape::Polygon { .. })
+                        && Rect::from_points(&screen).intersects(area)
                         && box_label_rect(
                             painter,
                             Rect::from_points(&screen),
