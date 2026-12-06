@@ -273,7 +273,7 @@ fn deliver(inbox: &RefCell<Inbox>, ticket: u64, mut problems: Vec<String>, therm
     let mut files = std::mem::take(&mut inbox.reading);
     if thermogram && !files.is_empty() && files.iter().all(|(name, _)| planck_engine::analysis::may_be_sidecar(name)) {
         files.clear();
-        problems.push("the analysis given with it was not applied".to_owned());
+        problems.push("no thermogram given could be read, so the analysis given with it is not applied".to_owned());
     }
     if !files.is_empty() || problems.is_empty() {
         inbox.files = Some(files);

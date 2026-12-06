@@ -688,6 +688,8 @@ impl App {
         let (save, discard, cancel) = (if self.browser { "Download" } else { "Save" }, "Don't save", "Cancel");
         // Elsewhere, when the file's folder can't be written (a browser downloads it anyway).
         let save_as = (!self.browser).then_some("Save as…");
+        // Applying the file's own sidecar (back to what was saved): Save would first write over it.
+        let own = matches!((&self.leave, self.session.doc()), (Some(super::Leave::Apply(p)), Some(d)) if *p == planck_engine::analysis::sidecar_path(&d.path));
         let mut chosen = None;
         let modal = egui::Modal::new(egui::Id::unique("unsaved analysis")).show(ctx, |ui| {
             ui.set_max_width(360.0);
@@ -703,7 +705,7 @@ impl App {
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                for (which, label) in [(0, Some(save)), (3, save_as), (1, Some(discard)), (2, Some(cancel))] {
+                for (which, label) in [(0, (!own).then_some(save)), (3, save_as), (1, Some(discard)), (2, Some(cancel))] {
                     if let Some(label) = label
                         && ui.button(label).clicked()
                     {
