@@ -952,7 +952,8 @@ fn in_a_browser_files_come_as_bytes_and_leave_as_downloads() {
     h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Picture…").click();
     h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "PNG image").click();
+    h.get_by_role_and_label(Role::RadioButton, "PNG image").click();
+    h.get_by_role_and_label(Role::Button, "Download").click();
     h.run_steps(2);
     let downloads = h.state_mut().take_downloads();
     assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r-render.png"]);
@@ -960,14 +961,79 @@ fn in_a_browser_files_come_as_bytes_and_leave_as_downloads() {
     settle(&mut desktop);
     desktop.state_mut().command("export.render", &json!({ "path": dir.join("d.png") })).unwrap();
     assert_eq!(downloads[0].bytes, std::fs::read(dir.join("d.png")).unwrap());
-    assert!(h.query_by_role_and_label(Role::Button, "PNG image").is_none(), "the chooser closed");
+    assert!(h.query_by_label("PNG image").is_none(), "the chooser closed");
     // Temperatures as TIFF.
     h.get_by_role_and_label(Role::Button, "Temperatures…").click();
     h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "TIFF, °C (32-bit float)").click();
+    h.get_by_role_and_label(Role::RadioButton, "TIFF, °C (32-bit float)").click();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::Button, "Download").click();
     h.run_steps(2);
     let downloads = h.state_mut().take_downloads();
     assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r.tiff"], "as the desktop's dialog suggests");
+    // As CSV for a spreadsheet: the bytes the desktop's command writes.
+    h.get_by_role_and_label(Role::Button, "Temperatures…").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "CSV, °C (text, for spreadsheets)").click();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::Button, "Download").click();
+    h.run_steps(2);
+    let downloads = h.state_mut().take_downloads();
+    assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r.csv"]);
+    desktop.state_mut().command("export.temperatures", &json!({ "path": dir.join("d.csv") })).unwrap();
+    assert_eq!(downloads[0].bytes, std::fs::read(dir.join("d.csv")).unwrap());
+    // With semicolons for Excel in German or French, chosen under it; CSV and the separator are kept for the next
+    // export, so the second time it is only Download.
+    for first in [true, false] {
+        h.get_by_role_and_label(Role::Button, "Temperatures…").click();
+        h.run_steps(2);
+        if first {
+            h.get_by_label("Separator").click();
+            h.run_steps(2);
+            h.get_by_label("Semicolon, decimal comma (Excel in German, French)").click();
+            h.run_steps(2);
+        }
+        h.get_by_role_and_label(Role::Button, "Download").click();
+        h.run_steps(2);
+        let downloads = h.state_mut().take_downloads();
+        desktop.state_mut().command("export.temperatures", &json!({ "path": dir.join("s.csv"), "separator": "semicolon" })).unwrap();
+        assert_eq!(downloads[0].bytes, std::fs::read(dir.join("s.csv")).unwrap());
+        assert!(!downloads[0].bytes.contains(&b'.'));
+    }
+    // The uncertainty map: a chooser of one entry, then the bytes the desktop's command writes.
+    for s in [&mut h, &mut desktop] {
+        s.state_mut().command("params.uncertainty", &json!({ "emissivity": 0.02 })).unwrap();
+    }
+    h.get_by_role_and_label(Role::Button, "Uncertainty\nmap…").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Download").click();
+    h.run_steps(2);
+    let downloads = h.state_mut().take_downloads();
+    assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["r-uncertainty.tiff"]);
+    desktop.state_mut().command("export.uncertainty", &json!({ "path": dir.join("u.tiff") })).unwrap();
+    assert_eq!(downloads[0].bytes, std::fs::read(dir.join("u.tiff")).unwrap());
+    // The desktop chooses the format first too, then asks where (its dialog isn't opened here).
+    desktop.get_by_role_and_label(Role::Tab, "Export").click();
+    desktop.run_steps(2);
+    desktop.get_by_role_and_label(Role::Button, "Temperatures…").click();
+    desktop.run_steps(2);
+    assert!(desktop.query_by_role_and_label(Role::Button, "Save…").is_some());
+    desktop.key_press(egui::Key::Escape);
+    desktop.run_steps(2);
+    assert!(desktop.query_by_role_and_label(Role::Button, "Save…").is_none(), "Escape closes it");
+    desktop.get_by_role_and_label(Role::Button, "Temperatures…").click();
+    desktop.run_steps(2);
+    // Escape on the open separator list closes the list, not the chooser.
+    desktop.get_by_role_and_label(Role::RadioButton, "CSV, °C (text, for spreadsheets)").click();
+    desktop.run_steps(1);
+    desktop.get_by_label("Separator").click();
+    desktop.run_steps(2);
+    desktop.key_press(egui::Key::Escape);
+    desktop.run_steps(2);
+    assert!(desktop.query_by_role_and_label(Role::Button, "Save…").is_some(), "the chooser stays");
+    desktop.get_by_role_and_label(Role::Button, "Cancel").click();
+    desktop.run_steps(2);
+    assert!(desktop.query_by_role_and_label(Role::Button, "Save…").is_none(), "and so does Cancel");
 }
 
 #[test]

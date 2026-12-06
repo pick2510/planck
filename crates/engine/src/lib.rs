@@ -1440,7 +1440,7 @@ impl Session {
     }
 
     /// Saves the temperatures in `format`, or by extension when `None`: .tif/.tiff as 32-bit float °C, .png as
-    /// 16-bit centikelvin.
+    /// 16-bit centikelvin, .csv as text in °C.
     pub fn export_temperatures(&mut self, path: &Path, format: Option<TemperatureFormat>) -> Result<String, String> {
         self.refuse_input(path)?;
         let doc = self.doc.as_ref().ok_or("no file is open")?;
@@ -1449,12 +1449,14 @@ impl Session {
             None => match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
                 Some("png") => TemperatureFormat::Png16,
                 Some("tif" | "tiff") => TemperatureFormat::Tiff,
-                _ => return Err("temperatures are exported as .tif, .tiff or .png".to_owned()),
+                Some("csv") => TemperatureFormat::Csv(plain::CsvSeparator::Comma),
+                _ => return Err("temperatures are exported as .tif, .tiff, .png or .csv".to_owned()),
             },
         };
         match format {
             TemperatureFormat::Png16 => plain::write_png16(&doc.t, path),
             TemperatureFormat::Tiff => plain::write_tiff(&doc.t, path),
+            TemperatureFormat::Csv(sep) => plain::write_csv(&doc.t, path, sep),
         }
         .map_err(|e| e.to_string())?;
         Ok(format!("Saved {}", path.display()))
@@ -1538,18 +1540,36 @@ impl Session {
         match format {
             TemperatureFormat::Png16 => plain::png16_bytes(&doc.t),
             TemperatureFormat::Tiff => plain::tiff_bytes(&doc.t),
+            TemperatureFormat::Csv(sep) => plain::csv_bytes(&doc.t, sep),
         }
         .map_err(|e| e.to_string())
     }
 
-    /// Never write over the thermogram being viewed.
-    fn refuse_input(&self, path: &Path) -> Result<(), String> {
-        match self.doc.as_ref() {
-            Some(doc) if planck_thermogram::same_file(path, &doc.path) => {
-                Err("refusing to overwrite the open thermogram; choose another name".to_owned())
-            }
-            _ => Ok(()),
+    /// Never write over the thermogram being viewed, or a saved analysis: an error naming which, for a save to
+    /// `path`. Every save the engine makes checks it; a screen saving bytes of its own calls it too.
+    pub fn refuse_input(&self, path: &Path) -> Result<(), String> {
+        if let Some(doc) = self.doc.as_ref()
+            && planck_thermogram::same_file(path, &doc.path)
+        {
+            return Err("refusing to overwrite the open thermogram; choose another name".to_owned());
         }
+        // Any saved analysis, by its name: a .json file (this file's or another's, saved beside it or elsewhere by
+        // Save Analysis As), before it exists, however the path is spelled (relative, in other case), and also when
+        // the name given is a link, or a chain of links, to one (the write would follow them, and create it if it is
+        // missing). No export is JSON. Its own under another name too, if it exists.
+        let json = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(".json"));
+        let mut named = json(path) || std::fs::canonicalize(path).is_ok_and(|p| json(&p));
+        let mut hop = path.to_path_buf();
+        for _ in 0..40 {
+            let Ok(target) = std::fs::read_link(&hop) else { break };
+            hop = hop.parent().map_or_else(|| target.clone(), |dir| dir.join(&target));
+            named |= json(&hop);
+        }
+        let own = self.doc.as_ref().is_some_and(|doc| planck_thermogram::same_file(path, &analysis::sidecar_path(&doc.path)));
+        if named || own {
+            return Err("refusing to write over a .json file (a saved analysis); choose another name".to_owned());
+        }
+        Ok(())
     }
 }
 
@@ -1576,6 +1596,8 @@ pub enum TemperatureFormat {
     Tiff,
     /// 16-bit grayscale PNG, centikelvin.
     Png16,
+    /// CSV text, °C, one image row per line, separated so ([`plain::csv_bytes`]).
+    Csv(plain::CsvSeparator),
 }
 
 /// A shape to place: inside the image (a line's or polyline's every point), and a box covering at least one whole

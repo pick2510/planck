@@ -364,7 +364,13 @@ fn exports_write_new_files_and_never_the_open_one() {
     tiff(&file, 8, 6, 20.0);
     let original = std::fs::read(&file).unwrap();
     let mut s = opened(&file);
-    for (id, out) in [("export.render", "r.png"), ("export.render", "r.jpg"), ("export.temperatures", "t.tiff"), ("export.temperatures", "t.png")] {
+    for (id, out) in [
+        ("export.render", "r.png"),
+        ("export.render", "r.jpg"),
+        ("export.temperatures", "t.tiff"),
+        ("export.temperatures", "t.png"),
+        ("export.temperatures", "t.csv"),
+    ] {
         let path = dir.join(out);
         s.run(id, &json!({ "path": path })).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0, "{out}");
@@ -381,6 +387,41 @@ fn exports_write_new_files_and_never_the_open_one() {
     assert_eq!(Thermogram::open(&dir.join("named")).unwrap().celsius(), back.celsius());
     assert_eq!(Thermogram::open(&dir.join("x.tiff")).unwrap().format, SourceFormat::Png16);
     assert_eq!(std::fs::read(&file).unwrap(), original);
+    // Nor over its saved analysis, whatever format is chosen.
+    let sidecar = planck_engine::analysis::sidecar_path(&file);
+    // Also before it exists.
+    assert!(s.refuse_input(&sidecar).unwrap_err().contains("saved analysis"));
+    assert!(!sidecar.exists());
+    s.run("analysis.save", &json!({})).unwrap();
+    let saved = std::fs::read(&sidecar).unwrap();
+    for (id, params) in [
+        ("export.temperatures", json!({ "path": sidecar, "format": "csv" })),
+        ("export.temperatures", json!({ "path": sidecar, "format": "tiff" })),
+        ("export.render", json!({ "path": sidecar })),
+    ] {
+        assert!(s.run(id, &params).unwrap_err().contains("saved analysis"), "{id} {params}");
+    }
+    assert_eq!(std::fs::read(&sidecar).unwrap(), saved);
+    // Nor over another file's, or any spelled otherwise.
+    for name in ["other.jpg.planck.json", "X.PLANCK.JSON", "site-visit.json"] {
+        let p = dir.join(name);
+        assert!(s.run("export.temperatures", &json!({ "path": p, "format": "csv" })).unwrap_err().contains("saved analysis"), "{name}");
+        assert!(!p.exists());
+    }
+    // Nor through a link to one, whether it exists yet or not.
+    #[cfg(unix)]
+    for (link, target) in [
+        ("via.csv", sidecar.clone()),
+        ("dangling.csv", dir.join("later.json")),
+        ("chain.csv", dir.join("dangling.csv")),
+        ("relative.csv", std::path::PathBuf::from("relative.json")),
+    ] {
+        let link = dir.join(link);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(s.run("export.temperatures", &json!({ "path": link })).unwrap_err().contains("saved analysis"), "{}", link.display());
+    }
+    assert_eq!(std::fs::read(&sidecar).unwrap(), saved);
+    assert!(!dir.join("later.json").exists());
 }
 
 #[test]
@@ -720,6 +761,7 @@ fn saving_as_bytes_gives_the_bytes_a_file_gets() {
     s.export_render(&dir.join("r.jpg")).unwrap();
     s.export_temperatures(&dir.join("t.tiff"), None).unwrap();
     s.export_temperatures(&dir.join("t.png"), None).unwrap();
+    s.export_temperatures(&dir.join("t.csv"), None).unwrap();
     let file = |n: &str| std::fs::read(dir.join(n)).unwrap();
     use planck_engine::TemperatureFormat;
     use planck_thermogram::palette::RenderFormat;
@@ -727,10 +769,12 @@ fn saving_as_bytes_gives_the_bytes_a_file_gets() {
     assert_eq!(s.render_bytes(RenderFormat::Jpeg).unwrap(), file("r.jpg"));
     assert_eq!(s.temperatures_bytes(TemperatureFormat::Tiff).unwrap(), file("t.tiff"));
     assert_eq!(s.temperatures_bytes(TemperatureFormat::Png16).unwrap(), file("t.png"));
+    assert_eq!(s.temperatures_bytes(TemperatureFormat::Csv(Default::default())).unwrap(), file("t.csv"));
     // The same file given as bytes reads the same.
     let mut b = Session::default();
     b.open_files(vec![("flir_c2.jpg".to_owned(), std::fs::read(flir()).unwrap())]).unwrap();
     assert_eq!(b.temperatures_bytes(TemperatureFormat::Tiff).unwrap(), file("t.tiff"));
+    assert_eq!(b.temperatures_bytes(TemperatureFormat::Csv(Default::default())).unwrap(), file("t.csv"));
 }
 
 #[test]

@@ -6,12 +6,14 @@
 //! ```
 //!
 //! A script has one JSON object per line; blank lines and lines starting with `#` are skipped. The first line may
-//! set the window: `{"width": 1366, "height": 800, "pixelsPerPoint": 2, "theme": "light"}` (these are the
-//! defaults, with the theme following the system, which is dark here). Then, one per line:
+//! set the window: `{"width": 1366, "height": 800, "pixelsPerPoint": 2, "theme": "light", "browser": false}` (these
+//! are the defaults, with the theme following the system, which is dark here). `"browser": true` shows the
+//! viewer as the web page does (files given as bytes, choosers and downloads instead of the system's dialogs;
+//! downloads are dropped). Then, one per line:
 //!
 //! | Step | Does |
 //! |---|---|
-//! | `{"open": "path"}` | opens a file as the Open dialog does (relative to the script's folder) |
+//! | `{"open": "path"}` | opens a file as the Open dialog does (relative to the script's folder); in browser mode, that one file as the page's picker gives it (by name and bytes, no folder to browse) |
 //! | `{"cmd": "id", "params": {…}}` | runs a command by id: the engine's (`planck-cli commands`) or the window's (`ui.*`) |
 //! | `{"settle": true}` | draws frames until the folder search, the parallax fit and the strip's thumbnails are done |
 //! | `{"steps": n}` | draws `n` frames |
@@ -92,7 +94,7 @@ fn run_script(script: &Path) -> Result<(), Failure> {
     let mut ppp = 2.0_f32;
     let mut start = Start::default();
     if let Some((line, first)) = steps.first()
-        && first.keys().all(|k| matches!(k.as_str(), "width" | "height" | "pixelsPerPoint" | "theme"))
+        && first.keys().all(|k| matches!(k.as_str(), "width" | "height" | "pixelsPerPoint" | "theme" | "browser"))
     {
         let at = format!("{}:{line}", script.display());
         let num = |k: &str, lo: f32, hi: f32| -> Result<Option<f32>, Failure> {
@@ -116,6 +118,9 @@ fn run_script(script: &Path) -> Result<(), Failure> {
             let choice = t.as_str().and_then(theme::parse_choice);
             start.theme = Some(choice.ok_or_else(|| Failure::Script(format!("{at}: theme is system, light or dark")))?);
         }
+        if let Some(b) = first.get("browser") {
+            start.browser = b.as_bool().ok_or_else(|| Failure::Script(format!("{at}: browser is true or false")))?;
+        }
         steps.remove(0);
     }
     let mut h: Harness<'static, App> = Harness::builder()
@@ -132,6 +137,8 @@ fn run_script(script: &Path) -> Result<(), Failure> {
             Failure::Step(e) => Failure::Step(format!("{at}: {e}")),
             Failure::Script(e) => Failure::Script(format!("{at}: {e}")),
         })?;
+        // A browser's saved files, dropped rather than kept until the end.
+        drop(h.state_mut().take_downloads());
     }
     Ok(())
 }
@@ -194,7 +201,14 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
             (Some(Ok(dir)), Some(name)) => dir.join(name),
             _ => path,
         };
-        h.state_mut().open_path(&path);
+        if h.state().is_browser() {
+            // As the page gives a picked file: by name and bytes.
+            let bytes = std::fs::read(&path).map_err(|e| Failure::Step(format!("{}: {e}", path.display())))?;
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            h.state_mut().open_files(vec![(name, bytes)]);
+        } else {
+            h.state_mut().open_path(&path);
+        }
         settle(h)?;
         let status = &h.state().session().status;
         if let Some(e) = status.strip_prefix("error: ") {

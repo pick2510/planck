@@ -174,3 +174,59 @@ fn hostile_csv_never_panics() {
         assert!(ok.is_ok(), "{case:?}");
     }
 }
+
+#[test]
+fn a_csv_export_reads_back_bit_for_bit() {
+    // Awkward values, a first row without temperatures and a missing last pixel: the text holds them exactly.
+    let nan = f32::NAN;
+    // A subnormal, a huge value and -0 too; infinity has no temperature, so it is written NaN.
+    let celsius = vec![nan, nan, nan, 0.1, -40.123_456, 1e-7, 12_345.678, -0.0, f32::from_bits(1), 1e30, f32::INFINITY, nan];
+    let t = planck_thermogram::Thermogram::new(3, 4, celsius.clone(), planck_thermogram::SourceFormat::Tiff).unwrap();
+    let text = planck_thermogram::plain::csv_bytes(&t, Default::default()).unwrap();
+    let s = String::from_utf8(text.clone()).unwrap();
+    assert_eq!(s.lines().count(), 4, "{s}");
+    assert!(s.starts_with("NaN,NaN,NaN\n0.1,-40.123455,") && s.ends_with(",NaN\n"), "{s}");
+    let back = read_csv(&text, Unit::Celsius).unwrap();
+    assert_eq!((back.width, back.height), (3, 4));
+    for (a, b) in t.celsius().iter().zip(&back.celsius) {
+        assert!(a.to_bits() == b.to_bits() || (!a.is_finite() && b.is_nan()), "{a} became {b}");
+    }
+    // With a semicolon and a decimal comma, or with tabs: the same numbers, read back as exactly.
+    use planck_thermogram::plain::CsvSeparator;
+    for (sep, start) in [(CsvSeparator::Semicolon, "NaN;NaN;NaN\n0,1;-40,123455;1e-7"), (CsvSeparator::Tab, "NaN\tNaN\tNaN\n0.1\t-40.123455\t")] {
+        let text = planck_thermogram::plain::csv_bytes(&t, sep).unwrap();
+        let s = String::from_utf8(text.clone()).unwrap();
+        let start = start.replace("1e-7", "0,0000001");
+        assert!(s.starts_with(&start), "{sep:?}: {s}");
+        let again = read_csv(&text, Unit::Celsius).unwrap();
+        assert_eq!((again.width, again.height), (3, 4));
+        for (a, b) in back.celsius.iter().zip(&again.celsius) {
+            assert!(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()), "{sep:?}: {a} became {b}");
+        }
+    }
+}
+
+#[test]
+fn a_csv_export_one_pixel_wide_reads_back_with_every_separator() {
+    // No separator on a line: a decimal comma must not be taken for one.
+    use planck_thermogram::plain::CsvSeparator;
+    let celsius = vec![12.5, f32::NAN, -3.25, 7.0];
+    let t = planck_thermogram::Thermogram::new(1, 4, celsius.clone(), planck_thermogram::SourceFormat::Tiff).unwrap();
+    for sep in [CsvSeparator::Comma, CsvSeparator::Semicolon, CsvSeparator::Tab] {
+        let text = planck_thermogram::plain::csv_bytes(&t, sep).unwrap();
+        let back = read_csv(&text, Unit::Celsius).unwrap();
+        assert_eq!((back.width, back.height), (1, 4), "{sep:?}: {}", String::from_utf8_lossy(&text));
+        for (a, b) in celsius.iter().zip(&back.celsius) {
+            assert!(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()), "{sep:?}: {a} became {b}");
+        }
+    }
+}
+
+#[test]
+fn a_csv_export_too_large_is_refused_not_run_out_of_memory() {
+    // One row of 16 Mi pixels, each written with 48 characters: about 800 MiB of text, refused well before that.
+    let n = 16 << 20;
+    let t = planck_thermogram::Thermogram::new(n, 1, vec![-f32::from_bits(1); n], planck_thermogram::SourceFormat::Tiff).unwrap();
+    let e = planck_thermogram::plain::csv_bytes(&t, Default::default()).unwrap_err().to_string();
+    assert!(e.contains("larger than 512 MiB"), "{e}");
+}
