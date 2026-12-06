@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Radiometry documented and verified (roadmap P0, mathematical verification): `docs/radiometry.md` states every
+  equation from raw value to object temperature with its published source, its assumptions and its bounds, and a
+  table of how much each parameter moves the result. Tests check planck against worked examples computed
+  independently (`docs/radiometry-reference.py`), round trips over 1 620 synthetic scenes per calibration to within
+  0.001 K, every pixel of generated files, and the behaviour at the limits.
+  Parameters under which almost none of the object's radiation reaches the camera (`ε·τ·w` at the rounding of a
+  double, e.g. very long distances in humid air) are refused with that reason, instead of giving no temperatures
+  without one. Pixels left without a temperature are counted: in the file's notes when it opens, and in the status
+  message when parameters change.
+
 - Transparency: temperatures below or above a threshold get no colour (Transparent below and Transparent above on
   the inspector's colour scale, each switched on and off). The photo shows through in the Overlay view, the
   background in the Thermal view; the colour bar shows those parts as a checkerboard with a line at each threshold.

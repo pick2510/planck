@@ -1157,8 +1157,11 @@ impl Session {
             self.fit_range();
         }
         self.invalidate();
+        let without = self.doc.as_ref().map_or(0, |d| d.t.without_temperature());
         match r.problem() {
-            None => "Temperatures recomputed".to_owned(),
+            None if without == 0 => "Temperatures recomputed".to_owned(),
+            None if without == 1 => "Temperatures recomputed (1 pixel has none with these parameters)".to_owned(),
+            None => format!("Temperatures recomputed ({without} pixels have none with these parameters)"),
             Some(p) => format!("No temperatures: {p}"),
         }
     }

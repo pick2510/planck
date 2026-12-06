@@ -86,15 +86,15 @@ with particular strengths in scientific applications and automation.
 
 ### Mathematical verification
 
-- [ ] Document all radiometric equations and their scientific references
-- [ ] Generate synthetic radiometric reference datasets
-- [ ] Validate the forward and inverse Planck transformations
-- [ ] Validate numerical stability and physical parameter bounds
-- [ ] Test the emissivity correction
-- [ ] Test the reflected temperature correction
-- [ ] Test the atmospheric transmission correction
-- [ ] Test the external optics correction
-- [ ] Analyse the sensitivity to the radiometric parameters
+- [x] Document all radiometric equations and their scientific references
+- [x] Generate synthetic radiometric reference datasets
+- [x] Validate the forward and inverse Planck transformations
+- [x] Validate numerical stability and physical parameter bounds
+- [x] Test the emissivity correction
+- [x] Test the reflected temperature correction
+- [x] Test the atmospheric transmission correction
+- [x] Test the external optics correction
+- [x] Analyse the sensitivity to the radiometric parameters
 
 ### Independent software validation
 

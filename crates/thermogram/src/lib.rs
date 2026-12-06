@@ -185,6 +185,11 @@ impl Thermogram {
         self.metadata.radiometry = Some(radiometry);
     }
 
+    /// How many pixels have no temperature.
+    pub fn without_temperature(&self) -> usize {
+        self.celsius.iter().filter(|t| !t.is_finite()).count()
+    }
+
     /// Raw sensor value at a pixel (radiometric files only).
     pub fn raw_at(&self, x: usize, y: usize) -> Option<u16> {
         if x >= self.width || y >= self.height {

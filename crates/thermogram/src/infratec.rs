@@ -99,6 +99,11 @@ pub fn read(data: &[u8]) -> Result<Thermogram> {
             if outside > 0 {
                 notes.push(format!("{outside} pixels lie outside the calibration table: no temperature there"));
             }
+            match thermogram.without_temperature().saturating_sub(outside) {
+                0 => {}
+                1 => notes.push("1 more pixel has no temperature with the stored parameters".to_owned()),
+                n => notes.push(format!("{n} more pixels have no temperature with the stored parameters")),
+            }
         }
         if let Calibration::Table { wavelength_um, .. } = radiometry.calibration
             && !(8.0..=14.0).contains(&wavelength_um)

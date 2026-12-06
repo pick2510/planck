@@ -110,6 +110,8 @@ Byte offsets [tags]: valid flag 0 (u32, 1 = valid), latitude reference 8 (`N`/`S
 
 ## From raw values to temperatures
 
+The equations, their sources, their bounds and how they are verified: [radiometry.md](radiometry.md). In short:
+
 [physics] A radiometric camera's raw value is linear in the radiation reaching the detector. The camera stores a
 fitted calibration (Planck R1, R2, B, F, O) that maps black-body temperature T (kelvin) to raw value:
 
