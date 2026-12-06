@@ -27,6 +27,7 @@ pub mod palette;
 pub mod plain;
 pub mod radiometry;
 pub mod testo;
+pub mod uncertainty;
 pub mod units;
 
 use std::path::Path;

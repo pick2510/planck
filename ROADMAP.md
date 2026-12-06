@@ -114,7 +114,8 @@ with particular strengths in scientific applications and automation.
 - [ ] Establish controlled experimental validation procedures
 - [ ] Validate against calibrated black-body radiation sources
 - [ ] Investigate camera-specific measurement uncertainties
-- [ ] Propagate temperature uncertainty
+- [x] Propagate temperature uncertainty (from uncertainties the user assumes for the parameters;
+  [docs/radiometry.md](docs/radiometry.md), section 8)
 - [ ] Document the limitations that unavailable calibration information causes
 
 ### Quality assurance

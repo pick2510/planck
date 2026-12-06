@@ -3,6 +3,7 @@
 mod compare;
 mod fixture;
 mod radiometry;
+mod uncertainty;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;

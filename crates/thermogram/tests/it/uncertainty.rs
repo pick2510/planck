@@ -1,0 +1,230 @@
+//! Propagation of input uncertainties to temperatures (docs/radiometry.md, section 8): against derivatives
+//! taken independently, against a Monte Carlo simulation of the same inputs, through measurements, and at the
+//! edges of the inputs' ranges.
+
+use crate::fixture::Builder;
+use planck_thermogram::measure::{Measurement, Shape};
+use planck_thermogram::uncertainty::{Input, Uncertainties, propagate};
+use planck_thermogram::{Radiometry, SourceFormat, Thermogram};
+
+/// A radiometric file from −10 to 80 °C, with the atmosphere model, at 20 m in humid air behind a window.
+fn scene() -> Thermogram {
+    let b = Builder { realistic_atmosphere: true, ..Builder::gradient(16, 10, -10.0, 80.0) };
+    let mut t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let r = t.metadata.radiometry.unwrap();
+    t.set_radiometry(Radiometry { emissivity: 0.85, distance_m: 20.0, humidity: 0.6, window_transmission: 0.8, window_c: 25.0, ..r });
+    t
+}
+
+fn all() -> Uncertainties {
+    Uncertainties { emissivity: 0.02, reflected_k: 2.0, atmosphere_k: 2.0, distance_m: 1.0, humidity: 0.05, window_k: 2.0, window_transmission: 0.01 }
+}
+
+/// The temperature of the raw value at (x, y) with `r`, in f64.
+fn temperature(t: &Thermogram, r: &Radiometry, x: usize, y: usize) -> f64 {
+    r.converter().celsius(f64::from(t.raw_at(x, y).unwrap()))
+}
+
+/// `r` with `input` moved by `delta`, written out field by field (not through the module under test).
+fn moved(r: &Radiometry, input: Input, delta: f64) -> Radiometry {
+    let mut m = *r;
+    match input {
+        Input::Emissivity => m.emissivity += delta,
+        Input::Reflected => m.reflected_c += delta,
+        Input::Atmosphere => m.atmosphere_c += delta,
+        Input::Distance => m.distance_m += delta,
+        Input::Humidity => m.humidity += delta,
+        Input::Window => m.window_c += delta,
+        Input::WindowTransmission => m.window_transmission += delta,
+    }
+    m
+}
+
+#[test]
+fn each_contribution_is_the_derivative_times_the_uncertainty() {
+    let t = scene();
+    let r = t.metadata.radiometry.unwrap();
+    // Small uncertainties, where first order holds: each contribution is |∂T/∂x|·u, the derivative taken here by
+    // central differences a thousand times finer.
+    let u = Uncertainties {
+        emissivity: 0.001,
+        reflected_k: 0.1,
+        atmosphere_k: 0.1,
+        distance_m: 0.05,
+        humidity: 0.002,
+        window_k: 0.1,
+        window_transmission: 0.0005,
+    };
+    let p = propagate(&t, &u).unwrap().unwrap();
+    for (x, y) in [(0, 0), (7, 4), (15, 9)] {
+        let b = p.at(x, y).unwrap();
+        let mut sum = 0.0;
+        for c in &b.contributions {
+            let h = c.uncertainty / 1000.0;
+            let d = (temperature(&t, &moved(&r, c.input, h), x, y) - temperature(&t, &moved(&r, c.input, -h), x, y)) / (2.0 * h);
+            let want = d.abs() * c.uncertainty;
+            assert!((c.kelvin - want).abs() <= 0.01 * want + 1e-5, "({x},{y}) {:?}: {} vs {want}", c.input, c.kelvin);
+            assert!(c.kelvin > 0.0, "{:?} acts in this scene", c.input);
+            sum += c.kelvin * c.kelvin;
+        }
+        assert!((b.combined_k - sum.sqrt()).abs() < 1e-9);
+        assert_eq!(b.contributions.len(), 7);
+    }
+}
+
+#[test]
+fn the_combined_uncertainty_agrees_with_a_monte_carlo_simulation() {
+    // GUM Supplement 1's check: draw the inputs from normal distributions with these standard uncertainties,
+    // convert, and compare the spread of the temperatures with the propagated one.
+    let t = scene();
+    let r = t.metadata.radiometry.unwrap();
+    let u = Uncertainties {
+        emissivity: 0.01,
+        reflected_k: 1.0,
+        atmosphere_k: 1.0,
+        distance_m: 0.5,
+        humidity: 0.03,
+        window_k: 1.0,
+        window_transmission: 0.005,
+    };
+    let p = propagate(&t, &u).unwrap().unwrap();
+    let mut seed = 0x853c_49e6_748f_ea9bu64;
+    let mut uniform = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        ((seed >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    };
+    let mut normal = || (-2.0 * uniform().ln()).sqrt() * (std::f64::consts::TAU * uniform()).cos();
+    for (x, y) in [(0, 0), (8, 5), (15, 9)] {
+        let n = 20_000;
+        let samples: Vec<f64> = (0..n)
+            .map(|_| {
+                let mut m = r;
+                for &input in &Input::ALL {
+                    m = moved(&m, input, normal() * input.of(&u));
+                }
+                temperature(&t, &m, x, y)
+            })
+            .collect();
+        let mean = samples.iter().sum::<f64>() / n as f64;
+        let sd = (samples.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt();
+        let got = p.at(x, y).unwrap().combined_k;
+        // 20 000 draws estimate a standard deviation to about 0.5 %; first order adds a little more.
+        assert!((got - sd).abs() <= 0.03 * sd, "({x},{y}): propagated {got} K, simulated {sd} K");
+    }
+}
+
+#[test]
+fn a_measurement_s_mean_takes_the_mean_of_its_pixels_contributions_and_its_extremes_their_pixels() {
+    let t = scene();
+    let p = propagate(&t, &all()).unwrap().unwrap();
+    let area = Measurement { label: String::new(), shape: Shape::Area { x: 2.0, y: 1.0, w: 6.0, h: 4.0 } };
+    let rb = p.reading(&area, &t).unwrap();
+    // The mean: every input moves all pixels together, so its contribution is how far the mean moves,
+    // (mean T(x+u) − mean T(x−u)) / 2. Pixels on either side of the reflected temperature move opposite ways
+    // with emissivity, so this is less than the mean of the pixels' sizes.
+    let r = t.metadata.radiometry.unwrap();
+    let u = all();
+    let mean_with = |m: &Radiometry| (1..5).flat_map(|y| (2..8).map(move |x| (x, y))).map(|(x, y)| temperature(&t, m, x, y)).sum::<f64>() / 24.0;
+    for c in &rb.mean.contributions {
+        let ui = c.input.of(&u);
+        let want = ((mean_with(&moved(&r, c.input, ui)) - mean_with(&moved(&r, c.input, -ui))) / 2.0).abs();
+        assert!((c.kelvin - want).abs() < 1e-4, "{:?}: {} vs {want}", c.input, c.kelvin);
+    }
+    let sizes = (1..5).flat_map(|y| (2..8).map(move |x| (x, y))).map(|(x, y)| p.at(x, y).unwrap().contributions[0].kelvin).sum::<f64>() / 24.0;
+    assert!(rb.mean.contributions[0].kelvin < sizes);
+    // The gradient is coldest at the top left and hottest at the bottom right.
+    assert_eq!(rb.min, p.at(2, 1).unwrap());
+    assert_eq!(rb.max, p.at(7, 4).unwrap());
+    // A spot is its pixel.
+    let spot = Measurement { label: String::new(), shape: Shape::Spot { x: 5.5, y: 3.2 } };
+    let rs = p.reading(&spot, &t).unwrap();
+    assert!(rs.mean == p.at(5, 3).unwrap() && rs.min == rs.mean && rs.max == rs.mean);
+    // A line reads its samples' pixels.
+    let line = Measurement { label: String::new(), shape: Shape::Line { x1: 0.5, y1: 0.5, x2: 15.5, y2: 0.5 } };
+    let rl = p.reading(&line, &t).unwrap();
+    assert_eq!(rl.max, p.at(15, 0).unwrap());
+    // Outside the image: nothing.
+    let away = Measurement { label: String::new(), shape: Shape::Spot { x: 40.0, y: 3.0 } };
+    assert!(p.reading(&away, &t).is_none());
+}
+
+#[test]
+fn the_map_holds_each_pixel_s_combined_uncertainty() {
+    let t = scene();
+    let p = propagate(&t, &all()).unwrap().unwrap();
+    assert_eq!(p.combined().len(), 160);
+    for y in 0..10 {
+        for x in 0..16 {
+            let want = p.at(x, y).unwrap().combined_k;
+            assert!((f64::from(p.combined()[y * 16 + x]) - want).abs() <= want * 1e-6);
+        }
+    }
+    // Low emissivity at 20 m makes the cold end far less certain than the warm end.
+    assert!(p.combined()[0] > p.combined()[159]);
+}
+
+#[test]
+fn an_input_at_the_end_of_its_range_moves_one_way_only() {
+    let mut t = scene();
+    let r = t.metadata.radiometry.unwrap();
+    t.set_radiometry(Radiometry { emissivity: 1.0, humidity: 1.0, distance_m: 0.3, window_transmission: 1.0, ..r });
+    let r = t.metadata.radiometry.unwrap();
+    let u = Uncertainties { emissivity: 0.02, humidity: 0.05, distance_m: 0.5, window_transmission: 0.01, ..Default::default() };
+    let b = propagate(&t, &u).unwrap().unwrap().at(3, 3).unwrap();
+    let t0 = temperature(&t, &r, 3, 3);
+    let want = |input: Input, delta: f64| (temperature(&t, &moved(&r, input, delta), 3, 3) - t0).abs();
+    for (c, (input, delta)) in
+        b.contributions.iter().zip([(Input::Emissivity, -0.02), (Input::Distance, 0.5), (Input::Humidity, -0.05), (Input::WindowTransmission, -0.01)])
+    {
+        assert_eq!(c.input, input);
+        assert!((c.kelvin - want(input, delta)).abs() < 1e-5, "{input:?}: {} vs {}", c.kelvin, want(input, delta));
+    }
+}
+
+#[test]
+fn inputs_the_file_does_not_use_contribute_nothing() {
+    // Without an atmosphere model or a window, distance, air, humidity and the window's temperature change nothing.
+    let mut t = Thermogram::from_bytes(&Builder::gradient(8, 4, 0.0, 50.0).jpeg()).unwrap();
+    let r = t.metadata.radiometry.unwrap();
+    assert!(!r.models_atmosphere());
+    t.set_radiometry(Radiometry { window_transmission: 1.0, ..r });
+    let b = propagate(&t, &all()).unwrap().unwrap().at(2, 2).unwrap();
+    for c in &b.contributions {
+        let acts = c.input.matters(&t.metadata.radiometry.unwrap());
+        assert_eq!(c.kelvin > 0.0, acts, "{:?}: {}", c.input, c.kelvin);
+    }
+}
+
+#[test]
+fn nothing_is_propagated_without_uncertainties_and_bad_ones_are_refused() {
+    let t = scene();
+    assert!(propagate(&t, &Uncertainties::default()).unwrap().is_none());
+    for (u, says) in [
+        (Uncertainties { emissivity: -0.01, ..Default::default() }, "emissivity"),
+        (Uncertainties { reflected_k: f64::NAN, ..Default::default() }, "reflected"),
+        (Uncertainties { distance_m: f64::INFINITY, ..Default::default() }, "distance"),
+        // Past both ends of humidity's 0..1 from 0.6.
+        (Uncertainties { humidity: 0.7, ..Default::default() }, "both ways"),
+    ] {
+        let e = propagate(&t, &u).unwrap_err().to_string();
+        assert!(e.contains(says), "{u:?}: {e}");
+    }
+    // Temperatures stored as such have no parameters to be uncertain.
+    let plain = Thermogram::new(2, 1, vec![20.0, 21.0], SourceFormat::Tiff).unwrap();
+    assert!(propagate(&plain, &all()).unwrap_err().to_string().contains("radiometric"));
+}
+
+#[test]
+fn pixels_without_a_temperature_have_no_uncertainty() {
+    // Low emissivity in warm surroundings leaves the cold end without temperatures.
+    let b = Builder { stored_emissivity: Some(0.1), ..Builder::gradient(10, 1, -40.0, 60.0) };
+    let t = Thermogram::from_bytes(&b.jpeg()).unwrap();
+    let p = propagate(&t, &Uncertainties { emissivity: 0.01, ..Default::default() }).unwrap().unwrap();
+    for x in 0..10 {
+        assert_eq!(t.at(x, 0).is_some(), p.at(x, 0).is_some(), "{x}");
+        assert_eq!(t.at(x, 0).is_some(), p.combined()[x].is_finite(), "{x}");
+    }
+    assert!(p.at(10, 0).is_none() && p.at(0, 1).is_none());
+}

@@ -46,6 +46,8 @@ pub enum Icon {
     ShiftReset,
     ExportPicture,
     ExportTemperatures,
+    Uncertainty,
+    ExportUncertainty,
     ThemeLight,
     ThemeDark,
     ThemeSystem,
@@ -62,7 +64,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 43] = [
+    pub const ALL: [Icon; 45] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -94,6 +96,8 @@ impl Icon {
         Icon::ShiftReset,
         Icon::ExportPicture,
         Icon::ExportTemperatures,
+        Icon::Uncertainty,
+        Icon::ExportUncertainty,
         Icon::ThemeLight,
         Icon::ThemeDark,
         Icon::ThemeSystem,
@@ -741,6 +745,24 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.block(1.8, 4.5, 5.6, 14.5, 1.9, p1);
             g.disc(3.7, 15.6, 2.6, g.hot(), true);
             g.solid(3.0, 8.0, 4.4, 14.8, 0.0, g.hot());
+            g.arrow((12.5, 7.0), (18.8, 0.8));
+        }
+        Icon::Uncertainty => {
+            // The thermal picture with a ± over it: how sure each temperature is.
+            g.thermal_picture(2.0, 3.5, 18.0, 16.5);
+            for seg in [[(6.5, 8.0), (13.5, 8.0)], [(10.0, 4.8), (10.0, 11.2)], [(6.5, 13.5), (13.5, 13.5)]] {
+                let pts = g.pts(&seg);
+                g.painter.add(Shape::line(pts.clone(), g.stroke(ACTION * 2.6, c.ink)));
+                g.painter.add(Shape::line(pts, g.stroke(ACTION * 1.2, c.passive[0])));
+            }
+        }
+        Icon::ExportUncertainty => {
+            // The uncertainties, leaving: a sheet with a ± on it.
+            g.page(5.0, 3.5, 16.0, 18.0);
+            g.line(&[(7.5, 9.5), (13.0, 9.5)], ACTION, c.ink);
+            g.line(&[(10.25, 6.75), (10.25, 12.25)], ACTION, c.ink);
+            g.line(&[(7.5, 15.0), (13.0, 15.0)], ACTION, c.ink);
+            g.disc(4.0, 15.0, 1.6, a2, true);
             g.arrow((12.5, 7.0), (18.8, 0.8));
         }
         Icon::ThemeLight => {

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Uncertainty (roadmap P0): give the measurement parameters' standard uncertainties as you assume them (emissivity,
+  reflected and air temperature, distance, humidity, window transmission and temperature) and planck propagates
+  them to every temperature (first order, as the GUM describes it; each contribution from moving its input by its
+  uncertainty). The Parameters card has a ± column for them; readings, the temperature under the pointer and the
+  status bar show ± and, on hover, where it comes from; Measure › Uncertainty map shows each pixel's uncertainty
+  (Thermal view), Export › Uncertainty map saves it as a 32-bit float TIFF in kelvin. They are kept while browsing,
+  not for the next start. Commands `params.uncertainty`, `params.uncertaintyClear`, `view.uncertaintyMap`,
+  `export.uncertainty`; `planck-cli --u-emissivity`, `--u-reflected`, `--u-air`, `--u-distance`, `--u-humidity`,
+  `--u-window`, `--u-window-temperature` on every subcommand (`at` and `inspect` print ± and the budget,
+  `export --uncertainty` saves the map). Checked against derivatives taken independently and a Monte Carlo
+  simulation (`docs/radiometry.md`, section 8). It is an estimate from the assumptions, not the camera's accuracy,
+  and leaves out the calibration.
+  Changed defaults: none (nothing is propagated until an uncertainty is given). The Parameters card is one column
+  wider (the ± fields), at the inspector's same width.
+
 - Compare with other software (roadmap P0): `planck-cli compare FILE REFERENCE` compares the temperatures pixel by
   pixel with a reference image of the same size (TIFF, 16-bit PNG, or a CSV export as camera makers' programs write
   it) and reports mean bias, mean absolute error, RMS error and the largest deviation with its pixel, each against

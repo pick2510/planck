@@ -4,11 +4,12 @@
 use eframe::egui::{self, Sense, vec2};
 use planck_thermogram::Radiometry;
 use planck_thermogram::measure::{self, Measurement, Shape};
+use planck_thermogram::uncertainty::Uncertainties;
 use serde_json::{Value, json};
 
 use super::scale;
 use super::values::{self, Place};
-use super::{App, Card, NAME_WIDTH, named, params_change, profile, row, temperature_field};
+use super::{App, Card, NAME_WIDTH, named, params_change, plus_minus, profile, row, span_symbol, temperature_field, uncertainty_field};
 use crate::theme;
 
 /// A card: a collapsible section, open at first; `open` opens it (something in it was asked for). A card hidden
@@ -65,7 +66,10 @@ impl App {
                 below: view.below,
                 above: view.above,
             };
-            scale_change = scale::show(ui, &view.palette.lut_for(t), &look, unit, self.session.generation());
+            match self.session.uncertainty_map_range().filter(|_| view.uncertainty_map) {
+                Some((_, hi)) => uncertainty_legend(ui, &view.palette.lut_for(t), hi, unit),
+                None => scale_change = scale::show(ui, &view.palette.lut_for(t), &look, unit, self.session.generation()),
+            }
         });
 
         // Measurements (working copy).
@@ -83,13 +87,51 @@ impl App {
             // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
             for (i, m) in doc.measurements.iter().enumerate() {
                 let reading = m.read(t);
+                let budget = self.session.reading_uncertainty(i);
+                let pm = |b: Option<&planck_thermogram::uncertainty::Budget>| {
+                    b.map(|b| format!(" {}", plus_minus(b.combined_k, unit))).unwrap_or_default()
+                };
+                // Where it comes from, for the hover text.
+                let sources = budget.as_ref().map(|b| {
+                    let parts: Vec<String> = b
+                        .mean
+                        .contributions
+                        .iter()
+                        .map(|c| format!("{} {}: {}", c.input.label(), c.input.format(c.uncertainty), plus_minus(c.kelvin, unit)))
+                        .collect();
+                    format!("\nStandard uncertainty (k = 1) propagated from the assumed\n{}", parts.join("\n"))
+                });
                 let (short, full) = match (&m.shape, reading) {
                     (_, None) => ("–".to_owned(), "no temperature".to_owned()),
-                    (Shape::Spot { .. }, Some(r)) => (unit.format(Some(r.mean)), unit.format(Some(r.mean))),
+                    (Shape::Spot { .. }, Some(r)) => {
+                        let v = format!("{}{}", unit.format(Some(r.mean)), pm(budget.as_ref().map(|b| &b.mean)));
+                        (v.clone(), format!("{v}{}", sources.clone().unwrap_or_default()))
+                    }
                     (shape, Some(r)) => {
                         let bare = |c: f32| unit.format(Some(c)).trim_end_matches(unit.symbol()).trim_end().to_owned();
-                        let short = format!("max {}  min {}  mean {} {}", bare(r.max), bare(r.min), bare(r.mean), unit.symbol());
-                        let full = format!("max {}  min {}  mean {}", unit.format(Some(r.max)), unit.format(Some(r.min)), unit.format(Some(r.mean)));
+                        let mean_pm = budget.as_ref().map(|b| {
+                            #[allow(clippy::cast_possible_truncation)] // uncertainties fit f32
+                            let v = unit.span_from_celsius(b.mean.combined_k as f32);
+                            format!(" ±{v:.2}")
+                        });
+                        let short = format!(
+                            "max {}  min {}  mean {}{} {}",
+                            bare(r.max),
+                            bare(r.min),
+                            bare(r.mean),
+                            mean_pm.unwrap_or_default(),
+                            unit.symbol()
+                        );
+                        let full = format!(
+                            "max {}{}  min {}{}  mean {}{}{}",
+                            unit.format(Some(r.max)),
+                            pm(budget.as_ref().map(|b| &b.max)),
+                            unit.format(Some(r.min)),
+                            pm(budget.as_ref().map(|b| &b.min)),
+                            unit.format(Some(r.mean)),
+                            pm(budget.as_ref().map(|b| &b.mean)),
+                            sources.clone().unwrap_or_default()
+                        );
                         let full = match shape {
                             Shape::Area { w, h, .. } => format!("{full}\n{w} × {h} px"),
                             Shape::Line { .. } | Shape::Polyline { .. } => match shape.path().map(|p| measure::path_length(&p)) {
@@ -207,16 +249,32 @@ impl App {
             });
         }
 
-        // Measurement parameters.
+        // Measurement parameters, and the uncertainties assumed for them.
         let mut edited: Option<Radiometry> = None;
+        let mut u_edited: Option<Uncertainties> = None;
+        let u = *self.session.uncertainties();
         let mut reset = false;
         if let Some(r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) {
             let shown = card(ui, "Parameters", hidden, focus_params, |ui| {
                 let mut e = r;
-                egui::Grid::new("params").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                let mut un = u;
+                let span = span_symbol(unit);
+                let temp_scale = f64::from(unit.span_from_celsius(1.0));
+                egui::Grid::new("params").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
+                    ui.label("");
+                    ui.label("");
+                    ui.label(egui::RichText::new("±").color(tk.muted)).on_hover_text(
+                        "Standard uncertainties (k = 1) you assume for the parameters. Given any, each temperature shows \
+                         the uncertainty propagated from them (± on readings and under the pointer, and the uncertainty \
+                         map): an estimate from your assumptions, not the camera's accuracy.",
+                    );
+                    ui.end_row();
                     let l = ui.label("Emissivity");
                     ui.add(egui::DragValue::new(&mut e.emissivity).speed(0.005).range(0.01..=1.0).clamp_existing_to_range(false).fixed_decimals(3))
                         .labelled_by(l.id);
+                    if let Some(v) = uncertainty_field(ui, "the emissivity", u.emissivity, 1.0, 0.001, 3, "") {
+                        un.emissivity = v;
+                    }
                     ui.end_row();
                     // Distance, air and humidity only matter where the file describes the atmosphere.
                     let atmosphere = r.models_atmosphere();
@@ -231,11 +289,22 @@ impl App {
                                 .suffix(" m"),
                         )
                         .labelled_by(l.id);
+                        if let Some(v) = uncertainty_field(ui, "the distance", u.distance_m, 1.0, 0.05, 2, " m") {
+                            un.distance_m = v;
+                        }
                         ui.end_row();
                     }
                     temperature_field(ui, "Reflected temperature", &mut e.reflected_c, unit);
+                    if let Some(v) = uncertainty_field(ui, "the reflected temperature", u.reflected_k, temp_scale, 0.1, 1, &format!(" {span}")) {
+                        un.reflected_k = v;
+                    }
+                    ui.end_row();
                     if atmosphere {
                         temperature_field(ui, "Air temperature", &mut e.atmosphere_c, unit);
+                        if let Some(v) = uncertainty_field(ui, "the air temperature", u.atmosphere_k, temp_scale, 0.1, 1, &format!(" {span}")) {
+                            un.atmosphere_k = v;
+                        }
+                        ui.end_row();
                         let l = ui.label("Relative humidity");
                         let mut rh = e.humidity * 100.0;
                         if ui
@@ -252,6 +321,9 @@ impl App {
                         {
                             e.humidity = rh / 100.0;
                         }
+                        if let Some(v) = uncertainty_field(ui, "the relative humidity", u.humidity, 100.0, 0.5, 0, " %") {
+                            un.humidity = v;
+                        }
                         ui.end_row();
                     }
                     let l = ui.label("Window transmission");
@@ -263,10 +335,22 @@ impl App {
                             .fixed_decimals(3),
                     )
                     .labelled_by(l.id);
+                    if let Some(v) = uncertainty_field(ui, "the window transmission", u.window_transmission, 1.0, 0.001, 3, "") {
+                        un.window_transmission = v;
+                    }
                     ui.end_row();
                 });
                 if e != r {
                     edited = Some(e);
+                }
+                if un != u {
+                    u_edited = Some(un);
+                }
+                if let Some(p) = &doc.uncertainty_problem {
+                    ui.label(egui::RichText::new(format!("No uncertainties: {p}")).color(tk.warn));
+                } else if let Some(p) = &doc.propagation {
+                    let given: Vec<String> = p.inputs().iter().map(|(i, u)| format!("{} {}", i.label(), i.format(*u))).collect();
+                    ui.label(egui::RichText::new(format!("Propagated from the assumed {}", given.join(", "))).color(tk.muted).size(11.0));
                 }
                 if doc.file_radiometry.is_some_and(|f| f != r) && ui.button("Reset to the file's values").clicked() {
                     reset = true;
@@ -399,5 +483,45 @@ impl App {
         } else if let (Some(new), Some(old)) = (edited, self.session.doc().and_then(|d| d.t.metadata.radiometry)) {
             self.run("params.set", &params_change(&old, &new));
         }
+        if let Some(n) = u_edited {
+            self.run(
+                "params.uncertainty",
+                &json!({
+                    "emissivity": n.emissivity,
+                    "distance": n.distance_m,
+                    "reflected": n.reflected_k,
+                    "air": n.atmosphere_k,
+                    "humidity": n.humidity * 100.0,
+                    "window": n.window_transmission,
+                    "windowTemperature": n.window_k,
+                }),
+            );
+        }
     }
+}
+
+/// The uncertainty map's colours, from no uncertainty to the largest, in place of the temperature scale.
+fn uncertainty_legend(ui: &mut egui::Ui, lut: &planck_thermogram::palette::Lut, hi: f32, unit: planck_thermogram::Unit) {
+    let tk = theme::tokens(ui.ctx());
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new("Uncertainty map").strong()).on_hover_text(
+        "Each pixel's standard uncertainty (k = 1), propagated from the uncertainties assumed for the parameters \
+         (Parameters card). It is an estimate from those assumptions, not the camera's accuracy.",
+    );
+    let width = ui.available_width().max(60.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 14.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let n = lut.len();
+    for (i, c) in lut.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)] // 256 entries
+        let (x0, x1) = (rect.left() + rect.width() * i as f32 / n as f32, rect.left() + rect.width() * (i + 1) as f32 / n as f32);
+        let r = egui::Rect::from_min_max(egui::pos2(x0, rect.top()), egui::pos2(x1 + 0.5, rect.bottom()));
+        painter.rect_filled(r, 0.0, egui::Color32::from_rgb(c[0], c[1], c[2]));
+    }
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(super::plus_minus(0.0, unit)).color(tk.muted).size(11.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(super::plus_minus(f64::from(hi), unit)).color(tk.muted).size(11.0));
+        });
+    });
 }

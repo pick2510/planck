@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use planck_engine::{FitStatus, ParamsChange, Session, commands};
 use planck_thermogram::compose::Mode;
 use planck_thermogram::measure::Shape;
+use planck_thermogram::uncertainty::Uncertainties;
 use planck_thermogram::{SourceFormat, Thermogram, Unit, plain};
 use serde_json::{Value, json};
 
@@ -1270,4 +1271,60 @@ fn a_reference_that_is_a_folder_or_too_large_is_refused_unread() {
     big.set_len(1 << 30).unwrap();
     let e = s.compare(&dir.join("big.csv"), Unit::Celsius).unwrap_err();
     assert!(e.ends_with("big.csv: 1073741824 bytes, larger than 536870912 bytes"), "{e}");
+}
+
+#[test]
+fn uncertainties_are_propagated_kept_while_browsing_and_shown_as_a_map() {
+    let dir = temp_dir("uncertainty");
+    let _cleanup = Cleanup(dir.clone());
+    let mut s = opened(&flir());
+    // None at first: nothing propagated, no map.
+    assert!(s.doc().unwrap().propagation.is_none());
+    assert!(s.run("view.uncertaintyMap", &json!({"on": true})).is_err());
+    let msg = s.run("params.uncertainty", &json!({"emissivity": 0.02, "reflected": 2, "humidity": 5})).unwrap();
+    assert!(msg.contains("emissivity, reflected temperature, relative humidity"), "{msg}");
+    let u = *s.uncertainties();
+    assert_eq!((u.emissivity, u.reflected_k, u.humidity, u.distance_m), (0.02, 2.0, 0.05, 0.0));
+    // A spot's reading has the uncertainty of its pixel.
+    s.run("measure.add", &json!({"items": [{"shape": [40, 30]}]})).unwrap();
+    let i = s.doc().unwrap().measurements.len() - 1;
+    let r = s.reading_uncertainty(i).unwrap();
+    let p = s.doc().unwrap().propagation.as_ref().unwrap();
+    assert_eq!(r.mean, p.at(40, 30).unwrap());
+    assert!(r.mean.combined_k > 0.0);
+    // New parameters: propagated again.
+    s.run("params.set", &json!({"emissivity": 0.5})).unwrap();
+    let after = s.reading_uncertainty(i).unwrap().mean.combined_k;
+    assert!(after > r.mean.combined_k, "lower emissivity, less certain: {after} vs {}", r.mean.combined_k);
+    // The map: in the Thermal view, as its own picture; another view shows temperatures again.
+    s.run("view.uncertaintyMap", &json!({"on": true})).unwrap();
+    assert!(s.view().uncertainty_map);
+    assert!(s.update_picture().unwrap());
+    let (lo, hi) = s.uncertainty_map_range().unwrap();
+    assert!(lo == 0.0 && hi > 0.0);
+    s.run("view.mode", &json!({"mode": "overlay"})).unwrap();
+    assert!(!s.view().uncertainty_map);
+    // Saved as a TIFF in kelvin.
+    let out = dir.join("u.tif");
+    s.run("export.uncertainty", &json!({"path": out.to_string_lossy()})).unwrap();
+    let saved = Thermogram::open(&out).unwrap();
+    let combined = s.doc().unwrap().propagation.as_ref().unwrap().combined().to_vec();
+    assert_eq!(saved.celsius().len(), combined.len());
+    assert!(saved.celsius().iter().zip(&combined).all(|(a, b)| a == b || (a.is_nan() && b.is_nan())));
+    assert!(s.run("export.uncertainty", &json!({"path": dir.join("u.png").to_string_lossy()})).is_err());
+    // Bad values change nothing.
+    assert!(s.run("params.uncertainty", &json!({"emissivity": -1})).is_err());
+    assert!(s.run("params.uncertainty", &json!({"humidity": 90})).unwrap_err().contains("both ways"));
+    assert_eq!(*s.uncertainties(), Uncertainties { emissivity: 0.02, reflected_k: 2.0, humidity: 0.05, ..Default::default() });
+    // Kept for the next file; a file of temperatures has none to propagate, and says why.
+    let tif = dir.join("plain.tiff");
+    tiff(&tif, 4, 3, 20.0);
+    let msg = s.open(&tif, false).unwrap();
+    assert!(msg.contains("no uncertainties") && s.doc().unwrap().propagation.is_none(), "{msg}");
+    assert_eq!(s.uncertainties().emissivity, 0.02);
+    s.open(&flir(), false).unwrap();
+    assert!(s.doc().unwrap().propagation.is_some());
+    // Cleared: nothing propagated.
+    s.run("params.uncertaintyClear", &Value::Null).unwrap();
+    assert!(s.doc().unwrap().propagation.is_none() && s.uncertainties().is_empty());
 }

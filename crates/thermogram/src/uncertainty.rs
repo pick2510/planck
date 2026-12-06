@@ -1,0 +1,320 @@
+//! How uncertain inputs make a temperature uncertain: first-order propagation of the measurement parameters'
+//! standard uncertainties to the object temperature (docs/radiometry.md, section 8).
+//!
+//! The inputs are taken as uncorrelated, so the combined standard uncertainty is the root sum of squares of each
+//! input's contribution (JCGM 100:2008, the GUM, eq. 10). Each contribution is found by moving that input by its
+//! uncertainty and converting again (Kragten 1994): `(T(x + u) − T(x − u)) / 2`, or one-sided where one direction
+//! leaves the input's range. The result is *propagated from assumed input uncertainties*: it is not the camera's
+//! accuracy, and it leaves out what the user gives no uncertainty for, the calibration among them.
+
+use serde::Serialize;
+
+use crate::measure::Measurement;
+use crate::radiometry::{Converter, Radiometry};
+use crate::{Error, Result, Thermogram};
+
+/// Standard uncertainties of the measurement parameters (k = 1); 0 where none is given.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+pub struct Uncertainties {
+    pub emissivity: f64,
+    /// Kelvin.
+    pub reflected_k: f64,
+    /// Kelvin.
+    pub atmosphere_k: f64,
+    /// Metres.
+    pub distance_m: f64,
+    /// Relative humidity, as a fraction (0.05 is 5 percentage points).
+    pub humidity: f64,
+    /// Window temperature, kelvin.
+    pub window_k: f64,
+    pub window_transmission: f64,
+}
+
+/// A measurement parameter that can be uncertain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Input {
+    Emissivity,
+    Reflected,
+    Atmosphere,
+    Distance,
+    Humidity,
+    Window,
+    WindowTransmission,
+}
+
+impl Input {
+    pub const ALL: [Input; 7] =
+        [Input::Emissivity, Input::Reflected, Input::Atmosphere, Input::Distance, Input::Humidity, Input::Window, Input::WindowTransmission];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Input::Emissivity => "emissivity",
+            Input::Reflected => "reflected temperature",
+            Input::Atmosphere => "air temperature",
+            Input::Distance => "distance",
+            Input::Humidity => "relative humidity",
+            Input::Window => "window temperature",
+            Input::WindowTransmission => "window transmission",
+        }
+    }
+
+    /// An uncertainty of this input as text, in the input's unit: "±0.02", "±2 K", "±5 % points".
+    pub fn format(self, u: f64) -> String {
+        let n = |v: f64| {
+            let s = format!("{v:.4}");
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        };
+        match self {
+            Input::Emissivity | Input::WindowTransmission => format!("±{}", n(u)),
+            Input::Reflected | Input::Atmosphere | Input::Window => format!("±{} K", n(u)),
+            Input::Distance => format!("±{} m", n(u)),
+            Input::Humidity => format!("±{} % points", n(u * 100.0)),
+        }
+    }
+
+    /// This input's standard uncertainty in `u`.
+    pub fn of(self, u: &Uncertainties) -> f64 {
+        match self {
+            Input::Emissivity => u.emissivity,
+            Input::Reflected => u.reflected_k,
+            Input::Atmosphere => u.atmosphere_k,
+            Input::Distance => u.distance_m,
+            Input::Humidity => u.humidity,
+            Input::Window => u.window_k,
+            Input::WindowTransmission => u.window_transmission,
+        }
+    }
+
+    fn slot(self, r: &mut Radiometry) -> &mut f64 {
+        match self {
+            Input::Emissivity => &mut r.emissivity,
+            Input::Reflected => &mut r.reflected_c,
+            Input::Atmosphere => &mut r.atmosphere_c,
+            Input::Distance => &mut r.distance_m,
+            Input::Humidity => &mut r.humidity,
+            Input::Window => &mut r.window_c,
+            Input::WindowTransmission => &mut r.window_transmission,
+        }
+    }
+
+    /// Whether the input changes anything for this file: the atmosphere's only where the file models it, the
+    /// window temperature only behind a window.
+    pub fn matters(self, r: &Radiometry) -> bool {
+        match self {
+            Input::Atmosphere | Input::Distance | Input::Humidity => r.models_atmosphere(),
+            Input::Window => (r.window_transmission - 1.0).abs() >= 1e-9,
+            _ => true,
+        }
+    }
+
+    /// `r` with this input moved by `delta`, if that stays within the input's range and gives temperatures.
+    fn moved(self, r: &Radiometry, delta: f64) -> Option<Radiometry> {
+        let mut m = *r;
+        let v = self.slot(&mut m);
+        *v += delta;
+        let inside = match self {
+            Input::Distance => *v >= 0.0,
+            Input::Humidity => (0.0..=1.0).contains(v),
+            _ => true, // the rest is what `problem` checks
+        };
+        (inside && m.problem().is_none()).then_some(m)
+    }
+}
+
+impl Uncertainties {
+    /// The inputs with an uncertainty given, in [`Input::ALL`]'s order.
+    pub fn given(&self) -> Vec<(Input, f64)> {
+        Input::ALL.iter().map(|&i| (i, i.of(self))).filter(|(_, u)| *u != 0.0).collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.given().is_empty()
+    }
+
+    /// Why these can't be used, or `None`: each must be finite and not negative.
+    pub fn problem(&self) -> Option<String> {
+        Input::ALL.iter().find_map(|&i| {
+            let u = i.of(self);
+            (!(u.is_finite() && u >= 0.0)).then(|| format!("the uncertainty of the {} ({u}) is not a number of 0 or more", i.label()))
+        })
+    }
+}
+
+/// One input moved by its uncertainty, each way that stays within its range: the contribution is
+/// `(T(x+u) − T(x−u)) / 2` with both, else `T(x+u) − T(x)` or `T(x) − T(x−u)`.
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    up: Option<Converter>,
+    down: Option<Converter>,
+}
+
+/// One input's share of a combined uncertainty.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Contribution {
+    pub input: Input,
+    /// The input's standard uncertainty, in its own unit.
+    pub uncertainty: f64,
+    /// The temperature's uncertainty from this input alone, kelvin (its size).
+    pub kelvin: f64,
+}
+
+/// A temperature's combined standard uncertainty (k = 1) and where it comes from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Budget {
+    pub combined_k: f64,
+    pub contributions: Vec<Contribution>,
+}
+
+/// The uncertainties of a measurement's minimum, maximum and mean.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReadingBudget {
+    pub min: Budget,
+    pub max: Budget,
+    pub mean: Budget,
+}
+
+/// The propagated uncertainty of every pixel of one thermogram under one set of parameters and uncertainties.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Propagation {
+    inputs: Vec<(Input, f64)>,
+    width: usize,
+    /// Per input, each pixel's signed contribution in kelvin (`NaN` where there is no temperature).
+    fields: Vec<Vec<f32>>,
+    /// Each pixel's combined standard uncertainty in kelvin (`NaN` where there is no temperature).
+    combined: Vec<f32>,
+}
+
+/// Propagates `u` to every pixel of `t`, under the parameters `t` was converted with. `Ok(None)` when no
+/// uncertainty is given.
+pub fn propagate(t: &Thermogram, u: &Uncertainties) -> Result<Option<Propagation>> {
+    if let Some(p) = u.problem() {
+        return Err(Error::Unsupported(p));
+    }
+    let inputs = u.given();
+    if inputs.is_empty() {
+        return Ok(None);
+    }
+    let (Some(r), Some(raw)) = (t.metadata.radiometry, t.raw.as_deref()) else {
+        return Err(Error::Unsupported("uncertainties need a radiometric file (this one holds temperatures already)".to_owned()));
+    };
+    if let Some(p) = r.problem() {
+        return Err(Error::Unsupported(format!("no temperatures to propagate to: {p}")));
+    }
+    let base = r.converter();
+    let mut steps = Vec::with_capacity(inputs.len());
+    for &(input, ui) in &inputs {
+        let up = input.moved(&r, ui).map(|m| m.converter());
+        let down = input.moved(&r, -ui).map(|m| m.converter());
+        if up.is_none() && down.is_none() {
+            let mut c = r;
+            return Err(Error::Unsupported(format!(
+                "the uncertainty of the {} ({ui}) reaches past its range both ways from {}",
+                input.label(),
+                *input.slot(&mut c)
+            )));
+        }
+        steps.push(Step { up, down });
+    }
+    let n = raw.len();
+    let mut fields = vec![Vec::with_capacity(n); steps.len()];
+    let mut combined = Vec::with_capacity(n);
+    #[allow(clippy::cast_possible_truncation)] // uncertainties fit f32
+    for (&s, &t0) in raw.iter().zip(t.celsius()) {
+        let s = f64::from(s);
+        if !t0.is_finite() {
+            for f in &mut fields {
+                f.push(f32::NAN);
+            }
+            combined.push(f32::NAN);
+            continue;
+        }
+        let at = |c: &Converter| c.celsius(s);
+        let mut sum = 0.0f64;
+        for (f, step) in fields.iter_mut().zip(&steps) {
+            let c = match (&step.up, &step.down) {
+                (Some(a), Some(b)) => (at(a) - at(b)) / 2.0,
+                (Some(a), None) => at(a) - at(&base),
+                (None, Some(b)) => at(&base) - at(b),
+                (None, None) => f64::NAN, // refused above
+            };
+            // A moved input that leaves this pixel without a temperature: its contribution is unknown.
+            let c = if c.is_finite() { c } else { f64::NAN };
+            sum += c * c;
+            f.push(c as f32);
+        }
+        combined.push(sum.sqrt() as f32);
+    }
+    Ok(Some(Propagation { inputs, width: t.width(), fields, combined }))
+}
+
+impl Propagation {
+    /// The inputs propagated, with their uncertainties.
+    pub fn inputs(&self) -> &[(Input, f64)] {
+        &self.inputs
+    }
+
+    /// Each pixel's combined standard uncertainty in kelvin, row by row; `NaN` where there is none.
+    pub fn combined(&self) -> &[f32] {
+        &self.combined
+    }
+
+    fn index(&self, x: usize, y: usize) -> Option<usize> {
+        if x >= self.width {
+            return None;
+        }
+        y.checked_mul(self.width)?.checked_add(x).filter(|&i| i < self.combined.len())
+    }
+
+    /// The budget of one pixel; `None` outside the image or where it has no temperature (or no uncertainty).
+    pub fn at(&self, x: usize, y: usize) -> Option<Budget> {
+        let i = self.index(x, y)?;
+        let cs: Vec<f64> = self.fields.iter().map(|f| f.get(i).map_or(f64::NAN, |&c| f64::from(c))).collect();
+        self.budget(&cs)
+    }
+
+    fn budget(&self, signed: &[f64]) -> Option<Budget> {
+        if signed.iter().any(|c| !c.is_finite()) {
+            return None;
+        }
+        let contributions: Vec<Contribution> =
+            self.inputs.iter().zip(signed).map(|(&(input, uncertainty), c)| Contribution { input, uncertainty, kelvin: c.abs() }).collect();
+        let combined_k = contributions.iter().map(|c| c.kelvin * c.kelvin).sum::<f64>().sqrt();
+        Some(Budget { combined_k, contributions })
+    }
+
+    /// The uncertainties of a measurement's reading on `t` (the thermogram this was propagated for). The
+    /// inputs move every pixel together, so the mean's contribution from each input is the mean of the pixels'
+    /// (signed) contributions; the minimum's and maximum's are those of the coldest and hottest pixel. `None`
+    /// where the measurement reads no temperature, or a pixel it reads has no uncertainty.
+    pub fn reading(&self, m: &Measurement, t: &Thermogram) -> Option<ReadingBudget> {
+        let k = self.fields.len();
+        let mut sum = vec![0.0f64; k];
+        let mut n = 0usize;
+        let mut coldest: Option<(f32, usize)> = None;
+        let mut hottest: Option<(f32, usize)> = None;
+        let mut unknown = false;
+        m.for_each_pixel(t, |x, y| {
+            let (Some(c), Some(i)) = (t.at(x, y), self.index(x, y)) else { return };
+            for (s, f) in sum.iter_mut().zip(&self.fields) {
+                let v = f.get(i).map_or(f64::NAN, |&v| f64::from(v));
+                unknown |= !v.is_finite();
+                *s += v;
+            }
+            n += 1;
+            if coldest.is_none_or(|(t, _)| c < t) {
+                coldest = Some((c, i));
+            }
+            if hottest.is_none_or(|(t, _)| c > t) {
+                hottest = Some((c, i));
+            }
+        });
+        if n == 0 || unknown {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)] // pixel counts are far below 2^52
+        let mean: Vec<f64> = sum.iter().map(|s| s / n as f64).collect();
+        let pixel = |i: usize| -> Vec<f64> { self.fields.iter().map(|f| f.get(i).map_or(f64::NAN, |&v| f64::from(v))).collect() };
+        Some(ReadingBudget { min: self.budget(&pixel(coldest?.1))?, max: self.budget(&pixel(hottest?.1))?, mean: self.budget(&mean)? })
+    }
+}

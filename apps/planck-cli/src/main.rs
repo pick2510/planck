@@ -13,8 +13,9 @@ use clap::{Args, Parser, Subcommand};
 use planck_engine::{ParamsChange, Session};
 use planck_thermogram::align::Geometry;
 use planck_thermogram::compose::Mode;
-use planck_thermogram::measure::{self, Measurement};
-use planck_thermogram::{Palette, Shape, Thermogram, Unit, palette};
+use planck_thermogram::measure;
+use planck_thermogram::uncertainty::{Budget, ReadingBudget, Uncertainties};
+use planck_thermogram::{Palette, Shape, Unit, palette};
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -170,6 +171,9 @@ enum Command {
         /// Output file: .tif, .tiff or .png.
         #[arg(short, long, value_parser = parse_export_output)]
         output: PathBuf,
+        /// Write each pixel's propagated standard uncertainty instead (32-bit float TIFF, kelvin); needs --u-….
+        #[arg(long)]
+        uncertainty: bool,
         #[command(flatten)]
         params: Params,
     },
@@ -304,6 +308,28 @@ struct Params {
     /// Relative humidity in percent.
     #[arg(long, value_parser = parse_percent)]
     humidity: Option<f64>,
+    /// Standard uncertainty (k = 1) of the emissivity: with any --u-… option, temperatures come with their
+    /// uncertainty propagated from the uncertainties given (none for the inputs left out).
+    #[arg(long = "u-emissivity", value_parser = parse_uncertainty)]
+    u_emissivity: Option<f64>,
+    /// Standard uncertainty of the distance, metres.
+    #[arg(long = "u-distance", value_parser = parse_uncertainty)]
+    u_distance: Option<f64>,
+    /// Standard uncertainty of the reflected temperature, kelvin.
+    #[arg(long = "u-reflected", value_parser = parse_uncertainty)]
+    u_reflected: Option<f64>,
+    /// Standard uncertainty of the air temperature, kelvin.
+    #[arg(long = "u-air", value_parser = parse_uncertainty)]
+    u_air: Option<f64>,
+    /// Standard uncertainty of the relative humidity, percentage points.
+    #[arg(long = "u-humidity", value_parser = parse_uncertainty)]
+    u_humidity: Option<f64>,
+    /// Standard uncertainty of the window transmission.
+    #[arg(long = "u-window", value_parser = parse_uncertainty)]
+    u_window: Option<f64>,
+    /// Standard uncertainty of the window temperature, kelvin.
+    #[arg(long = "u-window-temperature", value_parser = parse_uncertainty)]
+    u_window_temperature: Option<f64>,
 }
 
 impl Params {
@@ -311,7 +337,29 @@ impl Params {
         self.emissivity.is_none() && self.distance.is_none() && self.reflected.is_none() && self.air.is_none() && self.humidity.is_none()
     }
 
+    /// The uncertainties given, if any.
+    fn uncertainties(&self) -> Option<Uncertainties> {
+        let u = Uncertainties {
+            emissivity: self.u_emissivity.unwrap_or(0.0),
+            reflected_k: self.u_reflected.unwrap_or(0.0),
+            atmosphere_k: self.u_air.unwrap_or(0.0),
+            distance_m: self.u_distance.unwrap_or(0.0),
+            humidity: self.u_humidity.unwrap_or(0.0) / 100.0,
+            window_k: self.u_window_temperature.unwrap_or(0.0),
+            window_transmission: self.u_window.unwrap_or(0.0),
+        };
+        (!u.is_empty()).then_some(u)
+    }
+
     fn apply(&self, s: &mut Session) -> Result<(), String> {
+        self.apply_parameters(s)?;
+        match self.uncertainties() {
+            Some(u) => s.set_uncertainties(u).map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
+    fn apply_parameters(&self, s: &mut Session) -> Result<(), String> {
         if self.is_empty() {
             return Ok(());
         }
@@ -358,6 +406,10 @@ fn parse_temperature(s: &str) -> Result<f64, String> {
 
 fn parse_distance(s: &str) -> Result<f64, String> {
     parse_finite(s).and_then(|d| if d >= 0.0 { Ok(d) } else { Err(format!("distance {d} is negative")) })
+}
+
+fn parse_uncertainty(s: &str) -> Result<f64, String> {
+    parse_finite(s).and_then(|u| if u >= 0.0 { Ok(u) } else { Err(format!("{u}: an uncertainty is 0 or more")) })
 }
 
 fn parse_percent(s: &str) -> Result<f64, String> {
@@ -486,6 +538,9 @@ struct Inspect<'a> {
     visible_photo: Option<(u32, u32)>,
     metadata: &'a planck_thermogram::Metadata,
     measurements: Vec<MeasurementReport>,
+    /// The standard uncertainties assumed for the parameters, with --u-….
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uncertainties: Option<Uncertainties>,
 }
 
 #[derive(Serialize)]
@@ -493,6 +548,9 @@ struct MeasurementReport {
     label: String,
     shape: planck_thermogram::Shape,
     celsius: Option<planck_thermogram::measure::Reading>,
+    /// With --u-…: the reading's standard uncertainties (k = 1), propagated from the uncertainties given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uncertainty: Option<ReadingBudget>,
 }
 
 fn run(command: Command) -> Result<String, String> {
@@ -520,10 +578,17 @@ fn run(command: Command) -> Result<String, String> {
                 measurements: d
                     .measurements
                     .iter()
-                    .map(|m| MeasurementReport { label: m.display_label(), shape: m.shape.clone(), celsius: m.read(t) })
+                    .enumerate()
+                    .map(|(i, m)| MeasurementReport {
+                        label: m.display_label(),
+                        shape: m.shape.clone(),
+                        celsius: m.read(t),
+                        uncertainty: s.reading_uncertainty(i),
+                    })
                     .collect(),
+                uncertainties: params.uncertainties(),
             };
-            if as_json { json(&report) } else { Ok(inspect_text(t, &d.measurements)) }
+            if as_json { json(&report) } else { Ok(inspect_text(&s)) }
         }
         Command::At { file, x, y, params, unit, json: as_json } => {
             let s = load(&file, &params)?;
@@ -532,6 +597,7 @@ fn run(command: Command) -> Result<String, String> {
                 return Err(format!("pixel ({x}, {y}) is outside the {}×{} image", t.width(), t.height()));
             }
             let c = t.at(x, y).ok_or_else(|| format!("no temperature at ({x}, {y})"))?;
+            let budget = doc(&s)?.propagation.as_ref().map(|p| p.at(x, y).ok_or_else(|| format!("no uncertainty at ({x}, {y})"))).transpose()?;
             if as_json {
                 #[derive(Serialize)]
                 struct At {
@@ -541,10 +607,16 @@ fn run(command: Command) -> Result<String, String> {
                     value: f32,
                     unit: Unit,
                     raw: Option<u16>,
+                    /// The standard uncertainty (k = 1) and its budget, kelvin, with --u-….
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    uncertainty: Option<Budget>,
                 }
-                json(&At { x, y, celsius: c, value: unit.from_celsius(c), unit, raw: t.raw_at(x, y) })
+                json(&At { x, y, celsius: c, value: unit.from_celsius(c), unit, raw: t.raw_at(x, y), uncertainty: budget })
             } else {
-                Ok(unit.format(Some(c)))
+                Ok(match budget {
+                    Some(b) => format!("{} {}\n{}", unit.format(Some(c)), plus_minus(b.combined_k, unit), budget_text(&b, unit)),
+                    None => unit.format(Some(c)),
+                })
             }
         }
         Command::Thumbnail { file, output, palette: pal } => {
@@ -694,9 +766,16 @@ fn run(command: Command) -> Result<String, String> {
             }
             Ok(out)
         }
-        Command::Export { file, output, params } => {
+        Command::Export { file, output, uncertainty, params } => {
             let mut s = load(&file, &params)?;
-            s.export_temperatures(&output, None)?;
+            if uncertainty {
+                if params.uncertainties().is_none() {
+                    return Err("--uncertainty needs the parameters' uncertainties (--u-emissivity, --u-reflected, …)".to_owned());
+                }
+                s.export_uncertainty(&output)?;
+            } else {
+                s.export_temperatures(&output, None)?;
+            }
             Ok(String::new())
         }
         Command::Run { file, cmds, json: as_json } => {
@@ -789,7 +868,23 @@ fn run(command: Command) -> Result<String, String> {
     }
 }
 
-fn inspect_text(t: &Thermogram, measurements: &[Measurement]) -> String {
+/// A temperature's standard uncertainty in `unit`'s degrees (kelvin for °C and K).
+fn plus_minus(kelvin: f64, unit: Unit) -> String {
+    #[allow(clippy::cast_possible_truncation)] // uncertainties fit f32
+    let v = unit.span_from_celsius(kelvin as f32);
+    format!("± {v:.2} {}", if unit == Unit::Fahrenheit { "°F" } else { "K" })
+}
+
+/// Where an uncertainty comes from, on one line.
+fn budget_text(b: &Budget, unit: Unit) -> String {
+    let parts: Vec<String> =
+        b.contributions.iter().map(|c| format!("{} {} → {}", c.input.label(), c.input.format(c.uncertainty), plus_minus(c.kelvin, unit))).collect();
+    format!("standard uncertainty (k = 1), propagated from the assumed: {}", parts.join(", "))
+}
+
+fn inspect_text(s: &Session) -> String {
+    let Some(d) = s.doc() else { return String::new() };
+    let (t, measurements) = (&d.t, &d.measurements);
     let mut lines = vec![format!("format: {}", t.format.label()), format!("size: {} × {} px", t.width(), t.height())];
     let c = |v: f32| Unit::Celsius.format(Some(v));
     match t.stats() {
@@ -828,12 +923,26 @@ fn inspect_text(t: &Thermogram, measurements: &[Measurement]) -> String {
     if let Some(p) = &m.camera_palette {
         lines.push(format!("camera palette: {} ({} colours)", p.name.as_deref().unwrap_or("unnamed"), p.colors.len()));
     }
-    for meas in measurements {
+    if let Some(p) = &d.propagation {
+        let given: Vec<String> = p.inputs().iter().map(|(i, u)| format!("{} {}", i.label(), i.format(*u))).collect();
+        lines.push(format!("uncertainties assumed (k = 1): {}", given.join(", ")));
+    }
+    for (i, meas) in measurements.iter().enumerate() {
         let r = meas.read(t);
+        let u = s.reading_uncertainty(i);
+        let pm = |b: Option<&Budget>| b.map(|b| format!(" {}", plus_minus(b.combined_k, Unit::Celsius))).unwrap_or_default();
         let v = match (&meas.shape, r) {
             (_, None) => "no temperature".to_owned(),
-            (planck_thermogram::Shape::Spot { .. }, Some(r)) => c(r.mean),
-            (_, Some(r)) => format!("min {}, max {}, mean {}", c(r.min), c(r.max), c(r.mean)),
+            (planck_thermogram::Shape::Spot { .. }, Some(r)) => format!("{}{}", c(r.mean), pm(u.as_ref().map(|u| &u.mean))),
+            (_, Some(r)) => format!(
+                "min {}{}, max {}{}, mean {}{}",
+                c(r.min),
+                pm(u.as_ref().map(|u| &u.min)),
+                c(r.max),
+                pm(u.as_ref().map(|u| &u.max)),
+                c(r.mean),
+                pm(u.as_ref().map(|u| &u.mean))
+            ),
         };
         lines.push(format!("measurement {}: {v}", meas.display_label()));
     }

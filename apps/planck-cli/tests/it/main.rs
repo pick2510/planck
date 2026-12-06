@@ -484,3 +484,50 @@ fn the_testo_variants_saved_with_other_parameters_hold_the_cameras_temperatures(
         assert_eq!((v["compared"].as_u64(), v["largest_deviation_k"].as_f64()), (Some(320 * 240), Some(0.0)), "{variant}");
     }
 }
+
+#[test]
+fn uncertainties_given_come_back_with_the_temperatures() {
+    let file = format!("{}/../../testfiles/flir_c2.jpg", env!("CARGO_MANIFEST_DIR"));
+    let u = ["--u-emissivity", "0.02", "--u-reflected", "2", "--u-humidity", "5"];
+    // Text: the temperature ± its uncertainty, then where it comes from.
+    let o = cli(&[&["at", &file, "40", "30"], &u[..]].concat());
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let text = String::from_utf8(o.stdout).unwrap();
+    let mut lines = text.lines();
+    assert!(lines.next().is_some_and(|l| l.contains(" °C ± ") && l.ends_with(" K")), "{text}");
+    assert!(lines.next().is_some_and(|l| l.starts_with("standard uncertainty (k = 1)") && l.contains("emissivity ±0.02")), "{text}");
+    // JSON: the budget, whose contributions combine to the total.
+    let o = cli(&[&["at", &file, "40", "30", "--json"], &u[..]].concat());
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let b = &v["uncertainty"];
+    let parts: Vec<f64> = b["contributions"].as_array().unwrap().iter().map(|c| c["kelvin"].as_f64().unwrap()).collect();
+    assert_eq!(parts.len(), 3);
+    assert!((parts.iter().map(|k| k * k).sum::<f64>().sqrt() - b["combined_k"].as_f64().unwrap()).abs() < 1e-9);
+    assert_eq!(b["contributions"][2]["input"], "humidity");
+    assert!((b["contributions"][2]["uncertainty"].as_f64().unwrap() - 0.05).abs() < 1e-12);
+    // Without: no uncertainty at all.
+    let o = cli(&["at", &file, "40", "30", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(v.get("uncertainty").is_none());
+    // inspect: each measurement's reading with its uncertainties, and what was assumed.
+    let o = cli(&[&["inspect", &file, "--box", "10,10,20,20", "--json"], &u[..]].concat());
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["uncertainties"]["emissivity"], 0.02);
+    let m = v["measurements"].as_array().unwrap().last().unwrap();
+    assert!(m["uncertainty"]["mean"]["combined_k"].as_f64().unwrap() > 0.0, "{m}");
+    let o = cli(&[&["inspect", &file, "--box", "10,10,20,20"], &u[..]].concat());
+    let text = String::from_utf8(o.stdout).unwrap();
+    assert!(text.contains("uncertainties assumed (k = 1): emissivity ±0.02, reflected temperature ±2 K, relative humidity ±5 % points"), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("measurement Bx1: min ") && l.matches(" K").count() == 3), "{text}");
+    // The map as a TIFF; asked for without uncertainties, refused.
+    let out = dir().join("u.tiff");
+    let out = out.to_string_lossy();
+    let o = cli(&[&["export", &file, "-o", &out, "--uncertainty"], &u[..]].concat());
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(std::fs::metadata(&*out).unwrap().len() > 80 * 60 * 4);
+    assert_eq!(cli(&["export", &file, "-o", &out, "--uncertainty"]).status.code(), Some(1));
+    // A negative uncertainty is a usage error; one past its range both ways, or on a file of temperatures, a failure.
+    assert_eq!(cli(&["at", &file, "1", "1", "--u-emissivity", "-0.1"]).status.code(), Some(2));
+    assert_eq!(cli(&["at", &file, "1", "1", "--u-humidity", "90"]).status.code(), Some(1));
+    assert_eq!(cli(&["at", &thermal_png(), "1", "1", "--u-emissivity", "0.02"]).status.code(), Some(1));
+}

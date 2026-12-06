@@ -1959,3 +1959,39 @@ fn a_threshold_saved_at_once_ends_a_drags_save_and_quitting_tries_a_failed_save_
     assert_eq!(saved(), json!(33.0), "the other window's newer value stays");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn uncertainties_are_typed_in_the_parameters_card_and_shown_as_a_map() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    // Nothing given: no map, nothing to clear.
+    assert!(h.get_by_role_and_label(Role::Button, "Uncertainty\nmap").accesskit_node().is_disabled());
+    assert!(h.get_by_role_and_label(Role::Button, "No uncertainties").accesskit_node().is_disabled());
+    // Typed into the emissivity's ± field.
+    h.get_by_role_and_label(Role::Button, "Uncertainties…").click();
+    // The card scrolls into view over a few frames.
+    h.run_steps(6);
+    h.get_by_label("Uncertainty of the emissivity").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Uncertainty of the emissivity").type_text("0.02");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session().uncertainties().emissivity, 0.02);
+    // A spot's reading shows its uncertainty.
+    h.state_mut().command("measure.add", &json!({"items": [{"shape": [40, 30], "name": "Wall"}]})).unwrap();
+    h.run_steps(2);
+    let b = h.state().session().reading_uncertainty(0).unwrap();
+    let shown = format!("± {:.2} K", b.mean.combined_k);
+    assert!(h.query_all_by_label_contains(&shown).count() > 0, "{shown}");
+    // The map, on and off; cleared, nothing is propagated.
+    h.get_by_role_and_label(Role::Button, "Uncertainty\nmap").click();
+    h.run_steps(2);
+    assert!(h.state().session().view().uncertainty_map);
+    assert!(h.query_all_by_label("Uncertainty map").count() > 0, "the legend");
+    h.get_by_role_and_label(Role::Button, "No uncertainties").click();
+    h.run_steps(2);
+    assert!(h.state().session().uncertainties().is_empty() && !h.state().session().view().uncertainty_map);
+}
