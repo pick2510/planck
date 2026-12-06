@@ -123,7 +123,7 @@ temperatures). Every result is a temperature above absolute zero or no temperatu
 |---|---|
 | `ε` not in `0 < ε ≤ 1`, `w` not in `0 < w ≤ 1`, a temperature taking part at or below absolute zero, an unusable calibration | refused: no temperatures, and the reason is shown |
 | `ε·τ·w` at or below `2.2·10⁻¹⁶` (the rounding of a double): almost nothing of the object reaches the camera | refused with that reason |
-| A raw value smaller than the reflection, the air and the window alone give: the object's share is past the calibration's zero (for a table `W(T_obj) ≤ 0`; for a fitted curve `R1 / (R2 · (W(T_obj) + O)) ≤ 0`, i.e. `W + O ≤ 0` when `R1/R2 > 0`) | no temperature at that pixel, also where `F > 1` would give one from beyond the curve's pole |
+| A raw value on the far side of what the reflection, the air and the window alone give: the object's share is past the calibration's zero (for a table `W(T_obj) ≤ 0`; for a fitted curve `R1 / (R2 · (W(T_obj) + O)) ≤ 0`, i.e. `W + O ≤ 0` when `R1/R2 > 0`) | no temperature at that pixel, also where `F > 1` would give one from beyond the curve's pole |
 | A raw value outside a calibration table's points | no temperature at that pixel |
 | With `F < 1`, a signal at or above the curve's limit for infinite temperature, `R1 / (R2 · (1 − F)) − O` | no temperature at that pixel |
 | Constants that would give a temperature beyond floating point or at absolute zero (e.g. an absurd `B`) | no temperature at that pixel |
@@ -133,7 +133,8 @@ Pixels without a temperature are counted and named: when a file opens ("N pixels
 stored parameters") and when parameters change ("Temperatures recomputed (N pixels have none with these
 parameters)"). Pixels outside an IRB file's calibration table have none under any parameters; they are named once,
 in the file's notes, and left out of the count when parameters change, which can then say only "Temperatures
-recomputed". Where there is a temperature, a larger raw value never gives a colder object.
+recomputed". Where there is a temperature, it changes monotonically with the raw value: rising for tables and for
+fitted curves with `R1/R2 > 0` (all cameras seen so far), falling for `R1/R2 < 0`.
 
 ## 6. Sensitivity
 

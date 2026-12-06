@@ -422,6 +422,9 @@ fn every_raw_value_gives_a_temperature_above_absolute_zero_or_none() {
         // Curves with F above and below 1: no temperature from beyond the pole, none past the curve's top.
         plain(Calibration::Planck { r1: 16716.381, r2: 0.018422224, b: 1430.9, f: 1.5, o: -1351.0 }, 0.01, 150.0),
         plain(Calibration::Planck { r1: 16716.381, r2: 0.018422224, b: 1430.9, f: 0.5, o: -1351.0 }, 0.95, 20.0),
+        // Negative scale (R1/R2 < 0), with F at and above 1: the curve is turned upside down.
+        plain(Calibration::Planck { r1: -16716.381, r2: 0.018422224, b: 1430.9, f: 1.0, o: -30000.0 }, 0.95, 20.0),
+        plain(Calibration::Planck { r1: -16716.381, r2: 0.018422224, b: 1430.9, f: 1.5, o: -30000.0 }, 0.95, 20.0),
         // Hostile constants: temperatures beyond f64's reach or at absolute zero are none.
         plain(Calibration::Planck { r1: 1.0, r2: 1.0, b: 1e300, f: 1.0, o: 0.0 }, 0.95, 20.0),
         plain(Calibration::Planck { r1: 1.0, r2: 1.0, b: 1e-300, f: 1.0, o: 0.0 }, 0.95, 20.0),
@@ -429,15 +432,24 @@ fn every_raw_value_gives_a_temperature_above_absolute_zero_or_none() {
     for r in conditions {
         assert!(r.problem().is_none(), "{:?}", r.problem());
         let conv = r.converter();
-        let mut last = f64::NEG_INFINITY;
+        // Where there is a temperature, it moves with the raw value in one direction: up, unless the curve's scale
+        // R1/R2 is negative.
+        let falling = matches!(r.calibration, Calibration::Planck { r1, r2, .. } if r1 / r2 < 0.0);
+        let mut last = None;
+        let mut with_temperature = 0;
         for raw in 0..=65535 {
             let t = conv.celsius(f64::from(raw));
             assert!(defined(t), "raw {raw} → {t} with {r:?}");
-            // Where there is a temperature, a larger raw value never means a colder object.
             if !t.is_nan() {
-                assert!(t >= last, "raw {raw}: {t} after {last}");
-                last = t;
+                if let Some(l) = last {
+                    assert!(if falling { t <= l } else { t >= l }, "raw {raw}: {t} after {l} with {r:?}");
+                }
+                last = Some(t);
+                with_temperature += 1;
             }
+        }
+        if falling {
+            assert!(with_temperature > 1000, "{with_temperature} raw values with a temperature, {r:?}");
         }
     }
 }
@@ -448,6 +460,10 @@ fn a_curve_with_a_negative_scale_still_gives_temperatures() {
     let r = plain(Calibration::Planck { r1: -1.0, r2: 1.0, b: 1000.0, f: 1.0, o: 0.0 }, 1.0, 20.0);
     close(r.celsius_from_raw(r.raw_from_celsius(20.0)), 20.0, 1e-9, "black body");
     close(r.converter().celsius(r.converter().raw(60.0)), 60.0, 1e-9, "object");
+    // With F > 1 too, and still nothing from beyond the pole: a signal past the curve's zero has no temperature.
+    let r = plain(Calibration::Planck { r1: -1.0, r2: 1.0, b: 1000.0, f: 1.5, o: 0.0 }, 1.0, 20.0);
+    close(r.celsius_from_raw(r.raw_from_celsius(20.0)), 20.0, 1e-9, "F 1.5");
+    assert!(r.celsius_from_raw(0.5).is_nan() && r.celsius_from_raw(5.0).is_nan());
 }
 
 #[test]
