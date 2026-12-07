@@ -25,6 +25,7 @@ use std::sync::mpsc;
 use planck_thermogram::align::{self, Fit, Geometry, Plane};
 use planck_thermogram::compare;
 use planck_thermogram::compose::{self, Composite, Mode};
+use planck_thermogram::histogram::{self, Histogram};
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::palette::Isotherm;
 use planck_thermogram::uncertainty::{self, Propagation, ReadingBudget, Uncertainties};
@@ -225,10 +226,20 @@ struct Search {
 
 /// What a measurement's reading depends on: the file opened, its parameters, the measurements, and the
 /// uncertainties propagated.
-type ReadingsKey = (u64, Option<Radiometry>, Vec<Measurement>, Option<Vec<(uncertainty::Input, f64)>>);
+type ReadingsKey = (u64, Option<String>, Vec<Measurement>, Option<Vec<(uncertainty::Input, f64)>>);
 
 /// Each measurement's reading and the uncertainties of it, for [`Session::readings`].
 pub type Readings = Arc<[(Option<measure::Reading>, Option<ReadingBudget>)]>;
+
+/// What a histogram depends on: the file opened, its parameters, the measurement (none: the whole image) and the
+/// bins.
+type HistogramKey = (u64, Option<String>, Option<Measurement>, usize);
+
+/// The parameters as a cache key ([`Radiometry::key`]): equal to themselves even with a `NaN` in a field the file
+/// doesn't use, which a comparison of the numbers never finds equal (so nothing would ever be reused).
+fn radiometry_key(r: Option<Radiometry>) -> Option<String> {
+    r.as_ref().map(Radiometry::key)
+}
 
 #[derive(Default)]
 struct ReadingsCache {
@@ -278,6 +289,8 @@ pub struct Session {
     /// The measurements' readings and their uncertainties, kept until what they depend on changes (the viewer asks
     /// for them every frame; a large polygon costs a scan of its edges).
     readings: std::cell::RefCell<ReadingsCache>,
+    /// The histogram last asked for ([`Session::histogram`]), with what it depends on.
+    histogram: std::cell::RefCell<Option<(HistogramKey, Option<Arc<Histogram>>)>>,
     /// The bytes a polygon or polyline takes saved, by its points (a hash of them and their count): counting a large
     /// one again for each addition or drag frame would cost a moment each ([`Session::check_room`]).
     saved_lens: std::cell::RefCell<std::collections::HashMap<(u64, usize), u64>>,
@@ -313,6 +326,7 @@ impl Session {
             replaced: 0,
             status: String::new(),
             readings: std::cell::RefCell::default(),
+            histogram: std::cell::RefCell::default(),
             saved_lens: std::cell::RefCell::default(),
             saved_lens_keys: std::collections::hash_map::RandomState::new(),
         }
@@ -1159,8 +1173,12 @@ impl Session {
     /// again only when the file, its parameters, the measurements or the uncertainties change.
     pub fn readings(&self) -> Readings {
         let Some(doc) = self.doc.as_ref() else { return Readings::from([]) };
-        let key: ReadingsKey =
-            (self.generation, doc.t.metadata.radiometry, doc.measurements.clone(), doc.propagation.as_ref().map(|p| p.inputs().to_vec()));
+        let key: ReadingsKey = (
+            self.generation,
+            radiometry_key(doc.t.metadata.radiometry),
+            doc.measurements.clone(),
+            doc.propagation.as_ref().map(|p| p.inputs().to_vec()),
+        );
         let mut cache = self.readings.borrow_mut();
         if let (Some(k), Some(r)) = (&cache.key, &cache.readings)
             && *k == key
@@ -1171,6 +1189,31 @@ impl Session {
             doc.measurements.iter().map(|m| (m.read(&doc.t), doc.propagation.as_ref().and_then(|p| p.reading(m, &doc.t)))).collect();
         *cache = ReadingsCache { key: Some(key), readings: Some(Arc::clone(&readings)) };
         readings
+    }
+
+    /// The histogram of measurement `index`'s temperatures, or of the whole image's (`None`), in `bins` bins;
+    /// worked out again only when the file, its parameters, that measurement or the bins change. `None` where there
+    /// is no temperature to count (or no such measurement).
+    pub fn histogram(&self, index: Option<usize>, bins: usize) -> Option<Arc<Histogram>> {
+        let doc = self.doc.as_ref()?;
+        let m = match index {
+            Some(i) => Some(doc.measurements.get(i)?.clone()),
+            None => None,
+        };
+        let key: HistogramKey = (self.generation, radiometry_key(doc.t.metadata.radiometry), m, bins);
+        let mut cache = self.histogram.borrow_mut();
+        if let Some((k, h)) = cache.as_ref()
+            && *k == key
+        {
+            return h.clone();
+        }
+        let h = match &key.2 {
+            Some(m) => m.histogram(&doc.t, bins),
+            None => histogram::image(&doc.t, bins),
+        }
+        .map(Arc::new);
+        *cache = Some((key, h.clone()));
+        h
     }
 
     /// The uncertainties of measurement `index`'s reading, where uncertainties are given.

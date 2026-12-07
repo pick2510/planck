@@ -228,6 +228,13 @@ pub struct Radiometry {
 const KELVIN: f64 = 273.15;
 
 impl Radiometry {
+    /// The parameters as text that is the same exactly when every number is (bit for bit, as written), so a cache
+    /// can be keyed on them: unlike comparing the numbers, it finds parameters equal to themselves where a field the
+    /// file doesn't use holds `NaN`.
+    pub fn key(&self) -> String {
+        format!("{self:?}")
+    }
+
     /// Raw value a black body at `celsius` would produce.
     pub fn raw_from_celsius(&self, celsius: f64) -> f64 {
         self.calibration.raw(self.calibration.signal_of_kelvin(celsius + KELVIN))

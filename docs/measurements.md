@@ -17,6 +17,14 @@ A pixel without a temperature (outside the camera's range, or made so by the par
 them. A shape whose pixels have no temperature at all shows none. For a spot, the median and percentiles are its
 temperature and the spread is 0. Uncertainties, where given, are propagated to the minimum, maximum and mean only.
 
+A **histogram** counts the same temperatures (a line's samples, a pixel sampled twice counted twice) in equal bins
+from the lowest to the highest of them: 32 unless asked otherwise (1 to 1000). Bin i holds the temperatures from its
+lower edge up to, but not including, the next one; the last also holds the highest. Where all of them are the same
+there is one bin. The image's histogram counts every pixel with a temperature. The inspector's **Histogram** card
+shows the selected measurement's (the image's when none, or a spot, is selected; hover a bar for its range and
+count); `planck-cli inspect --histogram[=BINS]` prints them, and the measurements export's JSON holds each
+measurement's (`crates/thermogram/src/histogram.rs`).
+
 Coordinates are thermal pixels, with (0, 0) at the top-left corner of the first pixel. Pixel (i, j) covers
 [i, i + 1) × [j, j + 1), and its centre is at (i + 0.5, j + 0.5). The rules below are implemented in
 `crates/thermogram/src/measure.rs` (`Measurement::for_each_pixel`), and the tests in

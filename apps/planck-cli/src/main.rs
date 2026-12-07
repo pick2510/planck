@@ -14,6 +14,7 @@ use clap::{Args, Parser, Subcommand};
 use planck_engine::{ParamsChange, Session};
 use planck_thermogram::align::Geometry;
 use planck_thermogram::compose::Mode;
+use planck_thermogram::histogram::{self, Histogram};
 use planck_thermogram::measure;
 use planck_thermogram::uncertainty::{Budget, ReadingBudget, Uncertainties};
 use planck_thermogram::{Palette, Shape, Unit, palette};
@@ -61,6 +62,10 @@ enum Command {
         /// --box, --line, --polyline, --ellipse and --polygon, so it can rename the file's measurements or added ones; repeatable, in the order given.
         #[arg(long = "rename", value_name = "OLD=NEW", value_parser = parse_rename, allow_hyphen_values = true)]
         renames: Vec<(String, String)>,
+        /// Also give the histogram of the image's temperatures and of each measurement's: counts in BINS equal bins
+        /// (default 32, at most 1000) from the lowest to the highest temperature.
+        #[arg(long, value_name = "BINS", num_args = 0..=1, require_equals = true, default_missing_value = "32", value_parser = clap::value_parser!(u16).range(1..=histogram::MAX_BINS as i64))]
+        histogram: Option<u16>,
         #[arg(long)]
         json: bool,
     },
@@ -693,6 +698,9 @@ struct Inspect<'a> {
     visible_photo: Option<(u32, u32)>,
     metadata: &'a planck_thermogram::Metadata,
     measurements: Vec<MeasurementReport>,
+    /// With --histogram: the histogram of all the image's temperatures (`null` for none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    histogram_celsius: Option<Option<Histogram>>,
     /// The standard uncertainties assumed for the parameters, with --u-….
     #[serde(skip_serializing_if = "Option::is_none")]
     uncertainties: Option<Uncertainties>,
@@ -707,11 +715,15 @@ struct MeasurementReport {
     /// where unknown (a moved parameter leaves a pixel it reads without a temperature both ways).
     #[serde(skip_serializing_if = "Option::is_none")]
     uncertainty: Option<Option<ReadingBudget>>,
+    /// With --histogram: the histogram of the temperatures it reads (`null` for none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    histogram: Option<Option<Histogram>>,
 }
 
 fn run(command: Command) -> Result<String, String> {
     match command {
-        Command::Inspect { file, params, u, spots, boxes, lines, polylines, ellipses, polygons, renames, json: as_json } => {
+        Command::Inspect { file, params, u, spots, boxes, lines, polylines, ellipses, polygons, renames, histogram, json: as_json } => {
+            let bins = histogram.map(usize::from);
             let mut s = load(&file, &params)?;
             u.apply(&mut s)?;
             // Added after the file's own, named as given or like the viewer names them.
@@ -722,6 +734,10 @@ fn run(command: Command) -> Result<String, String> {
             for (old, new) in renames {
                 let i = s.find_measurement(&old)?;
                 s.rename_measurement(i, &new).map_err(|e| format!("can't rename {old:?}: {e}"))?;
+            }
+            // Only what is printed is worked out (histograms read every pixel).
+            if !as_json {
+                return Ok(inspect_text(&s, bins));
             }
             let d = doc(&s)?;
             let t = &d.t;
@@ -742,11 +758,13 @@ fn run(command: Command) -> Result<String, String> {
                         shape: m.shape.clone(),
                         celsius: m.read(t),
                         uncertainty: s.doc().and_then(|d| d.propagation.as_ref()).filter(|_| m.read(t).is_some()).map(|_| s.reading_uncertainty(i)),
+                        histogram: bins.map(|b| m.histogram(t, b)),
                     })
                     .collect(),
+                histogram_celsius: bins.map(|b| histogram::image(t, b)),
                 uncertainties: u.uncertainties(),
             };
-            if as_json { json(&report) } else { Ok(inspect_text(&s)) }
+            json(&report)
         }
         Command::At { file, x, y, params, u, unit, json: as_json } => {
             let mut s = load(&file, &params)?;
@@ -1079,7 +1097,18 @@ fn budget_text(b: &Budget, unit: Unit) -> String {
     format!("standard uncertainty (k = 1), propagated from the assumed: {}", parts.join(", "))
 }
 
-fn inspect_text(s: &Session) -> String {
+/// A histogram on one line: its range, then the count in each bin from the lowest.
+fn histogram_text(h: &Histogram) -> String {
+    let counts: Vec<String> = h.counts.iter().map(usize::to_string).collect();
+    let c = |v: f32| Unit::Celsius.format(Some(v));
+    let bins = if h.counts.len() == 1 { "bin" } else { "bins" };
+    format!("histogram {} – {} in {} {bins}: {}", c(h.lo), c(h.hi), h.counts.len(), counts.join(" "))
+}
+
+// `--histogram` alone gives the bins everything else uses (its default above is written out, as clap needs text).
+const _: () = assert!(histogram::DEFAULT_BINS == 32);
+
+fn inspect_text(s: &Session, bins: Option<usize>) -> String {
     let Some(d) = s.doc() else { return String::new() };
     let (t, measurements) = (&d.t, &d.measurements);
     let mut lines = vec![format!("format: {}", t.format.label()), format!("size: {} × {} px", t.width(), t.height())];
@@ -1087,6 +1116,9 @@ fn inspect_text(s: &Session) -> String {
     match t.stats() {
         Some(s) => lines.push(format!("temperature: min {}, max {}, mean {}", c(s.min), c(s.max), c(s.mean))),
         None => lines.push("temperature: none".to_owned()),
+    }
+    if let Some(h) = bins.and_then(|b| histogram::image(t, b)) {
+        lines.push(format!("temperature {}", histogram_text(&h)));
     }
     if let Some(p) = &t.visible {
         lines.push(format!("visible photo: {} × {} px", p.width(), p.height()));
@@ -1153,6 +1185,9 @@ fn inspect_text(s: &Session) -> String {
         }
         if let (false, Some(r)) = (matches!(meas.shape, planck_thermogram::Shape::Spot { .. }), r) {
             lines.push(format!("  median {}, 5th–95th percentile {} – {}, standard deviation {:.2} K", c(r.median), c(r.p5), c(r.p95), r.std_dev));
+        }
+        if let Some(h) = bins.and_then(|b| meas.histogram(t, b)) {
+            lines.push(format!("  {}", histogram_text(&h)));
         }
     }
     for n in &m.notes {

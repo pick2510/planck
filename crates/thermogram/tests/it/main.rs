@@ -2,6 +2,7 @@
 
 mod compare;
 mod fixture;
+mod histogram;
 mod radiometry;
 mod region;
 mod shapes;

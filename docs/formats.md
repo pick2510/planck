@@ -283,8 +283,9 @@ are written only when the parameters' uncertainties are given.
   `unit`, `parameters` (as a saved analysis holds them; `null` for a file of temperatures) and `measurements`, each
   with `name` (as it is), `kind`, `camera`, `shape` (as a saved analysis holds it), `pixels`, `min`, `max`, `mean`,
   `median`, `p5`, `p95` (°C), `stdDev` (kelvin), `variance` (K²) (`null` where there is none; `unit` names each
-  unit) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`). Indented, or without spaces when that would
-  be 16 MiB or more (traced regions with thousands of corners).
+  unit), `histogram` (`lo` and `hi` in °C and `counts`, 32 equal bins between them, one where they are the same, as
+  `docs/measurements.md` describes; `null` where there is none) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`). Indented, or
+  without spaces when that would be 16 MiB or more (traced regions with thousands of corners).
 
 A JSON export never writes over a saved analysis: not the open file's, nor any `….planck.json`, nor through a link
 to one. An existing `.json` file is replaced only if it is such an export already; any other (a saved analysis

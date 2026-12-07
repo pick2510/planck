@@ -21,6 +21,7 @@ mod bytes;
 pub mod compare;
 pub mod compose;
 pub mod flir;
+pub mod histogram;
 pub mod infratec;
 pub mod measure;
 pub mod palette;

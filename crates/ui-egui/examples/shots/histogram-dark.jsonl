@@ -1,0 +1,13 @@
+# Histograms on the FLIR sample, dark theme: the inspector's Histogram card for the whole image, then for a selected
+# box, with the hover text of one of its bars.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "ui.strip", "params": {"on": false}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [10, 35, 25, 15], "name": "Socket"}, {"shape": {"ellipse": [44, 8, 74, 40]}, "name": "Panel"}]}}
+{"click": "Measure", "role": "tab"}
+{"click": "Image"}
+{"hover": [700, 760]}
+{"shot": "histogram-image-dark.png"}
+{"clickAt": [300, 486]}
+{"hover": [1180, 545]}
+{"shot": "histogram-dark.png"}

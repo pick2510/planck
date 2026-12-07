@@ -11,7 +11,15 @@
   carries it. Changed defaults: `scale.set` (and pasting a colour scale) switches an isotherm off when it gives
   none, as it does the transparency thresholds; a saved analysis with an isotherm, and a colour scale copied with
   one, are refused by earlier versions of planck (an unknown key); the colour scale has one row more (two while an isotherm is on), so the
-  Measurements card starts lower.
+  cards below it start lower.
+- Histograms (roadmap P1): the inspector's new Histogram card shows how the selected measurement's temperatures are
+  spread, in 32 equal bins from its lowest to its highest (the whole image's when nothing, or a spot, is selected);
+  hover a bar for its range and count. It can be hidden like the other cards (View tab, `ui.card` with
+  `"histogram"`). `planck-cli inspect --histogram[=BINS]` prints the image's and each measurement's (1 to 1000 bins,
+  32 by default; `histogram_celsius` and each measurement's `histogram` in `--json`). Rules in
+  `docs/measurements.md`. Changed defaults: the measurements export's JSON gives each measurement a `histogram`
+  (`lo`, `hi`, `counts`; still version 1); the inspector has one more card, shown unless hidden, after
+  Measurements (on the View tab's list of cards, Parameters moves to the second column).
 - Region statistics (roadmap P1): every measurement but a spot also gives its median, 5th and 95th percentile
   (interpolated linearly, as a spreadsheet's `PERCENTILE.INC`), standard deviation and variance (over all its pixels,
   divided by n), written down in `docs/measurements.md`. The inspector shows the median and standard deviation on a

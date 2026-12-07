@@ -85,6 +85,38 @@ fn at_reads_the_temperature_of_a_pixel_in_any_unit() {
 }
 
 #[test]
+fn inspect_gives_histograms_when_asked() {
+    // 20 °C on the left half, 30 °C on the right, 8×4 pixels: two bins of 16.
+    let out = cli(&["inspect", &thermal_png(), "--json", "--histogram=2", "--box", "Left=0,0,4,4", "--box", "All=0,0,8,4"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    // The image's: from its lowest to its highest temperature, every pixel counted, half in each bin.
+    let (image, stats) = (&v["histogram_celsius"], &v["stats_celsius"]);
+    assert_eq!((&image["lo"], &image["hi"]), (&stats["min"], &stats["max"]));
+    let pixels = v["width"].as_u64().unwrap() * v["height"].as_u64().unwrap();
+    assert_eq!(image["counts"], serde_json::json!([pixels / 2, pixels / 2]));
+    let m = v["measurements"].as_array().unwrap();
+    // The left half's one temperature: one bin of all its pixels.
+    let left = &m[0];
+    assert_eq!((&left["histogram"]["lo"], &left["histogram"]["hi"]), (&left["celsius"]["min"], &left["celsius"]["max"]));
+    assert_eq!(left["histogram"]["counts"], serde_json::json!([left["celsius"]["pixels"]]), "one temperature, one bin");
+    // A box over the whole image: the image's.
+    assert_eq!(m[1]["histogram"], *image);
+    // Not asked: none.
+    let plain: serde_json::Value = serde_json::from_slice(&cli(&["inspect", &thermal_png(), "--json"]).stdout).unwrap();
+    assert!(plain.get("histogram_celsius").is_none());
+    // As text, 32 bins unless given.
+    let text = String::from_utf8(cli(&["inspect", &thermal_png(), "--histogram", "--box", "0,0,8,4"]).stdout).unwrap();
+    let line = format!("histogram 20.0 °C – 30.0 °C in 32 bins: 16{} 16", " 0".repeat(30));
+    assert!(text.lines().any(|l| l == format!("temperature {line}")), "{text}");
+    assert!(text.lines().any(|l| l == format!("  {line}")), "{text}");
+    // No bins, or too many: a usage error.
+    for bad in ["--histogram=0", "--histogram=1001", "--histogram=x"] {
+        assert_eq!(cli(&["inspect", &thermal_png(), bad]).status.code(), Some(2), "{bad}");
+    }
+}
+
+#[test]
 fn inspect_measures_added_ellipses_and_polygons() {
     // 20 °C on the left half (x < 4), 30 °C on the right, 8×4 pixels.
     let out = cli(&["inspect", &thermal_png(), "--json", "--ellipse", "0,0,4,4", "--polygon", "Wedge=2,0;8,0;8,4", "--ellipse", "Right=4,0,4,4"]);

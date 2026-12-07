@@ -3,11 +3,13 @@
 //!
 //! The numbers are the ones the viewer shows (from [`Measurement::read`]: minimum, maximum, mean, median and the 5th
 //! and 95th percentiles in °C, the standard deviation in kelvin and the variance in K²), at full precision: each
-//! written as the shortest text that reads back as the same 32-bit float. With the parameters'
+//! written as the shortest text that reads back as the same 32-bit float. JSON adds each measurement's histogram
+//! ([`DEFAULT_BINS`] bins). With the parameters'
 //! uncertainties given, each reading's propagated standard uncertainty (k = 1, kelvin) is written beside it.
 
 use std::path::Path;
 
+use planck_thermogram::histogram::DEFAULT_BINS;
 use planck_thermogram::measure::Measurement;
 use planck_thermogram::plain::CsvSeparator;
 use serde_json::{Map, Value, json};
@@ -119,6 +121,9 @@ impl Session {
                 o.insert("p95".to_owned(), r.reading.map_or(Value::Null, |r| num(r.p95)));
                 o.insert("stdDev".to_owned(), r.reading.map_or(Value::Null, |r| num(r.std_dev)));
                 o.insert("variance".to_owned(), r.reading.map_or(Value::Null, |r| num(r.variance)));
+                // How the temperatures read are spread: counts in equal bins from the lowest to the highest.
+                let histogram = r.m.histogram(t, DEFAULT_BINS);
+                o.insert("histogram".to_owned(), histogram.map_or(Value::Null, |h| json!({ "lo": num(h.lo), "hi": num(h.hi), "counts": h.counts })));
                 if uncertain {
                     o.insert(
                         "uncertainty".to_owned(),

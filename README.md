@@ -46,7 +46,8 @@ file, and hovering it says why).*
 - **Measurements:** the camera's spots, boxes, ellipses and lines with their temperatures, plus your own spots,
   boxes, ellipses, polygons, lines and polylines. Double-click the image (or Measure › **Spot**) to add a spot; Shift+drag on the image
   (or Measure › **Box**) to draw a box, which shows its maximum, minimum and mean, and below them its median and
-  standard deviation (hover them for the 5th and 95th percentiles and the variance). Drag a spot, or a box's border or
+  standard deviation (hover them for the 5th and 95th percentiles and the variance); the inspector's Histogram card
+  shows how the selected measurement's temperatures (or the whole image's) are spread. Drag a spot, or a box's border or
   label, to move it; drag a box's corner to resize it. This works for the camera's boxes too, in the Thermal and
   Overlay views, for every file planck opens. Click a measurement on the image or its name in the inspector to select
   it (Measure tab: Rename, Remove); click its name in the inspector to rename it (Enter or clicking elsewhere applies
@@ -189,6 +190,7 @@ planck-cli compare IR_0001.jpg exported.csv       # pixel by pixel against other
 planck-cli at IR_0001.jpg 240 320 --u-emissivity 0.02 --u-reflected 2   # with the uncertainty propagated
 planck-cli export IR_0001.jpg -o u.tiff --uncertainty --u-emissivity 0.02   # the uncertainty map (kelvin)
 planck-cli export IR_0001.jpg --measurements -o stats.csv   # each measurement's statistics (.json too)
+planck-cli inspect IR_0001.jpg --histogram=16          # the image's and each measurement's histogram
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
 ```
