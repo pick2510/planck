@@ -215,6 +215,9 @@ pub struct App {
     wand: bool,
     /// The magic wand's tolerance, kelvin.
     wand_tolerance: f32,
+    /// The wand was stopped for a folder search: it comes back if the search opens no other file (and nothing else
+    /// was chosen meanwhile).
+    wand_resume: bool,
     /// The profile window, when open.
     profile: Option<profile::ProfileWindow>,
     /// The distance along the profile the pointer is at on the plot (marked on the image), and near the path on the
@@ -563,6 +566,7 @@ impl App {
             drawing_ended_at: None,
             wand: false,
             wand_tolerance: DEFAULT_TOLERANCE,
+            wand_resume: false,
             profile: None,
             profile_mark: None,
             image_mark: None,
@@ -696,6 +700,8 @@ impl App {
                 Ok(String::new())
             }
             "ui.wand" => {
+                // Chosen now: a wand stopped for a folder search doesn't come back over it.
+                self.wand_resume = false;
                 let on = match p.get("on") {
                     None | Some(Value::Null) => !self.wand,
                     Some(Value::Bool(b)) => *b,
@@ -942,9 +948,15 @@ impl App {
         let colours_before = self.session.view().colours;
         let transparent_before = (self.session.view().below, self.session.view().above);
         let r = self.session.run(id, params);
-        // Another file on its way (it may come later, from a folder search): the wand stops now, so no click adds to
-        // the file still shown meanwhile. Not when nothing goes (an end of the folder, a failed open).
-        if r.is_ok() && !at_end && matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open") {
+        // A search stopped (Esc): the wand stopped for it stays off, as what was going on is cancelled.
+        if id == "file.stopSearch" {
+            self.wand_resume = false;
+        }
+        // Another file being looked for (a folder search; one opened at once changes the file, which stops the wand):
+        // the wand stops now, so no click adds to the file still shown meanwhile.
+        if r.is_ok() && !at_end && matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open") && self.session.searching().is_some() {
+            // It comes back if the search opens no other file (follow_session); asked again while looking, still.
+            self.wand_resume |= self.wand;
             self.wand = false;
         }
         // Copied text goes to the clipboard, not the status bar.
@@ -1372,6 +1384,13 @@ impl App {
         // The magic wand stops when it can't add regions (the visible photo is shown, say), as its button is off then.
         if self.wand && self.reason("ui.wand").is_some() {
             self.wand = false;
+        }
+        // A folder search over without another file: the wand stopped for it is on again.
+        if self.wand_resume && self.session.searching().is_none() {
+            self.wand_resume = false;
+            if self.session.generation() == self.generation && self.drawing.is_none() && self.reason("ui.wand").is_none() {
+                self.wand = true;
+            }
         }
         // The measurements replaced (an analysis applied): what was held for one of them goes.
         if self.session.measurements_generation() != self.measurements {

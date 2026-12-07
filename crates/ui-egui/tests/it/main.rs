@@ -2541,3 +2541,49 @@ fn a_traced_region_keeps_its_holes_when_a_corner_is_dragged_and_the_wand_stops_o
     h.state_mut().command("ui.wand", &json!({ "on": true })).unwrap();
     assert!(h.state_mut().command("ui.wand", &json!({ "on": false })).is_ok());
 }
+
+#[test]
+fn the_wand_comes_back_when_a_folder_search_opens_no_other_file() {
+    // A thermogram, and after it in the folder a file that only looks like one.
+    let dir = temp_dir("wand-search");
+    let t = planck_thermogram::Thermogram::new(16, 10, vec![20.0; 160], planck_thermogram::SourceFormat::Tiff).unwrap();
+    planck_thermogram::plain::write_tiff(&t, &dir.join("a.tiff")).unwrap();
+    std::fs::write(dir.join("b.tiff"), b"not a thermogram").unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.tiff")), ..Start::default() });
+    settle(&mut h);
+    let wand_adds = |h: &mut Harness<'_, App>| {
+        let n = h.state().session().doc().unwrap().measurements.len();
+        let pane = h.get_by_label("Image").rect();
+        click_at(h, egui::pos2((pane.left() - 12.0) / 2.0, 450.0));
+        h.run_steps(2);
+        let added = h.state().session().doc().unwrap().measurements.len() > n;
+        // Taken back, so leaving the file asks nothing.
+        if added {
+            h.state_mut().command("measure.remove", &json!({ "index": n })).unwrap();
+            h.run_steps(1);
+            assert!(!h.state().unsaved());
+        }
+        added
+    };
+    h.state_mut().command("ui.wand", &json!({ "on": true })).unwrap();
+    h.state_mut().command("file.next", &json!(null)).unwrap();
+    settle(&mut h);
+    assert!(h.state().session().doc().is_some_and(|d| d.path.ends_with("a.tiff")));
+    assert!(wand_adds(&mut h), "the wand is on again: {}", h.state().session().status);
+    // → twice while looking: still back.
+    h.state_mut().command("file.next", &json!(null)).unwrap();
+    h.state_mut().command("file.next", &json!(null)).unwrap();
+    settle(&mut h);
+    assert!(wand_adds(&mut h), "the wand is on again after two: {}", h.state().session().status);
+    // The search stopped (Esc): the wand stays off.
+    h.state_mut().command("file.next", &json!(null)).unwrap();
+    h.state_mut().command("file.stopSearch", &json!(null)).unwrap();
+    settle(&mut h);
+    assert!(!wand_adds(&mut h));
+    h.state_mut().command("ui.wand", &json!({ "on": true })).unwrap();
+    // Chosen off meanwhile: it stays off.
+    h.state_mut().command("file.next", &json!(null)).unwrap();
+    h.state_mut().command("ui.wand", &json!({ "on": false })).unwrap();
+    settle(&mut h);
+    assert!(!wand_adds(&mut h));
+}

@@ -111,7 +111,7 @@ sample. A profile has at most 100 000 samples.
 | Ellipse | Measure › **Ellipse** (in the middle), or Ctrl+Shift+drag (Cmd+Shift+drag on a Mac) | drag its outline or label to move it; drag a corner of its box to resize it |
 | Polygon | Measure › **Polygon**, then click its corners. Clicking the first corner again, a double-click, or Enter closes it; Backspace takes back a corner, Esc cancels | drag a corner to move it; drag an edge or the label to move the whole polygon |
 | Line, polyline | Measure › **Line** or **Polyline**, then click its points | drag a point, or drag along it |
-| Region | Measure › **Magic wand**, then click the image (each click adds one, a double-click's second none; the button again, Esc, drawing, asking for another file or showing the visible photo stops it), its tolerance in the field beside it; or Measure › **Hot spots** / **Cold spots** | as a polygon |
+| Region | Measure › **Magic wand**, then click the image (each click adds one, a double-click's second none; the button again, Esc, drawing, another file or showing the visible photo stops it; asking for the next or previous file stops it while the folder is searched, and it comes back if no other file opens), its tolerance in the field beside it; or Measure › **Hot spots** / **Cold spots** | as a polygon |
 
 Boxes and ellipses drawn or resized by hand snap to whole pixels. Polygon corners and line points stay where they
 are clicked.
