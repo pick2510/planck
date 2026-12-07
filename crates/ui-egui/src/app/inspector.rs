@@ -646,21 +646,10 @@ impl App {
         if let Some(start) = start_rename {
             self.renaming = Some(start);
         }
-        if let Some(i) = remove {
-            self.remove_measurement(i);
-        }
-        if add_difference {
-            let from = selected.map_or(Value::Null, |i| json!({ "a": i }));
-            self.run("measure.addDifference", &from);
-        }
+        // Edits first, by the places they were made at: a removal in the same frame may drop or move the differences
+        // and formulas after it.
         if let Some(p) = set_difference {
             self.run("measure.setDifference", &p);
-        }
-        if let Some(k) = remove_difference {
-            self.run("measure.removeDifference", &json!({ "index": k }));
-        }
-        if add_formula {
-            self.run("measure.addFormula", &json!({ "formula": format!("m[{}]", selected.unwrap_or(0)) }));
         }
         if let Some(p) = set_formula {
             // Applied: what was typed goes. Refused: it stays, marked, and the status says why.
@@ -669,6 +658,19 @@ impl App {
             } else if let Some(e) = self.formula_edit.as_mut() {
                 e.bad = true;
             }
+        }
+        if let Some(i) = remove {
+            self.remove_measurement(i);
+        }
+        if add_difference {
+            let from = selected.map_or(Value::Null, |i| json!({ "a": i }));
+            self.run("measure.addDifference", &from);
+        }
+        if let Some(k) = remove_difference {
+            self.run("measure.removeDifference", &json!({ "index": k }));
+        }
+        if add_formula {
+            self.run("measure.addFormula", &json!({ "formula": format!("m[{}]", selected.unwrap_or(0)) }));
         }
         if let Some(k) = remove_formula {
             self.formula_edit = None;

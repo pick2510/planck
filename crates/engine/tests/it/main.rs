@@ -1536,6 +1536,28 @@ fn an_addition_that_would_make_the_analysis_too_large_to_save_is_refused() {
     let e = s.drag_shape(k, longer).unwrap_err();
     assert!(e.contains("too large to save"), "{e}");
     s.analysis_text().unwrap();
+    // Formulas count too: long ones are added until one is refused, and what was taken can still be saved. An edit
+    // that makes one shorter is taken however full the analysis is; one that makes it longer again is not.
+    let long = vec!["m[0]"; 500].join(" + ");
+    let mut formulas = 0;
+    let refusal = loop {
+        match s.run("measure.addFormula", &json!({ "formula": long })) {
+            Ok(_) => formulas += 1,
+            Err(e) => break e,
+        }
+        assert!(formulas < 500, "never refused");
+    };
+    assert!(refusal.contains("too large to save") && formulas > 1, "{refusal}");
+    s.analysis_text().unwrap();
+    // Two shortened make room for another long one (one alone may not: a new formula takes its name and keys too);
+    // with that taken, the two can't both grow back (less room is left than the long one refused took).
+    s.run("measure.setFormula", &json!({ "index": 0, "formula": "1" })).unwrap();
+    s.run("measure.setFormula", &json!({ "index": 1, "formula": "1" })).unwrap();
+    s.run("measure.addFormula", &json!({ "formula": long })).unwrap();
+    let grown: Vec<_> = (0..2).map(|i| s.run("measure.setFormula", &json!({ "index": i, "formula": long }))).collect();
+    let e = grown.into_iter().find_map(Result::err).expect("one refused");
+    assert!(e.contains("too large to save"), "{e}");
+    s.analysis_text().unwrap();
 }
 
 #[test]
@@ -1705,7 +1727,7 @@ fn formulas_take_names_work_in_the_unit_shown_and_go_with_what_they_use() {
     s.run("measure.addFormula", &json!({ "formula": "Hot - reflected" })).unwrap();
     assert_eq!(s.formulas()[3].value, None);
     s.run("measure.removeFormula", &json!({ "index": 3 })).unwrap();
-    // Renamed: the formulas follow. A measurement can't take a formula's name, nor a formula a measurement's.
+    // Renamed: the formulas follow.
     s.run("measure.rename", &json!({ "name": "Hot", "to": "Pipe" })).unwrap();
     assert_eq!(s.formulas()[2].text, "Pipe / Spread + F1");
     // A measurement may take a formula's name (added or renamed later): both are then shown by place.

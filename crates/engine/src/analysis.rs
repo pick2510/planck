@@ -404,7 +404,7 @@ impl Session {
             text = serde_json::to_string(&v).map_err(|e| e.to_string())?;
         }
         if text.len() as u64 >= MAX_LEN {
-            return Err(format!("the analysis is too large to save (over {} MiB): remove some measurements", MAX_LEN >> 20));
+            return Err(format!("the analysis is too large to save (over {} MiB): remove some measurements or formulas", MAX_LEN >> 20));
         }
         // Saved only as it would be read back: a value the reader refuses (a range end past its bounds, a shape off
         // the image) or parameters that give no temperatures would make the whole sidecar refused.

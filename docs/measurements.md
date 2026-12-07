@@ -220,12 +220,15 @@ And the rules it doesn't show:
 
 A formula is kept with its references resolved. It is shown with the names as they are now: renaming a measurement
 renames it in every formula. A name that would read as something else (renamed to a parameter's name, or to another
-measurement's) is shown in quotes or as `m[i]` / `f[i]`, so the text shown always reads back as the same formula. A
-formula's own name is checked as a measurement's, must not be a parameter's, another formula's or a measurement's
-(ignoring case), and is `F1`, `F2`, … when not given. A measurement added or renamed later may still take a
-formula's name: both are then shown by place, and a formula using either writes `m[i]` or `f[i]`. Removing a measurement or a formula removes the formulas
-that use it, and those that use them; the others keep what they use. A saved analysis keeps each formula's text by
-place (`m[i]`, `f[i]`), which outlasts renames. Copying measurements to another image leaves them behind.
+measurement's) is shown in quotes or as `m[i]` / `f[i]`, so the text shown always reads back as the same formula. So
+is a label longer than a typed name may be (64 characters, one read from a file), which keeps the text shown within
+what a formula may hold. A formula's own name is checked as a measurement's, must not be a parameter's, another
+formula's or a measurement's (ignoring case), and is `F1`, `F2`, … when not given. A measurement added or renamed
+later may still take a formula's name: both are then shown by place, and a formula using either writes `m[i]` or
+`f[i]`. Removing a measurement or a formula removes the formulas that use it, and those that use them; the others
+keep what they use. A saved analysis keeps each formula's text by place (`m[i]`, `f[i]`), which outlasts renames, and
+a formula that would make it too large to save (over 16 MiB with the measurements) is refused; an edit that makes
+one no longer is always taken. Copying measurements to another image leaves them behind.
 
 In the viewer: **+ Formula** in the Measurements card (or Measure › **Formula**) adds one of the selected
 measurement (else the first). Below its name and value is its text: type into either, and Enter or a click

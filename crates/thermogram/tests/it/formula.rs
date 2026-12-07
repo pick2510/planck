@@ -1,7 +1,7 @@
 //! Custom formulas: the grammar, the names, the units and the values (`docs/measurements.md`, "Formulas").
 
 use planck_thermogram::formula::{self, Expr, Formula, Inputs, MAX_ARGS, MAX_DEPTH, MAX_TEXT, MAX_TOKENS, Scope};
-use planck_thermogram::measure::Reading;
+use planck_thermogram::measure::{MAX_LABEL, Reading};
 use planck_thermogram::units::Unit;
 
 use crate::fixture::Builder;
@@ -199,7 +199,8 @@ fn shown_and_saved_text_reads_back_as_the_same_formula() {
     let renamed = names(&["Hot", "Box 1", "air", "Twin", "say \"hi\"", "max"]);
     assert_eq!(e.text(&Scope { measurements: &renamed, formulas: &fs }), "Hot.max - \"Box 1\" + m[3]");
     // A formula as long as it may be, over names as long as they may be: shown and saved, it reads back.
-    let long = names(&[&"Q\"x y".repeat(16)]);
+    let long = names(&[&format!("{}{}", "Q\"x y".repeat(12), "Q\"x ")]);
+    assert_eq!(long[0].chars().count(), MAX_LABEL);
     let scope = Scope { measurements: &long, formulas: &[] };
     let text = vec!["m[0]"; MAX_TOKENS / 2].join("+");
     let e = Expr::parse(&text, &scope).unwrap();
@@ -212,6 +213,34 @@ fn shown_and_saved_text_reads_back_as_the_same_formula() {
     // Renamed to a parameter's name: in quotes. To another's name: by place.
     let clash = names(&["Emissivity", "Bx1", "air", "Twin", "say \"hi\"", "Bx1"]);
     assert_eq!(e.text(&Scope { measurements: &clash, formulas: &fs }), "\"Emissivity\".max - m[1] + m[3]");
+}
+
+/// A label longer than a typed name may be (one read from a file) is shown by place, so the shown text of a formula
+/// as long as it may be stays readable; showing many formulas at once (`text_in`) gives the same text as one by one.
+#[test]
+fn long_labels_go_by_place_and_formulas_shown_together_read_as_alone() {
+    let label = "L".repeat(MAX_LABEL + 200);
+    let ms = names(&[&label, "Bx1", "Box 1", "Twin", "emissivity", "Dup", "dup"]);
+    let fs = names(&["Twin", "F2", "Late"]);
+    let scope = Scope { measurements: &ms, formulas: &fs };
+    let text = vec!["m[0]"; MAX_TOKENS / 2].join("+");
+    let e = Expr::parse(&text, &scope).unwrap();
+    let shown = e.text(&scope);
+    assert!(!shown.contains(&label) && shown.chars().count() <= MAX_TEXT, "by place");
+    assert_eq!(Expr::parse(&shown, &scope).as_ref(), Ok(&e));
+    // Typed in by its full name, it is still read.
+    assert_eq!(Expr::parse(&format!("{label} + 1"), &scope).map(|e| e.stored()), Ok("m[0] + 1".to_owned()));
+    let all = formula::Names::new(&ms, &fs);
+    for (index, text) in [
+        (0, "m[0] + Bx1 + \"Box 1\" + m[3] + m[4] + m[5] + m[6] + emissivity"),
+        (1, "f[0] + m[3] + Bx1.p95"),
+        (2, "F2 + f[0] + \"Box 1\".min"),
+        (3, "Late + F2"),
+    ] {
+        let above = Scope { measurements: &ms, formulas: &fs[..index.min(fs.len())] };
+        let e = Expr::parse(text, &above).unwrap_or_else(|err| panic!("{text}: {err}"));
+        assert_eq!(e.text_in(&all, index), e.text(&above), "{text}");
+    }
 }
 
 #[test]

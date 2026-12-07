@@ -6,6 +6,7 @@
 //! parameter), so renaming a measurement renames it in every formula. It is shown with the current names
 //! ([`Expr::text`]) and saved by places ([`Expr::stored`]); both parse back to the same formula.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::measure::{MAX_LABEL, Reading, check_name};
@@ -263,12 +264,68 @@ impl Scope<'_> {
             Ref::Formula(i) => self.formulas.get(i)?,
             Ref::Param(p) => return Some(p.id().to_owned()),
         };
+        // A name longer than a typed one may be (a label read from a file) goes by place, so that the shown text
+        // stays within what a formula may hold.
+        if name.chars().count() > MAX_LABEL {
+            return None;
+        }
         if is_identifier(name) && self.resolve(name, false) == Ok(r) {
             Some(name.clone())
         } else if self.resolve(name, true) == Ok(r) {
             Some(quote(name))
         } else {
             None
+        }
+    }
+}
+
+/// Every measurement's and formula's name, indexed by its lower case, to show many formulas at once
+/// ([`Expr::text_in`]): each name is looked up once, not once per reference.
+#[derive(Debug, Default)]
+pub struct Names {
+    measurements: Vec<String>,
+    formulas: Vec<String>,
+    /// For each name in lower case: the measurements and the formulas so named, in order.
+    by_key: HashMap<String, (Vec<usize>, Vec<usize>)>,
+}
+
+impl Names {
+    pub fn new(measurements: &[String], formulas: &[String]) -> Self {
+        let mut by_key: HashMap<String, (Vec<usize>, Vec<usize>)> = HashMap::new();
+        for (i, m) in measurements.iter().enumerate() {
+            by_key.entry(m.to_lowercase()).or_default().0.push(i);
+        }
+        for (i, f) in formulas.iter().enumerate() {
+            by_key.entry(f.to_lowercase()).or_default().1.push(i);
+        }
+        Self { measurements: measurements.to_vec(), formulas: formulas.to_vec(), by_key }
+    }
+
+    /// [`Scope::name_of`] for formula `index` (the formulas above it in scope).
+    fn name_of(&self, r: Ref, index: usize) -> Option<String> {
+        let name = match r {
+            Ref::Measurement(i) => self.measurements.get(i)?,
+            Ref::Formula(i) if i < index => self.formulas.get(i)?,
+            Ref::Formula(_) => return None,
+            Ref::Param(p) => return Some(p.id().to_owned()),
+        };
+        if name.chars().count() > MAX_LABEL {
+            return None;
+        }
+        let (ms, fs) = self.by_key.get(&name.to_lowercase())?;
+        let above: Vec<usize> = fs.iter().copied().filter(|&f| f < index).collect();
+        // What the name, quoted, stands for: the one measurement or formula above so named.
+        let quoted = match (ms.as_slice(), above.as_slice()) {
+            ([i], []) => Ref::Measurement(*i),
+            ([], [i]) => Ref::Formula(*i),
+            _ => return None,
+        };
+        if quoted != r {
+            None
+        } else if is_identifier(name) && Param::parse(name).is_none() {
+            Some(name.clone())
+        } else {
+            Some(quote(name))
         }
     }
 }
@@ -335,14 +392,22 @@ impl Expr {
     /// The formula as shown: names where they read back the same, quoted where needed, `m[i]` / `f[i]` otherwise.
     pub fn text(&self, scope: &Scope) -> String {
         let mut s = String::new();
-        self.write(&mut s, Some(scope));
+        self.write(&mut s, &|r| scope.name_of(r));
+        s
+    }
+
+    /// The formula as shown among `names` (which hold every measurement and formula) as formula `index` — the same
+    /// text as [`Expr::text`] with the formulas above it, the names looked up once for all of them.
+    pub fn text_in(&self, names: &Names, index: usize) -> String {
+        let mut s = String::new();
+        self.write(&mut s, &|r| names.name_of(r, index));
         s
     }
 
     /// The formula as saved: every measurement as `m[i]` and formula as `f[i]`, which outlast renames.
     pub fn stored(&self) -> String {
         let mut s = String::new();
-        self.write(&mut s, None);
+        self.write(&mut s, &|_| None);
         s
     }
 
@@ -357,17 +422,17 @@ impl Expr {
         }
     }
 
-    fn write(&self, s: &mut String, scope: Option<&Scope>) {
+    /// Writes the formula, each reference as `by_name` names it (`m[i]` / `f[i]` where it gives none).
+    fn write(&self, s: &mut String, by_name: &dyn Fn(Ref) -> Option<String>) {
         let sub = |s: &mut String, e: &Expr, at_least: u8| {
             if e.rank() < at_least {
                 s.push('(');
-                e.write(s, scope);
+                e.write(s, by_name);
                 s.push(')');
             } else {
-                e.write(s, scope);
+                e.write(s, by_name);
             }
         };
-        let by_name = |r: Ref| scope.and_then(|sc| sc.name_of(r));
         match self {
             Expr::Number(v) => s.push_str(&number_text(*v)),
             Expr::Neg(e) => {
@@ -395,7 +460,7 @@ impl Expr {
                     if i > 0 {
                         s.push_str(", ");
                     }
-                    a.write(s, scope);
+                    a.write(s, by_name);
                 }
                 s.push(')');
             }
@@ -455,6 +520,18 @@ impl Expr {
             Expr::Param(p) => p.of(x.parameters?, x.unit),
         };
         Some(v).filter(|v| v.is_finite())
+    }
+
+    /// The formula with its formula references moved to where `moved` says each formula went: `None` when it uses
+    /// one that is gone (`moved[i]` is `None`, or `i` past its end). One walk, however many were taken out.
+    pub fn renumbered(&self, moved: &[Option<usize>]) -> Option<Expr> {
+        Some(match self {
+            Expr::Number(_) | Expr::Param(_) | Expr::Measurement { .. } => self.clone(),
+            Expr::Neg(e) => Expr::Neg(Box::new(e.renumbered(moved)?)),
+            Expr::Binary(op, a, b) => Expr::Binary(*op, Box::new(a.renumbered(moved)?), Box::new(b.renumbered(moved)?)),
+            Expr::Call(f, args) => Expr::Call(*f, args.iter().map(|a| a.renumbered(moved)).collect::<Option<_>>()?),
+            Expr::Formula(index) => Expr::Formula((*moved.get(*index)?)?),
+        })
     }
 
     /// The formula with its references moved for a measurement or formula taken out of its list: `None` when it uses

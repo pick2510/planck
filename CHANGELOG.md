@@ -12,7 +12,8 @@
   --formula "[NAME=]EXPR"` and `--unit c|f|k`, the unit formulas count temperatures in (`formulas` and
   `formula_unit` in `--json`). The saved analysis keeps them (`formulas`, by place, written only when there are
   any; still version 1), the measurements export's JSON holds them with `unit.formula`, and the MCP server's
-  `inspect` gives them with `formula_unit`. New icon Formula. Changed defaults: the Measure tab's Add group has one
+  `inspect` gives them with `formula_unit`. Formulas count toward the 16 MiB a saved analysis may hold: one that would
+  pass it is refused. New icon Formula. Changed defaults: the Measure tab's Add group has one
   more button, so the groups after it move right; the Measurements card has one more add button.
 - MCP server for AI agents: `planck-cli mcp --read-root DIR --write-root DIR [--open FILE]` serves planck over the
   Model Context Protocol on stdio. Its tools list and run the engine's commands by id, inspect the open file, read a

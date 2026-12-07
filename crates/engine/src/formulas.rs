@@ -32,8 +32,8 @@ fn names(formulas: &[Formula]) -> Vec<String> {
 
 /// Every formula's text with the current names.
 pub(crate) fn texts(measurements: &[Measurement], formulas: &[Formula]) -> Vec<String> {
-    let (ms, fs) = (labels(measurements), names(formulas));
-    formulas.iter().enumerate().map(|(i, f)| f.expr.text(&Scope { measurements: &ms, formulas: fs.get(..i).unwrap_or_default() })).collect()
+    let all = formula::Names::new(&labels(measurements), &names(formulas));
+    formulas.iter().enumerate().map(|(i, f)| f.expr.text_in(&all, i)).collect()
 }
 
 /// The formulas after measurement `measurement` or formula `formula` is taken out: those that use it (or a formula
@@ -48,7 +48,7 @@ pub(crate) fn after_removal(formulas: &mut Vec<Formula>, measurement: Option<usi
             moved.push(None);
             continue;
         }
-        let expr = f.expr.after_removal(measurement, None).and_then(|e| renumber(&e, &moved));
+        let expr = f.expr.after_removal(measurement, None).and_then(|e| e.renumbered(&moved));
         match expr {
             Some(expr) => {
                 moved.push(Some(kept.len()));
@@ -62,18 +62,6 @@ pub(crate) fn after_removal(formulas: &mut Vec<Formula>, measurement: Option<usi
     }
     *formulas = kept;
     dropped
-}
-
-/// `e` with its formula references moved as `moved` tells: `None` where one is gone.
-fn renumber(e: &Expr, moved: &[Option<usize>]) -> Option<Expr> {
-    // Removing the formulas that are gone one by one, from the last, moves every other reference to its new place.
-    let mut out = e.clone();
-    for (i, to) in moved.iter().enumerate().rev() {
-        if to.is_none() {
-            out = out.after_removal(None, Some(i))?;
-        }
-    }
-    Some(out)
 }
 
 impl Doc {
@@ -111,7 +99,10 @@ impl Session {
             None => formula::next_name(&fs, &ms),
         };
         let expr = Expr::parse(text, &Scope { measurements: &ms, formulas: &fs })?;
-        doc.formulas.push(Formula { name: name.clone(), expr });
+        let added = Formula { name: name.clone(), expr };
+        let after = saved_len(&doc.formulas).saturating_add(saved_len(std::slice::from_ref(&added)));
+        self.check_room_with(&[], None, after)?;
+        self.doc_mut()?.formulas.push(added);
         Ok(format!("Added the formula {name}"))
     }
 
@@ -124,13 +115,20 @@ impl Session {
         }
         let name = name.map(|n| formula::check_formula_name(n, index, &fs, &ms)).transpose()?;
         let expr = text.map(|t| Expr::parse(t, &Scope { measurements: &ms, formulas: fs.get(..index).unwrap_or_default() })).transpose()?;
-        let f = doc.formulas.get_mut(index).ok_or_else(|| format!("no formula {}", index.saturating_add(1)))?;
+        let mut changed = doc.formulas.clone();
+        let f = changed.get_mut(index).ok_or_else(|| format!("no formula {}", index.saturating_add(1)))?;
         if let Some(n) = name {
             f.name = n;
         }
         if let Some(e) = expr {
             f.expr = e;
         }
+        // An edit that makes the saved analysis no larger is always taken (one that makes room among them).
+        let (before, after) = (saved_len(&doc.formulas), saved_len(&changed));
+        if after > before {
+            self.check_room_with(&[], None, after)?;
+        }
+        self.doc_mut()?.formulas = changed;
         Ok(String::new())
     }
 
@@ -150,6 +148,12 @@ pub(crate) fn with(dropped: usize) -> String {
         1 => " and the formula that uses it".to_owned(),
         n => format!(" and the {n} formulas that use it"),
     }
+}
+
+/// About how many bytes the formulas take in a saved analysis (at least as many): each text by place, its name with
+/// room for escapes, and the keys around them.
+pub(crate) fn saved_len(formulas: &[Formula]) -> u64 {
+    formulas.iter().map(|f| (f.expr.stored().len() + f.name.len() * 6 + 32) as u64).fold(0, u64::saturating_add)
 }
 
 /// The formulas as an analysis saves them: each name, and the text by places (`m[i]`, `f[i]`).
