@@ -65,14 +65,22 @@ impl Files {
     }
 }
 
-/// Lists the folder of `current` and looks for the next thermogram in direction `delta`, continuing after `resume`
-/// (the last file a limited search checked) if given. Runs off the UI thread.
-pub(crate) fn search(files: &Files, current: &Path, resume: Option<&Path>, delta: isize, cancel: &AtomicBool) -> Found {
-    let folder = match files.list(current) {
+/// Lists the folder of `current` (or takes `listed`, a project's files in its order) and looks for the next
+/// thermogram in direction `delta`, continuing after `resume` (the last file a limited search checked) if given.
+/// Runs off the UI thread.
+pub(crate) fn search(files: &Files, listed: Option<Vec<PathBuf>>, current: &Path, resume: Option<&Path>, delta: isize, cancel: &AtomicBool) -> Found {
+    let sorted = listed.is_none();
+    let folder = match listed.map_or_else(|| files.list(current), Ok) {
         Ok(f) => f,
         Err(e) => return Found::Failed(format!("cannot read the folder: {e}")),
     };
     let start = match resume {
+        // A list in its own order: `last` is found by place.
+        Some(last) if !sorted => match folder.iter().position(|p| p == last) {
+            Some(i) if delta < 0 => i,
+            Some(i) => i.saturating_add(1),
+            None => return Found::End { folder, skipped: 0 },
+        },
         // Files before `at` sort before `last`; `last` itself is at `at` if it still exists.
         Some(last) => {
             let at = folder.partition_point(|p| p.as_path() < last);

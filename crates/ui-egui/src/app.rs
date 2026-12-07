@@ -487,6 +487,14 @@ impl SettingsStore for PathBuf {
     }
 }
 
+/// What the File menu's project dialog is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Project {
+    New,
+    Open,
+    Add,
+}
+
 /// What leaves the file shown, held until its unsaved analysis is saved or let go.
 pub(crate) enum Leave {
     /// An engine command that opens another file.
@@ -963,7 +971,7 @@ impl App {
             ("file.openAt", Some((i, _))) => params.get("index").and_then(Value::as_u64) == Some(i as u64),
             _ => false,
         };
-        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open" | "analysis.apply" | "analysis.revert")
+        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open" | "analysis.apply" | "analysis.revert" | "project.open")
             && !at_end
             && self.hold(Leave::Run(id.to_owned(), params.clone()))
         {
@@ -1311,6 +1319,46 @@ impl App {
         self.session.status = format!("Downloading {name}; counted as saved (cancelled in the browser? save again)");
         self.downloads.push(Download { name, bytes });
         Ok(())
+    }
+
+    /// Asks which project file to make or open, or which thermograms to add to the open one, and runs the command.
+    pub(super) fn project_dialog(&mut self, what: Project) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dir = self.session.project().or_else(|| self.session.doc().map(|d| d.path.as_path())).and_then(Path::parent).map(Path::to_path_buf);
+            let projects = |d: rfd::FileDialog| d.add_filter("planck project", &["json", "JSON"]);
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(dir) = dir {
+                dialog = dialog.set_directory(dir);
+            }
+            match what {
+                Project::New => {
+                    let folder = self
+                        .session
+                        .doc()
+                        .and_then(|d| d.path.parent())
+                        .and_then(|p| p.file_name())
+                        .map_or("analysis".into(), |n| n.to_string_lossy().into_owned());
+                    if let Some(path) = projects(dialog).set_file_name(format!("{folder}{}", planck_engine::project::SUFFIX)).save_file() {
+                        // The dialog has asked before replacing a file.
+                        self.run("project.new", &serde_json::json!({ "path": path, "replace": true }));
+                    }
+                }
+                Project::Open => {
+                    if let Some(path) = projects(dialog).pick_file() {
+                        self.run("project.open", &serde_json::json!({ "path": path }));
+                    }
+                }
+                Project::Add => {
+                    let exts: Vec<&str> = planck_thermogram::EXTENSIONS.to_vec();
+                    if let Some(paths) = dialog.add_filter("thermograms", &exts).pick_files() {
+                        self.run("project.add", &serde_json::json!({ "paths": paths }));
+                    }
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = what;
     }
 
     /// Asks for an analysis saved for this image and applies it: a file dialog, or in a browser the page's picker

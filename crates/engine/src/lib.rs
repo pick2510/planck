@@ -11,6 +11,7 @@ pub mod clip;
 pub mod cmd;
 pub mod folder;
 pub mod prefs;
+pub mod project;
 pub mod stats;
 pub mod thumbs;
 
@@ -277,6 +278,8 @@ pub struct Session {
     thumbs: thumbs::Thumbs,
     /// Apply a sidecar (`<file>.planck.json`) when a file opens.
     read_sidecars: bool,
+    /// The analysis project open (its files listed as the folder; their analyses its own, not their sidecars).
+    project: Option<project::Project>,
     /// Files being read by [`Session::open_at`]'s workers (one at most is started; a worker can't be stopped
     /// mid-read, so one replaced by another choice still counts until it ends).
     opening: Arc<std::sync::atomic::AtomicUsize>,
@@ -315,6 +318,7 @@ impl Session {
             thumbs: thumbs::Thumbs::new(view.palette),
             opening: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             read_sidecars: true,
+            project: None,
             next_open: None,
             #[cfg(test)]
             reads: 0,
@@ -605,6 +609,16 @@ impl Session {
 
     /// Shows a loaded thermogram; `folder` is its folder's listing for browsing.
     fn install(&mut self, path: PathBuf, t: Thermogram, folder: Vec<PathBuf>) -> String {
+        // In a project its files are the folder; a file opened from elsewhere closes it.
+        let (path, folder) = match &self.project {
+            // As the project names it (`.` and `..` left out), so it is found among the files listed.
+            Some(p) if let Some(e) = p.entry(&path) => (e.path.clone(), p.paths()),
+            Some(_) => {
+                self.project = None;
+                (path, folder)
+            }
+            None => (path, folder),
+        };
         if let Some(old) = self.doc.as_mut() {
             old.cancel_fit();
         }
@@ -674,8 +688,10 @@ impl Session {
         let flag = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
         let files = self.files.clone();
+        // In a project: its files, in its order.
+        let listed = self.project.as_ref().map(project::Project::paths);
         background("browse", move || {
-            let found = catch_unwind(AssertUnwindSafe(|| folder::search(&files, &current, resume.as_deref(), delta, &flag)))
+            let found = catch_unwind(AssertUnwindSafe(|| folder::search(&files, listed, &current, resume.as_deref(), delta, &flag)))
                 .unwrap_or_else(|_| folder::Found::Failed("the folder search stopped unexpectedly".to_owned()));
             let _ = tx.send(found);
         })

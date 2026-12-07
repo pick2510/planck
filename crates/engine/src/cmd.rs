@@ -71,6 +71,19 @@ fn need_file(s: &Session) -> Option<&'static str> {
     s.doc().is_none().then_some("Open a thermogram first")
 }
 
+fn need_project(s: &Session) -> Option<&'static str> {
+    s.project().is_none().then_some("Open or start a project first (File › Open project…, New project…)")
+}
+
+/// A list of paths under `key` (each a text).
+fn paths(p: &Map<String, Value>, key: &str) -> Result<Vec<PathBuf>, String> {
+    if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
+        return Err("in a browser, files are opened with Open… or dropped on the page, and saved with Export".to_owned());
+    }
+    let list = p.get(key).and_then(Value::as_array).ok_or_else(|| format!("{key}: a list of paths is required"))?;
+    list.iter().map(|v| v.as_str().filter(|s| !s.is_empty()).map(PathBuf::from).ok_or_else(|| format!("{key}: each a path (text)"))).collect()
+}
+
 fn need_thermal(s: &Session) -> Option<&'static str> {
     need_file(s).or_else(|| (s.view().mode == Mode::Visible).then_some(NOT_ON_THERMAL))
 }
@@ -329,6 +342,45 @@ static COMMANDS: &[CommandSpec] = &[
         |s, p| s.apply_analysis_file(&path(p)?),
     ),
     spec("analysis.revert", "Back to the file's own", "Home › File", "", &[], need_file, |s, _| s.revert_analysis()),
+    spec(
+        "project.new",
+        "New project…",
+        "File › New project…",
+        "path: string (NAME.planck-project.json), files?: [string] (with the open file; left out: the open file's folder, as listed), replace?: bool (over a project there)",
+        &["path", "files", "replace"],
+        need_file,
+        |s, p| {
+            let files = if p.get("files").is_some_and(|f| !f.is_null()) { Some(paths(p, "files")?) } else { None };
+            let replace = match p.get("replace") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err("replace: true or false".to_owned()),
+            };
+            s.new_project(&path(p)?, files, replace)
+        },
+    ),
+    spec("project.open", "Open project…", "File › Open project…", "path: string (a .planck-project.json)", &["path"], always, |s, p| {
+        s.open_project(&path(p)?)
+    }),
+    spec(
+        "project.add",
+        "Add files to the project…",
+        "File › Add to project…",
+        "paths: [string] (thermograms; each with its sidecar, if any)",
+        &["paths"],
+        need_project,
+        |s, p| s.add_to_project(paths(p, "paths")?),
+    ),
+    spec(
+        "project.remove",
+        "Take a file out of the project",
+        "planck-cli › run (no control in the viewer yet)",
+        "path: string (one of the project's files, not the open one; the file and its sidecar stay)",
+        &["path"],
+        need_project,
+        |s, p| s.remove_from_project(&path(p)?),
+    ),
+    spec("project.close", "Close the project", "File › Close project", "", &[], need_project, |s, _| s.close_project()),
     key(spec("file.previous", "Previous", "Home › File", "", &[], need_file, |s, _| s.step(-1)), "ArrowLeft"),
     key(spec("file.next", "Next", "Home › File", "", &[], need_file, |s, _| s.step(1)), "ArrowRight"),
     spec(

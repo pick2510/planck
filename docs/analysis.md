@@ -81,6 +81,62 @@ file back as the camera wrote it.
   analysis as…* to its name, or `"replace": true`, writes over it. *File's own* asks first too when there are
   changes not saved.
 
+## Analysis projects (`NAME.planck-project.json`)
+
+A project keeps several thermograms' analyses in one file, for an inspection that spans many images. Each file's
+analysis is held exactly as its sidecar would hold it, so everything below about sidecars (what is saved, which image
+it belongs to, what is refused) holds for it.
+
+- **Making one.** *New project…* (File menu; command `project.new` with `path`, and `files` to name them, else the
+  open file's folder as listed (also while a project is open), without ordinary images that have a thermogram's extension) writes the project at once: the open file with its analysis as it is now (it counts
+  as saved, and stays shown), each other file with the analysis the project open holds for it, else its sidecar if
+  it has one that reads as an analysis, else none. The files must include the open one, and their names must be
+  text (UTF-8). The name must end in `.planck-project.json`. A file already there is replaced only when it is a
+  planck project and the command says `"replace": true` (the viewer's save dialog asks first), and never when it is
+  the project open.
+- **While it is open**, the header names it, the folder strip and ←/→ go through its files in its order, a file
+  opens with the project's analysis instead of its sidecar, and *Save analysis* (Ctrl+S, `analysis.save` without a
+  path) writes the analysis into the project, rewriting the project file (under a temporary name first, as a
+  sidecar). *Save analysis as…* still writes a sidecar where asked; to the project's own name it saves into the
+  project. An analysis is never saved over a project. The thermograms and their sidecars are never written.
+- **Kept, not written over.** An analysis the project holds that this file refuses (another image's, a newer
+  planck's) is reported as a refused sidecar is, and the file opens as it is. A plain save keeps it; *Save analysis
+  as…* to the project's name, or `analysis.save` with `"replace": true`, replaces it. A project changed since this
+  planck read or wrote it (by another window, or `planck-cli`) is not written over: the save, *Add* or `remove`
+  fails and says so, and the changes stay on screen, unsaved. Opening the project again reads what the other wrote
+  (the viewer asks first, and the changes are let go of); to keep them, *Save analysis as…* to a file of their own,
+  open the project again, and apply it with *Apply analysis…*.
+- *Open project…* (`project.open`) shows its first file that opens; the viewer asks first about changes not saved.
+  *Add files to the project…* (`project.add` with `paths`; a file listed already is left as it is) and
+  `project.remove` (`path`; not the open file) change it and save it at once. *Close the project*
+  (`project.close`) keeps the open file, lists its folder again, and makes saving write the sidecar (one already
+  there is kept unless replaced, as for a file opened without its sidecar). Opening a file the project doesn't list
+  (File › Open, a drop) closes it too.
+- `planck-cli`: `--project PATH` takes the named file's analysis from the project instead of its sidecar (an error
+  when the project doesn't list the file); `run … --cmd analysis.save` saves into it. Not with `--analysis` or
+  `--no-analysis`.
+- **In a browser** there are no folders to name, so there are no projects.
+
+```json
+{
+  "planck": "project",
+  "version": 1,
+  "savedBy": "planck 0.2.0",
+  "files": [
+    { "path": "images/IR_0001.jpg", "analysis": { "planck": "analysis", "version": 1, "…": "as a sidecar" } },
+    { "path": "images/IR_0002.jpg", "analysis": null }
+  ]
+}
+```
+
+- `files`: in order, at most 10 000, each `path` named once. A `path` is relative to the project's folder, with `/`
+  between its parts, when the two share a folder below the root; else it is absolute (as is one on another drive),
+  also with `/` on Windows. Either is read. `analysis` is a saved analysis
+  (checked when its file opens) or `null`: the file as it is.
+- Refused: another `planck` value, a version this planck doesn't know, any other key, a path given twice, an
+  analysis that isn't an object or `null`, a project over 256 MiB or one that is no plain file; one whose files
+  none open.
+
 ## Which image a sidecar belongs to
 
 A sidecar records the image's width, height and fingerprint. The fingerprint is a 64-bit FNV-1a hash taken over the

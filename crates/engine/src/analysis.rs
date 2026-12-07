@@ -440,10 +440,29 @@ impl Session {
     /// be applied when the file opened (another image's, a newer planck's) is kept unless `replace`. Written to a
     /// temporary file first, then renamed over the old one, so a failed save leaves the old one whole.
     pub fn save_analysis(&mut self, path: Option<&Path>, replace: bool) -> Result<String, String> {
+        // In a project: into it. Saved as the project's own file (Save analysis as… to its name): into it too,
+        // replacing an analysis it held that couldn't be applied.
+        let into = match path {
+            None => Some(replace),
+            Some(p) if self.is_open_project(p) => Some(true),
+            Some(_) => None,
+        };
+        if let Some(replace) = into
+            && let Some(r) = self.save_into_project(replace)
+        {
+            return r;
+        }
+        // Never over a project (its analyses would be lost).
+        if let Some(p) = path
+            && crate::project::is_project_file(p)
+        {
+            return Err(format!("refusing to write the analysis over {}: it is a planck project", file_name(p)));
+        }
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         if matches!(self.files, crate::folder::Files::Memory(..)) && path.is_none() {
             return Err("these files were given without a folder: save the analysis as a download".to_owned());
         }
+
         let target = match path {
             Some(p) => p.to_path_buf(),
             None => sidecar_path(&doc.path),
@@ -851,6 +870,20 @@ impl Session {
     /// status.
     pub(crate) fn apply_sidecar_on_open(&mut self) -> String {
         let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) else { return String::new() };
+        // In a project: its analysis for the file, not the sidecar beside it.
+        if let Some((project, analysis)) = self.project_analysis(&path) {
+            let (state, msg) = match analysis.map(|a| a.to_string()) {
+                None => (SidecarState::None, String::new()),
+                Some(text) => match self.apply_analysis(&text) {
+                    Ok(_) => (SidecarState::Applied, format!("; analysis from the project {project}")),
+                    Err(e) => (SidecarState::Refused(e.clone()), format!("; the project's analysis not applied: {e}")),
+                },
+            };
+            if let Some(doc) = self.doc.as_mut() {
+                doc.sidecar = state;
+            }
+            return msg;
+        }
         let mut side = sidecar_path(&path);
         let text = if !self.read_sidecars {
             Ok(None)
@@ -936,7 +969,7 @@ fn recorded(data: &[u8]) -> Option<Image> {
 /// Writes `data` to `target` through a temporary file beside it, renamed over it once whole, so a failed write
 /// leaves the old one as it was. The temporary file is new (never one that is there already, such as a
 /// thermogram of that name): created only where nothing has the name, else the next name is tried.
-fn write_replacing(target: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_replacing(target: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     // Not the process id: WASI has none.
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());

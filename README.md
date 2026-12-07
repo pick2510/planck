@@ -97,6 +97,10 @@ file, and hovering it says why).*
   (Ctrl+Shift+S) keeps it elsewhere, to apply with *Apply analysis…*. A sidecar saved for another image is reported, not applied. In
   a browser the analysis downloads; pick or drop it with its thermogram. Format:
   [docs/analysis.md](docs/analysis.md)
+- **Analysis projects:** *New project…* (File menu) keeps several thermograms' analyses in one
+  `NAME.planck-project.json`: the folder strip lists the project's files, each opens with its analysis from the
+  project, and *Save analysis* writes into it. The thermograms and their sidecars stay untouched. *Open project…*,
+  *Add files to the project…*, *Close the project*; `planck-cli … --project PATH`. Not in a browser.
 - **Camera information:** model, serial number, lens, capture time, camera range, GPS position with a link to
   the map
 - **Browse a folder** with ← / →, or in the **folder strip** above the status bar: thumbnails of the folder's
@@ -186,6 +190,7 @@ planck-cli profile IR_0001.jpg --name Li1 -o li1.csv # along one of the file's l
 planck-cli thumbnail IR_0001.jpg -o thumb.png      # the folder strip's thumbnail
 planck-cli run IR_0001.jpg --cmd measure.add='{"items":[{"shape":"40,30"}]}' --cmd analysis.save
 planck-cli inspect IR_0001.jpg --no-analysis      # ignore IR_0001.jpg.planck.json (--analysis PATH: another)
+planck-cli inspect IR_0001.jpg --project survey.planck-project.json   # the file's analysis from a project
 planck-cli compare IR_0001.jpg exported.csv       # pixel by pixel against other software's temperatures
 planck-cli at IR_0001.jpg 240 320 --u-emissivity 0.02 --u-reflected 2   # with the uncertainty propagated
 planck-cli export IR_0001.jpg -o u.tiff --uncertainty --u-emissivity 0.02   # the uncertainty map (kelvin)

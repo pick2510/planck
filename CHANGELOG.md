@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Analysis projects (roadmap P1): *New project…* on the File menu saves the open file's folder (or the files named)
+  with each one's analysis as one `NAME.planck-project.json`, beside or above the thermograms (paths relative to it,
+  so the folder moves with it). While a project is open, the header names it, the folder strip and ←/→ go through
+  its files, each opens with the project's analysis instead of its sidecar, and *Save analysis* writes into the
+  project; the thermograms and their sidecars are not written. *Open project…*, *Add files to the project…* and
+  *Close the project*; commands `project.new`, `project.open`, `project.add`, `project.remove`, `project.close`;
+  `planck-cli … --project PATH` (`run` saves into it). Layout in `docs/analysis.md`. Changed defaults: the File menu
+  has a project section (not in a browser), so Export picture and what follows it sit lower; opening a file the
+  project doesn't list (File › Open, a drop) closes the project.
 - Isotherms (roadmap P1): *Isotherm* on the inspector's colour scale shows the temperatures in a band (*from* and
   *to*, both included; one end off: all above or all below the other) in one colour, green unless another is
   picked beside it. The band comes before the transparency thresholds (shown even past one), is

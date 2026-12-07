@@ -193,7 +193,7 @@ Radiometric corrections are only enabled when sufficient underlying radiometric 
 
 ### Project persistence and export
 
-- [ ] Persistent analysis projects
+- [x] Persistent analysis projects (`NAME.planck-project.json`: `docs/analysis.md`)
 - [x] Non-destructive sidecar files (`<file>.planck.json` beside the untouched thermogram: `docs/analysis.md`)
 - [x] Measurement region serialisation
 - [x] Analysis parameter serialisation
