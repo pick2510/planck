@@ -1,0 +1,11 @@
+# An analysis project, light theme: made from the samples' folder (written where the shots are made), the header
+# naming it and the folder strip listing its files; then the File menu with its project section.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "light"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "measure.add", "params": {"items": [{"shape": [20, 15, 25, 20], "name": "Window"}]}}
+{"cmd": "project.new", "params": {"path": "survey.planck-project.json", "replace": true}}
+{"settle": true}
+{"shot": "project-light.png"}
+{"click": "File"}
+{"steps": 4}
+{"shot": "project-light-menu.png"}

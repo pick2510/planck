@@ -8,7 +8,7 @@ use planck_thermogram::compose::Mode;
 use planck_thermogram::{Palette, Unit};
 use serde_json::{Value, json};
 
-use super::{App, Card, Export, ExportFormat, MAX_SHIFT, Tab, UI_COMMANDS, named};
+use super::{App, Card, Export, ExportFormat, MAX_SHIFT, Project, Tab, UI_COMMANDS, named};
 use crate::icons::{self, Icon, IconColors};
 use crate::theme;
 use crate::widgets::{self, Look};
@@ -212,13 +212,25 @@ impl App {
                 self.run_ui("ui.theme", &json!({ "mode": other }));
             }
             ui.add_space(16.0);
+            if let Some(project) = self.session.project() {
+                let full = planck_engine::file_name(project);
+                let name = full.strip_suffix(planck_engine::project::SUFFIX).unwrap_or(&full);
+                let short: String = if name.chars().count() > 24 { name.chars().take(23).chain(['…']).collect() } else { name.to_owned() };
+                ui.label(egui::RichText::new(format!("{short} ›")).color(t.muted))
+                    .on_hover_text(format!("Project {full}: its files are listed, and saving writes into it (File › Close the project ends it)"));
+            }
             if let (Some(doc), Some((i, count))) = (self.session.doc(), self.session.position()) {
                 // A long name is cut (whole on hover), leaving room for the position and the chevron.
                 let name = planck_engine::file_name(&doc.path);
                 let room = (ui.available_width() - 110.0).max(40.0);
                 ui.allocate_ui(vec2(room, 24.0), |ui| ui.add(egui::Label::new(egui::RichText::new(&name).strong()).truncate()).on_hover_text(&name));
-                ui.label(egui::RichText::new(format!("{} / {count}", i.saturating_add(1))).color(t.muted))
-                    .on_hover_text("Position among the folder's files with thermogram extensions; ←/→ skip ordinary images");
+                ui.label(egui::RichText::new(format!("{} / {count}", i.saturating_add(1))).color(t.muted)).on_hover_text(
+                    if self.session.project().is_some() {
+                        "Position among the project's files"
+                    } else {
+                        "Position among the folder's files with thermogram extensions; ←/→ skip ordinary images"
+                    },
+                );
                 if self.unsaved_shown {
                     ui.label(egui::RichText::new("● unsaved").color(t.muted)).on_hover_text(format!(
                         "The measurements, parameters or colour scale differ from the analysis saved ({} saves it)",
@@ -285,6 +297,25 @@ impl App {
         }
         if self.button(ui, Size::Small, "analysis.revert", Icon::RevertAnalysis, "Back to the file's own") {
             self.run("analysis.revert", &Value::Null);
+        }
+        // A project names files in folders: not in a browser, which has none.
+        if !self.browser {
+            ui.separator();
+            if self.button(ui, Size::Small, "project.new", Icon::SaveAnalysis, "New project…") {
+                ui.close();
+                self.project_dialog(Project::New);
+            }
+            if self.button(ui, Size::Small, "project.open", Icon::Open, "Open project…") {
+                ui.close();
+                self.project_dialog(Project::Open);
+            }
+            if self.button(ui, Size::Small, "project.add", Icon::ApplyAnalysis, "Add files to the project…") {
+                ui.close();
+                self.project_dialog(Project::Add);
+            }
+            if self.button(ui, Size::Small, "project.close", Icon::RevertAnalysis, "Close the project") {
+                self.run("project.close", &Value::Null);
+            }
         }
         ui.separator();
         if self.button(ui, Size::Small, "export.render", Icon::ExportPicture, "Export picture…") {
