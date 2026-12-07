@@ -13,7 +13,7 @@ use crate::{Server, base64, text};
 
 /// How long a command's background work (the parallax fit, a folder search) is waited for before the reply. Short:
 /// no other message is read meanwhile (a ping, file.stopSearch); work still running goes on between calls.
-const SETTLE: Duration = Duration::from_secs(10);
+pub(crate) const SETTLE: Duration = Duration::from_secs(10);
 
 /// The least time left for which a paused folder search is taken up again within a call.
 const MIN_STEP: Duration = Duration::from_millis(200);
@@ -102,21 +102,97 @@ pub(crate) fn list() -> Value {
 }
 
 /// Runs tool `name`: the content of its result, or why it failed (a tool error the model sees).
+///
+/// Background work may outlive its call (a browse or an open past its wait) and end between calls. Two plain rules
+/// keep the agent's picture right, without guessing whose work did what:
+/// - what such work left in the status is passed on once, as it is, in the next reply (`take_in`): first, as it
+///   was taken in (a file it opened installed) before the tool ran, so the tool acted on what it says;
+/// - every reply ends with the open file whenever it differs from the one the previous reply ended with.
 pub(crate) fn call(server: &mut Server, name: &str, args: &Map<String, Value>) -> Result<Vec<Value>, String> {
-    // Work that finished since the last call (a browse that outlived its wait) is installed first, so a read
-    // describes the file now shown. An error it left stays in the status for run_command to report.
-    if name != "run_command" {
-        server.session.poll();
+    // An unknown name is refused before anything is taken in, so the news isn't spent on a reply the agent ignores.
+    if !exists(name) {
+        return Err(format!("unknown tool {name:?}"));
     }
-    match name {
+    // Kept on the server until the reply is built, so a panic in the tool still passes it on (lib.rs).
+    server.pending = take_in(&mut server.session).into_iter().collect();
+    let mut content = match name {
         "list_commands" => list_commands(&server.session, args),
         "run_command" => run_command(server, args),
         "inspect" => inspect(&server.session),
         "temperature_at" => temperature_at(&server.session, args),
         "profile" => profile(&server.session, args),
         "histogram" => histogram(&server.session, args),
-        "view" => view(&mut server.session, args),
+        "view" => {
+            // The wait comes first, and what it brought (a file opened) is news told before the picture, which shows
+            // that file; work still running then is said after it.
+            // Its arguments are checked before the wait, so a wrong one is refused at once.
+            let running = view_format(args).is_ok() && doc(&server.session).is_ok() && settle(&mut server.session, Instant::now() + server.wait);
+            let during = std::mem::take(&mut server.session.status);
+            server.pending.extend((!during.is_empty()).then(|| said("from background work started earlier", &during)));
+            view(&mut server.session, args).map(|mut c| {
+                if running {
+                    c.push(text("background work is still running; the picture shows what is open now"));
+                }
+                c
+            })
+        }
+        // `exists` above admits only the names listed.
         _ => Err(format!("unknown tool {name:?}")),
+    };
+    // Taken in before the tool ran: told first, as it came first.
+    let first = std::mem::take(&mut server.pending);
+    let notes = closing_notes(server, "from background work started earlier");
+    match &mut content {
+        Ok(c) => {
+            if !first.is_empty() {
+                c.insert(0, text(&first.join("\n")));
+            }
+            if !notes.is_empty() {
+                c.push(text(&notes.join("\n")));
+            }
+        }
+        Err(e) => *e = first.into_iter().chain([std::mem::take(e)]).chain(notes).collect::<Vec<_>>().join("\n"),
+    }
+    content
+}
+
+/// What a reply passes on besides the tool's own result: the news taken in before it ran, what background work said
+/// while it waited (view settles first; run_command takes its own), and the open file when it changed since the
+/// last reply. Also for a reply to a tool that panicked (lib.rs).
+///
+/// `whose` labels what the session said meanwhile: background work's after a tool that returned, but after a panic
+/// it may be the failed command's own, so it is then told without saying whose.
+pub(crate) fn closing_notes(server: &mut Server, whose: &str) -> Vec<String> {
+    let during = std::mem::take(&mut server.session.status);
+    let during = (!during.is_empty()).then(|| said(whose, &during));
+    // The file and its opening (the same file opened again is news too: its measurements start afresh).
+    let open = server.session.doc().map(|d| (d.path.clone(), server.session.generation()));
+    let notes = std::mem::take(&mut server.pending)
+        .into_iter()
+        .chain(during)
+        .chain((open != server.told).then(|| match &open {
+            // Named from the read root where it lies there (two folders may hold the same name).
+            Some((p, _)) => format!("the open file is now {}", p.strip_prefix(server.access.read_root()).unwrap_or(p).display()),
+            None => "no file is open now".to_owned(),
+        }))
+        .collect();
+    server.told = open;
+    notes
+}
+
+/// Collects work that finished since the last call (installing a file it opened, so what follows acts on the file
+/// shown) and takes what it left in the status, to be passed on once, as it is.
+fn take_in(s: &mut Session) -> Option<String> {
+    s.poll();
+    let status = std::mem::take(&mut s.status);
+    (!status.is_empty()).then(|| said("from background work since the last call, taken in before this call ran", &status))
+}
+
+/// What background work said, labelled: a failure as one ("…: failed: x"), so it reads as the docs say.
+fn said(whose: &str, status: &str) -> String {
+    match status.strip_prefix("error: ") {
+        Some(e) => format!("{whose}, a failure: {e}"),
+        None => format!("{whose}: {status}"),
     }
 }
 
@@ -169,7 +245,20 @@ fn admit(server: &Server, id: &str, mut params: Map<String, Value>) -> Result<Ma
             if params.get("path").is_none_or(Value::is_null) {
                 // Beside the open thermogram: that folder must be in the write root too.
                 if let Some(doc) = server.session.doc() {
-                    server.access.check(&planck_engine::analysis::sidecar_path(&doc.path), Kind::Write)?;
+                    let side = planck_engine::analysis::sidecar_path(&doc.path);
+                    // Outside the write root, or its folder gone since the file opened, said as such; any other
+                    // refusal (a link, a folder) as it is.
+                    server.access.check(&side, Kind::Write).map_err(|e| {
+                        if e == server.access.refusal(&side, Kind::Write) {
+                            format!(
+                                "the analysis beside {} can't be written there: its folder is outside the folder this server may write, or gone ({}); give a path inside it",
+                                planck_engine::file_name(&doc.path),
+                                server.access.write_root().display()
+                            )
+                        } else {
+                            e
+                        }
+                    })?;
                 }
                 return Ok(params);
             }
@@ -223,7 +312,9 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
         Some(Value::Object(m)) => m.clone(),
         Some(v) => return Err(format!("params: a JSON object, not {v}")),
     };
+    // Checked against the file open now: `call` took in finished work before this runs.
     let params = admit(server, id, params)?;
+    let wait = server.wait;
     let s = &mut server.session;
     // Browsing: the direction it goes (the one list of the commands that browse).
     let delta = match id {
@@ -231,25 +322,48 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
         "file.previous" => Some(-1),
         _ => None,
     };
-    // What earlier work left (finished since the last call, or still running) is told apart from this command's. A
-    // browse starts a search of its own, replacing any earlier one, so only an earlier search would share its
-    // status; a fit still running doesn't make a browse's own failure someone else's.
-    s.poll();
-    let earlier_running = if delta.is_some() { s.searching().is_some() } else { busy(s) };
-    let earlier = s.status.strip_prefix("error: ").map(|e| format!("earlier background work failed: {e}"));
-    s.status.clear();
+    // Work still running from earlier calls may finish during this one. Only a search or an open sets the status
+    // (a fit never does). Whether it still runs once the command has run is what counts: a command may cancel it
+    // (file.stopSearch, an open of another file) or leave it (file.openAt of the file shown). A browse keeps only a
+    // search the same way, whose news is its own. An open started by the command looks like one running before it,
+    // so an opening command counts an open (not a search) as its own. (Only these start background reads: the
+    // opens and the browses, `Session::start_open` and `Session::step`.)
+    let before = s.searching();
+    let opens = matches!(id, "file.open" | "file.openAt");
     let generation = s.generation();
-    let mut message = s.run(id, &Value::Object(params)).map_err(|e| format!("{id}: {e}"))?;
+    let result = s.run(id, &Value::Object(params));
+    // A file still being read and dropped by this command, seen once it has run: said, as the open file doesn't
+    // change to tell it (a browse goes from the file shown, file.openAt of the file shown keeps it). file.stopSearch
+    // says so itself.
+    // A folder search ended by this command is said too: the agent may be waiting for what it finds.
+    let after = s.searching();
+    let dropped = match before {
+        _ if id == "file.stopSearch" => None,
+        // An open that ended without another file opened in its place (a file opened by this command is told by the
+        // open-file note; a choice that replaces the read waiting is documented as replacing it).
+        Some(0) if after != Some(0) && s.generation() == generation => Some(if delta.is_some() {
+            "the file still being opened was dropped: browsing goes from the file shown"
+        } else {
+            "the file still being opened was dropped"
+        }),
+        Some(d) if d != 0 && after != Some(d) && delta != Some(d) => Some("the folder search still running from an earlier call was stopped"),
+        _ => None,
+    }
+    .map(str::to_owned);
+    let mut message = match result {
+        Ok(m) => m,
+        Err(e) => return Err(failed(s, &format!("{id}: {e}"), dropped)),
+    };
+    let earlier_running = delta.is_none() && before.is_some() && s.searching() == before && !(opens && before == Some(0));
     // One deadline for the whole call, a search continued past its limit included.
-    let deadline = Instant::now() + SETTLE;
+    let deadline = Instant::now() + wait;
     // Browsing waits for the search alone first (a fit still running must not hold up a paused search going on),
-    // then, below, for the rest.
+    // then for the rest.
     let mut running = if delta.is_some() { settle_search(s, deadline) } else { settle(s, deadline) };
-    // As `planck-cli run`: a folder search that paused at its limit goes on, as pressing again would.
-    let mut notes: Vec<String> = earlier.into_iter().collect();
     let mut paused = false;
     if let Some(delta) = delta {
-        // The search's own state decides (not other work, such as the fit, which may still run).
+        // As `planck-cli run`: a folder search that paused at its limit goes on, as pressing again would. The
+        // search's own state decides (not other work, such as the fit, which may still run).
         while s.searching().is_none() && s.generation() == generation && s.search_paused(delta) && !s.status.starts_with("error: ") {
             // A search is started only with time left to wait for some of it.
             if Instant::now() + MIN_STEP >= deadline {
@@ -257,45 +371,68 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
                 break;
             }
             if let Err(e) = s.step(delta) {
-                return Err([format!("{id}: {e}")].into_iter().chain(notes).collect::<Vec<_>>().join("\n"));
+                return Err(failed(s, &format!("{id}: {e}"), dropped));
             }
             // Whether it ended is the loop's condition (`searching`); what still runs is settled below.
             settle_search(s, deadline);
         }
         running = settle(s, deadline);
     }
-    if let Some(e) = s.status.strip_prefix("error: ") {
-        if !earlier_running {
-            return Err([format!("{id}: {e}")].into_iter().chain(notes).collect::<Vec<_>>().join("\n"));
-        }
-        // Work was already running when this command started: the failure may be that work's, not this command's.
-        notes.push(format!("background work failed (this command's or one started earlier): {e}"));
-        s.status.clear();
+    // What the session said, taken (so the next call doesn't pass it on again).
+    let mut status = std::mem::take(&mut s.status);
+    let mut notes: Vec<String> = dropped.into_iter().collect();
+    if earlier_running && !status.is_empty() {
+        // The command ran (`run` returned); this is the earlier work's news, told as such.
+        notes.push(said("from background work started earlier", &status));
+        status.clear();
     }
-    if message.is_empty() {
-        message = std::mem::take(&mut s.status);
+    if running {
+        notes.push("background work is still running; it goes on between calls (run_command file.stopSearch stops a search)".to_owned());
+    }
+    let reply = |first: String, notes: Vec<String>| [first].into_iter().chain(notes).collect::<Vec<_>>().join("\n");
+    if let Some(e) = status.strip_prefix("error: ") {
+        return Err(reply(format!("{id}: {e}"), notes));
     }
     // Browsing that hasn't opened another file fails, as in `planck-cli run`: what the agent does next would act on
     // the file it meant to leave. It says whether the search ended, paused or still runs.
     if delta.is_some() && s.generation() == generation {
         let why = if s.searching().is_some() {
-            "the search is still running and has opened nothing yet; the open file is unchanged until it does (file.stopSearch stops it)".to_owned()
+            "the search is still running and has opened nothing yet (file.stopSearch stops it)".to_owned()
         } else if paused {
-            format!("the search paused at its limit without finding a thermogram yet; the open file is unchanged; run {id} again to go on")
-        } else if message.is_empty() {
-            "no other thermogram was opened; the open file is unchanged".to_owned()
-        } else {
+            format!("the search paused at its limit without finding a thermogram yet; run {id} again to go on")
+        } else if !status.is_empty() {
+            status
+        } else if !message.is_empty() {
             message
+        } else {
+            "no other thermogram was opened".to_owned()
         };
-        return Err([format!("{id}: {why}")].into_iter().chain(notes).collect::<Vec<_>>().join("\n"));
+        return Err(reply(format!("{id}: {why}; this browse opened nothing"), notes));
     }
     if message.is_empty() {
-        message = "done".to_owned();
+        message = status;
+    } else if !status.is_empty() {
+        message = format!("{message}\n{status}");
     }
-    if running {
-        notes.push("background work is still running; it goes on between calls (run_command file.stopSearch stops a search)".to_owned());
+    if message.is_empty() {
+        // Nothing said: done, or (an open going on in the background) started.
+        // Its own: work that wasn't running before, or (an open) the read it chose, which replaces one running.
+        let started = after.is_some() && (after != before || (opens && after == Some(0))) && s.searching().is_some();
+        message = if started { "started" } else { "done" }.to_owned();
     }
-    Ok(vec![text(&[message].into_iter().chain(notes).collect::<Vec<_>>().join("\n"))])
+    Ok(vec![text(&reply(message, notes))])
+}
+
+/// A command's failure before its wait ended, with what the session said meanwhile and the note of a dropped open:
+/// taken, so the next call doesn't pass it on again.
+fn failed(s: &mut Session, first: &str, dropped: Option<String>) -> String {
+    let left = std::mem::take(&mut s.status);
+    // Not repeated when it is the failure `first` already gives (`id: error`).
+    let said = left.strip_prefix("error: ").unwrap_or(&left);
+    let left = (!left.is_empty() && !(!said.is_empty() && first.ends_with(&format!(": {said}")))).then(|| format!("planck also said: {left}"));
+    let running =
+        busy(s).then(|| "background work is still running; it goes on between calls (run_command file.stopSearch stops a search)".to_owned());
+    [first.to_owned()].into_iter().chain(left).chain(dropped).chain(running).collect::<Vec<_>>().join("\n")
 }
 
 fn doc(s: &Session) -> Result<&planck_engine::Doc, String> {
@@ -330,7 +467,6 @@ fn inspect(s: &Session) -> Result<Vec<Value>, String> {
         "view": v,
         "breaks_celsius": s.breaks(),
         "measurements": measurements,
-        "status": s.status,
     }))
 }
 
@@ -376,14 +512,17 @@ fn histogram(s: &Session, args: &Map<String, Value>) -> Result<Vec<Value>, Strin
     pretty(&*h)
 }
 
+fn view_format(args: &Map<String, Value>) -> Result<(RenderFormat, &'static str), String> {
+    match string(args, "format")? {
+        None | Some("png") => Ok((RenderFormat::Png, "image/png")),
+        Some("jpeg" | "jpg") => Ok((RenderFormat::Jpeg, "image/jpeg")),
+        Some(f) => Err(format!("format: png or jpeg, not {f:?}")),
+    }
+}
+
 fn view(s: &mut Session, args: &Map<String, Value>) -> Result<Vec<Value>, String> {
-    let (format, mime) = match string(args, "format")? {
-        None | Some("png") => (RenderFormat::Png, "image/png"),
-        Some("jpeg" | "jpg") => (RenderFormat::Jpeg, "image/jpeg"),
-        Some(f) => return Err(format!("format: png or jpeg, not {f:?}")),
-    };
+    let (format, mime) = view_format(args)?;
     doc(s)?;
-    settle(s, Instant::now() + SETTLE);
     let bytes = s.render_bytes(format)?;
     Ok(vec![json!({ "type": "image", "data": base64::encode(&bytes), "mimeType": mime })])
 }

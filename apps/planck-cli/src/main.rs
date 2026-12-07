@@ -661,6 +661,8 @@ fn mcp(read_root: &Path, write_root: &Path, open: Option<&Path>) -> Result<(), S
         if reply["result"]["isError"] == true {
             return Err(reply["result"]["content"][0]["text"].as_str().unwrap_or("--open failed").to_owned());
         }
+        // The agent never sees that reply: its first one names the file.
+        server.forget_told();
     }
     eprintln!("planck MCP server: reading from {}, writing to {}", server.access().read_root().display(), server.access().write_root().display());
     let stdin = std::io::stdin();

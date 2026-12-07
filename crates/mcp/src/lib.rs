@@ -46,6 +46,12 @@ const INSTRUCTIONS: &str = "planck is a viewer for thermograms (thermal images).
 pub struct Server {
     session: Session,
     access: Access,
+    /// The open file as the last reply left it (see `tools::call`).
+    told: Option<(std::path::PathBuf, u64)>,
+    /// News from background work taken in for the reply being built (passed on even if the tool panics).
+    pending: Vec<String>,
+    /// How long a call waits for background work (`tools::SETTLE`; shorter in tests).
+    wait: std::time::Duration,
 }
 
 impl Server {
@@ -56,7 +62,18 @@ impl Server {
         // is held to the read root too, links resolved.
         let guard = access.clone();
         session.set_read_guard(Some(std::sync::Arc::new(move |p: &std::path::Path| guard.check(p, access::Kind::Read).is_ok())));
-        Server { session, access }
+        Server { session, access, told: None, pending: Vec::new(), wait: tools::SETTLE }
+    }
+
+    /// How long a call waits for background work before replying that it still runs (10 s unless set).
+    pub fn set_wait(&mut self, wait: std::time::Duration) {
+        self.wait = wait;
+    }
+
+    /// The next reply names the open file even if it hasn't changed: for a file opened by a call the agent never
+    /// saw (`planck-cli mcp --open`).
+    pub fn forget_told(&mut self) {
+        self.told = None;
     }
 
     pub fn session(&self) -> &Session {
@@ -128,7 +145,15 @@ impl Server {
                 match call {
                     Ok(Ok(content)) => result(id, json!({ "content": content, "isError": false })),
                     Ok(Err(e)) => result(id, json!({ "content": [text(&e)], "isError": true })),
-                    Err(_) => error(id, INTERNAL_ERROR, &format!("{name} failed unexpectedly; the session may be in an odd state")),
+                    Err(_) => {
+                        // What background work said, and the open file if it changed, still reach the agent.
+                        let news = tools::closing_notes(self, "planck said");
+                        let mut message = format!("{name} failed unexpectedly; the session may be in an odd state");
+                        for n in news {
+                            message = format!("{message}\n{n}");
+                        }
+                        error(id, INTERNAL_ERROR, &message)
+                    }
                 }
             }
             "resources/list" => result(id, json!({ "resources": [] })),

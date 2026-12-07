@@ -102,7 +102,7 @@ fn files_outside_the_read_root_are_refused() {
     thermogram(&d.0.join("outside.png"));
     for path in [d.0.join("outside.png"), PathBuf::from("../outside.png"), d.0.join("out/../outside.png")] {
         let e = run(&mut s, "file.open", json!({ "path": path })).unwrap_err();
-        assert!(e.contains("outside"), "{}: {e}", path.display());
+        assert!(e.starts_with(&s.access().refusal(&path, Kind::Read)), "{}: {e}", path.display());
     }
     assert!(s.session().doc().is_none());
     // Inside, by a relative path from the read root.
@@ -131,7 +131,8 @@ fn exports_go_to_the_write_root_only() {
     }
     assert!(!d.0.join("in/view.png").exists() && !d.0.join("view.png").exists());
     // The sidecar goes beside the thermogram, which isn't in the write root; elsewhere it may.
-    assert!(run(&mut s, "analysis.save", json!({})).is_err());
+    let e = run(&mut s, "analysis.save", json!({})).unwrap_err();
+    assert!(e.contains("beside t.png"), "{e}");
     assert!(!d.0.join("in/t.png.planck.json").exists());
     run(&mut s, "analysis.save", json!({ "path": "t.planck.json" })).unwrap();
     assert!(d.0.join("out/t.planck.json").is_file());
@@ -231,7 +232,7 @@ fn browsing_and_sidecars_never_follow_a_link_out_of_the_read_root() {
     std::os::unix::fs::symlink(d.0.join("outside.json"), d.0.join("in/t.png.planck.json")).unwrap();
     run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
     assert!(
-        matches!(s.session().sidecar_state(), planck_engine::analysis::SidecarState::Refused(why) if why.contains("outside")),
+        matches!(s.session().sidecar_state(), planck_engine::analysis::SidecarState::Refused(why) if why.contains("outside the folders this session may read")),
         "{:?}",
         s.session().sidecar_state()
     );
@@ -265,7 +266,7 @@ fn an_empty_path_or_a_folder_is_refused_as_such() {
     let e = run(&mut s, "export.render", json!({ "path": "" })).unwrap_err();
     assert!(e.contains("required"), "{e}");
     let e = run(&mut s, "export.render", json!({ "path": "." })).unwrap_err();
-    assert!(e.contains("folder"), "{e}");
+    assert!(e.contains("is a folder"), "{e}");
 }
 
 /// What a command changes about the view, the agent can read back.
@@ -296,15 +297,15 @@ fn a_link_is_never_a_place_to_write() {
     let mut s = Server::new(Access::new(&d.0, &d.0).unwrap());
     run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
     let e = run(&mut s, "export.temperatures", json!({ "path": "alias.csv" })).unwrap_err();
-    assert!(e.contains("link"), "{e}");
+    assert!(e.contains("is a link"), "{e}");
     // A trailing `/` or `/.` names a folder: refused as such, before any link is looked at.
     for path in ["alias.csv/", "alias.csv/.", "new.csv/."] {
         let e = run(&mut s, "export.temperatures", json!({ "path": path })).unwrap_err();
-        assert!(e.contains("folder"), "{path}: {e}");
+        assert!(e.contains("is a folder"), "{path}: {e}");
     }
     assert!(!d.0.join("new.csv").exists());
     let e = run(&mut s, "analysis.save", json!({ "replace": true })).unwrap_err();
-    assert!(e.contains("link"), "{e}");
+    assert!(e.contains("is a link"), "{e}");
     assert_eq!(std::fs::read_to_string(d.0.join("real.csv")).unwrap(), "x");
     assert_eq!(std::fs::read_to_string(d.0.join("a.json")).unwrap(), "{}");
     assert!(std::fs::symlink_metadata(d.0.join("t.png.planck.json")).unwrap().file_type().is_symlink());
@@ -318,6 +319,9 @@ fn browsing_past_the_last_file_says_so() {
     let e = run(&mut s, "file.next", json!({})).unwrap_err();
     // The session's own reason, as a session browsing alone gives it, not a generic one.
     let mut alone = planck_engine::Session::default();
+    // Under the same read root, so both see the same files.
+    let access = s.access().clone();
+    alone.set_read_guard(Some(std::sync::Arc::new(move |p: &Path| access.check(p, Kind::Read).is_ok())));
     alone.open(&d.0.join("in/t.png"), true).unwrap();
     alone.status.clear();
     alone.step(1).unwrap();
@@ -357,4 +361,198 @@ fn settle_alone(s: &mut planck_engine::Session) {
         s.poll();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+/// A path outside its root and one that isn't there are refused alike: the reply says nothing of what exists
+/// outside the roots.
+#[test]
+fn missing_and_outside_are_refused_alike() {
+    let (d, mut s) = setup("alike");
+    thermogram(&d.0.join("outside.png"));
+    let refusal = |s: &mut Server, id: &str, path: &str| {
+        let e = run(s, id, json!({ "path": path })).unwrap_err();
+        e.replace(path, "PATH")
+    };
+    assert_eq!(refusal(&mut s, "file.open", "../outside.png"), refusal(&mut s, "file.open", "../missing.png"));
+    // Out and back in through a folder outside: refused whether that folder exists (`out`) or not.
+    assert_eq!(refusal(&mut s, "file.open", "../out/../in/t.png"), refusal(&mut s, "file.open", "../nowhere/../in/t.png"));
+    // Down and back up inside the root is still inside, also as an absolute path that may spell the root otherwise
+    // (the test folder as given, `/var/…` on macOS, against the root resolved, `/private/var/…`).
+    std::fs::create_dir_all(d.0.join("in/sub")).unwrap();
+    run(&mut s, "file.open", json!({ "path": "sub/../t.png" })).unwrap();
+    run(&mut s, "file.open", json!({ "path": d.0.join("in/sub/../t.png") })).unwrap();
+    // `..` right after the filesystem's root stays there, as the system reads it.
+    #[cfg(unix)]
+    run(&mut s, "file.open", json!({ "path": format!("/..{}", d.0.join("in/t.png").display()) })).unwrap();
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    assert_eq!(refusal(&mut s, "export.render", "../in/x.png"), refusal(&mut s, "export.render", "../nowhere/x.png"));
+}
+
+/// Every reply says which file is open whenever that changed since the previous reply, and only then.
+#[test]
+fn replies_say_when_the_open_file_changed() {
+    let (d, mut s) = setup("told");
+    std::fs::copy(d.0.join("in/t.png"), d.0.join("in/u.png")).unwrap();
+    let opened = s.call_tool("run_command", &args(json!({ "id": "file.open", "params": { "path": "t.png" } }))).unwrap();
+    assert!(opened.iter().any(|c| c["text"].as_str().is_some_and(|t| t.contains("the open file is now t.png"))), "{opened:?}");
+    let read = s.call_tool("temperature_at", &args(json!({ "x": 0, "y": 0 }))).unwrap();
+    assert!(!read.iter().any(|c| c["text"].as_str().is_some_and(|t| t.contains("the open file is now"))), "{read:?}");
+    let moved = s.call_tool("run_command", &args(json!({ "id": "file.next" }))).unwrap();
+    assert!(moved.iter().any(|c| c["text"].as_str().is_some_and(|t| t.contains("the open file is now u.png"))), "{moved:?}");
+    // At the end of the folder: refused, the file unchanged, and no note.
+    let e = s.call_tool("run_command", &args(json!({ "id": "file.next" }))).unwrap_err();
+    assert!(e.contains("this browse opened nothing") && !e.contains("the open file is now"), "{e}");
+}
+
+/// A link out of the root followed by `..` can't come back in and so can't tell what exists outside; climbing out by
+/// `..` and straight back in by name stays inside and works.
+#[cfg(unix)]
+#[test]
+fn a_link_out_then_back_tells_nothing() {
+    let (d, mut s) = setup("link-back");
+    std::fs::create_dir_all(d.0.join("other")).unwrap();
+    std::fs::create_dir_all(d.0.join("x")).unwrap();
+    std::fs::create_dir_all(d.0.join("in/sub")).unwrap();
+    std::os::unix::fs::symlink(d.0.join("other"), d.0.join("in/linkout")).unwrap();
+    let refusal = |s: &mut Server, path: &str| run(s, "file.open", json!({ "path": path })).unwrap_err().replace(path, "PATH");
+    assert_eq!(refusal(&mut s, "sub/../linkout/../x/../in/t.png"), refusal(&mut s, "sub/../linkout/../nowhere/../in/t.png"));
+    run(&mut s, "file.open", json!({ "path": "../in/t.png" })).unwrap();
+    // `..` only out of a folder, as the system has it.
+    assert!(run(&mut s, "file.open", json!({ "path": "t.png/../t.png" })).is_err());
+    // A trailing `/` after a file names a folder.
+    assert!(run(&mut s, "file.open", json!({ "path": "t.png/" })).is_err());
+}
+
+/// A root given through a link works in that spelling too, not only in the resolved one.
+#[cfg(unix)]
+#[test]
+fn a_root_given_through_a_link_works_in_that_spelling() {
+    let d = dir("root-link");
+    // The link lies off the way to the root (as `~/thermo` → `/Volumes/Ext/thermo`), not beside it.
+    std::fs::create_dir_all(d.0.join("disk/real/in")).unwrap();
+    std::fs::create_dir_all(d.0.join("home")).unwrap();
+    thermogram(&d.0.join("disk/real/in/t.png"));
+    std::os::unix::fs::symlink(d.0.join("disk/real"), d.0.join("home/alias")).unwrap();
+    let mut s = Server::new(Access::new(&d.0.join("home/alias/in"), &d.0.join("home/alias/in")).unwrap());
+    run(&mut s, "file.open", json!({ "path": d.0.join("home/alias/in/t.png") })).unwrap();
+    run(&mut s, "export.temperatures", json!({ "path": d.0.join("home/alias/in/t.csv") })).unwrap();
+    assert!(d.0.join("disk/real/in/t.csv").is_file());
+    // A link beside the way to the root (here into the folder above it) is followed where it stands.
+    std::os::unix::fs::symlink(d.0.join("disk"), d.0.join("side")).unwrap();
+    let side = d.0.canonicalize().unwrap().join("side/real/in/t.png");
+    run(&mut s, "file.open", json!({ "path": side })).unwrap();
+}
+
+/// A thermogram large enough that reading it outlives a call that doesn't wait.
+fn large_thermogram(path: &Path) {
+    let img = image::ImageBuffer::<image::Luma<u16>, _>::from_fn(3000, 2000, |x, y| {
+        image::Luma([29_000 + ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) % 2000) as u16])
+    });
+    img.save(path).unwrap();
+}
+
+/// What background work left between calls is told once, in the next reply that finds it, with the file it opened.
+#[test]
+fn news_from_between_calls_is_told_once() {
+    let (d, mut s) = setup("between");
+    large_thermogram(&d.0.join("in/big.png"));
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    s.set_wait(std::time::Duration::ZERO);
+    // big.png comes first in the folder.
+    let said = run(&mut s, "file.openAt", json!({ "index": 0 })).unwrap();
+    assert!(said.contains("still running"), "the premise: the read outlives the call: {said}");
+    let start = std::time::Instant::now();
+    let told = loop {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30), "the read never ended");
+        let reply = s.call_tool("list_commands", &args(json!({ "filter": "file.next" }))).unwrap();
+        let text: Vec<&str> = reply.iter().filter_map(|c| c["text"].as_str()).collect();
+        if text.iter().any(|t| t.contains("from background work since the last call")) {
+            // First: it was taken in before the tool ran, which then acted on the file it opened.
+            assert!(text[0].contains("from background work since the last call"), "{text:?}");
+            break text.join("\n");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!(told.contains("the open file is now big.png"), "{told}");
+    let next = s.call_tool("list_commands", &args(json!({ "filter": "file.next" }))).unwrap();
+    assert!(
+        !next.iter().any(|c| c["text"].as_str().is_some_and(|t| t.contains("background work") || t.contains("the open file is now"))),
+        "{next:?}"
+    );
+}
+
+/// A browse that drops a file still being read says so (the open file doesn't change to tell it).
+#[test]
+fn a_browse_dropping_an_open_says_so() {
+    let (d, mut s) = setup("dropped");
+    large_thermogram(&d.0.join("in/big.png"));
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    s.set_wait(std::time::Duration::ZERO);
+    let said = run(&mut s, "file.openAt", json!({ "index": 0 })).unwrap();
+    assert!(said.contains("still running"), "the premise: the read outlives the call: {said}");
+    // From t.png, the last file: nothing further, and big.png is not opened.
+    let e = run(&mut s, "file.next", json!({})).unwrap_err();
+    assert!(e.contains("the file still being opened was dropped"), "{e}");
+    s.set_wait(std::time::Duration::from_secs(10));
+    run(&mut s, "view.palette", json!({ "palette": "turbo" })).ok();
+    assert!(s.session().doc().unwrap().path.ends_with("t.png"));
+}
+
+/// A file opened by a call the agent never saw (`planck-cli mcp --open`) is named in the agent's first reply.
+#[test]
+fn the_first_reply_after_a_file_opened_unseen_names_it() {
+    let (_d, mut s) = setup("unseen");
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    let again = s.call_tool("inspect", &Map::new()).unwrap();
+    assert!(!again.iter().any(|c| c["text"].as_str().is_some_and(|t| t.contains("the open file is now"))), "{again:?}");
+    s.forget_told();
+    let first = s.call_tool("inspect", &Map::new()).unwrap();
+    assert!(first.iter().any(|c| c["text"].as_str().is_some_and(|t| t.contains("the open file is now t.png"))), "{first:?}");
+}
+
+/// "started" is said by the command that started the work, not by one that ran while it went on; and `view` tells
+/// what its wait brought before the picture, which shows what that left open.
+#[test]
+fn work_is_told_in_order_and_owned_by_who_started_it() {
+    let (d, mut s) = setup("order");
+    large_thermogram(&d.0.join("in/big.png"));
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    s.set_wait(std::time::Duration::ZERO);
+    let said = run(&mut s, "file.openAt", json!({ "index": 0 })).unwrap();
+    assert!(said.starts_with("started") && said.contains("still running"), "the premise: the read outlives the call: {said}");
+    let palette = run(&mut s, "view.palette", json!({ "palette": "turbo" })).unwrap();
+    assert!(!palette.starts_with("started") && palette.contains("still running"), "{palette}");
+    s.set_wait(std::time::Duration::from_secs(30));
+    let view = s.call_tool("view", &Map::new()).unwrap();
+    // What the read said (here: not opened, as the palette changed meanwhile) comes before the picture.
+    assert!(view[0]["text"].as_str().is_some_and(|t| t.starts_with("from background work") && t.contains("big.png")), "{:?}", &view[..1]);
+    assert_eq!(view[1]["type"], "image");
+}
+
+/// Choosing the file shown while a folder search from an earlier call runs starts nothing, and says so.
+#[test]
+fn choosing_the_file_shown_starts_nothing() {
+    let (d, mut s) = setup("shown");
+    large_thermogram(&d.0.join("in/zbig.png"));
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    s.set_wait(std::time::Duration::ZERO);
+    let e = run(&mut s, "file.next", json!({})).unwrap_err();
+    assert!(e.contains("still running"), "the premise: the search outlives the call: {e}");
+    let said = run(&mut s, "file.openAt", json!({ "index": 0 })).unwrap();
+    assert!(!said.starts_with("started"), "{said}");
+}
+
+/// A wrong argument to `view` is refused before the wait for background work: nothing that wait would bring is in
+/// the refusal.
+#[test]
+fn view_refuses_a_wrong_format_before_waiting() {
+    let (d, mut s) = setup("format");
+    large_thermogram(&d.0.join("in/big.png"));
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    s.set_wait(std::time::Duration::ZERO);
+    let said = run(&mut s, "file.openAt", json!({ "index": 0 })).unwrap();
+    assert!(said.contains("still running"), "the premise: the read outlives the call: {said}");
+    s.set_wait(std::time::Duration::from_secs(30));
+    let e = s.call_tool("view", &args(json!({ "format": "gif" }))).unwrap_err();
+    assert!(e.contains("format") && !e.contains("started earlier"), "{e}");
 }

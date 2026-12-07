@@ -12,6 +12,10 @@ use std::path::{Component, Path, PathBuf};
 pub struct Access {
     read: PathBuf,
     write: PathBuf,
+    /// The roots as given (made absolute, not resolved): a path spelled through them is taken from the root, so a
+    /// root reached through a link (`~/thermo` → `/Volumes/Ext/thermo`) works in the spelling the user knows.
+    read_given: PathBuf,
+    write_given: PathBuf,
 }
 
 /// Which folder a path must lie in.
@@ -31,7 +35,8 @@ impl Access {
             }
             Ok(c)
         };
-        Ok(Access { read: folder(read, "read root")?, write: folder(write, "write root")? })
+        let given = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_owned());
+        Ok(Access { read: folder(read, "read root")?, write: folder(write, "write root")?, read_given: given(read), write_given: given(write) })
     }
 
     pub fn read_root(&self) -> &Path {
@@ -40,6 +45,26 @@ impl Access {
 
     pub fn write_root(&self) -> &Path {
         &self.write
+    }
+
+    /// The refusal of a path missing or outside the folder for `kind`: one text for every such path of a kind.
+    pub fn refusal(&self, path: &Path, kind: Kind) -> String {
+        let root = match kind {
+            Kind::Read => &self.read,
+            Kind::Write => &self.write,
+        };
+        // One message for every path that doesn't resolve inside: why it doesn't (missing, outside, not readable)
+        // is not told, as telling could say what exists outside. A file to write need not exist: its folder must.
+        match kind {
+            Kind::Read => {
+                format!("{} is outside the folder this server may read, or not there, or not readable ({})", path.display(), root.display())
+            }
+            Kind::Write => format!(
+                "{}: its folder is outside the folder this server may write, or not there, or can't be reached ({})",
+                path.display(),
+                root.display()
+            ),
+        }
     }
 
     /// `path` resolved, if it lies in the folder for `kind`. A relative path is taken from that folder. A path to
@@ -55,46 +80,98 @@ impl Access {
     /// folder for a link) can still redirect the read or write that follows. It confines the agent, not other users
     /// of the machine.
     pub fn check(&self, path: &Path, kind: Kind) -> Result<PathBuf, String> {
-        let root = match kind {
-            Kind::Read => &self.read,
-            Kind::Write => &self.write,
+        let (root, given) = match kind {
+            Kind::Read => (&self.read, &self.read_given),
+            Kind::Write => (&self.write, &self.write_given),
         };
-        let joined = root.join(path);
+        // Missing, outside and unresolvable are refused alike, before anything else is said about the path: the
+        // reply tells nothing about what exists outside the root.
+        let refuse = || self.refusal(path, kind);
+        let folder_named = || format!("{} is a folder, not a file", path.display());
+        // The path as given must end in a plain name: `components` drops a trailing `/` or `/.`, which name a folder
+        // (and would have the checks below look at the wrong thing), so the text's last segment is looked at too.
+        // (On Windows `C:out.csv` has no separator; it is refused below, as is `\out.csv` (rooted, no drive):
+        // neither is relative to the root nor absolute.)
+        let text = path.as_os_str().to_string_lossy();
+        if matches!(text.rsplit(std::path::is_separator).next().unwrap_or_default(), "" | "." | "..") {
+            return Err(folder_named());
+        }
+        // The path is taken apart by itself, not joined to the root first: on Windows the root is a verbatim path
+        // (`\\?\C:\…`), in which `/` doesn't separate.
+        let name = match path.components().next_back() {
+            Some(Component::Normal(n)) => n.to_owned(),
+            _ => return Err(folder_named()),
+        };
+        // Its folder, walked as the system walks it (see `walk`), must lie inside the root. A path in the root's
+        // given spelling is walked from the root.
+        let parent = path.parent().unwrap_or(Path::new(""));
+        let parent = if path.is_absolute() { parent.strip_prefix(given).unwrap_or(parent) } else { parent };
+        let folder = walk(parent, root).filter(|f| f.starts_with(root)).ok_or_else(refuse)?;
+        let entry = folder.join(name);
         let resolved = match kind {
-            Kind::Read => std::fs::canonicalize(&joined).map_err(|e| format!("{}: {e}", path.display()))?,
+            // A read follows a link at the end too: where it leads must be inside.
+            Kind::Read => std::fs::canonicalize(&entry).ok().filter(|p| p.starts_with(root)).ok_or_else(refuse)?,
+            // A write replaces the name itself: it must not be a link.
             Kind::Write => {
-                // The path as given must end in a plain name: `components` drops a trailing `/` or `/.`, which name
-                // a folder (and would make the link check below follow a link), so the text's last segment is looked
-                // at too. (Only for those: on Windows `C:out.csv` has no separator, and its name is still `out.csv`.)
-                let text = path.as_os_str().to_string_lossy();
-                let last = text.rsplit(std::path::is_separator).next().unwrap_or_default();
-                let names_folder = matches!(last, "" | "." | "..");
-                let name = match joined.components().next_back() {
-                    Some(Component::Normal(n)) if !names_folder => n.to_owned(),
-                    // `.`, `..`, a root or a trailing separator: a folder.
-                    _ => return Err(format!("{} is a folder, not a file", path.display())),
-                };
-                let parent = joined.parent().ok_or_else(|| format!("{} has no folder", path.display()))?;
-                let entry = std::fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?.join(name);
-                // The entry that will be written, as resolved: not a link.
                 if std::fs::symlink_metadata(&entry).is_ok_and(|m| m.file_type().is_symlink()) {
                     return Err(format!("{} is a link; give the file it points to, or another name", path.display()));
                 }
                 entry
             }
         };
-        if resolved.is_dir() {
-            Err(format!("{} is a folder, not a file", path.display()))
-        } else if resolved.starts_with(root) {
-            Ok(resolved)
-        } else {
-            let what = match kind {
-                Kind::Read => "read",
-                Kind::Write => "write",
-            };
-            Err(format!("{} is outside the folder this server may {what} ({})", path.display(), root.display()))
+        if resolved.is_dir() { Err(folder_named()) } else { Ok(resolved) }
+    }
+}
+
+/// `path` walked one part at a time as the system walks it (a link followed where it stands, then `..` from where it
+/// led), never stepping anywhere but inside `root` or on the way to it (a folder `root` lies in). So nothing outside
+/// is walked into, and `../x/../in`, or a link out followed by `..`, can't tell whether `x` exists: such a path is
+/// refused (`None`) whatever is there. The one thing it can tell is that a name beside the way to the root is a link
+/// leading back towards it (`/var` for `/private/var`), which such a path needs to work.
+///
+/// A relative `path` starts at `root`; an absolute one at its own start (drive and root), resolved so that it is
+/// spelled as `root` is (the verbatim `\\?\C:\` on Windows). A path already resolved (as a folder's files are,
+/// when browsing) is taken as it is, at the cost of one lookup (which may look at it outside the root: the reply is
+/// the same refusal either way).
+fn walk(path: &Path, root: &Path) -> Option<PathBuf> {
+    let near = |p: &Path| p.starts_with(root) || root.starts_with(p);
+    if path.is_absolute() && std::fs::canonicalize(path).is_ok_and(|c| c == path) {
+        return near(path).then(|| path.to_owned());
+    }
+    // `C:x` on Windows: relative to that drive's current folder, neither the root nor absolute: refused.
+    if !path.is_absolute() && path.components().next().is_some_and(|c| matches!(c, Component::Prefix(_) | Component::RootDir)) {
+        return None;
+    }
+    let start: PathBuf = path.components().take_while(|c| matches!(c, Component::Prefix(_) | Component::RootDir)).collect();
+    let mut at = if start.as_os_str().is_empty() { root.to_owned() } else { std::fs::canonicalize(&start).ok()? };
+    for c in path.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => {}
+            // At the filesystem's root `..` stays there, as `pop` does.
+            // `..` only out of a folder, as the system has it (`t.png/..` fails there).
+            Component::ParentDir => {
+                if !at.is_dir() {
+                    return None;
+                }
+                at.pop();
+                if !near(&at) {
+                    return None;
+                }
+            }
+            Component::Normal(n) => {
+                at.push(n);
+                let link = std::fs::symlink_metadata(&at).ok()?.file_type().is_symlink();
+                if link {
+                    // Followed whole (links within links, loops refused by the system).
+                    at = std::fs::canonicalize(&at).ok()?;
+                }
+                if !near(&at) {
+                    return None;
+                }
+            }
         }
     }
+    Some(at)
 }
 
 /// What a command does with files, for [`Access`]: `None` for a command that touches none.

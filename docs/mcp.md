@@ -44,20 +44,30 @@ The server refuses to start without both folders, and each must exist.
   only here. `analysis.save` without a path writes `<file>.planck.json` beside the thermogram, so it works only when
   the thermogram's folder is inside the write root too. Give the same folder for both if that is what you want.
 
-A relative path is taken from the root concerned. Every path is resolved before the command runs, and one that
+A relative path is taken from the root concerned. (On Windows, a path neither relative to the root nor absolute, such as `C:out.csv` or
+`\out.csv`, is refused.) Every path is resolved before the command runs, and one that
 lands outside its root is refused. The command then gets the resolved path.
 
 - **Reading:** links are followed and `..` removed, and the file reached must lie inside the read root.
+- **`..` and links on the way:** a path is followed one part at a time, and may not step outside its root and come
+  back: `../out/../in/t.png`, or a link leading out followed by `..`, is refused even when the file it ends at is
+  inside. Climbing up to a folder the root lies in and straight back down by name (`../in/t.png`) is fine. A root reached through a link works in either spelling: the one given at start-up or the resolved one.
+  Names are compared as given, so on a case-insensitive disk the root must be spelled with its own case.
 - **Writing:** what is checked is the name being written, not what it may point to. Its folder must resolve
   inside the write root. The name must be a plain file name (no trailing `/`) and must not be a link, not even one
   to a file inside the root. This includes the analysis saved beside a thermogram. Exports write the file in place;
   `analysis.save` writes a temporary file and renames it.
+- **Hard links are not caught.** A file in the write root that is hard-linked to one elsewhere is the same file, so
+  an export written over it changes that file too, with no change to the folders needed. Only someone with access
+  to the folder can make such a link; the agent can't. Keep the write root free of hard links you didn't make.
+- A path missing, outside its root, or whose folders can't be walked gets the same refusal, so the replies tell
+  nothing about what exists outside the roots. For a file to write, the refusal is about its folder (the file need
+  not exist). A file inside the read root that can't be read is reported as the system says.
 
 What the session reads by itself is held to the read root too, with links resolved: the other thermograms of the
 folder when browsing (`file.next`, `file.previous`, `file.openAt`) and their thumbnails, and the analysis beside a
 file. A link that leads out of the root is left out of the folder's list. An analysis that does is not applied, and
-the status says why. To write, a path must not exist yet, or must resolve inside the write root. A link there, even
-one to nothing, is refused, so nothing is written through it.
+the status says why.
 
 planck never writes a thermogram, over MCP or otherwise. Each engine command that takes a `path` is listed in
 `crates/mcp/src/access.rs` with what it does to that file. A test fails while a command is missing from that list,
@@ -72,12 +82,12 @@ agent, not other users of the machine.
 | Tool | What it does |
 |---|---|
 | `list_commands` | Every command by id: what it does, where the viewer offers it, its parameters, and whether it can run now (and why not). `filter` narrows the list. |
-| `run_command` | Runs one command (`id`, `params`), and waits up to 10 seconds for the background work it starts (the parallax fit, a folder search). Work still running goes on between calls, and the reply says so. An error from work started earlier is reported as such, not as this command's failure. The 10 seconds hold for the whole call, a search continued past its limit included. `file.next` and `file.previous` fail unless another file was opened, and say whether the search ended, paused at its limit, or still runs. |
+| `run_command` | Runs one command (`id`, `params`), and waits up to 10 seconds for background work (the parallax fit, a folder search, an open): what it starts, and what earlier calls left running. The 10 seconds bound that wait only: work the command does itself, such as writing an export to a slow disk, comes on top. Work still running goes on between calls, and the reply says so. `file.next` and `file.previous` fail unless another file was opened, and say whether the search ended, paused at its limit, or still runs. |
 | `inspect` | The open file: format, size, temperature statistics, camera information, every view setting as the engine keeps it (mode, palette, range, colours and breaks, transparency, isotherm, edges, alignment, …), and each measurement with its shape and reading. |
 | `temperature_at` | One thermal pixel's temperature (°C), its raw value where the file has one, and its uncertainty when one was set. |
 | `profile` | The temperatures along a line or polyline (`index` or `name`). |
 | `histogram` | The temperatures of a measurement, or of the whole image, counted in equal bins. |
-| `view` | The picture as the viewer composes it, as a PNG (or JPEG) image. |
+| `view` | The picture as the viewer composes it, as a PNG (or JPEG) image, once background work has ended (waiting up to 10 seconds, as `run_command`; what that work brought is told before the picture, and work still running after it is said). |
 
 New features reach agents without a change here when they are engine commands, settings of the view, or statistics
 of a reading. A feature that produces another kind of data gets a field in `inspect` or a tool of its own (AGENTS.md,
@@ -96,6 +106,25 @@ The viewer's own `ui.*` commands (ribbon, cards, theme) aren't part of the engin
 - **Batches:** not accepted.
 - **Output:** stdout carries only replies. The start-up line and any warnings go to stderr.
 - **End:** the server ends when its input closes.
+
+Background work can outlive its call: a browse or an open past its wait ends between calls. Two plain rules keep
+the agent's picture right:
+
+- whatever that work left (a file opened, a file not opened, a failure) is passed on once, as planck said it, in the
+  next reply: "from background work since the last call, taken in before this call ran", first in the reply, as
+  that work was taken in (a file it opened made the open file) before the call did anything. Or, if it ended while a later command waited, "from
+  background work started earlier" in that command's reply; a failure is labelled the same way, followed by
+  ", a failure:". A failure of that work doesn't make the later command fail, except where the command took that
+  work up as its own: a browse that took up a search still running the same way, or `file.openAt` of the file
+  still being opened;
+- every reply ends with "the open file is now X" (named from the read root) whenever the open file differs from
+  the one the previous reply ended with, or was opened again. The first reply after `--open` names it too.
+
+A command that drops a file still being opened without opening another (a browse, which goes from the file shown,
+or `file.openAt` of the file shown), or ends a folder search still running from an earlier call, says so. Choosing
+another file while one is still being read replaces that read: the newest choice is the one opened. A command
+that only starts work in the background (`file.openAt`) replies "started"; so does choosing again the file still
+being read, which takes that read up as its own.
 
 A failed tool call is a tool result with `isError` set, which the model sees. A tool call that fails unexpectedly
 (a bug) is answered with an internal error, and the session goes on.
