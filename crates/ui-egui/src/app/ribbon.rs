@@ -78,6 +78,7 @@ impl App {
             }
             // Drawn on the thermal image, as spots are added.
             "ui.drawLine" | "ui.drawPolyline" | "ui.drawPolygon" => self.session.disabled_reason("measure.addSpot"),
+            "ui.wand" => self.session.disabled_reason("measure.wand"),
             "ui.profile" => file.or_else(|| {
                 let path = self.selected.and_then(|i| self.session.doc()?.measurements.get(i)).is_some_and(|m| super::profile::is_path(&m.shape));
                 (!path).then_some("Select a line or polyline first: click it on the image or in the inspector")
@@ -495,6 +496,40 @@ impl App {
             if this.toggle(ui, Size::Big, "ui.drawPolyline", Icon::Polyline, "Polyline", drawing == Some(super::profile::PathKind::Polyline)) {
                 this.run_ui("ui.drawPolyline", &Value::Null);
             }
+        });
+        self.group(ui, "Find", |this, ui| {
+            let on = this.wand;
+            if this.toggle(ui, Size::Big, "ui.wand", Icon::Wand, "Magic\nwand", on) {
+                this.run_ui("ui.wand", &Value::Null);
+            }
+            let why = this.reason("ui.wand");
+            widgets::stack(ui, |ui| {
+                if this.button(ui, Size::Small, "measure.spots", Icon::HotSpots, "Hot spots") {
+                    this.run("measure.spots", &json!({ "kind": "hot" }));
+                }
+                if this.button(ui, Size::Small, "measure.spots", Icon::ColdSpots, "Cold spots") {
+                    this.run("measure.spots", &json!({ "kind": "cold" }));
+                }
+                let mut tol = this.wand_tolerance;
+                let r = ui.add_enabled_ui(why.is_none(), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        let l = ui.label("±");
+                        named(
+                            ui.add(egui::DragValue::new(&mut tol).range(0.0..=1000.0).speed(0.05).fixed_decimals(1).suffix(" K")).labelled_by(l.id),
+                            "Wand tolerance",
+                        )
+                        .on_hover_text("The magic wand takes the connected pixels this close to the clicked one's temperature")
+                    })
+                    .inner
+                });
+                if let Some(why) = why {
+                    r.response.on_disabled_hover_text(why);
+                }
+                if r.inner.changed() {
+                    this.run_ui("ui.wand", &json!({ "on": this.wand, "tolerance": tol }));
+                }
+            });
         });
         self.group(ui, "Selected", |this, ui| {
             widgets::stack(ui, |ui| {

@@ -280,7 +280,8 @@ are written only when the parameters' uncertainties are given.
 - **JSON:** one object: `"planck": "measurements"`, `"version": 1`, `savedBy`, `file` (`name`, `width`, `height`),
   `unit`, `parameters` (as a saved analysis holds them; `null` for a file of temperatures) and `measurements`, each
   with `name` (as it is), `kind`, `camera`, `shape` (as a saved analysis holds it), `pixels`, `min`, `max`, `mean`
-  (`null` where there is none) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`).
+  (`null` where there is none) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`). Indented, or
+  without spaces when that would be 16 MiB or more (traced regions with thousands of corners).
 
 A JSON export never writes over a saved analysis: not the open file's, nor any `….planck.json`, nor through a link
 to one. An existing `.json` file is replaced only if it is such an export already; any other (a saved analysis

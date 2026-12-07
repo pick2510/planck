@@ -3,6 +3,7 @@
 mod compare;
 mod fixture;
 mod radiometry;
+mod region;
 mod shapes;
 mod uncertainty;
 

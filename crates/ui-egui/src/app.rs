@@ -215,6 +215,13 @@ pub struct App {
     drawing: Option<profile::Drawing>,
     /// When a click ended a drawing (input time, seconds): that click's double-click adds no spot.
     drawing_ended_at: Option<f64>,
+    /// The magic wand is on: a click on the image adds the region around it.
+    wand: bool,
+    /// The magic wand's tolerance, kelvin.
+    wand_tolerance: f32,
+    /// The wand was stopped for a folder search: it comes back if the search opens no other file (and nothing else
+    /// was chosen meanwhile).
+    wand_resume: bool,
     /// The profile window, when open.
     profile: Option<profile::ProfileWindow>,
     /// The distance along the profile the pointer is at on the plot (marked on the image), and near the path on the
@@ -423,6 +430,12 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         None,
         "",
     ),
+    ui_cmd(
+        "ui.wand",
+        "Magic wand: a click on the image adds the pixels connected to it within the tolerance, as a polygon (again or Esc: stop)",
+        None,
+        "on?: bool (default: toggle), tolerance?: kelvin, 0 to 1000",
+    ),
     ui_cmd("ui.profile", "Show the selected line's or polyline's temperature along it", None, ""),
     ui_cmd("ui.parameters", "Show the measurement parameters", None, ""),
     ui_cmd("ui.uncertainties", "Show the parameters' uncertainties, to give them (each temperature then shows ±)", None, ""),
@@ -430,6 +443,9 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.about", "About planck", None, ""),
     ui_cmd("ui.quit", "Quit", None, ""),
 ];
+
+/// The magic wand's tolerance until one is chosen, kelvin.
+pub const DEFAULT_TOLERANCE: f32 = 2.0;
 
 /// Options for the window from the command line.
 pub struct Start {
@@ -575,6 +591,9 @@ impl App {
             detail: 1.0,
             drawing: None,
             drawing_ended_at: None,
+            wand: false,
+            wand_tolerance: DEFAULT_TOLERANCE,
+            wand_resume: false,
             profile: None,
             profile_mark: None,
             image_mark: None,
@@ -628,6 +647,7 @@ impl App {
             "ui.theme" => &["mode"],
             "ui.ribbon" | "ui.inspector" | "ui.strip" => &["on"],
             "ui.card" => &["card", "on"],
+            "ui.wand" => &["on", "tolerance"],
             _ => &[],
         };
         if let Some(k) = p.keys().find(|k| !allowed.contains(&k.as_str())) {
@@ -642,7 +662,9 @@ impl App {
             Some(Value::Bool(b)) => Ok(*b),
             Some(_) => Err("on: true or false".to_owned()),
         };
-        if let Some(why) = self.reason(id) {
+        // Turning the wand off always works (it may be on while the thermal image isn't shown).
+        let stopping_wand = id == "ui.wand" && p.get("on") == Some(&Value::Bool(false));
+        if let Some(why) = self.reason(id).filter(|_| !stopping_wand) {
             return Err(why.to_owned());
         }
         match id {
@@ -702,6 +724,32 @@ impl App {
                 } else {
                     self.session.status = self.start_drawing(kind);
                 }
+                Ok(String::new())
+            }
+            "ui.wand" => {
+                // Chosen now: a wand stopped for a folder search doesn't come back over it.
+                self.wand_resume = false;
+                let on = match p.get("on") {
+                    None | Some(Value::Null) => !self.wand,
+                    Some(Value::Bool(b)) => *b,
+                    Some(v) => return Err(format!("on: true or false, not {v}")),
+                };
+                if let Some(v) = p.get("tolerance").filter(|v| !v.is_null()) {
+                    let t = v.as_f64().filter(|t| (0.0..=planck_engine::MAX_TOLERANCE).contains(t));
+                    #[allow(clippy::cast_possible_truncation)] // at most 1000
+                    let t = t.ok_or_else(|| format!("tolerance: 0 to {} K, not {v}", planck_engine::MAX_TOLERANCE))? as f32;
+                    self.wand_tolerance = t;
+                }
+                if on {
+                    self.cancel_drawing();
+                    self.session.status = format!(
+                        "Click on the image: the pixels connected to it within ±{} K are added as a polygon (Esc stops)",
+                        self.wand_tolerance
+                    );
+                } else if self.wand {
+                    self.session.status = String::new();
+                }
+                self.wand = on;
                 Ok(String::new())
             }
             "ui.profile" => {
@@ -927,6 +975,17 @@ impl App {
         let colours_before = self.session.view().colours;
         let transparent_before = (self.session.view().below, self.session.view().above);
         let r = self.session.run(id, params);
+        // A search stopped (Esc): the wand stopped for it stays off, as what was going on is cancelled.
+        if id == "file.stopSearch" {
+            self.wand_resume = false;
+        }
+        // Another file being looked for (a folder search; one opened at once changes the file, which stops the wand):
+        // the wand stops now, so no click adds to the file still shown meanwhile.
+        if r.is_ok() && !at_end && matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open") && self.session.searching().is_some() {
+            // It comes back if the search opens no other file (follow_session); asked again while looking, still.
+            self.wand_resume |= self.wand;
+            self.wand = false;
+        }
         // Copied text goes to the clipboard, not the status bar.
         if id == "edit.copy" {
             return r.map(|text| {
@@ -1052,6 +1111,11 @@ impl App {
     /// The keyboard shortcuts window is open.
     pub fn shortcuts_shown(&self) -> bool {
         self.show_shortcuts
+    }
+
+    /// The magic wand is on: a click on the image adds a region.
+    pub fn wand_on(&self) -> bool {
+        self.wand
     }
 
     /// Shows and saves a theme choice.
@@ -1350,6 +1414,19 @@ impl App {
 
     /// Screen state that belonged to the previous file is dropped when another one opens.
     fn follow_session(&mut self) {
+        // The magic wand stops when it can't add regions (the visible photo is shown, say), as its button is off then.
+        // A return pending after a folder search is cancelled too, as the stop was meant to last.
+        if self.reason("ui.wand").is_some() {
+            self.wand = false;
+            self.wand_resume = false;
+        }
+        // A folder search over without another file: the wand stopped for it is on again.
+        if self.wand_resume && self.session.searching().is_none() {
+            self.wand_resume = false;
+            if self.session.generation() == self.generation && self.drawing.is_none() && self.reason("ui.wand").is_none() {
+                self.wand = true;
+            }
+        }
         // The measurements replaced (an analysis applied): what was held for one of them goes.
         if self.session.measurements_generation() != self.measurements {
             self.measurements = self.session.measurements_generation();
@@ -1366,6 +1443,7 @@ impl App {
             self.renaming = None;
             self.selected = None;
             self.drawing = None;
+            self.wand = false;
             // A save of the old file's plot still waiting for the window's picture is dropped.
             self.plot_shot = None;
             self.gesture = match self.gesture {
@@ -1577,9 +1655,13 @@ impl App {
         if drawing && backspace {
             self.drawing_undo();
         }
-        // Esc cancels a drawing, then closes the shortcuts, About, format or profile window, then stops a search.
+        // Esc cancels a drawing (or stops the magic wand), then closes the shortcuts, About, format or profile window,
+        // then stops a search.
         if escape && drawing {
             self.cancel_drawing();
+        } else if escape && self.wand && !self.keyboard_busy && !window_open {
+            self.wand = false;
+            self.session.status = String::new();
         } else if escape && egui::Popup::is_any_open(ctx) {
             // The popup (a list opened in a window) closes, not the window under it.
         } else if escape && (self.show_shortcuts || self.show_about || self.export_choice.is_some()) {
@@ -1945,11 +2027,15 @@ impl App {
                         let (x, y) = path.get(k).copied()?;
                         return Some((i, Handle::Vertex { k, dx: x - tx, dy: y - ty }));
                     }
-                    let closing = matches!(shape, Shape::Polygon { .. }).then(|| screen.last().zip(screen.first()).map(|(a, b)| [*a, *b])).flatten();
-                    let near = screen
-                        .windows(2)
-                        .chain(closing.as_ref().map(<[Pos2; 2]>::as_slice))
-                        .any(|w| matches!(w, [a, b] if hit::segment_distance(p, *a, *b) <= GRAB_RADIUS / 2.0 + 2.0));
+                    // Along a side as drawn (a polygon's: not the lines out to a hole and back, which aren't drawn).
+                    let near_side = |a: Pos2, b: Pos2| hit::segment_distance(p, a, b) <= GRAB_RADIUS / 2.0 + 2.0;
+                    let near = if matches!(shape, Shape::Polygon { .. }) {
+                        measure::drawn_sides(&path).iter().any(|run| {
+                            run.windows(2).any(|w| matches!(w, [a, b] if screen.get(*a).zip(screen.get(*b)).is_some_and(|(a, b)| near_side(*a, *b))))
+                        })
+                    } else {
+                        screen.windows(2).any(|w| matches!(w, [a, b] if near_side(*a, *b)))
+                    };
                     // Only where the label is drawn: a polygon off the canvas has none to grab.
                     let on_label = matches!(shape, Shape::Polygon { .. })
                         && Rect::from_points(&screen).intersects(area)
@@ -1968,7 +2054,9 @@ impl App {
                 _ => None,
             })
         };
-        let drawing = self.drawing.is_some();
+        // While the magic wand is on, clicks add regions (as clicks add points while drawing): handled alike.
+        let wand = self.wand && self.drawing.is_none();
+        let drawing = self.drawing.is_some() || wand;
 
         // Gestures: Shift+drag draws a box, a drag that starts on a measurement edits it, any other drag pans.
         let mut edited: Option<(usize, Shape)> = None;
@@ -2027,7 +2115,15 @@ impl App {
                         (shape @ (Shape::Line { .. } | Shape::Polyline { .. } | Shape::Polygon { .. }), Handle::Vertex { k, dx, dy }) => {
                             let p = pointer.and_then(to_thermal_free).and_then(|(x, y)| into_shown((x + dx, y + dy)))?;
                             let mut points = shape.points()?;
-                            *points.get_mut(k)? = p;
+                            let was = *points.get(k)?;
+                            if matches!(shape, Shape::Polygon { .. }) {
+                                // Every corner at that place moves with it: a traced region passes some corners more
+                                // than once (out to a hole and back), and those passes stay together.
+                                let same = |q: &(f32, f32)| q.0.to_bits() == was.0.to_bits() && q.1.to_bits() == was.1.to_bits();
+                                points.iter_mut().filter(|q| same(q)).for_each(|q| *q = p);
+                            } else {
+                                *points.get_mut(k)? = p;
+                            }
                             shape.with_points(points).map(|s| (i, s))
                         }
                         _ => None,
@@ -2041,7 +2137,13 @@ impl App {
         // While drawing, a click adds a point (on the thermal image), a double-click ends a polyline.
         let mut draw_click: Option<((f32, f32), bool, bool)> = None;
         let mut draw_done = false;
-        if drawing {
+        let mut wand_at: Option<(f32, f32)> = None;
+        if wand {
+            // A double-click's second click adds nothing more (its first added the region).
+            if response.clicked() && !response.double_clicked() {
+                wand_at = response.interact_pointer_pos().and_then(to_thermal).filter(|&(x, y)| shown(x, y));
+            }
+        } else if drawing {
             if response.clicked()
                 && let Some(pos) = response.interact_pointer_pos()
                 && let Some(p) = to_thermal(pos)
@@ -2242,6 +2344,11 @@ impl App {
                 self.drawing_ended_at = Some(now);
             }
         }
+        if let Some((x, y)) = wand_at {
+            // As shown in the field (f32 carries float noise into JSON).
+            let tolerance = (f64::from(self.wand_tolerance) * 1000.0).round() / 1000.0;
+            self.run("measure.wand", &json!({ "x": x, "y": y, "tolerance": tolerance }));
+        }
         if draw_done && self.drawing.as_ref().is_some_and(|d| d.kind != profile::PathKind::Line) {
             self.finish_drawing();
         }
@@ -2369,8 +2476,18 @@ fn draw_measurement(
             if pts.len() < 3 {
                 return;
             }
-            painter.add(egui::Shape::closed_line(pts.clone(), shadow));
-            painter.add(egui::Shape::closed_line(pts.clone(), white));
+            // The sides as drawn: a traced region's lines out to its holes and back are left out.
+            let runs = measure::drawn_sides(points);
+            for s in [shadow, white] {
+                for run in &runs {
+                    let line: Vec<Pos2> = run.iter().filter_map(|&k| pts.get(k).copied()).collect();
+                    if line.len() == pts.len() + 1 {
+                        painter.add(egui::Shape::closed_line(pts.clone(), s));
+                    } else {
+                        painter.add(egui::Shape::line(line, s));
+                    }
+                }
+            }
             if highlight {
                 for c in &pts {
                     painter.rect_filled(Rect::from_center_size(*c, vec2(6.0, 6.0)), 1.0, MARK);

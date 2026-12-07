@@ -118,7 +118,7 @@ fn ellipses_and_polygons_are_typed_and_checked() {
     assert_eq!(measure::parse_polygon("1,1; 9,1; 5,8"), Ok(Shape::Polygon { points: vec![(1.0, 1.0), (9.0, 1.0), (5.0, 8.0)] }));
     assert!(measure::parse_polygon("1,1;9,1").unwrap_err().contains("three corners"));
     assert!(measure::parse_polygon("1,1;9,1;x,2").is_err());
-    let many = vec!["1,1"; measure::MAX_POINTS + 1].join(";");
+    let many = vec!["1,1"; measure::MAX_CORNERS + 1].join(";");
     assert!(measure::parse_polygon(&many).unwrap_err().contains("at most"));
     assert!(measure::polygon_shape(vec![(1.0, 1.0), (2.0, f32::INFINITY), (3.0, 3.0)]).is_err());
     assert_eq!(Shape::Polygon { points: vec![(0.0, 0.0); 3] }.prefix(), "Pg");
