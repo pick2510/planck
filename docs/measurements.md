@@ -37,6 +37,11 @@ name holding " - " or ending in a statistic's word) is refused. The saved analys
 export's JSON holds them (CSV doesn't); copying measurements to another image leaves them behind
 (`crates/thermogram/src/difference.rs`).
 
+A **formula** is a named number worked out from the measurements' statistics, the file's parameters and the
+formulas above it: a thermal index `(Sp1 - reflected) / (Bx1.max - reflected)`, the mean of several spots
+`avg(Sp1, Sp2, Sp3)`, a spread in per cent `100 * (Bx1.max - Bx1.min) / Bx1.mean`. See [Formulas](#formulas)
+below.
+
 Coordinates are thermal pixels, with (0, 0) at the top-left corner of the first pixel. Pixel (i, j) covers
 [i, i + 1) × [j, j + 1), and its centre is at (i + 0.5, j + 0.5). The rules below are implemented in
 `crates/thermogram/src/measure.rs` (`Measurement::for_each_pixel`), and the tests in
@@ -146,3 +151,93 @@ sample. A profile has at most 100 000 samples.
 
 Boxes and ellipses drawn or resized by hand snap to whole pixels. Polygon corners and line points stay where they
 are clicked.
+
+## Formulas
+
+A formula's value is worked out each time the readings change, with **temperatures in the unit shown**: the
+viewer's unit (Home › Colours), `planck-cli inspect --unit c|f|k` (default `c`), and in the measurements export
+the viewer's unit, named in `unit.formula`. So `Bx1 / Sp1` differs between °C and K, while `Bx1 - Sp1` is a span
+(×1.8 in °F). The value has no unit of its own.
+
+What a formula reads:
+
+- **a measurement's statistic**, `NAME.STAT` or `m[i].STAT` (`i` its place in the list, from 0):
+  - `max`, `min`, `mean`, `median`, `p5`, `p95`: temperatures, as above;
+  - `std`: the standard deviation, a span (×1.8 in °F); `var`: the variance, a span squared (×3.24 in °F);
+  - `pixels`: how many temperatures were read;
+  - a measurement without `.STAT` is its `max` (a spot's every temperature statistic is its one temperature).
+- **a parameter of the file**: `emissivity`, `distance` (m), `reflected`, `air` and `windowTemperature`
+  (temperatures, as above), `humidity` (%), `window` (the window's transmission, 0 to 1). A file of temperatures
+  has none.
+- **a formula above it**, by its name or `f[i]` (from 0). A formula can't use itself or one below it, so there are
+  no cycles.
+- **functions**: `abs(x)`, `sqrt(x)`, `pow(x, y)`, and `min`, `max` and `avg` of 1 to 100 values.
+
+The grammar (EBNF):
+
+```ebnf
+formula     = sum ;
+sum         = product , { ( "+" | "-" ) , product } ;          (* left to right *)
+product     = unary , { ( "*" | "/" ) , unary } ;              (* left to right *)
+unary       = "-" , unary | power ;                            (* -2^2 = -(2^2) = -4 *)
+power       = primary , [ "^" , unary ] ;                      (* right to left: 2^3^2 = 2^9; 2^-1 is 0.5 *)
+primary     = number
+            | "(" , sum , ")"
+            | function , "(" , sum , { "," , sum } , ")"
+            | reference ;
+reference   = measurement , [ "." , statistic ]
+            | formulaRef
+            | name , [ "." , statistic ] ;                     (* a measurement, a formula or a parameter *)
+measurement = ( "m" | "M" ) , "[" , index , "]" ;
+formulaRef  = ( "f" | "F" ) , "[" , index , "]" ;
+name        = identifier | quoted ;
+identifier  = ( letter | "_" ) , { letter | digit | "_" } ;    (* letter: any Unicode letter; digit: 0-9 *)
+quoted      = '"' , { character - '"' | '""' } , '"' ;          (* "" stands for one " *)
+statistic   = "max" | "min" | "mean" | "median" | "p5" | "p95" | "std" | "var" | "pixels" ;
+function    = "abs" | "sqrt" | "pow" | "min" | "max" | "avg" ;
+number      = digits , [ "." , [ digits ] ] , [ exponent ]
+            | "." , digits , [ exponent ] ;
+exponent    = ( "e" | "E" ) , [ "+" | "-" ] , digits ;
+index       = digits ;                                         (* from 0 *)
+digits      = digit , { digit } ;
+```
+
+And the rules it doesn't show:
+
+- Whitespace (spaces, tabs, any Unicode space) may stand between any two tokens. Statistics, functions, parameters and names are matched ignoring case.
+- An identifier followed by `(` is a function; any other is a name. So a measurement named `max` is `max`, and the
+  function is `max(…)`. `abs` and `sqrt` take one value, `pow` two.
+- A `.STAT` follows only a measurement.
+- A bare name that is a parameter's is the parameter. In quotes, a name is never a parameter: a measurement named
+  `air` is `"air"`. Any other name, bare or quoted, is the one measurement or formula above with that name; a name
+  that two of them share is refused (write `m[i]` or `f[i]`), as is one that none has. A name that isn't an
+  identifier (`Box 1`, `Pipe - in`) is written in quotes.
+- At most 1000 tokens (numbers, names, operators, brackets, commas: a count that is the same however the formula is
+  shown or saved), nested at most 64 deep (brackets, function calls, signs, powers), and at most 500 formulas.
+- A formula has **no value** where something it reads has none: a measurement without a temperature, a parameter
+  the file hasn't, a formula above without a value, a division by zero, the root of a negative number, or a result
+  too large for a number. It is worked out in double precision.
+
+A formula is kept with its references resolved. It is shown with the names as they are now: renaming a measurement
+renames it in every formula. A name that would read as something else (renamed to a parameter's name, or to another
+measurement's) is shown in quotes or as `m[i]` / `f[i]`, so the text shown always reads back as the same formula. So
+is a label longer than a typed name may be (64 characters, one read from a file), which keeps the text shown within
+what a formula may hold. A formula's own name is checked as a measurement's, must not be a parameter's, another
+formula's or a measurement's (ignoring case), and is `F1`, `F2`, … when not given. A measurement added or renamed
+later may still take a formula's name: both are then shown by place, and a formula using either writes `m[i]` or
+`f[i]`. Removing a measurement or a formula removes the formulas that use it, and those that use them; the others
+keep what they use. A saved analysis keeps each formula's text by place (`m[i]`, `f[i]`), which outlasts renames, and
+a formula that would make it too large to save (over 16 MiB with the measurements) is refused; an edit that makes
+one no longer is always taken. Copying measurements to another image leaves them behind.
+
+In the viewer: **+ Formula** in the Measurements card (or Measure › **Formula**) adds one of the selected
+measurement (else the first). Below its name and value is its text: type into either, and Enter or a click
+elsewhere applies it. Esc puts it back. A formula that is refused stays as typed, in red, and the status bar
+says why. Its ✕ removes it. Commands `measure.addFormula` (`formula`, `name`), `measure.setFormula` (`index`,
+`of`, `name`, `formula`) and `measure.removeFormula` (`index`, `of`). `of`, the formula's name now, is optional: given,
+the call is refused unless the formula at `index` has that name (ignoring case and spaces around it), so one repeated after the list changed (a removal
+moves those below up) can't reach another; the viewer always gives it. `planck-cli inspect --formula "[NAME=]EXPR"`
+(repeatable; the name is what comes before the first `=` outside double quotes; `--unit` for the unit), whose text
+output says the unit in a `formulas: temperatures in …` line and whose `--json` has `formulas` (`name`, `formula`, `value`) and
+`formula_unit` (`crates/thermogram/src/formula.rs`).
+

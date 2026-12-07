@@ -6,8 +6,8 @@
 //! written as the shortest text that reads back as the same 32-bit float. JSON adds each measurement's histogram
 //! ([`DEFAULT_BINS`] bins). With the parameters'
 //! uncertainties given, each reading's propagated standard uncertainty (k = 1, kelvin) is written beside it. JSON
-//! also has the temperature differences between the measurements, when there are any (CSV keeps one row per
-//! measurement, so it hasn't).
+//! also has the temperature differences between the measurements, and the formulas, when there are any (CSV keeps
+//! one row per measurement, so it hasn't).
 
 use std::path::Path;
 
@@ -163,6 +163,17 @@ impl Session {
                 unit.insert("difference".to_owned(), Value::String("kelvin".to_owned()));
             }
         }
+        // The formulas, when there are any: each name, its text with the current names, and its value (null where it
+        // has none), worked out with temperatures in the unit shown.
+        let formulas = self.formulas();
+        if !formulas.is_empty() {
+            let items =
+                formulas.iter().map(|f| json!({ "name": f.name, "formula": f.text, "value": f.value.map_or(Value::Null, Value::from) })).collect();
+            o.insert("formulas".to_owned(), Value::Array(items));
+            if let Some(Value::Object(unit)) = o.get_mut("unit") {
+                unit.insert("formula".to_owned(), Value::String(unit_name(self.view.unit).to_owned()));
+            }
+        }
         Ok(Value::Object(o))
     }
 
@@ -292,4 +303,13 @@ fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool) -> String {
 fn text_cell(name: &str, sep: char) -> String {
     let name = if name.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{name}") } else { name.to_owned() };
     if name.contains([sep, '"', '\n', '\r']) { format!("\"{}\"", name.replace('"', "\"\"")) } else { name }
+}
+
+/// How the export names the unit formulas take temperatures in.
+pub fn unit_name(unit: planck_thermogram::units::Unit) -> &'static str {
+    match unit {
+        planck_thermogram::units::Unit::Celsius => "celsius",
+        planck_thermogram::units::Unit::Fahrenheit => "fahrenheit",
+        planck_thermogram::units::Unit::Kelvin => "kelvin",
+    }
 }

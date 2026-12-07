@@ -822,3 +822,32 @@ fn a_dot_dot_after_a_link_never_names_another_file() {
     assert!(Session::default().run("project.open", &json!({"path": through})).is_err());
     assert_eq!(std::fs::read(&p).unwrap(), before);
 }
+
+/// Formulas are part of the analysis a project keeps for each file: saved into it and back when it is opened again.
+#[test]
+fn a_projects_analyses_keep_their_formulas() {
+    let dir = temp_dir("project-formulas");
+    let _cleanup = Cleanup(dir.clone());
+    let a = dir.join("a.tiff");
+    tiff(&a, 8, 6, 10.0);
+    let mut s = opened(&a);
+    s.run("measure.add", &json!({"items": [{"shape": [1, 1], "name": "Spot"}]})).unwrap();
+    s.run("measure.addFormula", &json!({"name": "Hotter", "formula": "Spot + 1"})).unwrap();
+    let project = dir.join("p.planck-project.json");
+    s.run("project.new", &json!({"path": project})).unwrap();
+    assert!(!s.unsaved(), "the formulas are in the project now");
+    assert_eq!(read(&project)["files"][0]["analysis"]["formulas"][0]["formula"], "m[0] + 1", "by place");
+    let mut again = Session::default();
+    again.run("project.open", &json!({"path": project})).unwrap();
+    let shown = again.formulas();
+    assert_eq!(shown.len(), 1);
+    assert_eq!((shown[0].name.as_str(), shown[0].text.as_str()), ("Hotter", "Spot + 1"));
+    assert_eq!(shown[0].value, s.formulas()[0].value);
+    assert!(!again.unsaved());
+    // A formula changed is an unsaved change, saved into the project.
+    again.run("measure.setFormula", &json!({"index": 0, "of": "Hotter", "formula": "Spot * 2"})).unwrap();
+    assert!(again.unsaved());
+    again.run("analysis.save", &Value::Null).unwrap();
+    assert!(!again.unsaved());
+    assert_eq!(read(&project)["files"][0]["analysis"]["formulas"][0]["formula"], "m[0] * 2");
+}

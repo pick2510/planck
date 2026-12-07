@@ -85,6 +85,48 @@ fn at_reads_the_temperature_of_a_pixel_in_any_unit() {
 }
 
 #[test]
+fn inspect_gives_formulas_in_the_unit_asked() {
+    // 20 °C on the left half, 30 °C on the right, 8×4 pixels.
+    let args = ["inspect", &thermal_png(), "--box", "Left=0,0,4,4", "--spot", "Hot=7,0"];
+    let mut json_args = args.to_vec();
+    json_args.extend(["--json", "--formula", "Gap=Hot - Left.min", "--formula", "Gap / Hot", "--formula", "avg(1, 2, pow(2, 3))"]);
+    let v: serde_json::Value = serde_json::from_slice(&cli(&json_args).stdout).unwrap();
+    assert_eq!(v["formula_unit"], "celsius");
+    let f = v["formulas"].as_array().unwrap();
+    assert_eq!((&f[0]["name"], &f[0]["formula"], f[0]["value"].as_f64()), (&"Gap".into(), &"Hot - Left.min".into(), Some(10.0)));
+    assert_eq!((&f[1]["name"], f[1]["value"].as_f64()), (&"F1".into(), Some(10.0 / 30.0)));
+    assert_eq!(f[2]["value"].as_f64(), Some(11.0 / 3.0));
+    // In °F: a difference of temperatures × 1.8, a temperature as one.
+    json_args.extend(["--unit", "f"]);
+    let v: serde_json::Value = serde_json::from_slice(&cli(&json_args).stdout).unwrap();
+    assert_eq!(v["formula_unit"], "fahrenheit");
+    let gap = v["formulas"][0]["value"].as_f64().unwrap();
+    assert!((gap - 18.0).abs() < 1e-4, "{gap}");
+    assert!((v["formulas"][1]["value"].as_f64().unwrap() - 18.0 / 86.0).abs() < 1e-6);
+    // Not asked: none, nor their unit.
+    let none: serde_json::Value = serde_json::from_slice(&cli(&["inspect", &thermal_png(), "--json", "--unit", "k"]).stdout).unwrap();
+    assert!(none.get("formulas").is_none() && none.get("formula_unit").is_none());
+    // As text.
+    let mut text_args = args.to_vec();
+    text_args.extend(["--formula", "Gap=Hot - Left.min", "--formula", "1 / 0"]);
+    let text = String::from_utf8(cli(&text_args).stdout).unwrap();
+    assert!(text.contains("formula Gap = Hot - Left.min: 10\n"), "{text}");
+    assert!(text.contains("formula F1 = 1 / 0: no value"), "{text}");
+    assert!(text.contains("formulas: temperatures in °C\n"), "{text}");
+    // A quoted name may hold "=": the formula's name is before the first "=" outside quotes.
+    let eq = ["inspect", &thermal_png(), "--spot", "x=y=7,0", "--json", "--formula", "\"x=y\" * 2", "--formula", "N=\"x=y\""];
+    let v: serde_json::Value = serde_json::from_slice(&cli(&eq).stdout).unwrap();
+    assert_eq!((&v["formulas"][0]["name"], v["formulas"][0]["value"].as_f64()), (&"F1".into(), Some(60.0)));
+    assert_eq!((&v["formulas"][1]["name"], &v["formulas"][1]["formula"]), (&"N".into(), &"\"x=y\"".into()));
+    // A name there isn't: refused, saying where.
+    let mut unknown = args.to_vec();
+    unknown.extend(["--formula", "Hot - Nobody"]);
+    let out = cli(&unknown);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("at character 7: no measurement, formula above or parameter named \"Nobody\""));
+}
+
+#[test]
 fn inspect_gives_differences_between_measurements() {
     // 20 °C on the left half, 30 °C on the right, 8×4 pixels.
     let args = ["inspect", &thermal_png(), "--box", "Left=0,0,4,4", "--box", "All=0,0,8,4", "--spot", "Hot=7,0"];

@@ -203,6 +203,54 @@ fn a_measurement_added_by_command_is_read_by_inspect() {
     assert_eq!((diff["a"].as_u64(), diff["ofA"].as_str()), (Some(index("All") as u64), Some("max")), "{diff}");
     assert_eq!((diff["b"].as_u64(), diff["ofB"].as_str()), (Some(index("Left") as u64), Some("min")), "{diff}");
     assert!((diff["kelvin"].as_f64().unwrap() - (hi - left_lo)).abs() < 1e-3, "{diff}: {hi} - {left_lo}");
+    // A formula over both, in the unit shown, with its value.
+    run(&mut s, "measure.addFormula", json!({ "name": "Span", "formula": "All - Left.min" })).unwrap();
+    let report = tool_json(&mut s, "inspect", json!({}));
+    assert_eq!(report["formula_unit"], json!(planck_engine::stats::unit_name(planck_engine::View::default().unit)));
+    let formulas = report["formulas"].as_array().unwrap();
+    assert_eq!(formulas.len(), 1);
+    let f = &formulas[0];
+    assert_eq!((f["name"].as_str(), f["formula"].as_str()), (Some("Span"), Some("All - Left.min")), "{f}");
+    assert!((f["value"].as_f64().unwrap() - (hi - left_lo)).abs() < 1e-3, "{f}: {hi} - {left_lo}");
+}
+
+/// Formulas run over MCP: their values follow the unit shown (and inspect says which), they are changed and removed
+/// by command, removing one takes those that use it, and one without a value reads null.
+#[test]
+fn formulas_are_set_by_command_and_read_by_inspect_in_the_unit_shown() {
+    let (_d, mut s) = setup("formulas");
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    run(&mut s, "measure.add", json!({ "items": [{ "shape": "0,0,8,4", "name": "All" }, { "shape": "0,0,4,4", "name": "Left" }] })).unwrap();
+    run(&mut s, "measure.addFormula", json!({ "name": "Hot", "formula": "All" })).unwrap();
+    run(&mut s, "measure.addFormula", json!({ "name": "Twice", "formula": "Hot * 2" })).unwrap();
+    run(&mut s, "measure.addFormula", json!({ "name": "Cold", "formula": "Left.min" })).unwrap();
+    let value = |s: &mut Server, i: usize| tool_json(s, "inspect", json!({}))["formulas"][i]["value"].clone();
+    let unit = |s: &mut Server| tool_json(s, "inspect", json!({}))["formula_unit"].clone();
+    let celsius = value(&mut s, 0).as_f64().unwrap();
+    let before = unit(&mut s);
+    run(&mut s, "view.unit", json!({ "unit": "k" })).unwrap();
+    assert_ne!(unit(&mut s), before);
+    assert_eq!(unit(&mut s), "kelvin");
+    // An absolute temperature moves by the offset between the scales; the formula that uses it follows.
+    let kelvin = value(&mut s, 0).as_f64().unwrap();
+    assert!((kelvin - celsius - 273.15).abs() < 1e-6, "{kelvin} {celsius}");
+    assert!((value(&mut s, 1).as_f64().unwrap() - 2.0 * kelvin).abs() < 1e-6);
+    // Changed by command; a division by zero has no value.
+    run(&mut s, "measure.setFormula", json!({ "index": 2, "formula": "Left.min / 0" })).unwrap();
+    assert!(value(&mut s, 2).is_null());
+    // Removing Hot takes Twice, which uses it; removing Left takes Cold.
+    let msg = run(&mut s, "measure.removeFormula", json!({ "index": 0, "of": "Hot" })).unwrap();
+    assert!(msg.contains("formula that uses it"), "{msg}");
+    // The same call again (a reply lost, say) reaches no other formula: Cold is now at 0.
+    let e = run(&mut s, "measure.removeFormula", json!({ "index": 0, "of": "Hot" })).unwrap_err();
+    assert!(e.contains("Cold") && e.contains("changed"), "{e}");
+    let e = run(&mut s, "measure.setFormula", json!({ "index": 0, "of": "Twice", "formula": "1" })).unwrap_err();
+    assert!(e.contains("changed"), "{e}");
+    let report = tool_json(&mut s, "inspect", json!({}));
+    let names: Vec<_> = report["formulas"].as_array().unwrap().iter().map(|f| f["name"].clone()).collect();
+    assert_eq!(names, vec![json!("Cold")]);
+    run(&mut s, "measure.remove", json!({ "name": "Left" })).unwrap();
+    assert!(tool_json(&mut s, "inspect", json!({}))["formulas"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -737,6 +785,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     // Each optional part in use, so that each of its keys has a place to be found.
     run(&mut s, "measure.add", json!({ "items": [{ "shape": "0,0,4,4", "name": "A" }, { "shape": "1,1", "name": "B" }] })).unwrap();
     run(&mut s, "measure.addDifference", json!({ "a": "A", "ofA": "max", "b": "B", "ofB": "max" })).unwrap();
+    run(&mut s, "measure.addFormula", json!({ "name": "Spread", "formula": "A - B" })).unwrap();
     run(&mut s, "scale.isotherm", json!({ "from": 20, "to": 30 })).unwrap();
     run(&mut s, "scale.transparent", json!({ "below": 10, "above": 40 })).unwrap();
     run(&mut s, "scale.breaks", json!({ "breaks": [15, 25] })).unwrap();
@@ -763,6 +812,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("scale", Ok("/view")),
                 ("alignment", Ok("/alignment_stored")),
                 ("differences", Ok("/differences")),
+                ("formulas", Ok("/formulas")),
             ],
         ),
         (
@@ -827,6 +877,12 @@ fn inspect_shows_everything_an_analysis_can_hold() {
             "difference",
             keys::DIFFERENCE,
             &[("a", Ok("/differences/0/a")), ("ofA", Ok("/differences/0/ofA")), ("b", Ok("/differences/0/b")), ("ofB", Ok("/differences/0/ofB"))],
+        ),
+        (
+            "formula",
+            keys::FORMULA,
+            // Saved by place (`m[0] - m[1]`), shown with the current names (`A - B`): the same formula.
+            &[("name", Ok("/formulas/0/name")), ("formula", Ok("/formulas/0/formula"))],
         ),
     ];
     // Each level the analysis has is here, and no other.

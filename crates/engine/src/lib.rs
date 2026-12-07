@@ -11,6 +11,7 @@ pub mod clip;
 pub mod cmd;
 pub mod differences;
 pub mod folder;
+pub mod formulas;
 pub mod prefs;
 pub mod project;
 pub mod stats;
@@ -131,6 +132,8 @@ pub struct Doc {
     pub measurements: Vec<Measurement>,
     /// Temperature differences between the measurements (none to start with).
     pub differences: Vec<planck_thermogram::difference::Difference>,
+    /// Custom formulas over the measurements (none to start with).
+    pub formulas: Vec<planck_thermogram::formula::Formula>,
     pub stored_geometry: Option<Geometry>,
     /// The temperatures' uncertainties from the session's [`Uncertainties`], if any are given.
     pub propagation: Option<Propagation>,
@@ -169,6 +172,7 @@ impl Doc {
             extremes: None,
             measurements,
             differences: Vec::new(),
+            formulas: Vec::new(),
             stored_geometry,
             propagation: None,
             uncertainty_problem: None,
@@ -1456,6 +1460,12 @@ impl Session {
     /// not by [`Session::add_measurements`], which reading alone (`planck-cli inspect`) uses.
     /// Counted from the points, stopping once over: no more work than the size allows.
     pub(crate) fn check_room(&self, added: &[&Shape], replaced: Option<usize>) -> Result<(), String> {
+        self.check_room_with(added, replaced, None)
+    }
+
+    /// [`Session::check_room`] with the formulas taking `formulas` bytes when saved (as they would after an edit),
+    /// or as many as they take now.
+    pub(crate) fn check_room_with(&self, added: &[&Shape], replaced: Option<usize>, formulas: Option<u64>) -> Result<(), String> {
         let Some(doc) = self.doc.as_ref() else { return Ok(()) };
         // A shape replaced by one no larger when saved is always taken (a drag, or one made smaller to make room).
         if let Some(old) = replaced.and_then(|i| doc.measurements.get(i)) {
@@ -1468,22 +1478,24 @@ impl Session {
                 return Ok(());
             }
         }
+        // Counted only past the shortcut above, which a drag mostly takes.
+        let formulas = formulas.unwrap_or_else(|| formulas::saved_len(&doc.formulas));
         let kept = doc.measurements.iter().enumerate().filter(|&(i, _)| Some(i) != replaced).map(|(_, m)| (m.label.len(), &m.shape));
         let shapes: Vec<(usize, &Shape)> = kept.chain(added.iter().map(|&s| (measure::MAX_LABEL * 4, s))).collect();
         let points: usize = shapes.iter().map(|(_, s)| analysis::points_in(s)).sum();
-        if points < ROOMY_POINTS {
+        if points < ROOMY_POINTS && formulas < ROOMY_FORMULAS {
             return Ok(());
         }
         // What isn't measurements (parameters, view, notes) is given room too.
         let limit = analysis::MAX_LEN.saturating_sub(ROOM_FOR_THE_REST);
-        let mut bytes = 0u64;
+        let mut bytes = formulas;
+        if bytes >= limit {
+            return Err(too_large());
+        }
         for (label, shape) in shapes {
             bytes = bytes.saturating_add(self.saved_len(shape, limit.saturating_sub(bytes))).saturating_add(label as u64 * 2 + 96);
             if bytes >= limit {
-                return Err(format!(
-                    "the analysis would be too large to save (over {} MiB): remove some measurements first",
-                    analysis::MAX_LEN >> 20
-                ));
+                return Err(too_large());
             }
         }
         Ok(())
@@ -1685,6 +1697,9 @@ impl Session {
             1 => " and its difference".to_owned(),
             n => format!(" and its {n} differences"),
         };
+        // And the formulas that use it, or use one that does.
+        let formulas = formulas::with(formulas::after_removal(&mut doc.formulas, Some(index), None));
+        let gone = if !gone.is_empty() && !formulas.is_empty() { format!("{gone},{formulas}") } else { format!("{gone}{formulas}") };
         Ok(format!("Removed {}{gone}", m.display_label()))
     }
 
@@ -1952,6 +1967,14 @@ fn regions_fit(t: &Thermogram) -> Result<(), String> {
 /// Below this many points in all measurements together, an analysis is far smaller than a sidecar may be (each point
 /// takes a few dozen bytes at most), so [`Session::check_room`] doesn't count them.
 const ROOMY_POINTS: usize = 100_000;
+
+/// Below this many bytes of formulas as saved, they leave room enough beside [`ROOMY_POINTS`] points of measurements.
+const ROOMY_FORMULAS: u64 = 4 << 20;
+
+/// Why an addition or edit is refused by [`Session::check_room`].
+fn too_large() -> String {
+    format!("the analysis would be too large to save (over {} MiB): remove some measurements or formulas first", analysis::MAX_LEN >> 20)
+}
 
 /// Room in a sidecar kept for what isn't measurements, when checking that measurements fit
 /// ([`Session::check_room`]).

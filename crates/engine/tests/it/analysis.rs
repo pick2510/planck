@@ -810,6 +810,62 @@ fn differences_are_saved_reopened_refused_when_broken_and_go_back_with_the_file(
 }
 
 #[test]
+fn formulas_are_saved_by_place_reopened_refused_when_broken_and_go_back_with_the_file() {
+    let dir = temp_dir("analysis-formulas");
+    let path = radiometric(&dir, "wall.jpg");
+    let mut s = opened(&path);
+    assert!(s.analysis_json().unwrap().get("formulas").is_none());
+    s.run("measure.add", &json!({"items": [{"shape": "20,20", "name": "Pipe"}]})).unwrap();
+    s.run("measure.addFormula", &json!({"name": "Index", "formula": "(Pipe - reflected) / (\"Box A\".max - reflected)"})).unwrap();
+    s.run("measure.addFormula", &json!({"formula": "Index * emissivity"})).unwrap();
+    assert!(s.unsaved());
+    let taken = s.formulas();
+    assert!(taken.iter().all(|f| f.value.is_some()), "{taken:?}");
+    s.run("analysis.save", &Value::Null).unwrap();
+    assert!(!s.unsaved());
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(sidecar_path(&path)).unwrap()).unwrap();
+    let names: Vec<&str> = saved["measurements"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+    let at = |name: &str| names.iter().position(|n| *n == name).unwrap();
+    let index = format!("(m[{}] - reflected) / (m[{}].max - reflected)", at("Pipe"), at("Box A"));
+    assert_eq!(saved["formulas"], json!([{ "name": "Index", "formula": index }, { "name": "F1", "formula": "f[0] * emissivity" }]));
+
+    // Opened again: the same formulas, the same values bit for bit.
+    let mut again = opened(&path);
+    assert_eq!(again.sidecar_state(), SidecarState::Applied);
+    assert_eq!(again.formulas(), taken);
+    assert!(!again.unsaved());
+    again.run("measure.setFormula", &json!({"index": 1, "name": "Scaled"})).unwrap();
+    assert!(again.unsaved());
+    again.run("measure.setFormula", &json!({"index": 1, "name": "F1"})).unwrap();
+    assert!(!again.unsaved());
+    // Renamed and saved: still by place, so nothing to rewrite.
+    again.run("measure.rename", &json!({"name": "Pipe", "to": "Valve"})).unwrap();
+    assert_eq!(again.formulas()[0].text, "(Valve - reflected) / (\"Box A\".max - reflected)");
+    again.run("analysis.revert", &Value::Null).unwrap();
+    assert!(again.formulas().is_empty());
+
+    // A formula with a name taken, using a measurement or formula the analysis hasn't, or a key planck doesn't know:
+    // the whole sidecar is refused.
+    let text = std::fs::read_to_string(sidecar_path(&path)).unwrap();
+    for (bad, why) in [
+        (json!([{ "name": "A", "formula": format!("m[{}]", names.len()) }]), "there is no measurement"),
+        (json!([{ "name": "A", "formula": "f[0]" }]), "no formula above"),
+        (json!([{ "name": "A", "formula": "1" }, { "name": "a", "formula": "2" }]), "already a formula's name"),
+        (json!([{ "name": "Air", "formula": "1" }]), "a parameter's name"),
+        (json!([{ "name": "A" }]), "A has no formula"),
+        (json!([{ "formula": "1" }]), "each has a name"),
+        (json!([{ "name": "A", "formula": "1 +" }]), "formulas: A: the formula ends"),
+        (json!([{ "name": "A", "formula": "1", "unit": "k" }]), "unknown key"),
+        (json!({ "name": "A" }), "a list is required"),
+    ] {
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        v["formulas"] = bad;
+        std::fs::write(sidecar_path(&path), serde_json::to_string(&v).unwrap()).unwrap();
+        refused(&path, why);
+    }
+}
+
+#[test]
 fn a_saved_isotherm_is_checked_and_goes_back_when_the_next_file_is_shown() {
     let dir = temp_dir("analysis-isotherm");
     let path = radiometric(&dir, "wall.jpg");

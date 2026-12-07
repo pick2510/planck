@@ -24,7 +24,7 @@ that isn't available, or experimental validation.
   correction, fine-tuning by hand and the photo's edges blended in; the hottest and coldest pixels marked.
 - **Measurements:** spots, boxes, ellipses, polygons, lines and polylines added, moved and renamed; regions found by
   temperature (a magic wand, hot and cold spots); each region's statistics and histogram; temperature differences
-  between measurements; temperature profiles along lines and polylines, saved as CSV or PNG.
+  between measurements; custom formulas over them; temperature profiles along lines and polylines, saved as CSV or PNG.
 - **Saved analyses:** measurements, measurement parameters, colour scale and photo alignment kept in a sidecar
   beside the thermogram, which itself is never written, and applied when it opens again.
 - **Folders:** a strip of the folder's thermograms as thumbnails, to browse them.
@@ -164,7 +164,7 @@ software.
 - [x] Elliptical measurement regions, drawn by hand as well as the cameras' own
 - [x] Polygon measurement regions (which pixels each shape reads: `docs/measurements.md`)
 - [x] Temperature difference (delta) measurements (`docs/measurements.md`)
-- [ ] Custom measurement formulas
+- [x] Custom measurement formulas (`docs/measurements.md`, Formulas)
 - [x] Automatic detection of local hot and cold spots as measurement regions
 - [x] Temperature-based magic wand selection (both as polygons: `docs/measurements.md`)
 - [ ] Physical distance measurements using calibrated image geometry
