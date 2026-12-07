@@ -222,14 +222,20 @@ struct Search {
 
 /// What a measurement's reading depends on: the file opened, its parameters, the measurements, and the
 /// uncertainties propagated.
-type ReadingsKey = (u64, Option<Radiometry>, Vec<Measurement>, Option<Vec<(uncertainty::Input, f64)>>);
+type ReadingsKey = (u64, Option<String>, Vec<Measurement>, Option<Vec<(uncertainty::Input, f64)>>);
 
 /// Each measurement's reading and the uncertainties of it, for [`Session::readings`].
 pub type Readings = Arc<[(Option<measure::Reading>, Option<ReadingBudget>)]>;
 
 /// What a histogram depends on: the file opened, its parameters, the measurement (none: the whole image) and the
 /// bins.
-type HistogramKey = (u64, Option<Radiometry>, Option<Measurement>, usize);
+type HistogramKey = (u64, Option<String>, Option<Measurement>, usize);
+
+/// The parameters as a cache key ([`Radiometry::key`]): equal to themselves even with a `NaN` in a field the file
+/// doesn't use, which a comparison of the numbers never finds equal (so nothing would ever be reused).
+fn radiometry_key(r: Option<Radiometry>) -> Option<String> {
+    r.as_ref().map(Radiometry::key)
+}
 
 #[derive(Default)]
 struct ReadingsCache {
@@ -1131,8 +1137,12 @@ impl Session {
     /// again only when the file, its parameters, the measurements or the uncertainties change.
     pub fn readings(&self) -> Readings {
         let Some(doc) = self.doc.as_ref() else { return Readings::from([]) };
-        let key: ReadingsKey =
-            (self.generation, doc.t.metadata.radiometry, doc.measurements.clone(), doc.propagation.as_ref().map(|p| p.inputs().to_vec()));
+        let key: ReadingsKey = (
+            self.generation,
+            radiometry_key(doc.t.metadata.radiometry),
+            doc.measurements.clone(),
+            doc.propagation.as_ref().map(|p| p.inputs().to_vec()),
+        );
         let mut cache = self.readings.borrow_mut();
         if let (Some(k), Some(r)) = (&cache.key, &cache.readings)
             && *k == key
@@ -1154,7 +1164,7 @@ impl Session {
             Some(i) => Some(doc.measurements.get(i)?.clone()),
             None => None,
         };
-        let key: HistogramKey = (self.generation, doc.t.metadata.radiometry, m, bins);
+        let key: HistogramKey = (self.generation, radiometry_key(doc.t.metadata.radiometry), m, bins);
         let mut cache = self.histogram.borrow_mut();
         if let Some((k, h)) = cache.as_ref()
             && *k == key

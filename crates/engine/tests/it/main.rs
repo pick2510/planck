@@ -1626,8 +1626,10 @@ fn a_histogram_follows_what_it_counts() {
     assert_eq!(s.histogram(Some(0), 1).unwrap().counts, vec![6]);
     s.run("measure.setShape", &json!({ "index": 0, "shape": [4, 1, 2, 2] })).unwrap();
     assert_eq!(s.histogram(Some(0), 3).unwrap().lo, 24.0);
+    // The file changed and opened again in the same session: its new temperatures, not those kept from before.
+    assert_eq!(s.histogram(None, 8).unwrap().lo, 20.0);
     tiff(&file, 8, 6, 30.0);
-    let s = opened(&file);
+    s.open(&file, true).unwrap();
     assert_eq!(s.histogram(None, 8).unwrap().lo, 30.0);
     assert!(s.histogram(Some(5), 8).is_none(), "no such measurement");
 }

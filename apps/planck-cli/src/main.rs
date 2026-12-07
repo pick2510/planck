@@ -697,6 +697,10 @@ fn run(command: Command) -> Result<String, String> {
                 let i = s.find_measurement(&old)?;
                 s.rename_measurement(i, &new).map_err(|e| format!("can't rename {old:?}: {e}"))?;
             }
+            // Only what is printed is worked out (histograms read every pixel).
+            if !as_json {
+                return Ok(inspect_text(&s, bins));
+            }
             let d = doc(&s)?;
             let t = &d.t;
             let report = Inspect {
@@ -722,7 +726,7 @@ fn run(command: Command) -> Result<String, String> {
                 histogram_celsius: bins.map(|b| histogram::image(t, b)),
                 uncertainties: u.uncertainties(),
             };
-            if as_json { json(&report) } else { Ok(inspect_text(&s, bins)) }
+            json(&report)
         }
         Command::At { file, x, y, params, u, unit, json: as_json } => {
             let mut s = load(&file, &params)?;

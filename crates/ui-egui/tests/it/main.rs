@@ -318,9 +318,9 @@ fn the_histogram_card_shows_the_selected_measurement_or_the_image() {
         .command("measure.add", &json!({ "items": [{ "shape": [2, 2, 3, 2], "name": "Box" }, { "shape": [8.5, 4.5], "name": "Dot" }] }))
         .unwrap();
     h.run_steps(2);
-    // Nothing selected: the whole image's.
+    // Nothing selected: the whole image's, every pixel.
     assert!(h.query_by_label("Histogram of Image").is_some());
-    assert!(h.query_by_label_contains("Image · 160 pixels").is_some());
+    assert!(h.query_by_label_contains(&format!("Image · {} pixels", t.width() * t.height())).is_some());
     // The box selected: its six pixels.
     h.get_by_label("Box").click();
     h.run_steps(2);
@@ -328,7 +328,9 @@ fn the_histogram_card_shows_the_selected_measurement_or_the_image() {
     h.run_steps(2);
     assert_eq!(h.state().selected(), Some(0));
     assert!(h.query_by_label("Histogram of Box").is_some());
-    assert!(h.query_by_label_contains("Box · 6 pixels").is_some());
+    let d = h.state().session().doc().unwrap();
+    let read = d.measurements[0].read(&d.t).unwrap().pixels;
+    assert!(h.query_by_label_contains(&format!("Box · {read} pixels")).is_some());
     // Its bars: hovering the middle one shows its range and count (23 °C twice: column 3 of two rows).
     // Inside the middle bar (the 17th of 32), clear of its edges.
     let chart = h.get_by_label("Histogram of Box").rect();

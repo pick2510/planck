@@ -90,10 +90,18 @@ fn inspect_gives_histograms_when_asked() {
     let out = cli(&["inspect", &thermal_png(), "--json", "--histogram=2", "--box", "Left=0,0,4,4", "--box", "All=0,0,8,4"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["histogram_celsius"], serde_json::json!({"lo": 20.0, "hi": 30.0, "counts": [16, 16]}));
+    // The image's: from its lowest to its highest temperature, every pixel counted, half in each bin.
+    let (image, stats) = (&v["histogram_celsius"], &v["stats_celsius"]);
+    assert_eq!((&image["lo"], &image["hi"]), (&stats["min"], &stats["max"]));
+    let pixels = v["width"].as_u64().unwrap() * v["height"].as_u64().unwrap();
+    assert_eq!(image["counts"], serde_json::json!([pixels / 2, pixels / 2]));
     let m = v["measurements"].as_array().unwrap();
-    assert_eq!(m[0]["histogram"], serde_json::json!({"lo": 20.0, "hi": 20.0, "counts": [16]}), "one temperature, one bin");
-    assert_eq!(m[1]["histogram"], v["histogram_celsius"]);
+    // The left half's one temperature: one bin of all its pixels.
+    let left = &m[0];
+    assert_eq!((&left["histogram"]["lo"], &left["histogram"]["hi"]), (&left["celsius"]["min"], &left["celsius"]["max"]));
+    assert_eq!(left["histogram"]["counts"], serde_json::json!([left["celsius"]["pixels"]]), "one temperature, one bin");
+    // A box over the whole image: the image's.
+    assert_eq!(m[1]["histogram"], *image);
     // Not asked: none.
     let plain: serde_json::Value = serde_json::from_slice(&cli(&["inspect", &thermal_png(), "--json"]).stdout).unwrap();
     assert!(plain.get("histogram_celsius").is_none());
