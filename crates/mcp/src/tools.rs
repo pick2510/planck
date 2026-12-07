@@ -493,7 +493,9 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
         .enumerate()
         .map(|(i, m)| {
             let (reading, uncertainty) = readings.get(i).cloned().unwrap_or((None, None));
-            json!({ "index": i, "name": m.display_label(), "shape": m.shape, "celsius": reading, "uncertainty": uncertainty })
+            // As the camera stored it, as the saved analysis tells (one moved or renamed here is one's own).
+            let camera = t.measurements.iter().any(|f| f.shape == m.shape && f.display_label() == m.display_label());
+            json!({ "index": i, "name": m.display_label(), "shape": m.shape, "camera": camera, "celsius": reading, "uncertainty": uncertainty })
         })
         .collect();
     // The differences between them, like the measurements export, but each side by its position (as the commands
@@ -539,6 +541,10 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
         // between flat colours are kept apart from it.
         "view": v,
         "breaks_celsius": s.breaks(),
+        // Placed by hand (they stay when the range changes), or even across it.
+        "breaks_placed": s.breaks_placed(),
+        // The photo's alignment is kept with the analysis (the file stores how its photo lies on the thermal image).
+        "alignment_stored": d.stored_geometry.is_some(),
         "measurements": measurements,
         "differences": differences,
     }))

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- MCP: `inspect` tells whether each measurement is the camera's own (`camera`), whether the breaks were placed by hand
+  (`breaks_placed`) and whether the photo's alignment is kept with the analysis (`alignment_stored`), as a saved
+  analysis does. A test now fails when a saved analysis can hold something `inspect` doesn't show: the analysis
+  reader's keys are listed in `planck_engine::analysis::keys`, and each must have its place in `inspect`.
 - Analysis projects (roadmap P1): *New project…* on the File menu saves the open file's folder (or the files named)
   with each one's analysis as one `NAME.planck-project.json`, beside or above the thermograms (paths relative to it,
   so the folder moves with it). While a project is open, the header names it, the folder strip and ←/→ go through
