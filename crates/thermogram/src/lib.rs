@@ -356,36 +356,46 @@ pub fn probe(path: &Path) -> bool {
         return false;
     }
     let Ok(f) = std::fs::File::open(path) else { return false };
-    probe_reader(f, meta.len(), is_bmt_name(path), false)
+    probe_reader(f, meta.len(), is_bmt_name(path))
 }
 
-/// Whether an open file, by its content alone (whatever its name), is a camera's thermogram: a radiometric JPEG,
-/// an FFF container, an InfraTec IRB or a Testo BMT. These are formats planck reads but never writes, so no export
-/// of planck's is one; a plain TIFF or 16-bit PNG may be. Reads at most the first megabyte, and seeks.
-pub fn is_camera_file<R: std::io::Read + std::io::Seek>(f: R, len: u64) -> bool {
-    probe_reader(f, len, true, true)
+/// Whether an open file of `len` bytes, by its content alone (whatever its name), is a camera's thermogram that
+/// planck reads: an FFF container, an InfraTec IRB, or a JPEG holding FLIR thermal data or a Testo container
+/// anywhere in it, recognised as [`Thermogram::from_bytes`] recognises them. These are formats planck reads but
+/// never writes, so no export of planck's is one (a plain TIFF or 16-bit PNG may be). A JPEG is read whole (as
+/// its reader does, up to [`MAX_FILE_LEN`]; a larger one planck doesn't open); other files only their first bytes.
+/// An error if the file can't be read to tell.
+pub fn is_camera_file<R: std::io::Read + std::io::Seek>(mut f: R, len: u64) -> std::io::Result<bool> {
+    use std::io::{Read, SeekFrom};
+    let mut head = Vec::with_capacity(8);
+    (&mut f).take(8).read_to_end(&mut head)?;
+    if head.starts_with(b"FFF\0") || head.starts_with(infratec::MAGIC) {
+        return Ok(true);
+    }
+    if !head.starts_with(&[0xFF, 0xD8]) || len > MAX_FILE_LEN {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::Start(0))?;
+    let mut data = Vec::new();
+    f.take(MAX_FILE_LEN).read_to_end(&mut data)?;
+    Ok(flir::extract_fff(&data).is_ok() || testo::find_container(&data).is_some())
 }
 
 /// [`probe`] for a file already in memory (the browser's picked or dropped files); `name` is its file name.
 pub fn probe_bytes(name: &str, data: &[u8]) -> bool {
-    probe_reader(std::io::Cursor::new(data), data.len() as u64, is_bmt_name(Path::new(name)), false)
+    probe_reader(std::io::Cursor::new(data), data.len() as u64, is_bmt_name(Path::new(name)))
 }
 
 fn is_bmt_name(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmt"))
 }
 
-/// `bmt`: search for a Testo container (a file named .bmt, or any for `camera`); `camera`: only formats planck
-/// doesn't write count ([`is_camera_file`]).
-fn probe_reader<R: std::io::Read + std::io::Seek>(mut f: R, len: u64, bmt: bool, camera: bool) -> bool {
+fn probe_reader<R: std::io::Read + std::io::Seek>(mut f: R, len: u64, bmt: bool) -> bool {
     use std::io::{Read, SeekFrom};
     let mut head = [0u8; 26];
     let Ok(n) = f.read(&mut head) else { return false };
     let head = head.get(..n).unwrap_or_default();
     if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
-        if camera {
-            return false;
-        }
         // planck's uncertainty map is passed over like an ordinary image: it holds no temperatures.
         return !plain::is_uncertainty_map(f);
     }
@@ -393,9 +403,6 @@ fn probe_reader<R: std::io::Read + std::io::Seek>(mut f: R, len: u64, bmt: bool,
         return true;
     }
     if head.starts_with(b"\x89PNG\r\n\x1a\n") {
-        if camera {
-            return false;
-        }
         // IHDR: bit depth 16, colour type 0 (grayscale).
         return head.get(24) == Some(&16) && head.get(25) == Some(&0);
     }
@@ -403,18 +410,13 @@ fn probe_reader<R: std::io::Read + std::io::Seek>(mut f: R, len: u64, bmt: bool,
         return false;
     }
     // A Testo BMT is an ordinary JPEG preview followed by its container; the preview is small, so the
-    // container header lies within the first megabyte. Only files named .bmt are searched when browsing; every
-    // JPEG when telling a camera's file by its content ([`is_camera_file`]).
+    // container header lies within the first megabyte. Only files named .bmt are searched.
     if bmt {
         let mut start = Vec::new();
         if f.seek(SeekFrom::Start(0)).and_then(|_| (&mut f).take(1024 * 1024).read_to_end(&mut start)).is_err() {
             return false;
         }
-        // A camera file by content alone: not a BMT, so on to the JPEG's own segments.
-        let fits = testo::container_fits(&start, len);
-        if fits || !camera {
-            return fits;
-        }
+        return testo::container_fits(&start, len);
     }
     // Walk the segments like the reader does: 0xFF fill bytes and stand-alone markers carry no length.
     let mut at = 2u64;

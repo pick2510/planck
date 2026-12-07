@@ -1614,6 +1614,28 @@ fn no_export_writes_over_a_camera_thermogram_under_another_name() {
         assert_eq!(std::fs::read(&copy).unwrap(), before, "{sample}");
         std::fs::remove_file(&alias).unwrap();
     }
+    // Recognised as the reader recognises them, not by the first bytes alone: a FLIR JPEG with many segments before
+    // its thermal data, and a testo BMT whose container lies past the first megabyte, both still open, and are
+    // both refused.
+    let padded = |name: &str, pieces: usize, piece: usize| {
+        let data = std::fs::read(samples.join(name)).unwrap();
+        let mut out = data[..2].to_vec();
+        for _ in 0..pieces {
+            let len = u16::try_from(piece + 2).unwrap();
+            out.extend_from_slice(&[0xFF, 0xFE]);
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend(std::iter::repeat_n(b' ', piece));
+        }
+        out.extend_from_slice(&data[2..]);
+        out
+    };
+    for (name, bytes) in [("many-segments.txt", padded("flir_c2.jpg", 300, 1)), ("late-container.txt", padded("IR000574.BMT", 20, 60_000))] {
+        assert!(Thermogram::from_bytes(&bytes).is_ok(), "{name} opens");
+        let path = dir.join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(s.run("export.temperatures", &json!({ "path": path, "format": "csv" })).unwrap_err().contains("camera's thermogram"), "{name}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
     // planck's own exports are thermograms too, and are written over again as before.
     for name in ["t.tiff", "t.png"] {
         let out = dir.join(name);

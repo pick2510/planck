@@ -1790,7 +1790,8 @@ fn open_existing(path: &Path) -> Result<Option<(std::fs::File, u64)>, String> {
     };
     match file.metadata() {
         Ok(m) if m.is_file() => Ok(Some((file, m.len()))),
-        _ => Ok(None),
+        Ok(_) => Ok(None),
+        Err(e) => Err(unreadable(e)),
     }
 }
 
@@ -1816,11 +1817,12 @@ pub(crate) fn peek(path: &Path, cap: u64) -> Peek {
 /// name for one, a hard link say, would be written over in place): an error if it is, or if it can't be read to
 /// tell. planck's own TIFF and 16-bit PNG exports may be written over.
 pub(crate) fn refuse_camera_file(path: &Path) -> Result<(), String> {
-    match open_existing(path)? {
-        Some((file, len)) if planck_thermogram::is_camera_file(std::io::BufReader::new(&file), len) => {
-            Err("refusing to write over a camera's thermogram; choose another name".to_owned())
-        }
-        _ => Ok(()),
+    let Some((file, len)) = open_existing(path)? else { return Ok(()) };
+    match planck_thermogram::is_camera_file(std::io::BufReader::new(file), len) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err("refusing to write over a camera's thermogram; choose another name".to_owned()),
+        // Not told apart: as one that can't be opened to check.
+        Err(e) => Err(format!("cannot read {} to check it: {e}; choose another name", path.display())),
     }
 }
 
