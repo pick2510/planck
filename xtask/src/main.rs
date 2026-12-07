@@ -270,11 +270,16 @@ fn with_entries(changelog: &str, entries: &[String]) -> Result<(String, usize), 
     Ok((format!("{before}{text}{gap}{after}"), new.len()))
 }
 
-/// Whether `section` holds `entry` as whole items: at the start of a line, and not continued by more of an item.
+/// Whether `section` holds `entry` as whole items: at the start of a line, with nothing after it but the end of the
+/// section or another item.
 fn holds(section: &str, entry: &str) -> bool {
     let lines: Vec<&str> = section.lines().collect();
     let want: Vec<&str> = entry.lines().collect();
-    lines.windows(want.len()).enumerate().any(|(i, w)| w == want.as_slice() && !lines.get(i + want.len()).is_some_and(|next| next.starts_with("  ")))
+    // An item may go on after blank lines, indented in any way or not at all: only the end of the section or another
+    // item after it makes it whole. An unusual layout then adds an entry twice rather than losing it.
+    lines.windows(want.len()).enumerate().any(|(i, w)| {
+        w == want.as_slice() && lines.iter().skip(i + want.len()).find(|l| !l.trim().is_empty()).is_none_or(|next| next.starts_with("- "))
+    })
 }
 
 /// `cargo xtask changelog`: moves the entries waiting in [`FRAGMENTS`] to the top of `CHANGELOG.md`'s Unreleased
@@ -612,6 +617,13 @@ mod tests {
         // The first line of a longer item, or an item of a release, is not it.
         assert_eq!(with_entries(log, &["- Foo".to_owned()]).unwrap().1, 1);
         assert_eq!(with_entries(log, &["- Updated".to_owned()]).unwrap().1, 1);
+        // An item continued after a blank line is longer, too; one followed by another item after a blank line is it.
+        let spaced = "# C\n\n## Unreleased\n\n- Foo\n\n  more\n\n- Bar\n\n- Baz\n";
+        assert_eq!(with_entries(spaced, &["- Foo".to_owned()]).unwrap().1, 1);
+        assert_eq!(with_entries(spaced, &["- Bar".to_owned(), "- Baz".to_owned()]).unwrap().1, 0);
+        for odd in ["- Foo\n\tmore\n", "- Foo\n more\n", "- Foo\nmore\n", "- Foo\n   \n  more\n"] {
+            assert_eq!(with_entries(&format!("# C\n\n## Unreleased\n\n{odd}"), &["- Foo".to_owned()]).unwrap().1, 1, "{odd:?}");
+        }
         assert_eq!(with_entries(log, &["- Foo\n  more".to_owned(), "- Bar".to_owned()]).unwrap(), (log.to_owned(), 0));
         // A linked Unreleased heading, and a release heading spaced otherwise.
         let linked = "# C\n\n## [Unreleased](https://example.org/compare)\n\n- Old\n";
