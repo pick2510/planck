@@ -762,11 +762,18 @@ impl Session {
     /// Why measurement `index`'s local parameters leave it no temperatures where the image's give some (`None` when
     /// they give some, or it has none of its own).
     pub(crate) fn local_unusable(&self, index: usize) -> Option<String> {
-        self.local_unusable_in(index, &self.readings())
+        // Only this one read (the others' readings stay as they are).
+        let read = self.doc.as_ref()?.measurements.get(index).is_some_and(|m| self.read_by(m).is_some_and(|t| m.read(&t).is_some()));
+        self.local_unusable_given(index, read)
     }
 
     /// [`Session::local_unusable`] with the readings at hand.
     fn local_unusable_in(&self, index: usize, readings: &Readings) -> Option<String> {
+        self.local_unusable_given(index, readings.get(index).is_some_and(|r| r.0.is_some()))
+    }
+
+    /// [`Session::local_unusable`], given whether the measurement reads a temperature.
+    fn local_unusable_given(&self, index: usize, read: bool) -> Option<String> {
         let doc = self.doc.as_ref()?;
         let m = doc.measurements.get(index)?;
         let p = m.parameters.filter(|p| !p.is_empty())?;
@@ -776,7 +783,6 @@ impl Session {
         }
         // Possible, yet nothing to read (a reflection brighter than all the object gives, or more than the
         // calibration reaches).
-        let read = readings.get(index).is_some_and(|r| r.0.is_some());
         (!read && m.read(&doc.t).is_some())
             .then(|| "none of its pixels gives a temperature with them (the object's signal falls outside what the calibration converts)".to_owned())
     }
