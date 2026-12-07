@@ -313,11 +313,16 @@ fn a_link_is_never_a_place_to_write() {
 /// Browsing fails unless another file opened, with the engine's own reason when the folder has none.
 #[test]
 fn browsing_past_the_last_file_says_so() {
-    let (_d, mut s) = setup("browse-end");
+    let (d, mut s) = setup("browse-end");
     run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
     let e = run(&mut s, "file.next", json!({})).unwrap_err();
-    // The session's own reason, not a generic one.
-    assert!(e.contains("Last thermogram in the folder"), "{e}");
+    // The session's own reason, as a session browsing alone gives it, not a generic one.
+    let mut alone = planck_engine::Session::default();
+    alone.open(&d.0.join("in/t.png"), true).unwrap();
+    alone.status.clear();
+    alone.step(1).unwrap();
+    settle_alone(&mut alone);
+    assert!(!alone.status.is_empty() && e.contains(&alone.status), "{e} / {}", alone.status);
     assert!(s.session().doc().unwrap().path.ends_with("t.png"));
 }
 
@@ -336,13 +341,20 @@ fn browsing_goes_on_past_the_search_limit() {
     let mut alone = planck_engine::Session::default();
     alone.open(&d.0.join("in/a.png"), true).unwrap();
     alone.step(1).unwrap();
-    while alone.searching().is_some() {
-        alone.poll();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    settle_alone(&mut alone);
     assert!(alone.search_paused(1), "{}", alone.status);
     run(&mut s, "file.open", json!({ "path": "a.png" })).unwrap();
     let said = run(&mut s, "file.next", json!({})).unwrap();
     let now = &s.session().doc().unwrap().path;
     assert!(now.ends_with("t.png"), "{said}: {}", now.display());
+}
+
+/// A plain session's folder search finished, or the test fails after 30 s (rather than hang).
+fn settle_alone(s: &mut planck_engine::Session) {
+    let start = std::time::Instant::now();
+    while s.searching().is_some() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30), "the folder search never ended");
+        s.poll();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }

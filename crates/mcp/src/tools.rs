@@ -225,25 +225,28 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     };
     let params = admit(server, id, params)?;
     let s = &mut server.session;
-    // What earlier work left (finished since the last call, or still running) is told apart from this command's.
+    // Browsing: the direction it goes (the one list of the commands that browse).
+    let delta = match id {
+        "file.next" => Some(1),
+        "file.previous" => Some(-1),
+        _ => None,
+    };
+    // What earlier work left (finished since the last call, or still running) is told apart from this command's. A
+    // browse starts a search of its own, replacing any earlier one, so only an earlier search would share its
+    // status; a fit still running doesn't make a browse's own failure someone else's.
     s.poll();
-    let earlier_running = busy(s);
+    let earlier_running = if delta.is_some() { s.searching().is_some() } else { busy(s) };
     let earlier = s.status.strip_prefix("error: ").map(|e| format!("earlier background work failed: {e}"));
     s.status.clear();
     let generation = s.generation();
     let mut message = s.run(id, &Value::Object(params)).map_err(|e| format!("{id}: {e}"))?;
     // One deadline for the whole call, a search continued past its limit included.
     let deadline = Instant::now() + SETTLE;
-    let browse = matches!(id, "file.next" | "file.previous");
     // Browsing waits for the search alone first (a fit still running must not hold up a paused search going on),
     // then, below, for the rest.
-    let mut running = if browse { settle_search(s, deadline) } else { settle(s, deadline) };
+    let mut running = if delta.is_some() { settle_search(s, deadline) } else { settle(s, deadline) };
     // As `planck-cli run`: a folder search that paused at its limit goes on, as pressing again would.
-    let delta = match id {
-        "file.next" => Some(1),
-        "file.previous" => Some(-1),
-        _ => None,
-    };
+    let mut notes: Vec<String> = earlier.into_iter().collect();
     let mut paused = false;
     if let Some(delta) = delta {
         // The search's own state decides (not other work, such as the fit, which may still run).
@@ -253,13 +256,14 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
                 paused = true;
                 break;
             }
-            s.step(delta)?;
+            if let Err(e) = s.step(delta) {
+                return Err([format!("{id}: {e}")].into_iter().chain(notes).collect::<Vec<_>>().join("\n"));
+            }
             // Whether it ended is the loop's condition (`searching`); what still runs is settled below.
             settle_search(s, deadline);
         }
         running = settle(s, deadline);
     }
-    let mut notes: Vec<String> = earlier.into_iter().collect();
     if let Some(e) = s.status.strip_prefix("error: ") {
         if !earlier_running {
             return Err([format!("{id}: {e}")].into_iter().chain(notes).collect::<Vec<_>>().join("\n"));
