@@ -4,6 +4,9 @@ This project follows a subset of the ArtCraft house rules
 ([storytold/craft-contrib `standards/`](https://github.com/storytold/craft-contrib/tree/main/standards)): only the
 rules that fit a small, single-purpose viewer. planck is not a Craft app.
 
+Also read: format knowledge and its provenance in [`docs/formats.md`](docs/formats.md), the radiometry and its
+sources in [`docs/radiometry.md`](docs/radiometry.md), plans in [`ROADMAP.md`](ROADMAP.md).
+
 ## Taken from ArtCraft
 
 1. **Never crash.** No `unwrap`/`expect`/`panic!`/`unreachable!`/`todo!`/`unimplemented!` outside tests, and no
@@ -56,8 +59,9 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
 | L0 | `crates/thermogram` | reading formats, radiometry, palettes, measurements, alignment, composing the picture |
 | L1 | `crates/engine` | the `Session` (open file, folder browsing, view settings, measurements, parameters, alignment, export), the command registry and the saved settings (`Prefs`); background work on plain threads, driven by `Session::poll` |
 | L2 | `crates/mcp` | the MCP server for AI agents, sans I/O (`Server::handle_line`; `planck-cli mcp` is its stdio transport): the engine's commands as tools, read-only tools for readings and the picture, and the folders it may read and write ([`docs/mcp.md`](docs/mcp.md)) |
-| L3 | `crates/ui-egui` | the viewer's screens, the light and dark themes (`theme.rs`: every colour is a named token; no colour literals in widgets except those drawn on the image), the window's own commands (`ui.*`), headless tests and screenshots |
+| L3 | `crates/ui-egui` | the viewer's screens and icons, the light and dark themes (`theme.rs`: every colour is a named token; no colour literals in widgets except those drawn on the image), the window's own commands (`ui.*`), headless tests and screenshots |
 | apps | `apps/planck`, `apps/planck-cli`, `apps/planck-web` | the desktop window (arguments, icon, settings file), the command line, and the browser's page (picker, dropped files, downloads, settings in the browser's storage) |
+| tools | `xtask` | the checks and chores run as `cargo xtask …`: `ci`, `layers`, `web-parity`, `changelog` |
 
 - **Everything is a command:** a `CommandSpec` in `crates/engine/src/cmd.rs` with a stable id (`view.mode`), a label,
   where the viewer offers it, its parameters (a JSON object), and why it can't run when it can't. Buttons, menus
@@ -148,9 +152,9 @@ the maintainer's decision. Tests generate their own synthetic files.
 
 `cargo xtask ci`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, clippy on the browser's code (`--target wasm32-unknown-unknown`, skipped with a note
-where that target isn't installed; CI always runs it), `cargo xtask layers`
-and `cargo deny check licenses`. For changes to reading, radiometry, composing or export, also `cargo xtask
-web-parity` (needs `rustup target add wasm32-wasip1` and Node).
+where that target isn't installed; CI always runs it), `cargo xtask layers`, the form of the changelog entries
+waiting in `changelog.d/`, and `cargo deny check licenses`. For changes to reading, radiometry, composing or
+export, also `cargo xtask web-parity` (needs `rustup target add wasm32-wasip1` and Node).
 
 GUI checks without a display (no Xvfb): `crates/ui-egui/tests/it` drives the real viewer headless with
 egui_kittest (clicks, keys, drags), and `ui_shot` renders it offscreen with wgpu from a script of steps:
@@ -159,3 +163,7 @@ egui_kittest (clicks, keys, drags), and `ui_shot` renders it offscreen with wgpu
 Screenshots for pull requests come from `ui_shot`. The viewer's `--screenshot out.png` still saves a real window.
 
 Before pushing: an independent review of the change, and screenshots for the maintainer.
+
+Changelog: a change adds its entry as `changelog.d/NAME.md` (named after its branch, `/` as `-`; form in
+[`changelog.d/README.md`](changelog.d/README.md)), not to `CHANGELOG.md`, so pull requests open side by side don't
+conflict there. `cargo xtask changelog` moves the entries into `CHANGELOG.md` when cutting a release.
