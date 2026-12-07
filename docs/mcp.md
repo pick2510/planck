@@ -111,6 +111,8 @@ rule 5). For what a saved analysis holds this is checked: each key the analysis 
 
 The commands are the ones `planck-cli commands` lists and `planck-cli run --cmd` runs, by the same stable ids.
 The viewer's own `ui.*` commands (ribbon, cards, theme) aren't part of the engine, so they aren't offered here.
+Nor are analysis projects (`project.new`, `project.open`, `project.add`, `project.remove`, `project.close`):
+a project lists files that are read and written later, past the checks the roots make on each call.
 
 ## Protocol
 

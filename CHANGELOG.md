@@ -6,11 +6,21 @@
   (`breaks_placed`) and whether the photo's alignment is kept with the analysis (`alignment_stored`), as a saved
   analysis does. A test now fails when a saved analysis can hold something `inspect` doesn't show: the analysis
   reader's keys are listed in `planck_engine::analysis::keys`, and each must have its place in `inspect`.
+- Analysis projects (roadmap P1): *New project…* on the File menu saves the open file's folder (or the files named)
+  with each one's analysis as one `NAME.planck-project.json`, beside or above the thermograms (paths relative to it,
+  so the folder moves with it). While a project is open, the header names it, the folder strip and ←/→ go through
+  its files, each opens with the project's analysis instead of its sidecar, and *Save analysis* writes into the
+  project; the thermograms and their sidecars are not written. *Open project…*, *Add files to the project…* and
+  *Close the project*; commands `project.new`, `project.open`, `project.add`, `project.remove`, `project.close`;
+  `planck-cli … --project PATH` (`run` saves into it). Layout in `docs/analysis.md`. Changed defaults: the File menu
+  has a project section (not in a browser), so Export picture and what follows it sit lower; opening a file the
+  project doesn't list (File › Open, a drop) closes the project.
 - MCP server for AI agents: `planck-cli mcp --read-root DIR --write-root DIR [--open FILE]` serves planck over the
   Model Context Protocol on stdio. Its tools list and run the engine's commands by id, inspect the open file, read a
   pixel, a profile or a histogram, and return the picture as an image. Files are read only from the read root and
   written only to the write root; the server refuses to start without both (docs/mcp.md). It lives in the new crate
-  `crates/mcp` (L2). Changed: the viewer's crate `ui-egui` moves from L2 to L3 in `cargo xtask layers`.
+  `crates/mcp` (L2); analysis projects aren't offered over it. Changed: the viewer's crate `ui-egui` moves from L2
+  to L3 in `cargo xtask layers`.
 - Temperature differences (roadmap P1): one measurement's maximum, minimum, mean or median less another's (or less
   another of its own), in kelvin. **+ Difference** in the inspector's Measurements card (or Measure › Difference)
   adds one from the selected measurement; each side is picked below it, its ✕ removes it, and removing a measurement

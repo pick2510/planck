@@ -197,6 +197,8 @@ pub fn files(id: &str) -> Option<Files> {
         "file.open" | "analysis.apply" | "measure.compare" => Some(Files::Read),
         "export.render" | "export.temperatures" | "export.uncertainty" | "export.measurements" | "measure.saveProfile" => Some(Files::Write),
         "analysis.save" => Some(Files::SaveAnalysis),
+        // A project names the files it lists and reads and writes them later, beyond what the roots check here.
+        "project.new" | "project.open" | "project.add" | "project.remove" | "project.close" => Some(Files::NotOffered),
         _ => None,
     }
 }
@@ -210,4 +212,9 @@ pub enum Files {
     Write,
     /// Writes at its `path`, or without one beside the open thermogram.
     SaveAnalysis,
+    /// Not offered over MCP: refused whatever its parameters.
+    NotOffered,
 }
+
+/// The parameters that name files: a command taking one must be listed in [`files`].
+pub const FILE_KEYS: [&str; 3] = ["path", "paths", "files"];
