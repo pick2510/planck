@@ -22,10 +22,14 @@ that isn't available, or experimental validation.
   is checked against is in [docs/validation.md](docs/validation.md). No camera model is physically validated.
 - **Views:** thermal, the visible photo, and the photo with the thermal image inset, with automatic parallax
   correction, fine-tuning by hand and the photo's edges blended in; the hottest and coldest pixels marked.
-- **Measurements:** spots, boxes, lines and polylines added, moved and renamed; temperature profiles along lines and
-  polylines, saved as CSV or PNG.
+- **Measurements:** spots, boxes, ellipses, polygons, lines and polylines added, moved and renamed; regions found by
+  temperature (a magic wand, hot and cold spots); temperature profiles along lines and polylines, saved as CSV or
+  PNG.
+- **Saved analyses:** measurements, measurement parameters, colour scale and photo alignment kept in a sidecar
+  beside the thermogram, which itself is never written, and applied when it opens again.
 - **Folders:** a strip of the folder's thermograms as thumbnails, to browse them.
-- **Export:** the view as PNG or JPEG, the temperatures as single-band TIFF or 16-bit PNG.
+- **Export:** the view as PNG or JPEG, the temperatures as single-band TIFF, 16-bit PNG or CSV, their uncertainty
+  map as TIFF, and the measurements' statistics as CSV or JSON.
 - **Colour scale:** palettes, and the range set on the ribbon or by dragging the inspector's colour bar.
 - **Copy and paste:** measurements, measurement parameters and the range copied from one image to another; readings
   copied as text for a spreadsheet.
@@ -190,11 +194,11 @@ Radiometric corrections are only enabled when sufficient underlying radiometric 
 ### Project persistence and export
 
 - [ ] Persistent analysis projects
-- [ ] Non-destructive sidecar files
-- [ ] Measurement region serialisation
-- [ ] Analysis parameter serialisation
-- [ ] Temperature matrix CSV export
-- [ ] Measurement statistics export (readings can be copied as text, and the command line prints them as JSON)
+- [x] Non-destructive sidecar files (`<file>.planck.json` beside the untouched thermogram: `docs/analysis.md`)
+- [x] Measurement region serialisation
+- [x] Analysis parameter serialisation
+- [x] Temperature matrix CSV export
+- [x] Measurement statistics export (CSV or JSON: `docs/formats.md`)
 - [ ] Reproducible analysis configuration
 
 **Completion criteria:** users can perform, save, reopen and reproduce comprehensive quantitative analysis of
