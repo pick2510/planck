@@ -28,15 +28,21 @@ const ENTRY_LEN: usize = 32;
 /// Image data in raw-data and embedded-image records starts after this header.
 const RECORD_HEADER_LEN: usize = 32;
 
-/// Reads a radiometric JPEG.
-pub fn read_jpeg(data: &[u8]) -> Result<Thermogram> {
-    let fff = extract_fff(data)?;
-    read_fff(&fff, SourceFormat::RadiometricJpeg)
+/// Whether a JPEG holds FLIR thermal data: at least one `FLIR` APP1 segment, found by the same walk as
+/// [`extract_fff`] (any number of segments before it) and without joining or copying the pieces.
+pub fn has_fff(jpeg: &[u8]) -> bool {
+    let mut found = false;
+    flir_segments(jpeg, |_, _| {
+        found = true;
+        false
+    })
+    .is_ok()
+        && found
 }
 
-/// Joins the FFF pieces from a JPEG's `FLIR` APP1 segments, in segment-number order.
-pub fn extract_fff(jpeg: &[u8]) -> Result<Vec<u8>> {
-    let mut pieces: Vec<(u8, &[u8])> = Vec::new();
+/// Walks a JPEG's segments up to the start of scan, calling `piece` with each `FLIR` APP1 segment's index and
+/// payload, in file order, until it returns false.
+fn flir_segments<'a>(jpeg: &'a [u8], mut piece: impl FnMut(u8, &'a [u8]) -> bool) -> Result<()> {
     let mut i = 2usize;
     // Markers may be preceded by fill bytes 0xFF.
     while let Some(&first) = jpeg.get(i) {
@@ -65,12 +71,30 @@ pub fn extract_fff(jpeg: &[u8]) -> Result<Vec<u8>> {
         let segment = jpeg.get(start..end).ok_or_else(|| truncated_jpeg(i))?;
         if marker == 0xE1 && segment.starts_with(b"FLIR\0") {
             let index = segment.get(6).copied().unwrap_or(0);
-            if let Some(payload) = segment.get(8..) {
-                pieces.push((index, payload));
+            if let Some(payload) = segment.get(8..)
+                && !piece(index, payload)
+            {
+                return Ok(());
             }
         }
         i = end;
     }
+    Ok(())
+}
+
+/// Reads a radiometric JPEG.
+pub fn read_jpeg(data: &[u8]) -> Result<Thermogram> {
+    let fff = extract_fff(data)?;
+    read_fff(&fff, SourceFormat::RadiometricJpeg)
+}
+
+/// Joins the FFF pieces from a JPEG's `FLIR` APP1 segments, in segment-number order.
+pub fn extract_fff(jpeg: &[u8]) -> Result<Vec<u8>> {
+    let mut pieces: Vec<(u8, &[u8])> = Vec::new();
+    flir_segments(jpeg, |index, payload| {
+        pieces.push((index, payload));
+        true
+    })?;
     if pieces.is_empty() {
         return Err(Error::NotThermal("JPEG without thermal data (no FLIR APP1 segments)".to_owned()));
     }

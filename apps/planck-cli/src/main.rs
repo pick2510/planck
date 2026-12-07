@@ -746,6 +746,8 @@ fn run(command: Command) -> Result<String, String> {
             // As the folder strip shows it: the file as read, without a saved analysis.
             let s = load(&file, &Params { saved: Saved { no_analysis: true, analysis: None }, ..Params::default() })?;
             let (w, h, rgba) = planck_engine::thumbs::render(&doc(&s)?.t, pal).ok_or("the file has no temperatures to show")?;
+            // As every export: never over a saved analysis or a camera's thermogram, whatever its name.
+            s.refuse_input(&output)?;
             planck_thermogram::palette::save_rgba(w, h, rgba, &output).map_err(|e| e.to_string())?;
             Ok(String::new())
         }
