@@ -119,7 +119,7 @@ fn the_combined_uncertainty_agrees_with_a_monte_carlo_simulation() {
 fn a_measurement_s_mean_takes_the_mean_of_its_pixels_contributions_and_its_extremes_their_pixels() {
     let t = scene();
     let p = propagate(&t, &all()).unwrap().unwrap();
-    let area = Measurement { label: String::new(), shape: Shape::Area { x: 2.0, y: 1.0, w: 6.0, h: 4.0 } };
+    let area = Measurement { label: String::new(), shape: Shape::Area { x: 2.0, y: 1.0, w: 6.0, h: 4.0 }, parameters: None };
     let rb = p.reading(&area, &t).unwrap();
     // The mean: every input moves all pixels together, so its contribution is how far the mean moves,
     // (mean T(x+u) − mean T(x−u)) / 2. Pixels on either side of the reflected temperature move opposite ways
@@ -138,15 +138,15 @@ fn a_measurement_s_mean_takes_the_mean_of_its_pixels_contributions_and_its_extre
     assert_eq!(rb.min, p.at(&t, 2, 1).unwrap());
     assert_eq!(rb.max, p.at(&t, 7, 4).unwrap());
     // A spot is its pixel.
-    let spot = Measurement { label: String::new(), shape: Shape::Spot { x: 5.5, y: 3.2 } };
+    let spot = Measurement { label: String::new(), shape: Shape::Spot { x: 5.5, y: 3.2 }, parameters: None };
     let rs = p.reading(&spot, &t).unwrap();
     assert!(rs.mean == p.at(&t, 5, 3).unwrap() && rs.min == rs.mean && rs.max == rs.mean);
     // A line reads its samples' pixels.
-    let line = Measurement { label: String::new(), shape: Shape::Line { x1: 0.5, y1: 0.5, x2: 15.5, y2: 0.5 } };
+    let line = Measurement { label: String::new(), shape: Shape::Line { x1: 0.5, y1: 0.5, x2: 15.5, y2: 0.5 }, parameters: None };
     let rl = p.reading(&line, &t).unwrap();
     assert_eq!(rl.max, p.at(&t, 15, 0).unwrap());
     // Outside the image: nothing.
-    let away = Measurement { label: String::new(), shape: Shape::Spot { x: 40.0, y: 3.0 } };
+    let away = Measurement { label: String::new(), shape: Shape::Spot { x: 40.0, y: 3.0 }, parameters: None };
     assert!(p.reading(&away, &t).is_none());
 }
 

@@ -13,7 +13,7 @@ use planck_thermogram::{Palette, Unit};
 use serde_json::{Map, Value};
 
 use crate::clip::CopyWhat;
-use crate::{NOT_ON_THERMAL, ParamsChange, Session, Steps, TemperatureFormat, differences};
+use crate::{NOT_ON_THERMAL, ParamsChange, RegionChange, Session, Steps, TemperatureFormat, differences};
 
 /// A command: what it is called, where the viewer offers it, and what it does.
 pub struct CommandSpec {
@@ -102,6 +102,10 @@ fn need_radiometric(s: &Session) -> Option<&'static str> {
     })
 }
 
+fn need_radiometric_measurement(s: &Session) -> Option<&'static str> {
+    need_radiometric(s).or_else(|| need_measurement(s))
+}
+
 fn need_propagation(s: &Session) -> Option<&'static str> {
     need_radiometric(s).or_else(|| {
         s.doc().filter(|d| d.propagation.is_none()).map(|d| match d.uncertainty_problem {
@@ -125,6 +129,15 @@ fn number(p: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_f64().filter(|v| v.is_finite()).map(Some).ok_or_else(|| format!("{key}: a number, not {v}")),
+    }
+}
+
+/// A number that may be given as null: left out, `None`; null, `Some(None)`; else `Some(Some(v))`.
+fn number_or_null(p: &Map<String, Value>, key: &str) -> Result<Option<Option<f64>>, String> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(_) => number(p, key).map(Some),
     }
 }
 
@@ -552,7 +565,7 @@ static COMMANDS: &[CommandSpec] = &[
         "measure.add",
         "Add measurements",
         "Measure › Add",
-        "items: [{shape: \"X,Y\" | \"X,Y,W,H\" | \"X,Y;X,Y\" (line) | \"X,Y;X,Y;X,Y…\" (polyline) | [x, y] | [x, y, w, h] | [[x, y], …] | {ellipse: [x1, y1, x2, y2]} | {polygon: [[x, y], …]}, name?: string}]",
+        "items: [{shape: \"X,Y\" | \"X,Y,W,H\" | \"X,Y;X,Y\" (line) | \"X,Y;X,Y;X,Y…\" (polyline) | [x, y] | [x, y, w, h] | [[x, y], …] | {ellipse: [x1, y1, x2, y2]} | {polygon: [[x, y], …]}, name?: string, parameters?: {emissivity?, reflected?, distance?} (its own, as measure.setParameters)}]",
         &["items"],
         need_file,
         |s, p| {
@@ -560,21 +573,64 @@ static COMMANDS: &[CommandSpec] = &[
             let added = items
                 .iter()
                 .map(|it| {
-                    let it = it.as_object().ok_or("each item is an object: {shape, name?}")?;
-                    if let Some(k) = it.keys().find(|k| !matches!(k.as_str(), "shape" | "name")) {
-                        return Err(format!("unknown item key {k:?} (an item takes shape and name)"));
+                    let it = it.as_object().ok_or("each item is an object: {shape, name?, parameters?}")?;
+                    if let Some(k) = it.keys().find(|k| !matches!(k.as_str(), "shape" | "name" | "parameters")) {
+                        return Err(format!("unknown item key {k:?} (an item takes shape, name and parameters)"));
                     }
+                    let own = match it.get("parameters") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::Object(p)) => {
+                            if let Some(k) = p.keys().find(|k| !matches!(k.as_str(), "emissivity" | "reflected" | "distance")) {
+                                return Err(format!("unknown parameter {k:?} (a measurement's own are emissivity, reflected and distance)"));
+                            }
+                            let change = RegionChange {
+                                emissivity: number(p, "emissivity")?.map(Some),
+                                reflected: number(p, "reflected")?.map(Some),
+                                distance: number(p, "distance")?.map(Some),
+                            };
+                            // Out of range is refused whatever the file; a file that can't take them only says so.
+                            let p = planck_thermogram::RegionParameters {
+                                emissivity: change.emissivity.flatten(),
+                                reflected_c: change.reflected.flatten(),
+                                distance_m: change.distance.flatten(),
+                            };
+                            if let Some(problem) = p.range_problem() {
+                                return Err(problem);
+                            }
+                            (!change.is_empty()).then_some(change)
+                        }
+                        Some(v) => return Err(format!("parameters: an object, not {v}")),
+                    };
                     let shape = shape(it.get("shape").ok_or("each item needs a shape")?)?;
                     let name = match it.get("name") {
                         None | Some(Value::Null) => None,
                         Some(Value::String(n)) => Some(measure::check_name(n)?),
                         Some(v) => return Err(format!("name: a string, not {v}")),
                     };
-                    Ok((name, shape))
+                    Ok(((name, shape), own))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
+            let (added, own): (Vec<_>, Vec<_>) = added.into_iter().unzip();
             s.check_room(&added.iter().map(|(_, s)| s).collect::<Vec<_>>(), None)?;
-            s.add_measurements(&added)
+            let before = s.doc().map_or(0, |d| d.measurements.len());
+            let mut msg = s.add_measurements(&added)?;
+            // Their own parameters, where given: the new ones are last, in the order given. A file that can't take
+            // them keeps the measurement, read with the image's, and says why.
+            let n = s.doc().map_or(0, |d| d.measurements.len());
+            if n == before + added.len() {
+                for (k, change) in own.iter().enumerate() {
+                    let Some(change) = change else { continue };
+                    if let Err(e) = s.set_region_params(before + k, change) {
+                        let name = s
+                            .doc()
+                            .and_then(|d| d.measurements.get(before + k))
+                            .map(planck_thermogram::Measurement::display_label)
+                            .unwrap_or_default();
+                        msg += &format!("; {name} is read with the image's parameters ({e})");
+                    }
+                }
+            }
+            Ok(msg)
         },
     ),
     spec("measure.addSpot", "Spot", "Measure › Add", "", &[], need_thermal, |s, _| s.add_spot_in_view()),
@@ -662,6 +718,39 @@ static COMMANDS: &[CommandSpec] = &[
         let i = target(s, p)?;
         s.remove_measurement(i)
     }),
+    spec(
+        "measure.setParameters",
+        "Own parameters",
+        "Inspector › Parameters",
+        "index?: number | name?: string, emissivity?, reflected? (°C), distance? (m): numbers, each null to follow the \
+         image's again (what is left out stays)",
+        &["index", "name", "emissivity", "reflected", "distance"],
+        need_radiometric_measurement,
+        |s, p| {
+            let i = target(s, p)?;
+            let change = RegionChange {
+                emissivity: number_or_null(p, "emissivity")?,
+                reflected: number_or_null(p, "reflected")?,
+                distance: number_or_null(p, "distance")?,
+            };
+            if change.is_empty() {
+                return Err("give emissivity, reflected or distance".to_owned());
+            }
+            s.set_region_params(i, &change)
+        },
+    ),
+    spec(
+        "measure.clearParameters",
+        "Image's parameters",
+        "Inspector › Parameters",
+        "index?: number | name?: string",
+        &["index", "name"],
+        need_radiometric_measurement,
+        |s, p| {
+            let i = target(s, p)?;
+            s.set_region_params(i, &RegionChange::IMAGE)
+        },
+    ),
     spec(
         "measure.addDifference",
         "Difference",

@@ -137,8 +137,8 @@ fn measurements_keep_shown_tools_and_prefix_bare_numbers() {
 
 #[test]
 fn new_measurement_names_skip_the_ones_in_use() {
-    let spot = |label: &str| Measurement { label: label.into(), shape: Shape::Spot { x: 0.0, y: 0.0 } };
-    let area = |label: &str| Measurement { label: label.into(), shape: Shape::Area { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } };
+    let spot = |label: &str| Measurement { label: label.into(), shape: Shape::Spot { x: 0.0, y: 0.0 }, parameters: None };
+    let area = |label: &str| Measurement { label: label.into(), shape: Shape::Area { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, parameters: None };
     assert_eq!(measure::next_label(&[], "Sp"), "Sp1");
     assert_eq!(measure::next_label(&[spot("Sp1"), spot("Sp3")], "Sp"), "Sp2");
     assert_eq!(measure::next_label(&[spot("sp1"), spot("Sp2")], "Sp"), "Sp3");
@@ -147,8 +147,11 @@ fn new_measurement_names_skip_the_ones_in_use() {
     // A name typed as a bare number is just that name: it doesn't take Sp1.
     assert_eq!(measure::next_label(&[spot("1")], "Sp"), "Sp1");
     // A file's bare number shows with the prefix, so it does.
-    let from_file =
-        |label: &str| Measurement { label: measure::file_label(label, &Shape::Spot { x: 0.0, y: 0.0 }), shape: Shape::Spot { x: 0.0, y: 0.0 } };
+    let from_file = |label: &str| Measurement {
+        label: measure::file_label(label, &Shape::Spot { x: 0.0, y: 0.0 }),
+        shape: Shape::Spot { x: 0.0, y: 0.0 },
+        parameters: None,
+    };
     assert_eq!(measure::next_label(&[from_file("1")], "Sp"), "Sp2");
     assert_eq!(from_file(" 7 ").display_label(), "Sp7");
     assert_eq!(from_file("").display_label(), "Sp");
@@ -163,8 +166,8 @@ fn new_measurement_names_skip_the_ones_in_use() {
 
 #[test]
 fn a_measurement_can_be_renamed_to_any_free_name() {
-    let spot = |label: &str| Measurement { label: label.into(), shape: Shape::Spot { x: 0.0, y: 0.0 } };
-    let area = |label: &str| Measurement { label: label.into(), shape: Shape::Area { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } };
+    let spot = |label: &str| Measurement { label: label.into(), shape: Shape::Spot { x: 0.0, y: 0.0 }, parameters: None };
+    let area = |label: &str| Measurement { label: label.into(), shape: Shape::Area { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, parameters: None };
     let ms = [spot("Sp1"), area("Bx1"), spot("Centre")];
     assert_eq!(measure::rename(&ms, 0, "  Pipe outlet "), Ok("Pipe outlet".to_owned()), "trimmed");
     assert_eq!(measure::rename(&ms, 0, "Wärme 1 °C"), Ok("Wärme 1 °C".to_owned()), "any letters");
@@ -175,7 +178,7 @@ fn a_measurement_can_be_renamed_to_any_free_name() {
     }
     // A bare number is a name like any other, shown as typed.
     let renamed = measure::rename(&ms, 2, "1").unwrap();
-    assert_eq!(Measurement { label: renamed, shape: Shape::Spot { x: 0.0, y: 0.0 } }.display_label(), "1");
+    assert_eq!(Measurement { label: renamed, shape: Shape::Spot { x: 0.0, y: 0.0 }, parameters: None }.display_label(), "1");
     let longest = "x".repeat(measure::MAX_LABEL);
     assert!(measure::rename(&ms, 0, &longest).is_ok());
     for bad in [
@@ -208,7 +211,7 @@ fn a_drawn_box_covers_both_corner_pixels_and_reads_exactly_those_pixels() {
     // Dragged up and to the left from inside pixel (5, 4) to inside pixel (2, 1).
     let shape = measure::box_between((5.7, 4.2), (2.1, 1.9), t.width(), t.height()).unwrap();
     assert_eq!(shape, measure::box_between((2.0, 1.0), (5.0, 4.0), t.width(), t.height()).unwrap(), "direction does not matter");
-    let r = Measurement { label: "Bx1".into(), shape }.read(&t).unwrap();
+    let r = Measurement { label: "Bx1".into(), shape, parameters: None }.read(&t).unwrap();
     let inside: Vec<f32> = (1..=4).flat_map(|y| (2..=5).map(move |x| (x, y))).filter_map(|(x, y)| t.at(x, y)).collect();
     assert_eq!(inside.len(), 16);
     assert_eq!(r.min, inside.iter().copied().fold(f32::INFINITY, f32::min));
@@ -217,7 +220,7 @@ fn a_drawn_box_covers_both_corner_pixels_and_reads_exactly_those_pixels() {
     assert!((r.mean - mean).abs() < 1e-4, "{} vs {mean}", r.mean);
     // A click without movement is one pixel; points past the edges stop at the image.
     let one = measure::box_between((3.5, 3.5), (3.5, 3.5), 8, 6).unwrap();
-    assert_eq!(Measurement { label: String::new(), shape: one }.read(&t).unwrap().mean, t.at(3, 3).unwrap());
+    assert_eq!(Measurement { label: String::new(), shape: one, parameters: None }.read(&t).unwrap().mean, t.at(3, 3).unwrap());
     assert_eq!(measure::box_between((-5.0, -5.0), (100.0, 100.0), 8, 6), Some(Shape::Area { x: 0.0, y: 0.0, w: 8.0, h: 6.0 }));
     assert_eq!(measure::box_between((f32::NAN, 0.0), (1.0, 1.0), 8, 6), None);
     assert_eq!(measure::box_between((0.0, 0.0), (1.0, 1.0), 0, 6), None);
@@ -277,7 +280,7 @@ fn measurements_outside_the_image_read_nothing_instead_of_failing() {
         Shape::Area { x: 20.0, y: 20.0, w: 5.0, h: 5.0 },
         Shape::Line { x1: -100.0, y1: -100.0, x2: -50.0, y2: -50.0 },
     ] {
-        assert!(Measurement { label: String::new(), shape: shape.clone() }.read(&t).is_none(), "{shape:?}");
+        assert!(Measurement { label: String::new(), shape: shape.clone(), parameters: None }.read(&t).is_none(), "{shape:?}");
     }
 }
 
@@ -1012,7 +1015,7 @@ fn a_profile_walks_every_pixel_along_its_path() {
     // Columns step by one along the first segment: no pixel is skipped.
     assert!(s[..16].windows(2).all(|w| (w[1].x.floor() - w[0].x.floor()) == 1.0));
     // A line's reading is its profile's.
-    let line = Measurement { label: "L".into(), shape: measure::path_shape(path[..2].to_vec()).unwrap() };
+    let line = Measurement { label: "L".into(), shape: measure::path_shape(path[..2].to_vec()).unwrap(), parameters: None };
     let r = line.read(&t).unwrap();
     let values: Vec<f32> = measure::profile(&t, &path[..2]).iter().filter_map(|p| p.celsius).collect();
     assert_eq!(r.max, values.iter().copied().fold(f32::MIN, f32::max));

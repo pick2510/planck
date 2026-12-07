@@ -78,7 +78,7 @@ fn a_measurements_histogram_counts_what_it_reads() {
         Shape::Spot { x: 7.5, y: 5.5 },
     ];
     for shape in shapes {
-        let m = Measurement { label: String::new(), shape };
+        let m = Measurement { label: String::new(), shape, parameters: None };
         let (r, h) = (m.read(&t).unwrap(), m.histogram(&t, 16).unwrap());
         assert_eq!((h.total(), h.lo, h.hi), (r.pixels, r.min, r.max), "{:?}", m.shape);
     }

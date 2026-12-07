@@ -13,7 +13,7 @@ fn thermogram(w: usize, h: usize, c: impl Fn(usize, usize) -> f32) -> Thermogram
 fn read(shape: Shape, w: usize, h: usize) -> Vec<bool> {
     let t = thermogram(w, h, |_, _| 20.0);
     let mut on = vec![false; w * h];
-    Measurement { label: String::new(), shape }.for_each_pixel(&t, |x, y| {
+    Measurement { label: String::new(), shape, parameters: None }.for_each_pixel(&t, |x, y| {
         assert!(!on[y * w + x], "pixel {x},{y} read twice");
         on[y * w + x] = true;
     });
@@ -114,7 +114,7 @@ fn the_wand_takes_connected_pixels_within_the_tolerance() {
     assert_eq!(region::wand(&t, 0, 0, 100.0).unwrap().count(), 96);
     assert!(region::wand(&t, 12, 0, 1.0).is_none());
     // Its outline reads it: the hole of the hot pixel is left out.
-    let r = Measurement { label: String::new(), shape: region::outline(&m).unwrap() }.read(&t).unwrap();
+    let r = Measurement { label: String::new(), shape: region::outline(&m).unwrap(), parameters: None }.read(&t).unwrap();
     assert!(r.max < 31.0 && r.min >= 30.0, "{r:?}");
 }
 

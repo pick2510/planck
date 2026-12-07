@@ -495,7 +495,9 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
             let (reading, uncertainty) = readings.get(i).cloned().unwrap_or((None, None));
             // As the camera stored it, as the saved analysis tells (one moved or renamed here is one's own).
             let camera = t.measurements.iter().any(|f| f.shape == m.shape && f.display_label() == m.display_label());
-            json!({ "index": i, "name": m.display_label(), "shape": m.shape, "camera": camera, "celsius": reading, "uncertainty": uncertainty })
+            // Its own parameters (null: the image's), which its reading and uncertainty are worked out with.
+            json!({ "index": i, "name": m.display_label(), "shape": m.shape, "camera": camera, "parameters": m.parameters,
+                    "celsius": reading, "uncertainty": uncertainty })
         })
         .collect();
     // The differences between them, like the measurements export, but each side by its position (as the commands

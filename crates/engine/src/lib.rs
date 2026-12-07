@@ -31,7 +31,7 @@ use planck_thermogram::histogram::{self, Histogram};
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::palette::Isotherm;
 use planck_thermogram::uncertainty::{self, Propagation, ReadingBudget, Uncertainties};
-use planck_thermogram::{Palette, Radiometry, Stats, Thermogram, Unit, palette, plain, region};
+use planck_thermogram::{Palette, Radiometry, RegionParameters, Stats, Thermogram, Unit, palette, plain, region};
 
 pub use cmd::{CommandSpec, commands};
 
@@ -230,9 +230,9 @@ struct Search {
     analysis: Option<analysis::Seen>,
 }
 
-/// What a measurement's reading depends on: the file opened, its parameters, the measurements, and the
-/// uncertainties propagated.
-type ReadingsKey = (u64, Option<String>, Vec<Measurement>, Option<Vec<(uncertainty::Input, f64)>>);
+/// What a measurement's reading depends on: the file opened, its parameters, the measurements, the uncertainties
+/// propagated for the image, and those given (propagated for a measurement's own parameters).
+type ReadingsKey = (u64, Option<String>, Vec<Measurement>, Option<Vec<(uncertainty::Input, f64)>>, Vec<(uncertainty::Input, f64)>);
 
 /// Each measurement's reading and the uncertainties of it, for [`Session::readings`].
 pub type Readings = Arc<[(Option<measure::Reading>, Option<ReadingBudget>)]>;
@@ -246,6 +246,35 @@ type HistogramKey = (u64, Option<String>, Option<Measurement>, usize);
 fn radiometry_key(r: Option<Radiometry>) -> Option<String> {
     r.as_ref().map(Radiometry::key)
 }
+
+/// The image recomputed with a measurement's own parameters ([`Thermogram::with_parameters`]), and the session's
+/// uncertainties propagated for it.
+pub struct Own {
+    pub t: Thermogram,
+    pub propagation: Option<Propagation>,
+}
+
+/// What a measurement reads: the image, or the image with its own parameters.
+pub enum ReadBy<'a> {
+    Image(&'a Thermogram),
+    Own(Arc<Own>),
+}
+
+impl std::ops::Deref for ReadBy<'_> {
+    type Target = Thermogram;
+    fn deref(&self) -> &Thermogram {
+        match self {
+            ReadBy::Image(t) => t,
+            ReadBy::Own(o) => &o.t,
+        }
+    }
+}
+
+/// What an [`Own`] depends on: the file opened, its parameters, the measurement's own, and the uncertainties given.
+type OwnKey = (u64, Option<String>, String, Vec<(uncertainty::Input, f64)>);
+
+/// Most images with own parameters kept (one per distinct set of them).
+const OWN_KEPT: usize = 16;
 
 #[derive(Default)]
 struct ReadingsCache {
@@ -302,6 +331,9 @@ pub struct Session {
     /// The measurements' readings and their uncertainties, kept until what they depend on changes (the viewer asks
     /// for them every frame; a large polygon costs a scan of its edges).
     readings: std::cell::RefCell<ReadingsCache>,
+    /// The images recomputed with measurements' own parameters, kept so moving a measurement or drawing a profile
+    /// doesn't recompute the image again (newest last).
+    own: std::cell::RefCell<Vec<(OwnKey, Arc<Own>)>>,
     /// The histogram last asked for ([`Session::histogram`]), with what it depends on.
     histogram: std::cell::RefCell<Option<(HistogramKey, Option<Arc<Histogram>>)>>,
     /// The bytes a polygon or polyline takes saved, by its points (a hash of them and their count): counting a large
@@ -342,6 +374,7 @@ impl Session {
             replaced: 0,
             status: String::new(),
             readings: std::cell::RefCell::default(),
+            own: std::cell::RefCell::default(),
             histogram: std::cell::RefCell::default(),
             saved_lens: std::cell::RefCell::default(),
             saved_lens_keys: std::collections::hash_map::RandomState::new(),
@@ -1224,6 +1257,7 @@ impl Session {
             radiometry_key(doc.t.metadata.radiometry),
             doc.measurements.clone(),
             doc.propagation.as_ref().map(|p| p.inputs().to_vec()),
+            self.uncertainties.given(),
         );
         let mut cache = self.readings.borrow_mut();
         if let (Some(k), Some(r)) = (&cache.key, &cache.readings)
@@ -1231,10 +1265,45 @@ impl Session {
         {
             return Arc::clone(r);
         }
-        let readings: Readings =
-            doc.measurements.iter().map(|m| (m.read(&doc.t), doc.propagation.as_ref().and_then(|p| p.reading(m, &doc.t)))).collect();
+        let readings: Readings = doc
+            .measurements
+            .iter()
+            .map(|m| match self.read_by(m) {
+                // A measurement with its own parameters: the uncertainties propagated with those.
+                Some(ReadBy::Own(o)) => (m.read(&o.t), o.propagation.as_ref().and_then(|p| p.reading(m, &o.t))),
+                _ => (m.read(&doc.t), doc.propagation.as_ref().and_then(|p| p.reading(m, &doc.t))),
+            })
+            .collect();
         *cache = ReadingsCache { key: Some(key), readings: Some(Arc::clone(&readings)) };
         readings
+    }
+
+    /// The thermogram measurement `m` reads: the image, or the image recomputed with the measurement's own
+    /// parameters, kept for the next time (`None` without a file).
+    pub fn read_by(&self, m: &Measurement) -> Option<ReadBy<'_>> {
+        let doc = self.doc.as_ref()?;
+        let Some(p) = m.parameters.filter(|p| !p.is_empty()) else { return Some(ReadBy::Image(&doc.t)) };
+        let given = self.uncertainties.given();
+        let key: OwnKey = (self.generation, radiometry_key(doc.t.metadata.radiometry), format!("{p:?}"), given.clone());
+        let mut kept = self.own.borrow_mut();
+        // Another file's are of no more use.
+        kept.retain(|(k, _)| k.0 == self.generation);
+        if let Some(at) = kept.iter().position(|(k, _)| *k == key) {
+            // The newest again, so those in use stay while others go.
+            let hit = kept.remove(at);
+            let own = Arc::clone(&hit.1);
+            kept.push(hit);
+            return Some(ReadBy::Own(own));
+        }
+        let Some(t) = doc.t.with_parameters(&p) else { return Some(ReadBy::Image(&doc.t)) };
+        // Propagated whenever uncertainties are given: its own parameters may allow it where the image's don't.
+        let propagation = if given.is_empty() { None } else { uncertainty::propagate(&t, &self.uncertainties).ok().flatten() };
+        let own = Arc::new(Own { t, propagation });
+        if kept.len() >= OWN_KEPT {
+            kept.remove(0);
+        }
+        kept.push((key, Arc::clone(&own)));
+        Some(ReadBy::Own(own))
     }
 
     /// The histogram of measurement `index`'s temperatures, or of the whole image's (`None`), in `bins` bins;
@@ -1254,7 +1323,7 @@ impl Session {
             return h.clone();
         }
         let h = match &key.2 {
-            Some(m) => m.histogram(&doc.t, bins),
+            Some(m) => self.read_by(m).and_then(|t| m.histogram(&t, bins)),
             None => histogram::image(&doc.t, bins),
         }
         .map(Arc::new);
@@ -1264,8 +1333,7 @@ impl Session {
 
     /// The uncertainties of measurement `index`'s reading, where uncertainties are given.
     pub fn reading_uncertainty(&self, index: usize) -> Option<ReadingBudget> {
-        let doc = self.doc.as_ref()?;
-        doc.propagation.as_ref()?.reading(doc.measurements.get(index)?, &doc.t)
+        self.readings().get(index)?.1.clone()
     }
 
     /// Shows the uncertainty map in the Thermal view, or the temperatures again.
@@ -1416,7 +1484,7 @@ impl Session {
         let staged = (|| {
             for (name, shape) in added {
                 if let Some(name) = name {
-                    ms.push(Measurement { label: String::new(), shape: shape.clone() });
+                    ms.push(Measurement { label: String::new(), shape: shape.clone(), parameters: None });
                     let i = ms.len().saturating_sub(1);
                     let label = measure::rename(&ms, i, name).map_err(|e| format!("can't name a measurement {name:?}: {e}"))?;
                     if let Some(m) = ms.last_mut() {
@@ -1428,7 +1496,7 @@ impl Session {
             for (name, shape) in added {
                 if name.is_none() {
                     let label = measure::next_label(&ms, shape.prefix());
-                    ms.push(Measurement { label, shape: shape.clone() });
+                    ms.push(Measurement { label, shape: shape.clone(), parameters: None });
                 }
             }
             Ok::<(), String>(())
@@ -1602,7 +1670,7 @@ impl Session {
                 continue;
             };
             let label = measure::next_label(&named, prefix);
-            named.push(Measurement { label: label.clone(), shape: shape.clone() });
+            named.push(Measurement { label: label.clone(), shape: shape.clone(), parameters: None });
             added.push((Some(label), shape));
         }
         if added.is_empty() {
@@ -1662,13 +1730,50 @@ impl Session {
         }
         if matches!(shape, Shape::Ellipse { .. } | Shape::Polygon { .. }) && !doc.t.measurements.iter().any(|f| f.shape == shape) {
             let mut any = false;
-            Measurement { label: String::new(), shape: shape.clone() }.for_each_pixel(&doc.t, |_, _| any = true);
+            Measurement { label: String::new(), shape: shape.clone(), parameters: None }.for_each_pixel(&doc.t, |_, _| any = true);
             if !any {
                 return Err(format!("a {} needs to hold a pixel's centre", kind(&shape)));
             }
         }
         m.shape = shape;
         Ok(String::new())
+    }
+
+    /// Changes measurement `index`'s own parameters, which it reads its temperatures with instead of the image's
+    /// (for an object unlike the rest of the scene). Refused, and nothing changes, for a value out of its range, a
+    /// distance where the file has no atmosphere model, or a file that holds finished temperatures.
+    pub fn set_region_params(&mut self, index: usize, change: &RegionChange) -> Result<String, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let m = doc.measurements.get(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?;
+        let Some(r) = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric()) else {
+            return Err("a measurement's own parameters need a radiometric file (this one holds temperatures already)".to_owned());
+        };
+        let mut p = m.parameters.unwrap_or_default();
+        if let Some(v) = change.emissivity {
+            p.emissivity = v;
+        }
+        if let Some(v) = change.reflected {
+            p.reflected_c = v;
+        }
+        if let Some(v) = change.distance {
+            p.distance_m = v;
+        }
+        if let Some(problem) = p.problem(&r) {
+            return Err(problem);
+        }
+        let name = m.display_label();
+        // The picture stays as it is: only the measurement's readings change.
+        if let Some(m) = self.doc.as_mut().and_then(|d| d.measurements.get_mut(index)) {
+            m.parameters = (!p.is_empty()).then_some(p);
+        }
+        if p.is_empty() {
+            return Ok(format!("{name} is read with the image's parameters"));
+        }
+        let mut msg = format!("{name} is read with its own {}", region_params_text(&p));
+        if let Some(problem) = p.applied_to(r).problem() {
+            msg += &format!(" (no temperatures: {problem})");
+        }
+        Ok(msg)
     }
 
     pub fn remove_measurement(&mut self, index: usize) -> Result<String, String> {
@@ -1856,7 +1961,8 @@ impl Session {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let m = doc.measurements.get(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?;
         let path = m.shape.path().ok_or_else(|| format!("{} is a {}: only lines and polylines have a profile", m.display_label(), kind(&m.shape)))?;
-        Ok(measure::profile(&doc.t, &path))
+        let t = self.read_by(m).ok_or("no file is open")?;
+        Ok(measure::profile(&t, &path))
     }
 
     /// [`Session::profile`] as CSV: a header, then one row per sample: distance along the path and x, y (thermal
@@ -2005,7 +2111,7 @@ fn check_placed(t: &Thermogram, shape: &Shape) -> Result<(), String> {
     }
     if matches!(shape, Shape::Ellipse { .. } | Shape::Polygon { .. }) {
         let mut any = false;
-        Measurement { label: String::new(), shape: shape.clone() }.for_each_pixel(t, |_, _| any = true);
+        Measurement { label: String::new(), shape: shape.clone(), parameters: None }.for_each_pixel(t, |_, _| any = true);
         if !any {
             return Err(format!("this {} holds no pixel's centre", kind(shape)));
         }
@@ -2048,6 +2154,42 @@ impl ParamsChange {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// A change to a measurement's own parameters ([`Session::set_region_params`]): for each, `None` leaves it as it
+/// is, `Some(None)` makes it follow the image's again, `Some(Some(v))` gives it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RegionChange {
+    /// Object emissivity, 0.01..1.
+    pub emissivity: Option<Option<f64>>,
+    /// Reflected apparent temperature, °C.
+    pub reflected: Option<Option<f64>>,
+    /// Object distance, metres.
+    pub distance: Option<Option<f64>>,
+}
+
+impl RegionChange {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Every one back to the image's.
+    pub const IMAGE: RegionChange = RegionChange { emissivity: Some(None), reflected: Some(None), distance: Some(None) };
+}
+
+/// A measurement's own parameters in words: "emissivity 0.95, reflected 20 °C".
+pub fn region_params_text(p: &RegionParameters) -> String {
+    let mut parts = Vec::new();
+    if let Some(e) = p.emissivity {
+        parts.push(format!("emissivity {e}"));
+    }
+    if let Some(v) = p.reflected_c {
+        parts.push(format!("reflected {v} °C"));
+    }
+    if let Some(d) = p.distance_m {
+        parts.push(format!("distance {d} m"));
+    }
+    parts.join(", ")
 }
 
 fn kind(shape: &Shape) -> &'static str {

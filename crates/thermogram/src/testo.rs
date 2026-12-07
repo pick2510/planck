@@ -318,7 +318,7 @@ impl<'a> Fields<'a> {
                 && let Some((x, y)) = self.point(&format!("MeasPoints/{key}/Position"))
             {
                 #[allow(clippy::cast_precision_loss)] // pixel positions
-                out.push(Measurement { label, shape: Shape::Spot { x: x as f32 + 0.5, y: y as f32 + 0.5 } });
+                out.push(Measurement { label, shape: Shape::Spot { x: x as f32 + 0.5, y: y as f32 + 0.5 }, parameters: None });
             }
         };
         for (key, label) in SPOTS {
@@ -331,7 +331,11 @@ impl<'a> Fields<'a> {
             && h > 0
         {
             #[allow(clippy::cast_precision_loss)] // pixel positions
-            out.push(Measurement { label: "Centre box".to_owned(), shape: Shape::Area { x: x as f32, y: y as f32, w: w as f32, h: h as f32 } });
+            out.push(Measurement {
+                label: "Centre box".to_owned(),
+                shape: Shape::Area { x: x as f32, y: y as f32, w: w as f32, h: h as f32 },
+                parameters: None,
+            });
         }
         out
     }

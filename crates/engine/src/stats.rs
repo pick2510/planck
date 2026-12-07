@@ -64,18 +64,16 @@ impl Session {
             return Err("there are no measurements".to_owned());
         }
         let t = &doc.t;
+        let readings = self.readings();
         Ok(doc
             .measurements
             .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                let reading = m.read(t);
-                Row {
-                    m,
-                    camera: t.measurements.iter().any(|f| f.shape == m.shape && f.display_label() == m.display_label()),
-                    reading,
-                    uncertainty: reading.and_then(|_| self.reading_uncertainty(i)).map(|b| [b.min.combined_k, b.max.combined_k, b.mean.combined_k]),
-                }
+            .zip(readings.iter())
+            .map(|(m, (reading, budget))| Row {
+                m,
+                camera: t.measurements.iter().any(|f| f.shape == m.shape && f.display_label() == m.display_label()),
+                reading: *reading,
+                uncertainty: reading.and(budget.as_ref()).map(|b| [b.min.combined_k, b.max.combined_k, b.mean.combined_k]),
             })
             .collect())
     }
@@ -124,8 +122,12 @@ impl Session {
                 o.insert("stdDev".to_owned(), r.reading.map_or(Value::Null, |r| num(r.std_dev)));
                 o.insert("variance".to_owned(), r.reading.map_or(Value::Null, |r| num(r.variance)));
                 // How the temperatures read are spread: counts in equal bins from the lowest to the highest.
-                let histogram = r.m.histogram(t, DEFAULT_BINS);
+                let histogram = self.read_by(r.m).and_then(|t| r.m.histogram(&t, DEFAULT_BINS));
                 o.insert("histogram".to_owned(), histogram.map_or(Value::Null, |h| json!({ "lo": num(h.lo), "hi": num(h.hi), "counts": h.counts })));
+                // Its own parameters, which it was read with instead of the image's (only when it has any).
+                if let Some(p) = &r.m.parameters {
+                    o.insert("parameters".to_owned(), Value::Object(crate::analysis::region_params_json(p)));
+                }
                 if uncertain {
                     o.insert(
                         "uncertainty".to_owned(),
@@ -260,6 +262,12 @@ fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool) -> String {
     if uncertain {
         header.extend(["u_min_k", "u_max_k", "u_mean_k"]);
     }
+    // A measurement's own parameters, when any has some: empty where it follows the image's.
+    let own = rows.iter().any(|r| r.m.parameters.is_some());
+    if own {
+        header.extend(["own_emissivity", "own_reflected_celsius", "own_distance_m"]);
+    }
+    let f64_exact = |v: Option<f64>| v.map(|v| decimal(format!("{v}"))).unwrap_or_default();
     let mut out = header.join(&s.to_string());
     out.push_str("\r\n");
     for r in rows {
@@ -280,6 +288,10 @@ fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool) -> String {
         if uncertain {
             let [min, max, mean] = r.uncertainty.map_or([None; 3], |u| u.map(Some));
             cells.extend([min, max, mean].map(f64_cell));
+        }
+        if own {
+            let p = r.m.parameters.unwrap_or_default();
+            cells.extend([p.emissivity, p.reflected_c, p.distance_m].map(f64_exact));
         }
         out.push_str(&cells.join(&s.to_string()));
         out.push_str("\r\n");

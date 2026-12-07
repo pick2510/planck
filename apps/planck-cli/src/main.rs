@@ -868,6 +868,9 @@ struct MeasurementReport {
     label: String,
     shape: planck_thermogram::Shape,
     celsius: Option<planck_thermogram::measure::Reading>,
+    /// Its own parameters, which it is read with instead of the image's (only when it has any).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parameters: Option<planck_thermogram::RegionParameters>,
     /// With --u-…: the reading's standard uncertainties (k = 1), propagated from the uncertainties given; `null`
     /// where unknown (a moved parameter leaves a pixel it reads without a temperature both ways).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -918,9 +921,14 @@ fn run(command: Command) -> Result<String, String> {
                     .map(|(i, m)| MeasurementReport {
                         label: m.display_label(),
                         shape: m.shape.clone(),
-                        celsius: m.read(t),
-                        uncertainty: s.doc().and_then(|d| d.propagation.as_ref()).filter(|_| m.read(t).is_some()).map(|_| s.reading_uncertainty(i)),
-                        histogram: bins.map(|b| m.histogram(t, b)),
+                        celsius: s.readings().get(i).and_then(|r| r.0),
+                        parameters: m.parameters,
+                        uncertainty: s
+                            .doc()
+                            .and_then(|d| d.propagation.as_ref())
+                            .filter(|_| s.readings().get(i).is_some_and(|r| r.0.is_some()))
+                            .map(|_| s.reading_uncertainty(i)),
+                        histogram: bins.map(|b| s.read_by(m).and_then(|t| m.histogram(&t, b))),
                     })
                     .collect(),
                 histogram_celsius: bins.map(|b| histogram::image(t, b)),
@@ -1109,7 +1117,7 @@ fn run(command: Command) -> Result<String, String> {
                 }
                 let d = doc(&s)?;
                 let m = d.measurements.get(i).ok_or("no such measurement")?;
-                json(&Profile { label: m.display_label(), celsius: m.read(&d.t), samples: s.profile(i)? })
+                json(&Profile { label: m.display_label(), celsius: s.readings().get(i).and_then(|r| r.0), samples: s.profile(i)? })
             } else {
                 let csv = String::from_utf8(s.profile_csv(i)?).map_err(|e| e.to_string())?;
                 Ok(csv.trim_end().to_owned())
@@ -1327,8 +1335,9 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
         let given: Vec<String> = p.inputs().iter().map(|(i, u)| format!("{} {}", i.label(), i.format(*u))).collect();
         lines.push(format!("uncertainties assumed (k = 1): {}", given.join(", ")));
     }
+    let readings = s.readings();
     for (i, meas) in measurements.iter().enumerate() {
-        let r = meas.read(t);
+        let r = readings.get(i).and_then(|r| r.0);
         let u = s.reading_uncertainty(i);
         let unknown = u.is_none() && d.propagation.is_some();
         let pm = |b: Option<&Budget>| match b {
@@ -1350,6 +1359,9 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
             ),
         };
         lines.push(format!("measurement {}: {v}", meas.display_label()));
+        if let Some(p) = &meas.parameters {
+            lines.push(format!("  read with its own {}", planck_engine::region_params_text(p)));
+        }
         // Where the mean's uncertainty comes from (the shares of the minimum and maximum are in --json).
         if let (Some(u), Some(_)) = (&u, r) {
             lines.push(format!("  mean's {}", budget_text(&u.mean, Unit::Celsius)));
@@ -1357,7 +1369,7 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
         if let (false, Some(r)) = (matches!(meas.shape, planck_thermogram::Shape::Spot { .. }), r) {
             lines.push(format!("  median {}, 5th–95th percentile {} – {}, standard deviation {:.2} K", c(r.median), c(r.p5), c(r.p95), r.std_dev));
         }
-        if let Some(h) = bins.and_then(|b| meas.histogram(t, b)) {
+        if let Some(h) = bins.and_then(|b| s.read_by(meas).and_then(|t| meas.histogram(&t, b))) {
             lines.push(format!("  {}", histogram_text(&h)));
         }
     }

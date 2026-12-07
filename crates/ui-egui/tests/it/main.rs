@@ -2884,3 +2884,47 @@ fn a_project_is_named_in_the_header_and_its_files_fill_the_strip() {
     assert_eq!(h.state().session().folder().len(), 3);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_measurements_own_parameters_are_ticked_and_typed_in_the_parameters_card() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    // The measurements in view.
+    h.state_mut().command("ui.card", &json!({ "card": "image", "on": false })).unwrap();
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [10, 35, 25, 15], "name": "Pipe" }] })).unwrap();
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    // Nothing selected: nothing to give its own.
+    assert!(h.query_by_label_contains("Select a measurement to give it parameters of its own").is_some());
+    h.get_by_label("Pipe").click();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().selected(), Some(0));
+    h.get_by_role_and_label(Role::Button, "Parameters").click();
+    h.run_steps(6);
+    assert!(h.query_by_label("Own parameters of Pipe").is_some());
+    let image = h.state().session().readings()[0].0.unwrap();
+    // Ticked: its own, the image's value to start with, so nothing is read otherwise yet.
+    h.get_by_label("Give Pipe its own emissivity").click();
+    h.run_steps(3);
+    let own = h.state().session().doc().unwrap().measurements[0].parameters.unwrap();
+    let file_e = h.state().session().doc().unwrap().t.metadata.radiometry.unwrap().emissivity;
+    assert_eq!(own.emissivity, Some(file_e));
+    assert_eq!(own.reflected_c, None);
+    assert_eq!(h.state().session().readings()[0].0.unwrap().mean.to_bits(), image.mean.to_bits());
+    // Typed: read with it.
+    h.get_by_label("Own emissivity of Pipe").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Own emissivity of Pipe").type_text("0.3");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session().doc().unwrap().measurements[0].parameters.unwrap().emissivity, Some(0.3));
+    assert!(h.state().session().readings()[0].0.unwrap().mean > image.mean, "a lower emissivity, a warmer reading");
+    // Unticked: the image's again.
+    h.get_by_label("Give Pipe its own emissivity").click();
+    h.run_steps(3);
+    assert!(h.state().session().doc().unwrap().measurements[0].parameters.is_none());
+    assert_eq!(h.state().session().readings()[0].0.unwrap().mean.to_bits(), image.mean.to_bits());
+}
