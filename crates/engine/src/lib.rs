@@ -1611,8 +1611,8 @@ impl Session {
         .map_err(|e| e.to_string())
     }
 
-    /// Never write over the thermogram being viewed, or a saved analysis: an error naming which, for a save to
-    /// `path`. Every save the engine makes checks it; a screen saving bytes of its own calls it too.
+    /// Never write over the thermogram being viewed, a saved analysis (by name or content), or a camera's thermogram
+    /// under any name (by content): an error naming which, for a save to `path`. Every save the engine makes checks it; a screen saving bytes of its own calls it too.
     pub fn refuse_input(&self, path: &Path) -> Result<(), String> {
         if let Some(doc) = self.doc.as_ref()
             && planck_thermogram::same_file(path, &doc.path)
@@ -1631,7 +1631,9 @@ impl Session {
             return Err("refusing to write over a .json file (a saved analysis); choose another name".to_owned());
         }
         // A saved analysis under any other name (Save Analysis As takes one without .json too), by what it holds.
-        refuse_analysis(path)
+        refuse_analysis(path)?;
+        // Any other thermogram a camera wrote, by what it holds (whatever its name).
+        refuse_camera_file(path)
     }
 }
 
@@ -1763,18 +1765,16 @@ pub(crate) enum Peek {
     Bytes(Vec<u8>),
 }
 
-/// Reads the destination `path` (through links) if it is a plain file of at most `cap` bytes: opened without
-/// waiting (a pipe put there since the check would block the open), checked again once open, and read no further
-/// than `cap`.
-pub(crate) fn peek(path: &Path, cap: u64) -> Peek {
-    use std::io::Read;
-    let unreadable = |e: std::io::Error| Peek::Unreadable(format!("cannot read {} to check it: {e}; choose another name", path.display()));
+/// Opens the existing destination `path` (through links) for reading, if it is a plain file: opened without waiting
+/// (a pipe put there since the check would block the open), and checked again once open. `None` when there is none
+/// there, or no plain file.
+fn open_existing(path: &Path) -> Result<Option<(std::fs::File, u64)>, String> {
+    let unreadable = |e: std::io::Error| format!("cannot read {} to check it: {e}; choose another name", path.display());
     match std::fs::metadata(path) {
-        Ok(m) if !m.is_file() => return Peek::NotFile,
-        Ok(m) if m.len() > cap => return Peek::TooLarge,
+        Ok(m) if !m.is_file() => return Ok(None),
         Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Peek::Missing,
-        Err(e) => return unreadable(e),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(unreadable(e)),
     }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -1785,17 +1785,43 @@ pub(crate) fn peek(path: &Path, cap: u64) -> Peek {
     }
     let file = match options.open(path) {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Peek::Missing,
-        Err(e) => return unreadable(e),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(unreadable(e)),
     };
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return Peek::NotFile;
+    match file.metadata() {
+        Ok(m) if m.is_file() => Ok(Some((file, m.len()))),
+        _ => Ok(None),
     }
+}
+
+/// Reads the existing destination `path` (through links) if it is a plain file of at most `cap` bytes, no further
+/// than `cap` ([`open_existing`]).
+pub(crate) fn peek(path: &Path, cap: u64) -> Peek {
+    use std::io::Read;
+    let file = match open_existing(path) {
+        Ok(Some((_, len))) if len > cap => return Peek::TooLarge,
+        Ok(Some((file, _))) => file,
+        // A folder, pipe or device, or nothing.
+        Ok(None) => return if std::fs::metadata(path).is_ok() { Peek::NotFile } else { Peek::Missing },
+        Err(e) => return Peek::Unreadable(e),
+    };
     let mut bytes = Vec::new();
     if let Err(e) = file.take(cap.saturating_add(1)).read_to_end(&mut bytes) {
-        return unreadable(e);
+        return Peek::Unreadable(format!("cannot read {} to check it: {e}; choose another name", path.display()));
     }
     if bytes.len() as u64 > cap { Peek::TooLarge } else { Peek::Bytes(bytes) }
+}
+
+/// The file at `path` (through links) is not a camera's thermogram, by what it holds whatever its name (another
+/// name for one, a hard link say, would be written over in place): an error if it is, or if it can't be read to
+/// tell. planck's own TIFF and 16-bit PNG exports may be written over.
+pub(crate) fn refuse_camera_file(path: &Path) -> Result<(), String> {
+    match open_existing(path)? {
+        Some((file, len)) if planck_thermogram::is_camera_file(std::io::BufReader::new(&file), len) => {
+            Err("refusing to write over a camera's thermogram; choose another name".to_owned())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The file at `path` (through links) is not a saved analysis: an error if it is JSON with `"planck": "analysis"`,

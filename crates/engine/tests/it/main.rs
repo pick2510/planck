@@ -1581,3 +1581,49 @@ fn a_json_export_never_writes_over_a_saved_analysis_or_other_json() {
     // A CSV export still refuses every .json name.
     assert!(s.run("export.measurements", &json!({ "path": out, "format": "csv" })).unwrap_err().contains("saved analysis"));
 }
+
+#[test]
+fn no_export_writes_over_a_camera_thermogram_under_another_name() {
+    let dir = temp_dir("camera-alias");
+    let _cleanup = Cleanup(dir.clone());
+    let file = dir.join("a.tiff");
+    tiff(&file, 8, 6, 20.0);
+    let mut s = opened(&file);
+    s.run("measure.add", &json!({"items": [{"shape": [1, 1]}]})).unwrap();
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testfiles");
+    // The camera's own formats, under any name: a hard link writes in place, whatever the name says.
+    for (sample, alias) in [("flir_c2.jpg", "notes.txt"), ("infratec_varioscan-hr_camera-raw.irb", "render.png"), ("IR000574.BMT", "stats.csv")] {
+        let copy = dir.join(sample);
+        std::fs::copy(samples.join(sample), &copy).unwrap();
+        let before = std::fs::read(&copy).unwrap();
+        let alias = dir.join(alias);
+        std::fs::hard_link(&copy, &alias).unwrap();
+        let mut tries = vec![
+            ("export.temperatures", json!({ "path": alias, "format": "csv" })),
+            ("export.temperatures", json!({ "path": alias, "format": "tiff" })),
+            ("export.measurements", json!({ "path": alias, "format": "json" })),
+            ("export.measurements", json!({ "path": alias, "format": "csv" })),
+        ];
+        if alias.ends_with("render.png") {
+            tries.push(("export.render", json!({ "path": alias })));
+        }
+        for (id, params) in tries {
+            // (A JSON export under a thermogram's name is refused by that name first.)
+            assert!(s.run(id, &params).unwrap_err().contains("thermogram"), "{sample}: {id} {params}");
+        }
+        assert_eq!(std::fs::read(&copy).unwrap(), before, "{sample}");
+        std::fs::remove_file(&alias).unwrap();
+    }
+    // planck's own exports are thermograms too, and are written over again as before.
+    for name in ["t.tiff", "t.png"] {
+        let out = dir.join(name);
+        s.run("export.temperatures", &json!({ "path": out })).unwrap();
+        s.run("export.temperatures", &json!({ "path": out })).unwrap();
+        assert!(Thermogram::open(&out).is_ok(), "{name}");
+    }
+    // So is an ordinary photo, and a picture planck rendered.
+    let photo = dir.join("photo.jpg");
+    std::fs::write(&photo, b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xFF\xD9").unwrap();
+    s.run("export.render", &json!({ "path": photo })).unwrap();
+    s.run("export.render", &json!({ "path": photo })).unwrap();
+}

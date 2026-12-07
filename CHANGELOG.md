@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- No export writes over a camera's thermogram under another name: an existing destination that holds a radiometric
+  JPEG, an FFF container, an InfraTec IRB or a Testo BMT is refused by what it holds, whatever it is called (a hard
+  link named `notes.txt` or `render.png`, say, or a command with `"format"` and any name). Before, only the open
+  thermogram was refused this way. `planck-cli thumbnail` checks its output as the exports do (before, it checked
+  only that it wasn't its own input). planck's own TIFF and 16-bit PNG exports, and ordinary pictures, are written over
+  as before.
 - Ellipses and polygons (roadmap P1): draw your own ellipses and polygon regions. Measure › Ellipse adds an ellipse
   in the middle of the view, or Ctrl+Shift+drag (Cmd+Shift+drag on a Mac) draws one; drag its outline to move it, a
   corner of its box to resize it. Measure › Polygon: click the corners; clicking the first again, a double-click or
