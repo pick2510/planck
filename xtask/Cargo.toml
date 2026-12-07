@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Repository checks: the crate layering (cargo xtask layers) and all checks before a commit (cargo xtask ci)"
+description = "Repository checks and chores: the crate layering (cargo xtask layers), all checks before a commit (cargo xtask ci), WebAssembly parity (cargo xtask web-parity) and moving changelog entries in at release (cargo xtask changelog)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

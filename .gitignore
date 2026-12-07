@@ -37,3 +37,7 @@
 
 # Agent tool files
 /.claude/
+
+# Left by an interrupted cargo xtask changelog
+/CHANGELOG.md.new
+/CHANGELOG.md.lock
