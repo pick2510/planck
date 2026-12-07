@@ -64,11 +64,13 @@ impl Access {
             Kind::Read => std::fs::canonicalize(&joined).map_err(|e| format!("{}: {e}", path.display()))?,
             Kind::Write => {
                 // The path as given must end in a plain name: `components` drops a trailing `/` or `/.`, which name
-                // a folder (and would make the link check below follow a link), so its last segment is compared too.
+                // a folder (and would make the link check below follow a link), so the text's last segment is looked
+                // at too. (Only for those: on Windows `C:out.csv` has no separator, and its name is still `out.csv`.)
                 let text = path.as_os_str().to_string_lossy();
                 let last = text.rsplit(std::path::is_separator).next().unwrap_or_default();
+                let names_folder = matches!(last, "" | "." | "..");
                 let name = match joined.components().next_back() {
-                    Some(Component::Normal(n)) if n.to_string_lossy() == last => n.to_owned(),
+                    Some(Component::Normal(n)) if !names_folder => n.to_owned(),
                     // `.`, `..`, a root or a trailing separator: a folder.
                     _ => return Err(format!("{} is a folder, not a file", path.display())),
                 };

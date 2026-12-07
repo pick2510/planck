@@ -316,7 +316,8 @@ fn browsing_past_the_last_file_says_so() {
     let (_d, mut s) = setup("browse-end");
     run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
     let e = run(&mut s, "file.next", json!({})).unwrap_err();
-    assert!(!e.contains("still running") && e.len() > "file.next: ".len(), "{e}");
+    // The session's own reason, not a generic one.
+    assert!(e.contains("Last thermogram in the folder"), "{e}");
     assert!(s.session().doc().unwrap().path.ends_with("t.png"));
 }
 
@@ -331,6 +332,15 @@ fn browsing_goes_on_past_the_search_limit() {
     for i in 0..30 {
         std::fs::write(d.0.join(format!("in/m{i:02}.png")), &valid[..valid.len() / 2]).unwrap();
     }
+    // The premise: one search alone stops at its limit there, without reaching t.png.
+    let mut alone = planck_engine::Session::default();
+    alone.open(&d.0.join("in/a.png"), true).unwrap();
+    alone.step(1).unwrap();
+    while alone.searching().is_some() {
+        alone.poll();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(alone.search_paused(1), "{}", alone.status);
     run(&mut s, "file.open", json!({ "path": "a.png" })).unwrap();
     let said = run(&mut s, "file.next", json!({})).unwrap();
     let now = &s.session().doc().unwrap().path;

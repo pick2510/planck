@@ -15,6 +15,9 @@ use crate::{Server, base64, text};
 /// no other message is read meanwhile (a ping, file.stopSearch); work still running goes on between calls.
 const SETTLE: Duration = Duration::from_secs(10);
 
+/// The least time left for which a paused folder search is taken up again within a call.
+const MIN_STEP: Duration = Duration::from_millis(200);
+
 const NAMES: &[&str] = &["list_commands", "run_command", "inspect", "temperature_at", "profile", "histogram", "view"];
 
 pub(crate) fn exists(name: &str) -> bool {
@@ -192,6 +195,15 @@ fn busy(s: &Session) -> bool {
 
 /// That work done, or `deadline` passed: whether it is still running.
 fn settle(s: &mut Session, deadline: Instant) -> bool {
+    settle_on(s, deadline, busy)
+}
+
+/// The folder search (or open) done, or `deadline` passed, whatever else runs (the fit): whether it still runs.
+fn settle_search(s: &mut Session, deadline: Instant) -> bool {
+    settle_on(s, deadline, |s| s.searching().is_some())
+}
+
+fn settle_on(s: &mut Session, deadline: Instant, busy: fn(&Session) -> bool) -> bool {
     loop {
         s.poll();
         if !busy(s) {
@@ -222,7 +234,10 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     let mut message = s.run(id, &Value::Object(params)).map_err(|e| format!("{id}: {e}"))?;
     // One deadline for the whole call, a search continued past its limit included.
     let deadline = Instant::now() + SETTLE;
-    let mut running = settle(s, deadline);
+    let browse = matches!(id, "file.next" | "file.previous");
+    // Browsing waits for the search alone first (a fit still running must not hold up a paused search going on),
+    // then, below, for the rest.
+    let mut running = if browse { settle_search(s, deadline) } else { settle(s, deadline) };
     // As `planck-cli run`: a folder search that paused at its limit goes on, as pressing again would.
     let delta = match id {
         "file.next" => Some(1),
@@ -233,13 +248,16 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     if let Some(delta) = delta {
         // The search's own state decides (not other work, such as the fit, which may still run).
         while s.searching().is_none() && s.generation() == generation && s.search_paused(delta) && !s.status.starts_with("error: ") {
-            if Instant::now() >= deadline {
+            // A search is started only with time left to wait for some of it.
+            if Instant::now() + MIN_STEP >= deadline {
                 paused = true;
                 break;
             }
             s.step(delta)?;
-            running = settle(s, deadline);
+            // Whether it ended is the loop's condition (`searching`); what still runs is settled below.
+            settle_search(s, deadline);
         }
+        running = settle(s, deadline);
     }
     let mut notes: Vec<String> = earlier.into_iter().collect();
     if let Some(e) = s.status.strip_prefix("error: ") {
