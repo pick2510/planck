@@ -139,7 +139,7 @@ pub(crate) fn saved_len(shape: &Shape, limit: u64) -> u64 {
 /// Part of a sidecar quoted in a message: at most 40 characters (a hostile sidecar may hold megabytes in one).
 pub(crate) fn short(v: impl std::fmt::Display) -> String {
     let text = v.to_string();
-    match text.char_indices().nth(40) {
+    match text.char_indices().nth(planck_thermogram::formula::QUOTED) {
         Some((at, _)) => format!("{}…", text.get(..at).unwrap_or_default()),
         None => text,
     }
@@ -485,10 +485,12 @@ impl Session {
     /// The analysis has changed since the file was opened, its sidecar applied, or the analysis saved.
     pub fn unsaved(&self) -> bool {
         let Some(doc) = self.doc.as_ref() else { return false };
-        match (&doc.baseline, self.analysis_state()) {
-            (Some(base), Some(now)) => *base != now,
-            _ => false,
+        let Some((measurements, formulas, rest)) = &doc.baseline else { return false };
+        // The live measurements and formulas compared in place (asked every frame: nothing copied); the rest as saved.
+        if *measurements != doc.measurements || *formulas != doc.formulas {
+            return true;
         }
+        self.analysis_rest().is_ok_and(|now| *rest != now)
     }
 
     /// What became of the open file's sidecar.

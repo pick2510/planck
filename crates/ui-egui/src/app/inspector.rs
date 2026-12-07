@@ -46,6 +46,7 @@ impl App {
         let card_menu = self.values_menu(Place::Measurements(None));
         let params_menu = self.values_menu(Place::Parameters);
         let mut chosen: Option<values::Chosen> = None;
+        self.follow_formulas();
         let Some(doc) = self.session.doc() else { return };
         let t = &doc.t;
         let mut scale_change = None;
@@ -95,13 +96,10 @@ impl App {
         // A formula's name or text typed and confirmed (as `measure.setFormula` takes it), or one to remove.
         let mut set_formula: Option<Value> = None;
         let mut remove_formula: Option<(usize, String)> = None;
-        // What was typed belongs to the formula it was typed into: gone with it, or when another took its place.
-        if self.formula_edit.as_ref().is_some_and(|e| doc.formulas.get(e.index).is_none_or(|f| f.name != e.of)) {
-            self.formula_edit = None;
-        }
+        let scope = formula_scope(doc);
         let formula_edit = &mut self.formula_edit;
         let renaming = &mut self.renaming;
-        let typing = renaming.is_some() || formula_edit.is_some();
+        let typing = renaming.is_some() || !formula_edit.is_empty();
         let shown = card(ui, "Measurements", hidden, typing, |ui| {
             // One row per measurement at the pane's width: long values are cut (whole on hover) rather than
             // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
@@ -347,7 +345,7 @@ impl App {
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.label(egui::RichText::new("ƒ").strong().italics().color(tk.accent));
                             let width = ui.available_width().min(120.0);
-                            if let Some(name) = formula_field(ui, formula_edit, k, &f.name, FormulaField::Name, &f.name, width, tk.error) {
+                            if let Some(name) = formula_field(ui, formula_edit, (k, scope), &f.name, FormulaField::Name, &f.name, width, tk.error) {
                                 set_formula = Some(json!({ "index": k, "of": f.name, "name": name }));
                             }
                         });
@@ -356,7 +354,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
                     let width = ui.available_width();
-                    if let Some(text) = formula_field(ui, formula_edit, k, &f.name, FormulaField::Text, &f.text, width, tk.error) {
+                    if let Some(text) = formula_field(ui, formula_edit, (k, scope), &f.name, FormulaField::Text, &f.text, width, tk.error) {
                         set_formula = Some(json!({ "index": k, "of": f.name, "formula": text }));
                     }
                 });
@@ -762,11 +760,28 @@ impl App {
             self.run("measure.setDifference", &p);
         }
         if let Some(p) = set_formula {
-            // Applied: what was typed goes. Refused: it stays, marked, and the status says why.
-            if self.run("measure.setFormula", &p) {
-                self.formula_edit = None;
-            } else if let Some(e) = self.formula_edit.as_mut() {
-                e.bad = true;
+            // Applied: what was typed goes. Refused: it stays, marked, and the status says why. Either way, only that
+            // field's: what other formulas hold as typed stays as it is.
+            let index = p.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+            let field = if p.get("name").is_some() { FormulaField::Name } else { FormulaField::Text };
+            // Held aside while it runs (what follows each command would drop a field whose formula it finds renamed),
+            // then put back: under the new name when it was renamed.
+            let (held, others): (Vec<FormulaEdit>, Vec<FormulaEdit>) =
+                std::mem::take(&mut self.formula_edit).into_iter().partition(|e| Some(e.index) == index);
+            self.formula_edit = others;
+            let applied = self.run("measure.setFormula", &p);
+            let now = index.and_then(|i| self.session.doc()?.formulas.get(i)).map(|f| f.name.clone());
+            for mut e in held {
+                if e.field == field {
+                    if applied {
+                        continue;
+                    }
+                    e.bad = true;
+                }
+                if let (true, Some(n)) = (applied, &now) {
+                    e.of.clone_from(n);
+                }
+                self.formula_edit.push(e);
             }
         }
         // A local parameter typed for the measurement at its index before a removal moves those after it.
@@ -787,7 +802,7 @@ impl App {
             self.run("measure.addFormula", &json!({ "formula": format!("m[{}]", selected.unwrap_or(0)) }));
         }
         if let Some((k, of)) = remove_formula {
-            self.formula_edit = None;
+            self.formula_edit.retain(|e| e.index != k);
             self.run("measure.removeFormula", &json!({ "index": k, "of": of }));
         }
         if add_spot {
@@ -903,8 +918,9 @@ pub(crate) enum FormulaField {
     Text,
 }
 
-/// A formula's name or text as typed so far; `bad` once refused. `of` is the formula's name when typing started:
-/// should the formula at `index` be another by now (one above removed, by command or the ribbon), it is dropped.
+/// A formula's name or text as typed so far (one for each field typed into); `bad` once refused. `of` is the
+/// formula's name: a name's edit follows it when formulas above go, and an edit goes with its formula. `scope` is
+/// [`formula_scope`] when last seen: a text is dropped once a measurement or formula goes.
 #[derive(Debug, Clone)]
 pub(crate) struct FormulaEdit {
     index: usize,
@@ -912,6 +928,45 @@ pub(crate) struct FormulaEdit {
     field: FormulaField,
     text: String,
     bad: bool,
+    scope: (usize, usize),
+}
+
+/// How many measurements and formulas there are: fewer than when a text was typed means one went, and with it what
+/// the text's names or places (`m[i]`, `f[i]`) named. Added ones come last, so they move nothing; nothing reorders
+/// them, and a new file or analysis drops what was typed.
+fn formula_scope(doc: &planck_engine::Doc) -> (usize, usize) {
+    (doc.measurements.len(), doc.formulas.len())
+}
+
+impl super::App {
+    /// What is typed into formulas, kept up with the engine after each command and before the card is drawn: it follows
+    /// its formula by name (names are unique among formulas, ignoring case) when those above go, and goes with it, so a
+    /// name taken anew never inherits it. A text goes whenever a measurement or formula goes, as what it named may be
+    /// gone or another in its place (by place, or by a name given anew); one added or renamed leaves it.
+    pub(super) fn follow_formulas(&mut self) {
+        if self.formula_edit.is_empty() {
+            return;
+        }
+        let Some(doc) = self.session.doc() else {
+            self.formula_edit.clear();
+            return;
+        };
+        let scope = formula_scope(doc);
+        self.formula_edit.retain_mut(|e| {
+            if e.field == FormulaField::Text && (scope.0 < e.scope.0 || scope.1 < e.scope.1) {
+                return false;
+            }
+            // Counted from here on, so an addition then a removal is still seen.
+            e.scope = scope;
+            match doc.formulas.iter().position(|f| f.name.to_lowercase() == e.of.to_lowercase()) {
+                Some(i) => {
+                    e.index = i;
+                    true
+                }
+                None => false,
+            }
+        });
+    }
 }
 
 /// A formula's name or text as a field: typed into freely, applied on Enter or a click elsewhere (returned then),
@@ -919,15 +974,16 @@ pub(crate) struct FormulaEdit {
 #[allow(clippy::too_many_arguments)]
 fn formula_field(
     ui: &mut egui::Ui,
-    edit: &mut Option<FormulaEdit>,
-    index: usize,
+    edits: &mut Vec<FormulaEdit>,
+    (index, scope): (usize, (usize, usize)),
     of: &str,
     field: FormulaField,
     current: &str,
     width: f32,
     error: egui::Color32,
 ) -> Option<String> {
-    let mine = edit.as_ref().filter(|e| e.index == index && e.field == field);
+    let at = edits.iter().position(|e| e.index == index && e.field == field);
+    let mine = at.and_then(|i| edits.get(i));
     let bad = mine.is_some_and(|e| e.bad);
     let mut text = mine.map_or_else(|| current.to_owned(), |e| e.text.clone());
     let mut te = egui::TextEdit::singleline(&mut text).desired_width(width).id_salt(("formula", index, field == FormulaField::Name));
@@ -940,16 +996,23 @@ fn formula_field(
     let what = if field == FormulaField::Name { "name" } else { "formula" };
     let r = named(ui.add(te), &format!("The {what} of formula {}", index + 1));
     let r = if bad { r.on_hover_text("Refused: see the status bar; Esc puts it back") } else { r.on_hover_text(current) };
-    if r.changed() {
-        *edit = Some(FormulaEdit { index, of: of.to_owned(), field, text: text.clone(), bad: false });
-    }
-    if r.lost_focus() {
-        let mine = edit.as_ref().is_some_and(|e| e.index == index && e.field == field);
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) || (mine && text == current) {
-            if mine {
-                *edit = None;
+    let at = match (r.changed(), at) {
+        (true, at) => {
+            let typed = FormulaEdit { index, of: of.to_owned(), field, text: text.clone(), bad: false, scope };
+            match at.and_then(|i| edits.get_mut(i)) {
+                Some(e) => *e = typed,
+                None => edits.push(typed),
             }
-        } else if mine && edit.as_ref().is_some_and(|e| !e.bad) {
+            at.or(edits.len().checked_sub(1))
+        }
+        (false, at) => at,
+    };
+    if r.lost_focus()
+        && let Some(i) = at
+    {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) || text == current {
+            edits.remove(i);
+        } else if edits.get(i).is_some_and(|e| !e.bad) {
             return Some(text);
         }
     }

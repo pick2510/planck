@@ -258,10 +258,10 @@ impl Scope<'_> {
         match (ms.as_slice(), fs.as_slice()) {
             ([i], []) => Ok(Ref::Measurement(*i)),
             ([], [i]) => Ok(Ref::Formula(*i)),
-            ([], []) => Err(format!("no measurement, formula above or parameter named {}", quote(name))),
+            ([], []) => Err(format!("no measurement, formula above or parameter named {}", quote(&cut(name)))),
             _ => Err(format!(
                 "{} names {} measurements and {} formulas above; write m[i] or f[i] (from 0) for the one meant",
-                quote(name),
+                quote(&cut(name)),
                 ms.len(),
                 fs.len()
             )),
@@ -356,6 +356,17 @@ fn is_identifier(s: &str) -> bool {
 /// `name` in double quotes, a `"` in it doubled.
 fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// The most characters of what was typed (or read from a file) an error message quotes.
+pub const QUOTED: usize = 40;
+
+/// `text` as an error quotes it: at most [`QUOTED`] characters, cut short with "…".
+fn cut(text: &str) -> String {
+    match text.char_indices().nth(QUOTED) {
+        Some((at, _)) => format!("{}…", text.get(..at).unwrap_or_default()),
+        None => text.to_owned(),
+    }
 }
 
 /// A number as written: the shorter of the plain and the exponent form, both read back exactly.
@@ -595,14 +606,14 @@ pub fn values(formulas: &[Formula], x: &Inputs) -> Vec<Option<f64>> {
 pub fn check_formula_name(name: &str, index: usize, formulas: &[String], measurements: &[String]) -> Result<String, String> {
     let name = check_name(name)?;
     if Param::parse(&name).is_some() {
-        return Err(format!("{name} is a parameter's name"));
+        return Err(format!("{} is a parameter's name", cut(&name)));
     }
     let key = name.to_lowercase();
     if formulas.iter().enumerate().any(|(i, f)| i != index && f.to_lowercase() == key) {
-        return Err(format!("{name} is already a formula's name"));
+        return Err(format!("{} is already a formula's name", cut(&name)));
     }
     if measurements.iter().any(|m| m.to_lowercase() == key) {
-        return Err(format!("{name} is already a measurement's name"));
+        return Err(format!("{} is already a measurement's name", cut(&name)));
     }
     Ok(name)
 }
@@ -632,8 +643,8 @@ impl Tok {
     fn describe(&self) -> String {
         match self {
             Tok::Num(v) => format!("the number {}", number_text(*v)),
-            Tok::Ident(s) => format!("the name {s}"),
-            Tok::Quoted(s) => format!("the name {}", quote(s)),
+            Tok::Ident(s) => format!("the name {}", cut(s)),
+            Tok::Quoted(s) => format!("the name {}", quote(&cut(s))),
             Tok::Place(k, i) => format!("{k}[{i}]"),
             Tok::Sym(c) => format!("\"{c}\""),
         }
@@ -674,9 +685,9 @@ fn lex(text: &str) -> Result<Vec<(Tok, usize)>, String> {
                 }
             }
             let s: String = cs.get(start..i).unwrap_or_default().iter().collect();
-            let v: f64 = s.parse().map_err(|_| format!("at character {at}: {s} is not a number"))?;
+            let v: f64 = s.parse().map_err(|_| format!("at character {at}: {} is not a number", cut(&s)))?;
             if !v.is_finite() {
-                return Err(format!("at character {at}: {s} is too large"));
+                return Err(format!("at character {at}: {} is too large", cut(&s)));
             }
             out.push((Tok::Num(v), at));
         } else if c.is_alphabetic() || c == '_' {
@@ -864,8 +875,8 @@ impl Parser<'_> {
                 Ok(e)
             }
             Tok::Ident(name) if self.is('(') => {
-                let f =
-                    Func::parse(&name).ok_or_else(|| format!("at character {at}: {name} is no function (abs, sqrt, pow, min, max and avg are)"))?;
+                let f = Func::parse(&name)
+                    .ok_or_else(|| format!("at character {at}: {} is no function (abs, sqrt, pow, min, max and avg are)", cut(&name)))?;
                 self.at += 1;
                 self.deeper()?;
                 let mut args = vec![self.sum()?];
@@ -914,8 +925,9 @@ impl Parser<'_> {
                 ));
             };
             self.at += 1;
-            let q = Quantity::parse(&id)
-                .ok_or_else(|| format!("at character {id_at}: {id} is no statistic (max, min, mean, median, p5, p95, std, var or pixels are)"))?;
+            let q = Quantity::parse(&id).ok_or_else(|| {
+                format!("at character {id_at}: {} is no statistic (max, min, mean, median, p5, p95, std, var or pixels are)", cut(&id))
+            })?;
             Some(q)
         } else {
             None
