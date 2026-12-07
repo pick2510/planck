@@ -37,4 +37,6 @@
 
 # Agent tool files
 /.claude/
+
+# Left by cargo xtask changelog if putting the new CHANGELOG.md in place fails
 /CHANGELOG.md.new
