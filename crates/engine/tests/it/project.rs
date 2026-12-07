@@ -52,9 +52,7 @@ fn a_project_holds_its_files_analyses_in_one_file() {
 
     // Saving goes into the project; the sidecars stay as they were.
     s.run("file.openAt", &json!({"index": 1})).unwrap();
-    while s.searching().is_some() {
-        s.poll();
-    }
+    settled(&mut s);
     assert_eq!(labels(&s), ["FromSidecar"]);
     s.run("measure.rename", &json!({"name": "FromSidecar", "to": "InProject"})).unwrap();
     assert_eq!(s.run("analysis.save", &Value::Null).unwrap(), "Saved the analysis to the project survey.planck-project.json");
@@ -107,7 +105,7 @@ fn a_project_is_written_only_where_it_may_be_and_read_only_if_it_is_one() {
     // Not its name, not over another file, not over the thermogram.
     let other = dir.join("notes.planck-project.json");
     std::fs::write(&other, "{\"planck\": \"analysis\"}").unwrap();
-    for (path, why) in [(dir.join("p.json"), "planck-project.json"), (other.clone(), "not a planck project")] {
+    for (path, why) in [(dir.join("p.json"), "planck-project.json"), (other.clone(), "can't read it as a project")] {
         let e = s.run("project.new", &json!({"path": path})).unwrap_err();
         assert!(e.contains(why), "{e}");
     }
@@ -166,7 +164,10 @@ fn a_file_named_through_dot_dot_is_the_projects_own() {
 
 /// Waits for a background open or folder search to end.
 fn settled(s: &mut Session) {
+    let start = std::time::Instant::now();
     while s.searching().is_some() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(60), "the background open or search never ended");
+        std::thread::sleep(std::time::Duration::from_millis(2));
         s.poll();
     }
 }
@@ -573,4 +574,158 @@ fn no_project_under_a_read_guard() {
     let other = dir.join("q.planck-project.json");
     assert!(s.run("project.new", &json!({"path": other})).unwrap_err().contains("limited to a folder"));
     assert!(!other.exists() && s.project().is_none());
+}
+
+/// A project takes in only saved analyses: other JSON beside a file, or one nested deeper than a project can hold,
+/// is left out (the file is then held as it is), and the project still opens.
+#[test]
+fn a_project_takes_in_saved_analyses_only() {
+    let dir = temp_dir("project-takes");
+    let _cleanup = Cleanup(dir.clone());
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b, c) = (dir.join("a.tiff"), dir.join("b.tiff"), dir.join("c.tiff"));
+    for f in [&a, &b, &c] {
+        tiff(f, 8, 6, 10.0);
+    }
+    std::fs::write(sidecar_path(&b), r#"{"note": "survey"}"#).unwrap();
+    let deep = format!(r#"{{"planck": "analysis", "x": {}1{}}}"#, "[".repeat(126), "]".repeat(126));
+    std::fs::write(sidecar_path(&c), deep).unwrap();
+    let p = dir.join("p.planck-project.json");
+    opened(&a).run("project.new", &json!({"path": p})).unwrap();
+    let saved = read(&p);
+    assert_eq!(saved["files"][1]["analysis"], Value::Null, "not an analysis");
+    assert_eq!(saved["files"][2]["analysis"], Value::Null, "too deep for a project");
+    let mut s = Session::default();
+    s.run("project.open", &json!({"path": p})).unwrap();
+    let mut s = Session::default();
+    s.use_project(&p).unwrap();
+    s.open(&b, false).unwrap();
+    assert!(matches!(s.sidecar_state(), SidecarState::None), "b opens as it is");
+}
+
+/// `replace` writes over a planck project, not over any JSON marked as one.
+#[test]
+fn replace_writes_only_over_a_project_planck_reads() {
+    let dir = temp_dir("project-replace-check");
+    let _cleanup = Cleanup(dir.clone());
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.tiff");
+    tiff(&a, 8, 6, 10.0);
+    let p = dir.join("p.planck-project.json");
+    let notes = r#"{"planck": "project", "notes": "survey notes"}"#;
+    std::fs::write(&p, notes).unwrap();
+    let e = opened(&a).run("project.new", &json!({"path": p, "replace": true})).unwrap_err();
+    assert!(e.contains("can't read it as a project"), "{e}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), notes);
+}
+
+/// A read guard closes an open project: its list and analyses would reach past it.
+#[test]
+fn a_read_guard_closes_the_project() {
+    let dir = temp_dir("project-guard-closes");
+    let _cleanup = Cleanup(dir.clone());
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.tiff"), dir.join("b.tiff"));
+    tiff(&a, 8, 6, 10.0);
+    tiff(&b, 8, 6, 20.0);
+    let p = dir.join("p.planck-project.json");
+    let mut s = opened(&a);
+    s.run("project.new", &json!({"path": p})).unwrap();
+    assert_eq!(s.position(), Some((0, 2)));
+    // A guard that lets a.tiff be read, not b.tiff.
+    s.set_read_guard(Some(std::sync::Arc::new(|p: &Path| p.file_name().is_some_and(|n| n == "a.tiff"))));
+    assert!(s.project().is_none());
+    assert_eq!(s.position(), Some((0, 1)), "the folder listed again, as the guard lets it");
+    // As a closed project leaves it: the sidecar wasn't read, so a plain save doesn't write over one there.
+    assert!(matches!(s.sidecar_state(), SidecarState::None));
+    std::fs::write(sidecar_path(&a), "{}").unwrap();
+    let e = s.run("analysis.save", &Value::Null).unwrap_err();
+    assert!(e.contains("opened without it"), "{e}");
+    assert_eq!(std::fs::read_to_string(sidecar_path(&a)).unwrap(), "{}");
+}
+
+/// Opening a project tries at most as many files that are there but don't open as ←/→ would.
+#[test]
+fn opening_a_project_gives_up_after_as_many_failed_reads_as_the_arrows() {
+    let dir = temp_dir("project-open-bound");
+    let _cleanup = Cleanup(dir.clone());
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = dir.join("z.tiff");
+    tiff(&good, 8, 6, 10.0);
+    let mut files: Vec<String> = (0..planck_engine::folder::MAX_FAILED_OPENS).map(|i| format!("bad{i:02}.tiff")).collect();
+    for f in &files {
+        std::fs::write(dir.join(f), b"not a thermogram").unwrap();
+    }
+    // Missing files cost nothing and aren't counted.
+    files.insert(0, "gone.tiff".to_owned());
+    let p = dir.join("p.planck-project.json");
+    let list = |names: &[String]| -> Vec<Value> { names.iter().map(|n| json!({"path": n, "analysis": null})).collect() };
+    let mut all = files.clone();
+    all.push("z.tiff".to_owned());
+    std::fs::write(&p, json!({"planck": "project", "version": 1, "files": list(&all)}).to_string()).unwrap();
+    let e = Session::default().run("project.open", &json!({"path": p})).unwrap_err();
+    assert!(e.contains("weren't tried"), "{e}");
+    // One failed read fewer, and the good file is reached.
+    let mut fewer = files.clone();
+    fewer.pop();
+    fewer.push("z.tiff".to_owned());
+    std::fs::write(&p, json!({"planck": "project", "version": 1, "files": list(&fewer)}).to_string()).unwrap();
+    let msg = Session::default().run("project.open", &json!({"path": p})).unwrap();
+    assert!(msg.contains("z.tiff"), "{msg}");
+}
+
+/// A missing file named through a linked folder's `..` stays apart from the file of its name elsewhere, so the
+/// project still opens.
+#[cfg(unix)]
+#[test]
+fn a_missing_file_through_a_link_is_not_taken_for_another() {
+    let dir = temp_dir("project-missing-link");
+    let _cleanup = Cleanup(dir.clone());
+    let (survey, archive) = (dir.join("survey"), dir.join("archive"));
+    std::fs::create_dir_all(archive.join("sub")).unwrap();
+    std::fs::create_dir_all(&survey).unwrap();
+    tiff(&survey.join("a.tiff"), 8, 6, 10.0);
+    tiff(&archive.join("a.tiff"), 8, 6, 30.0);
+    std::os::unix::fs::symlink(archive.join("sub"), survey.join("link")).unwrap();
+    let via = survey.join("link").join("..").join("a.tiff");
+    let p = dir.join("p.planck-project.json");
+    opened(&survey.join("a.tiff")).run("project.new", &json!({"path": p, "files": [survey.join("a.tiff"), via]})).unwrap();
+    std::fs::remove_file(archive.join("a.tiff")).unwrap();
+    let mut s = Session::default();
+    let msg = s.run("project.open", &json!({"path": p})).unwrap();
+    assert!(msg.contains("a.tiff"), "{msg}");
+    assert_eq!(s.position(), Some((0, 2)));
+}
+
+/// A project reached through a linked folder is saved where it was read from: if the link is pointed elsewhere
+/// meanwhile, even at an identical project, nothing is written.
+#[cfg(unix)]
+#[test]
+fn a_save_never_follows_a_link_changed_since() {
+    let dir = temp_dir("project-retarget");
+    let _cleanup = Cleanup(dir.clone());
+    let (one, two) = (dir.join("one"), dir.join("two"));
+    for d in [&one, &two] {
+        std::fs::create_dir_all(d).unwrap();
+        tiff(&d.join("a.tiff"), 8, 6, 10.0);
+    }
+    let link = dir.join("survey");
+    std::os::unix::fs::symlink(&one, &link).unwrap();
+    let p = link.join("p.planck-project.json");
+    opened(&link.join("a.tiff")).run("project.new", &json!({"path": p})).unwrap();
+    std::fs::copy(one.join("p.planck-project.json"), two.join("p.planck-project.json")).unwrap();
+    let before = std::fs::read(two.join("p.planck-project.json")).unwrap();
+    let mut s = Session::default();
+    s.run("project.open", &json!({"path": p})).unwrap();
+    // The link now points at the other survey, whose project is byte for byte the same.
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&two, &link).unwrap();
+    s.run("measure.add", &json!({"items": [{"shape": [1, 1], "name": "One"}]})).unwrap();
+    let e = s.run("analysis.save", &Value::Null).unwrap_err();
+    assert!(e.contains("another file"), "{e}");
+    assert_eq!(std::fs::read(two.join("p.planck-project.json")).unwrap(), before, "the other survey's project is untouched");
+    // With the link as it was, the save goes through.
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&one, &link).unwrap();
+    s.run("analysis.save", &Value::Null).unwrap();
 }

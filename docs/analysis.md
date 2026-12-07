@@ -91,9 +91,10 @@ it belongs to, what is refused) holds for it.
 - **Making one.** *New project…* (File menu; command `project.new` with `path`, and `files` to name them, else the
   open file's folder as listed (also while a project is open), without ordinary images that have a thermogram's extension) writes the project at once: the open file with its analysis as it is now (it counts
   as saved, and stays shown), each other file with the analysis the project open holds for it, else its sidecar if
-  it has one that reads as an analysis, else none. The files must include the open one, and their names must be
+  it has one that is a saved analysis (marked `"planck": "analysis"`, and not nested deeper than a project can
+  hold), else none. The files must include the open one, and their names must be
   text (UTF-8, without NUL). The name must end in `.planck-project.json`. A file already there is replaced only when it is a
-  planck project and the command says `"replace": true` (the viewer's save dialog asks first), and never when it is
+  planck project that planck reads as one and the command says `"replace": true` (the viewer's save dialog asks first), and never when it is
   the project open.
 - **While it is open**, the header names it, the folder strip and ←/→ go through its files in its order (each is
   tried, also one the folder's search would pass over as a photo), a file
@@ -102,7 +103,9 @@ it belongs to, what is refused) holds for it.
   sidecar). *Save analysis as…* still writes a sidecar where asked; to the project's own name it saves into the
   project. An analysis is never saved over a project (also one named as a sidecar, also with `"replace": true`),
   nor over a file larger than any analysis (16 MiB), which planck can't tell from one. The thermograms and their
-  sidecars are never written. A project opened through a link is saved to the file linked to.
+  sidecars are never written. A project opened through a link is saved to the file linked to; if a link in its path is pointed elsewhere
+  after it was opened, a save writes nothing and says so (open it again; where planck can resolve links, so not in a
+  WebAssembly build).
 - **Kept, not written over.** An analysis the project holds that this file refuses (another image's, a newer
   planck's) is reported as a refused sidecar is, and the file opens as it is. A plain save keeps it; *Save analysis
   as…* to the project's name, or `analysis.save` with `"replace": true`, replaces it; saving or applying a sidecar
@@ -113,7 +116,8 @@ it belongs to, what is refused) holds for it.
   (the viewer asks first, and the changes are let go of); to keep them, *Save analysis as…* to a file of their own,
   open the project again, and apply it with *Apply analysis…*. (Two planck windows saving the same project within
   the same moment can still both pass this check; one of their writes then wins.)
-- *Open project…* (`project.open`) shows its first file that opens; the viewer asks first about changes not saved.
+- *Open project…* (`project.open`) shows its first file that opens (after as many files there that don't open as
+  ←/→ would read, 20, it gives up and says so); the viewer asks first about changes not saved.
   *Add files to the project…* (`project.add` with `paths`; a file listed already is left as it is) and
   `project.remove` (`path`; not the open file) change it and save it at once. *Close the project*
   (`project.close`) keeps the open file, lists its folder again, and makes saving write the sidecar (one already
@@ -122,7 +126,8 @@ it belongs to, what is refused) holds for it.
 - `planck-cli`: `--project PATH` takes the named file's analysis from the project instead of its sidecar (an error
   when the project doesn't list the file); `run … --cmd analysis.save` saves into it. Not with `--analysis` or
   `--no-analysis`.
-- **In a browser** there are no folders to name, so there are no projects.
+- **In a browser** there are no folders to name, so there are no projects. Nor over MCP, or wherever reading is
+  limited to a folder: a project lists files past it.
 
 ```json
 {

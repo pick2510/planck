@@ -351,12 +351,20 @@ impl Session {
     /// Limits which files on disk this session reads (see [`folder::ReadGuard`]); applies to files opened from now
     /// on, their folders and the analyses beside them. A folder already open keeps its list and the guard it was read
     /// with (a later file.openAt or browse in it too) until a file is opened anew ([`Session::open`],
-    /// [`Session::open_files`]): set it before the first open. Analysis projects are refused under a guard.
+    /// [`Session::open_files`]): set it before the first open. Analysis projects are refused under a guard, and
+    /// one open is closed ([`Session::close_project`]: its file then saves to its sidecar only as one opened without
+    /// it, and its folder is listed again, as the guard lets it).
     pub fn set_read_guard(&mut self, guard: folder::ReadGuard) {
+        let guarded = guard.is_some();
         self.read_guard = guard;
+        // A project open lists and reads its files past the guard.
+        if guarded && self.project.is_some() {
+            let _ = self.close_project();
+        }
     }
 
-    /// Whether a file's sidecar is applied when it opens (default: yes). Off, files open as the camera wrote them.
+    /// Whether a file's sidecar is applied when it opens (default: yes). Off, a file opens without its sidecar; a
+    /// file of the open project still gets the project's analysis (closing the project leaves that out too).
     pub fn set_read_sidecars(&mut self, on: bool) {
         self.read_sidecars = on;
     }

@@ -32,6 +32,9 @@ pub(crate) struct Project {
     /// The file as last read or written here (length, time changed): one changed since by another window or
     /// `planck-cli` is not written over.
     stamp: Option<Stamp>,
+    /// The project file as it resolved (links followed) when last read or written here: a link in its path changed
+    /// since to point elsewhere would make a save write another project.
+    real: Option<PathBuf>,
 }
 
 /// A project's revision: its length and a hash of its bytes (not the time it changed, which a copy or a sync may
@@ -103,6 +106,14 @@ impl Project {
     /// Writes the project to its path (under a temporary name first, then renamed over the old one); a large one
     /// without spaces.
     fn write(&mut self) -> Result<(), String> {
+        if let (Some(real), Ok(now)) = (&self.real, std::fs::canonicalize(&self.path))
+            && now != *real
+        {
+            return Err(format!(
+                "{} now leads to another file (a link in its path was changed); nothing written: open it again (Open project…)",
+                file_name(&self.path)
+            ));
+        }
         if let Some(seen) = self.stamp
             && read_project(&self.path).ok().flatten().map(|t| stamp_of(t.as_bytes())) != Some(seen)
         {
@@ -126,6 +137,7 @@ impl Project {
         analysis::write_replacing(&self.path, &text).map_err(|e| format!("cannot save {}: {e}", file_name(&self.path)))?;
         // What this write made, whatever another process writes after it.
         self.stamp = Some(stamp_of(&text));
+        self.real = std::fs::canonicalize(&self.path).ok();
         Ok(())
     }
 
@@ -133,9 +145,16 @@ impl Project {
     /// are named once each, and whose analyses are objects (each checked only when its file opens).
     fn read(path: &Path) -> Result<Project, String> {
         let path = project_path(path);
+        let text = read_project(&path)?.ok_or_else(|| format!("{} does not exist", file_name(&path)))?;
+        let mut project = Self::parse(path, &text)?;
+        project.real = std::fs::canonicalize(&project.path).ok();
+        Ok(project)
+    }
+
+    /// The project at `path` (already made absolute) whose text is `text`; see [`Project::read`].
+    fn parse(path: PathBuf, text: &str) -> Result<Project, String> {
         let name = file_name(&path);
-        let text = read_project(&path)?.ok_or_else(|| format!("{name} does not exist"))?;
-        let v: Value = serde_json::from_str(&text).map_err(|e| format!("{name} is not a planck project: {e}"))?;
+        let v: Value = serde_json::from_str(text).map_err(|e| format!("{name} is not a planck project: {e}"))?;
         let o = v.as_object().ok_or_else(|| format!("{name} is not a planck project"))?;
         if o.get("planck").and_then(Value::as_str) != Some(KIND) {
             return Err(format!("{name} is not a planck project (\"planck\": \"project\" is missing)"));
@@ -174,7 +193,7 @@ impl Project {
             files.push(Entry { path: p, analysis });
         }
         // The revision of the very bytes read.
-        Ok(Project { path, files, stamp: Some(stamp_of(text.as_bytes())) })
+        Ok(Project { path, files, stamp: Some(stamp_of(text.as_bytes())), real: None })
     }
 }
 
@@ -245,7 +264,21 @@ pub(crate) fn not_for_an_analysis(path: &Path) -> Option<String> {
 pub(crate) fn key(path: &Path) -> PathBuf {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let l = lexical(&abs);
-    if l == abs || std::fs::metadata(&abs).is_err() || planck_thermogram::same_file(&l, &abs) { l } else { abs }
+    if l == abs || planck_thermogram::same_file(&l, &abs) {
+        return l;
+    }
+    // A file not there (or not reachable): by name only where its folder is the same either way, so a missing file
+    // is never taken for another one of its name.
+    // (Neither folder there either: by name, so the key stays the same once they appear.)
+    let same_folder = match (abs.parent(), l.parent()) {
+        (Some(d), Some(ld)) => match (std::fs::metadata(d).is_ok(), std::fs::metadata(ld).is_ok()) {
+            (true, true) => planck_thermogram::same_file(ld, d),
+            (false, false) => true,
+            _ => false,
+        },
+        _ => false,
+    };
+    if std::fs::metadata(&abs).is_err() && same_folder { l } else { abs }
 }
 
 /// Where a project is read and written: [`key`], and a project reached through a link is the file linked to, so a
@@ -303,8 +336,25 @@ fn read_project(path: &Path) -> Result<Option<String>, String> {
 /// one (it would be refused when the file opens; the project then holds the file as it is).
 fn sidecar_value(file: &Path) -> Option<Value> {
     match crate::peek(&analysis::sidecar_path(file), analysis::MAX_LEN) {
-        crate::Peek::Bytes(b) => serde_json::from_slice::<Value>(&b).ok().filter(Value::is_object),
+        // A saved analysis (marked so), nested no deeper than the project's reader takes within a project.
+        crate::Peek::Bytes(b) => serde_json::from_slice::<Value>(&b)
+            .ok()
+            .filter(|v| v.get("planck").and_then(Value::as_str) == Some("analysis"))
+            .filter(|v| depth(v) <= MAX_ANALYSIS_DEPTH),
         _ => None,
+    }
+}
+
+/// How deep an analysis a project takes in may nest: the JSON reader stops at 128 levels, and a project holds each
+/// analysis three levels down (the project, its `files`, the entry).
+const MAX_ANALYSIS_DEPTH: usize = 120;
+
+/// How deeply `v` nests (a number, text or the like: 0).
+fn depth(v: &Value) -> usize {
+    match v {
+        Value::Array(a) => 1 + a.iter().map(depth).max().unwrap_or(0),
+        Value::Object(o) => 1 + o.values().map(depth).max().unwrap_or(0),
+        _ => 0,
     }
 }
 
@@ -350,9 +400,10 @@ impl Session {
         }
         match read_project(path) {
             Ok(None) => Ok(()),
-            Ok(Some(text)) => match serde_json::from_str::<Value>(&text) {
-                Ok(v) if v.get("planck").and_then(Value::as_str) == Some(KIND) => Ok(()),
-                _ => Err(format!("refusing to write over {}: it is not a planck project", short(&name))),
+            // Only over a project planck reads as one (not any JSON marked so).
+            Ok(Some(text)) => match Project::parse(project_path(path), &text) {
+                Ok(_) => Ok(()),
+                Err(e) => Err(format!("refusing to write over {}: planck can't read it as a project ({})", short(&name), short(e))),
             },
             Err(e) => Err(format!("refusing to write over {}: {e}", short(&name))),
         }
@@ -414,7 +465,7 @@ impl Session {
             count(&mut total, analysis.as_ref())?;
             entries.push(Entry { path: f, analysis });
         }
-        let mut project = Project { path, files: entries, stamp: None };
+        let mut project = Project { path, files: entries, stamp: None, real: None };
         project.write()?;
         let n = project.files.len();
         let name = file_name(&project.path);
@@ -489,14 +540,28 @@ impl Session {
         let project = self.project.as_ref().ok_or("no project is open")?;
         let (name, paths) = (file_name(&project.path), project.paths());
         let mut failed = Vec::new();
+        // Files read in vain, as ←/→ count them: each may be large, and this runs while the viewer waits. A file
+        // not there costs nothing and isn't counted.
+        let mut read = 0;
         for p in &paths {
+            if read == crate::folder::MAX_FAILED_OPENS {
+                return Err(format!(
+                    "none of {name}'s first {read} thermograms there opens (and the rest weren't tried): {}",
+                    short(failed.join("; "))
+                ));
+            }
             match self.open(p, false) {
                 Ok(msg) => {
                     self.list(paths.clone());
                     let skipped = if failed.is_empty() { String::new() } else { format!(" ({} could not be opened)", failed.len()) };
                     return Ok(format!("Project {name}: {msg}{skipped}"));
                 }
-                Err(e) => failed.push(format!("{}: {e}", file_name(p))),
+                Err(e) => {
+                    if std::fs::metadata(p).is_ok() {
+                        read += 1;
+                    }
+                    failed.push(format!("{}: {e}", file_name(p)));
+                }
             }
         }
         Err(format!("none of {name}'s thermograms opens: {}", short(failed.join("; "))))
@@ -560,7 +625,9 @@ impl Session {
         self.project_refused = None;
         if let Some(doc) = self.doc.as_mut() {
             doc.sidecar = analysis::SidecarState::None;
-            let folder = crate::folder::list_or_self(&doc.path);
+            let path = doc.path.clone();
+            let folder = crate::folder::list_or_self(&path);
+            let folder = folder.into_iter().filter(|p| *p == path || crate::folder::admitted(&self.read_guard, p)).collect();
             self.list(folder);
         }
         Ok(format!("Closed the project {}", file_name(&project.path)))
