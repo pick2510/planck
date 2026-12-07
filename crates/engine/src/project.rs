@@ -81,12 +81,12 @@ impl Project {
     /// The entry for `path`, compared with `.` and `..` left out, as the project holds its paths.
     pub fn entry(&self, path: &Path) -> Option<&Entry> {
         let path = key(path);
-        self.files.iter().find(|e| e.path == path)
+        self.files.iter().find(|e| names(&e.path, &path))
     }
 
     fn entry_mut(&mut self, path: &Path) -> Option<&mut Entry> {
         let path = key(path);
-        self.files.iter_mut().find(|e| e.path == path)
+        self.files.iter_mut().find(|e| names(&e.path, &path))
     }
 
     /// The project as written: each path relative to the project's folder where it can be, with `/` between its
@@ -122,6 +122,9 @@ impl Project {
                 file_name(&self.path)
             ));
         }
+        // Entries that have come to name one file (see [`names`]): the first is kept, as [`Project::entry`] finds it.
+        let mut seen = std::collections::HashSet::new();
+        self.files.retain(|e| seen.insert(key(&e.path)));
         let v = self.to_json();
         // Without spaces first, stopping at the limit; with them only when that stays well under it.
         let too_large = || format!("the project would be over {} MiB; not saved", MAX_LEN >> 20);
@@ -142,7 +145,8 @@ impl Project {
     }
 
     /// Reads the project at `path` (made absolute): refused unless it is one, of this version, whose thermograms
-    /// are named once each, and whose analyses are objects (each checked only when its file opens).
+    /// are named once each (but of two that have come to name one file since, one absolute through `..`, the first
+    /// is kept), and whose analyses are objects (each checked only when its file opens).
     fn read(path: &Path) -> Result<Project, String> {
         let path = project_path(path);
         let text = read_project(&path)?.ok_or_else(|| format!("{} does not exist", file_name(&path)))?;
@@ -173,6 +177,8 @@ impl Project {
         }
         let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
         let mut files: Vec<Entry> = Vec::with_capacity(list.len());
+        // Whether each entry kept was written with a `..`.
+        let mut dotted_at: Vec<bool> = Vec::with_capacity(list.len());
         for (i, f) in list.iter().enumerate() {
             let at = |what: &str| format!("{name}: file {}: {what}", i + 1);
             let f = f.as_object().ok_or_else(|| at("an object with path and analysis is expected"))?;
@@ -186,10 +192,18 @@ impl Project {
                 Some(a @ Value::Object(_)) => Some(a.clone()),
                 Some(_) => return Err(at("analysis is a saved analysis (an object) or null")),
             };
+            // Written as planck keeps a name whose `..` it couldn't resolve by name: absolute, `..` and all.
+            let dotted = Path::new(p).is_absolute() && Path::new(p).components().any(|c| c == Component::ParentDir);
             let p = key(&dir.join(p));
-            if files.iter().any(|e| e.path == p) {
+            if let Some(i) = files.iter().position(|e| e.path == p) {
+                // Two names through `..` that have come to be one file (a folder made since, a link pointed
+                // elsewhere): the first is kept, as an open project takes it. Any other name twice is refused.
+                if dotted || dotted_at.get(i).copied().unwrap_or(false) {
+                    continue;
+                }
                 return Err(at(&format!("{} is listed twice", short(file_name(&p)))));
             }
+            dotted_at.push(dotted);
             files.push(Entry { path: p, analysis });
         }
         // The revision of the very bytes read.
@@ -279,6 +293,13 @@ pub(crate) fn key(path: &Path) -> PathBuf {
         _ => false,
     };
     if std::fs::metadata(&abs).is_err() && same_folder { l } else { abs }
+}
+
+/// Whether the entry held as `stored` is the file whose [`key`] is `file`: one kept with its `..` (its folder wasn't
+/// there, or isn't the same by name) is keyed again as it is now, so it still matches once its folder appears, and
+/// never another file's.
+fn names(stored: &Path, file: &Path) -> bool {
+    stored == file || (stored.components().any(|c| c == Component::ParentDir) && key(stored) == file)
 }
 
 /// Where a project is read and written: [`key`], and a project reached through a link is the file linked to, so a
@@ -607,7 +628,7 @@ impl Session {
             return Err("this file is open: open another of the project's first".to_owned());
         }
         let before = project.files.len();
-        project.files.retain(|e| e.path != file);
+        project.files.retain(|e| !names(&e.path, &file));
         if project.files.len() == before {
             return Err(format!("{} is not in the project", short(file_name(&file))));
         }
@@ -668,10 +689,15 @@ impl Session {
         if let Some(e) = project.entry_mut(&file) {
             e.analysis = Some(v);
         }
+        let before = project.files.len();
         if let Err(e) = project.write() {
             return Some(Err(e));
         }
         let name = file_name(&project.path);
+        // A write that left out an entry naming a file listed before it (see [`names`]): listed again.
+        if project.files.len() != before {
+            self.list(project.paths());
+        }
         self.project = Some(project);
         if let Some(doc) = self.doc.as_mut() {
             doc.sidecar = analysis::SidecarState::Applied;

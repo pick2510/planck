@@ -147,7 +147,9 @@ it belongs to, what is refused) holds for it.
   file (a folder reached through a link, or a file missing, which can't be checked). A folder is not an entry.
   Either form is read. A `..` in a project's own name is resolved as the folders are on disk. `analysis` is a saved analysis
   (checked when its file opens) or `null`: the file as it is.
-- Refused: another `planck` value, a version this planck doesn't know, any other key, a path given twice, an
+- Refused: another `planck` value, a version this planck doesn't know, any other key, a path given twice (but when
+  an absolute one through `..`, kept so because its folder wasn't there, has since come to name a file listed too,
+  the first of the two is kept), an
   analysis that isn't an object or `null`, a project over 256 MiB or one that is no plain file; one whose files
   none open.
 

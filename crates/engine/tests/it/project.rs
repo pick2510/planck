@@ -729,3 +729,59 @@ fn a_save_never_follows_a_link_changed_since() {
     std::os::unix::fs::symlink(&one, &link).unwrap();
     s.run("analysis.save", &Value::Null).unwrap();
 }
+
+/// A file added through a folder that isn't there yet (`pending/../b.tiff`) is still the project's once the folder
+/// appears.
+#[test]
+fn a_file_named_through_a_folder_made_later_stays_the_projects() {
+    let dir = temp_dir("project-pending");
+    let _cleanup = Cleanup(dir.clone());
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.tiff");
+    tiff(&a, 8, 6, 10.0);
+    let p = dir.join("p.planck-project.json");
+    let mut s = opened(&a);
+    s.run("project.new", &json!({"path": p})).unwrap();
+    let pending = dir.join("pending").join("..").join("b.tiff");
+    s.run("project.add", &json!({"paths": [pending]})).unwrap();
+    std::fs::create_dir_all(dir.join("pending")).unwrap();
+    tiff(&dir.join("b.tiff"), 8, 6, 20.0);
+    s.open(&dir.join("b.tiff"), false).unwrap();
+    assert!(s.project().is_some(), "b.tiff is the project's");
+    s.open(&a, false).unwrap();
+    s.run("project.remove", &json!({"path": dir.join("b.tiff")})).unwrap();
+    assert_eq!(read(&p)["files"].as_array().unwrap().len(), 1);
+}
+
+/// Two entries that come to name one file (one through a folder made later) keep the project readable: the first
+/// is kept, as the open project takes it, and a save writes it once.
+#[test]
+fn entries_that_come_to_name_one_file_keep_the_project_readable() {
+    let dir = temp_dir("project-collide");
+    let _cleanup = Cleanup(dir.clone());
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.tiff"), dir.join("b.tiff"));
+    tiff(&a, 8, 6, 10.0);
+    let p = dir.join("p.planck-project.json");
+    let mut s = opened(&a);
+    s.run("project.new", &json!({"path": p})).unwrap();
+    s.run("project.add", &json!({"paths": [dir.join("pending").join("..").join("b.tiff")]})).unwrap();
+    tiff(&b, 8, 6, 20.0);
+    s.run("project.add", &json!({"paths": [b]})).unwrap();
+    assert_eq!(read(&p)["files"].as_array().unwrap().len(), 3, "apart while pending isn't there");
+    std::fs::create_dir_all(dir.join("pending")).unwrap();
+    // Read as it is: the first of the two is kept.
+    let mut other = Session::default();
+    other.run("project.open", &json!({"path": p})).unwrap();
+    assert_eq!(other.position(), Some((0, 2)));
+    // Saved: once, and listed so.
+    s.run("analysis.save", &Value::Null).unwrap();
+    assert_eq!(read(&p)["files"].as_array().unwrap().len(), 2);
+    assert_eq!(s.position(), Some((0, 2)));
+    // A relative `..` (as planck writes a file in a sibling folder) named twice by hand is still refused.
+    std::fs::create_dir_all(dir.join("sib")).unwrap();
+    let sib = dir.join("sib").join("q.planck-project.json");
+    std::fs::write(&sib, json!({"planck": "project", "version": 1, "files": [{"path": "../a.tiff"}, {"path": "../a.tiff"}]}).to_string()).unwrap();
+    let e = Session::default().run("project.open", &json!({"path": sib})).unwrap_err();
+    assert!(e.contains("listed twice"), "{e}");
+}
