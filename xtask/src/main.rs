@@ -1,5 +1,6 @@
 //! `cargo xtask layers`: the crates depend only downwards, and nothing below the UI layer knows a GUI toolkit.
-//! `cargo xtask ci`: every check to run before a commit (fmt, clippy, tests, layers, licences).
+//! `cargo xtask ci`: every check to run before a commit (fmt, clippy, tests, layers, licences, changelog entries).
+//! `cargo xtask changelog`: the entries waiting in `changelog.d/` moved into `CHANGELOG.md`, when cutting a release.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -43,8 +44,9 @@ fn main() -> ExitCode {
         "layers" => layers(),
         "ci" => ci(),
         "web-parity" => web_parity(),
+        "changelog" => changelog(),
         _ => {
-            eprintln!("usage: cargo xtask <layers|ci|web-parity>");
+            eprintln!("usage: cargo xtask <layers|ci|web-parity|changelog>");
             return ExitCode::from(2);
         }
     };
@@ -149,7 +151,112 @@ fn ci() -> Result<(), String> {
         println!("skipped clippy for the browser: rustup target add wasm32-unknown-unknown to check it");
     }
     layers()?;
+    let n = changelog_entries()?.len();
+    println!("changelog ok: {n} entr{} waiting in {FRAGMENTS}/", if n == 1 { "y" } else { "ies" });
     run(cargo, &["deny", "check", "licenses"])
+}
+
+/// Where each change's changelog entry waits until a release: one file per change (`NAME.md`, named after its branch),
+/// so changes made side by side never edit the same lines. `README.md` there says how.
+const FRAGMENTS: &str = "changelog.d";
+
+/// The workspace's folder.
+fn root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// The entries waiting in [`FRAGMENTS`], newest first (see [`added`]), each checked: one or more items of a
+/// Markdown list (`- ` first, continued lines indented by two spaces), as `CHANGELOG.md` holds them.
+fn changelog_entries() -> Result<Vec<(std::path::PathBuf, String)>, String> {
+    let dir = root().join(FRAGMENTS);
+    let mut found = Vec::new();
+    for e in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let path = e.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if name == "README.md" || name.starts_with('.') {
+            continue;
+        }
+        if !name.ends_with(".md") {
+            return Err(format!("{FRAGMENTS}/{name}: an entry is a .md file"));
+        }
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{FRAGMENTS}/{name}: {e}"))?;
+        let text = checked_entry(&text).map_err(|e| format!("{FRAGMENTS}/{name}: {e}"))?;
+        found.push((path, text));
+    }
+    // Newest first, as CHANGELOG.md lists them: by when git first took each file in (one not committed yet is
+    // newest), then by name.
+    let mut dated: Vec<(i64, std::path::PathBuf, String)> = found.into_iter().map(|(p, t)| (added(&p), p, t)).collect();
+    dated.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(dated.into_iter().map(|(_, p, t)| (p, t)).collect())
+}
+
+/// When git first took `path` in (seconds since 1970); one it doesn't know yet, or with git missing: now.
+fn added(path: &std::path::Path) -> i64 {
+    let out = Command::new("git").args(["log", "--diff-filter=A", "--format=%ct", "--"]).arg(path).current_dir(root()).output();
+    out.ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().last().and_then(|l| l.trim().parse().ok()))
+        .unwrap_or(i64::MAX)
+}
+
+/// An entry's text, trimmed at its end, if it has the form of `CHANGELOG.md`'s items.
+fn checked_entry(text: &str) -> Result<String, String> {
+    let text = text.replace("\r\n", "\n");
+    let text = text.trim_end();
+    if !text.starts_with("- ") {
+        return Err("an entry starts with \"- \", as an item of CHANGELOG.md's list".to_owned());
+    }
+    if let Some(l) = text.lines().find(|l| !(l.starts_with("- ") || l.starts_with("  ") || l.is_empty())) {
+        return Err(format!("each line starts an item (\"- \") or continues one (two spaces): {l:?}"));
+    }
+    Ok(text.to_owned())
+}
+
+/// `changelog` (with `\n` line ends) with `entries` put at the top of its Unreleased section; after a release, which
+/// gave that section its version, a new one is begun above the first release.
+fn with_entries(changelog: &str, entries: &[String]) -> Result<String, String> {
+    let changelog = changelog.replace("\r\n", "\n");
+    let heading = "## Unreleased\n\n";
+    let (before, after) = match changelog.find(heading) {
+        Some(at) => changelog.split_at(at + heading.len()),
+        // One written otherwise (no blank line after it, spaces): not taken for missing.
+        None if changelog.lines().any(|l| l.trim() == "## Unreleased") => {
+            return Err("CHANGELOG.md's \"## Unreleased\" heading isn't followed by a blank line; add one".to_owned());
+        }
+        None => {
+            let at = changelog.find("\n## ").map(|i| i + 1).ok_or("CHANGELOG.md has neither an Unreleased section nor a release")?;
+            let (head, rest) = changelog.split_at(at);
+            return with_entries(&format!("{head}{heading}{rest}"), entries);
+        }
+    };
+    let new: String = entries.iter().map(|t| format!("{t}\n")).collect();
+    // A heading right after the entries gets its blank line.
+    let gap = if after.starts_with("## ") { "\n" } else { "" };
+    Ok(format!("{before}{new}{gap}{after}"))
+}
+
+/// `cargo xtask changelog`: moves the entries waiting in [`FRAGMENTS`] to the top of `CHANGELOG.md`'s Unreleased
+/// section (newest first) and removes their files. Run when cutting a release, then give the section its version.
+fn changelog() -> Result<(), String> {
+    let entries = changelog_entries()?;
+    if entries.is_empty() {
+        println!("no entries waiting in {FRAGMENTS}/");
+        return Ok(());
+    }
+    let file = root().join("CHANGELOG.md");
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("CHANGELOG.md: {e}"))?;
+    let texts: Vec<String> = entries.iter().map(|(_, t)| t.clone()).collect();
+    // Written whole under another name, then put in place, so an interruption never leaves it cut short.
+    let temp = root().join("CHANGELOG.md.new");
+    std::fs::write(&temp, with_entries(&text, &texts)?).map_err(|e| format!("{}: {e}", temp.display()))?;
+    std::fs::rename(&temp, &file).map_err(|e| format!("CHANGELOG.md: {e}"))?;
+    // The entries are in CHANGELOG.md now: a file that can't be removed would add its entry twice next time.
+    let stuck: Vec<String> = entries.iter().filter(|(p, _)| std::fs::remove_file(p).is_err()).map(|(p, _)| p.display().to_string()).collect();
+    if !stuck.is_empty() {
+        return Err(format!("the entries are in CHANGELOG.md, but these files couldn't be removed; remove them by hand: {}", stuck.join(", ")));
+    }
+    println!("moved {} entr{} into CHANGELOG.md", entries.len(), if entries.len() == 1 { "y" } else { "ies" });
+    Ok(())
 }
 
 /// `cargo xtask web-parity`: WebAssembly computes what the desktop does. `planck-cli` built for WebAssembly (WASI,
@@ -361,4 +468,40 @@ fn run(program: &str, args: &[&str]) -> Result<(), String> {
     println!("$ cargo {}", args.join(" "));
     let status = Command::new(program).args(args).status().map_err(|e| format!("cargo {}: {e}", args.join(" ")))?;
     if status.success() { Ok(()) } else { Err(format!("cargo {} failed", args.join(" "))) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entry_is_a_list_item_or_several() {
+        assert_eq!(checked_entry("- One\n  more\n- Two\n\n").unwrap(), "- One\n  more\n- Two");
+        assert!(checked_entry("One").is_err());
+        assert!(checked_entry("- One\nnot indented").is_err());
+        assert!(checked_entry("").is_err());
+    }
+
+    #[test]
+    fn entries_go_on_top_of_unreleased_and_nothing_else_moves() {
+        let log = "# Changelog\n\n## Unreleased\n\n- Old\n\n## 0.1.0\n\n- First\n";
+        let out = with_entries(log, &["- A".to_owned(), "- B\n  more".to_owned()]).unwrap();
+        assert_eq!(out, "# Changelog\n\n## Unreleased\n\n- A\n- B\n  more\n- Old\n\n## 0.1.0\n\n- First\n");
+        assert!(with_entries("# Changelog\n", &["- A".to_owned()]).is_err());
+        // After a release: a new Unreleased section above it, a blank line before the release's heading.
+        let released = "# Changelog\n\n## 0.3.0 (2026-12-08)\n\n- Old\n";
+        assert_eq!(with_entries(released, &["- A".to_owned()]).unwrap(), "# Changelog\n\n## Unreleased\n\n- A\n\n## 0.3.0 (2026-12-08)\n\n- Old\n");
+        // An Unreleased heading written otherwise is refused, not doubled.
+        assert!(with_entries("# C\n\n## Unreleased\n- Old\n", &["- A".to_owned()]).is_err());
+        // Windows line ends, in the changelog and an entry.
+        assert_eq!(
+            with_entries("# C\r\n\r\n## Unreleased\r\n\r\n- Old\r\n", &[checked_entry("- A\r\n  b\r\n").unwrap()]).unwrap(),
+            "# C\n\n## Unreleased\n\n- A\n  b\n- Old\n"
+        );
+    }
+
+    #[test]
+    fn the_entries_waiting_here_have_the_form() {
+        changelog_entries().unwrap();
+    }
 }

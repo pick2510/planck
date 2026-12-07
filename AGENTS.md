@@ -146,9 +146,9 @@ the maintainer's decision. Tests generate their own synthetic files.
 
 `cargo xtask ci`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, clippy on the browser's code (`--target wasm32-unknown-unknown`, skipped with a note
-where that target isn't installed; CI always runs it), `cargo xtask layers`
-and `cargo deny check licenses`. For changes to reading, radiometry, composing or export, also `cargo xtask
-web-parity` (needs `rustup target add wasm32-wasip1` and Node).
+where that target isn't installed; CI always runs it), `cargo xtask layers`, the form of the changelog entries
+waiting in `changelog.d/`, and `cargo deny check licenses`. For changes to reading, radiometry, composing or
+export, also `cargo xtask web-parity` (needs `rustup target add wasm32-wasip1` and Node).
 
 GUI checks without a display (no Xvfb): `crates/ui-egui/tests/it` drives the real viewer headless with
 egui_kittest (clicks, keys, drags), and `ui_shot` renders it offscreen with wgpu from a script of steps:
@@ -157,3 +157,7 @@ egui_kittest (clicks, keys, drags), and `ui_shot` renders it offscreen with wgpu
 Screenshots for pull requests come from `ui_shot`. The viewer's `--screenshot out.png` still saves a real window.
 
 Before pushing: an independent review of the change, and screenshots for the maintainer.
+
+Changelog: a change adds its entry as `changelog.d/NAME.md` (named after its branch, `/` as `-`; form in
+[`changelog.d/README.md`](changelog.d/README.md)), not to `CHANGELOG.md`, so pull requests open side by side don't
+conflict there. `cargo xtask changelog` moves the entries into `CHANGELOG.md` when cutting a release.
