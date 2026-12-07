@@ -103,8 +103,9 @@ pub(crate) fn search(files: &Files, listed: Option<Vec<PathBuf>>, current: &Path
         if cancel.load(Ordering::Relaxed) {
             return Found::Failed("folder search cancelled".to_owned());
         }
-        // Ordinary images (and files gone since listing) are passed over quietly.
-        if files.probe(&path) {
+        // Ordinary images (and files gone since listing) are passed over quietly. A project's files were chosen:
+        // each is tried (a camera's file under another extension may open though the probe passes it over).
+        if !sorted || files.probe(&path) {
             match files.open(&path) {
                 Ok(t) => return Found::Opened { path, t: Box::new(t), folder, skipped },
                 Err(_) => skipped += 1,

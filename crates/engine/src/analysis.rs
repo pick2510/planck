@@ -452,12 +452,7 @@ impl Session {
         {
             return r;
         }
-        // Never over a project (its analyses would be lost).
-        if let Some(p) = path
-            && crate::project::is_project_file(p)
-        {
-            return Err(format!("refusing to write the analysis over {}: it is a planck project", file_name(p)));
-        }
+
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         if matches!(self.files, crate::folder::Files::Memory(..)) && path.is_none() {
             return Err("these files were given without a folder: save the analysis as a download".to_owned());
@@ -486,6 +481,10 @@ impl Session {
         }
         if planck_thermogram::same_file(&target, &doc.path) {
             return Err("refusing to write the analysis over the thermogram".to_owned());
+        }
+        // Never over a project (its analyses would be lost), nor over a file too large or unreadable to tell.
+        if let Some(why) = crate::project::not_for_an_analysis(&target) {
+            return Err(format!("refusing to write the analysis over {}: {why}", file_name(&target)));
         }
         // Nor over another one: a name with a thermogram's extension is refused.
         let ext = target.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
@@ -870,13 +869,17 @@ impl Session {
     /// status.
     pub(crate) fn apply_sidecar_on_open(&mut self) -> String {
         let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) else { return String::new() };
+        self.project_refused = None;
         // In a project: its analysis for the file, not the sidecar beside it.
         if let Some((project, analysis)) = self.project_analysis(&path) {
             let (state, msg) = match analysis.map(|a| a.to_string()) {
                 None => (SidecarState::None, String::new()),
                 Some(text) => match self.apply_analysis(&text) {
                     Ok(_) => (SidecarState::Applied, format!("; analysis from the project {project}")),
-                    Err(e) => (SidecarState::Refused(e.clone()), format!("; the project's analysis not applied: {e}")),
+                    Err(e) => {
+                        self.project_refused = Some((path.clone(), e.clone()));
+                        (SidecarState::Refused(e.clone()), format!("; the project's analysis not applied: {e}"))
+                    }
                 },
             };
             if let Some(doc) = self.doc.as_mut() {
@@ -970,6 +973,12 @@ fn recorded(data: &[u8]) -> Option<Image> {
 /// leaves the old one as it was. The temporary file is new (never one that is there already, such as a
 /// thermogram of that name): created only where nothing has the name, else the next name is tried.
 pub(crate) fn write_replacing(target: &Path, data: &[u8]) -> std::io::Result<()> {
+    write_replacing_seen(target, data).map(|_| ())
+}
+
+/// [`write_replacing`], giving the written file's metadata as it was before the rename put it in place (what this
+/// write made, whatever another process does to the name after).
+pub(crate) fn write_replacing_seen(target: &Path, data: &[u8]) -> std::io::Result<std::fs::Metadata> {
     use std::io::Write;
     // Not the process id: WASI has none.
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
@@ -987,7 +996,7 @@ pub(crate) fn write_replacing(target: &Path, data: &[u8]) -> std::io::Result<()>
             }
             Err(e) => return Err(e),
         };
-        let r = written.and_then(|()| std::fs::rename(&tmp, target));
+        let r = written.and_then(|()| std::fs::metadata(&tmp)).and_then(|meta| std::fs::rename(&tmp, target).map(|()| meta));
         if r.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }

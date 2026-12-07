@@ -300,3 +300,122 @@ fn a_project_of_a_folder_leaves_out_ordinary_images() {
     assert_eq!(s.folder().len(), 1);
     assert_eq!(s.position(), Some((0, 1)));
 }
+
+#[test]
+fn a_refused_analysis_in_the_project_outlives_what_is_done_to_the_sidecar() {
+    let dir = temp_dir("project-refused-kept");
+    let _cleanup = Cleanup(dir.clone());
+    let a = dir.join("a.tiff");
+    tiff(&a, 8, 6, 10.0);
+    let p = dir.join("p.planck-project.json");
+    let mut s = opened(&a);
+    s.run("project.new", &json!({"path": p})).unwrap();
+    let mut v = read(&p);
+    v["files"][0]["analysis"] = json!({"planck": "analysis", "version": 99});
+    std::fs::write(&p, v.to_string()).unwrap();
+    let mut s = Session::default();
+    s.run("project.open", &json!({"path": p})).unwrap();
+    // Saved as a sidecar beside it, then that sidecar applied: the project's entry is still kept on a plain save.
+    let side = sidecar_path(&a);
+    s.run("analysis.save", &json!({"path": side})).unwrap();
+    s.run("analysis.apply", &json!({"path": side})).unwrap();
+    let e = s.run("analysis.save", &Value::Null).unwrap_err();
+    assert!(e.contains("planck keeps it"), "{e}");
+    assert_eq!(read(&p)["files"][0]["analysis"]["version"], 99);
+    // A new project from here holds the file's analysis as it is now: its plain save works.
+    let q = dir.join("q.planck-project.json");
+    let mut t = Session::default();
+    t.run("project.open", &json!({"path": p})).unwrap();
+    t.run("project.new", &json!({"path": q})).unwrap();
+    t.run("analysis.save", &Value::Null).unwrap();
+    // Saved with replace: gone, and a plain save works from then on.
+    s.run("analysis.save", &json!({"replace": true})).unwrap();
+    s.run("measure.add", &json!({"items": [{"shape": [1, 1], "name": "After"}]})).unwrap();
+    s.run("analysis.save", &Value::Null).unwrap();
+    assert_eq!(read(&p)["files"][0]["analysis"]["measurements"][0]["name"], "After");
+}
+
+#[test]
+fn an_analysis_is_never_saved_over_a_project_or_a_file_too_large_to_tell() {
+    let dir = temp_dir("project-not-over");
+    let _cleanup = Cleanup(dir.clone());
+    let a = dir.join("a.tiff");
+    tiff(&a, 8, 6, 10.0);
+    let mut s = opened(&a);
+    // A project where the sidecar would go: not written over, even with replace.
+    let side = sidecar_path(&a);
+    let project = r#"{"planck":"project","version":1,"files":[]}"#;
+    std::fs::write(&side, project).unwrap();
+    let e = s.run("analysis.save", &json!({"replace": true})).unwrap_err();
+    assert!(e.contains("is a planck project"), "{e}");
+    assert_eq!(std::fs::read_to_string(&side).unwrap(), project);
+    // Larger than any analysis: planck can't tell what it is, so it stays.
+    let big = dir.join("big.json");
+    std::fs::write(&big, vec![b' '; (planck_engine::analysis::MAX_LEN + 1) as usize]).unwrap();
+    let e = s.run("analysis.save", &json!({"path": big})).unwrap_err();
+    assert!(e.contains("larger than any analysis"), "{e}");
+    assert_eq!(std::fs::metadata(&big).unwrap().len(), planck_engine::analysis::MAX_LEN + 1);
+}
+
+#[test]
+fn a_projects_file_the_folder_probe_passes_over_is_still_reached() {
+    let dir = temp_dir("project-probe");
+    let _cleanup = Cleanup(dir.clone());
+    let a = dir.join("a.tiff");
+    tiff(&a, 8, 6, 10.0);
+    // A Testo file named as a photo: the probe passes it over (only .bmt names are searched), opening reads it.
+    let odd = dir.join("odd.jpg");
+    std::fs::write(&odd, super::fixture::Bmt::ramp(4, 3, 8000, 9000).bytes()).unwrap();
+    assert!(!planck_thermogram::probe(&odd) && planck_thermogram::Thermogram::open(&odd).is_ok());
+    let mut s = opened(&a);
+    s.run("project.new", &json!({"path": dir.join("p.planck-project.json"), "files": [a, odd]})).unwrap();
+    s.run("file.next", &Value::Null).unwrap();
+    settled(&mut s);
+    assert_eq!(s.position(), Some((1, 2)));
+}
+
+#[test]
+fn a_name_a_project_cant_read_back_is_refused_before_writing() {
+    let dir = temp_dir("project-nul");
+    let _cleanup = Cleanup(dir.clone());
+    let a = dir.join("a.tiff");
+    tiff(&a, 8, 6, 10.0);
+    let p = dir.join("p.planck-project.json");
+    let mut s = opened(&a);
+    s.run("project.new", &json!({"path": p})).unwrap();
+    let before = std::fs::read(&p).unwrap();
+    let e = s.run("project.add", &json!({"paths": ["b\u{0}.tiff"]})).unwrap_err();
+    assert!(e.contains("can't hold"), "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn links_keep_the_files_and_the_project_they_name() {
+    let dir = temp_dir("project-links");
+    let _cleanup = Cleanup(dir.clone());
+    let (survey, archive) = (dir.join("survey"), dir.join("archive"));
+    std::fs::create_dir_all(archive.join("sub")).unwrap();
+    std::fs::create_dir_all(&survey).unwrap();
+    tiff(&survey.join("a.tiff"), 8, 6, 10.0);
+    tiff(&archive.join("a.tiff"), 8, 6, 30.0);
+    std::os::unix::fs::symlink(archive.join("sub"), survey.join("link")).unwrap();
+    // `survey/link/../a.tiff` is the archive's a.tiff, not the survey's.
+    let via = survey.join("link").join("..").join("a.tiff");
+    let mut s = opened(&via);
+    let p = dir.join("p.planck-project.json");
+    s.run("project.new", &json!({"path": p, "files": [via]})).unwrap();
+    let mut other = Session::default();
+    other.use_project(&p).unwrap();
+    other.open(&survey.join("a.tiff"), false).unwrap();
+    assert!(other.project().is_none(), "the survey's a.tiff is not in the project");
+    // A project opened through a link is saved to the file linked to.
+    let link = dir.join("linked.planck-project.json");
+    std::os::unix::fs::symlink(&p, &link).unwrap();
+    let mut s = Session::default();
+    s.run("project.open", &json!({"path": link})).unwrap();
+    s.run("measure.add", &json!({"items": [{"shape": [1, 1], "name": "ThroughLink"}]})).unwrap();
+    s.run("analysis.save", &Value::Null).unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link stays a link");
+    assert_eq!(read(&p)["files"][0]["analysis"]["measurements"][0]["name"], "ThroughLink");
+}

@@ -37,7 +37,28 @@ pub(crate) struct Project {
 type Stamp = (u64, Option<std::time::SystemTime>);
 
 fn stamp(path: &Path) -> Option<Stamp> {
-    std::fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()))
+    std::fs::metadata(path).ok().map(|m| seen(&m))
+}
+
+fn seen(m: &std::fs::Metadata) -> Stamp {
+    (m.len(), m.modified().ok())
+}
+
+/// A writer that refuses to grow past [`MAX_LEN`].
+struct Capped<'a>(&'a mut Vec<u8>);
+
+impl std::io::Write for Capped<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if (self.0.len() + buf.len()) as u64 >= MAX_LEN {
+            return Err(std::io::Error::other("too large"));
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// One thermogram of a project, and its analysis as a sidecar holds it (`None`: none, the file as it is).
@@ -55,12 +76,12 @@ impl Project {
 
     /// The entry for `path`, compared with `.` and `..` left out, as the project holds its paths.
     pub fn entry(&self, path: &Path) -> Option<&Entry> {
-        let path = lexical(path);
+        let path = key(path);
         self.files.iter().find(|e| e.path == path)
     }
 
     fn entry_mut(&mut self, path: &Path) -> Option<&mut Entry> {
-        let path = lexical(path);
+        let path = key(path);
         self.files.iter_mut().find(|e| e.path == path)
     }
 
@@ -90,23 +111,27 @@ impl Project {
             ));
         }
         let v = self.to_json();
-        let mut text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-        if text.len() as u64 >= MAX_LEN {
-            text = serde_json::to_string(&v).map_err(|e| e.to_string())?;
+        // Without spaces first, stopping at the limit; with them only when that stays well under it.
+        let too_large = || format!("the project would be over {} MiB; not saved", MAX_LEN >> 20);
+        let mut text = Vec::new();
+        serde_json::to_writer(Capped(&mut text), &v).map_err(|_| too_large())?;
+        if (text.len() as u64) < MAX_LEN / 4 {
+            let mut pretty = Vec::new();
+            if serde_json::to_writer_pretty(Capped(&mut pretty), &v).is_ok() {
+                text = pretty;
+            }
         }
-        if text.len() as u64 >= MAX_LEN {
-            return Err(format!("the project would be over {} MiB; not saved", MAX_LEN >> 20));
-        }
-        text.push('\n');
-        analysis::write_replacing(&self.path, text.as_bytes()).map_err(|e| format!("cannot save {}: {e}", file_name(&self.path)))?;
-        self.stamp = stamp(&self.path);
+        text.push(b'\n');
+        // The time stamp of what this write made, before another process may write the name again.
+        let meta = analysis::write_replacing_seen(&self.path, &text).map_err(|e| format!("cannot save {}: {e}", file_name(&self.path)))?;
+        self.stamp = Some(seen(&meta));
         Ok(())
     }
 
     /// Reads the project at `path` (made absolute): refused unless it is one, of this version, whose thermograms
     /// are named once each, and whose analyses are objects (each checked only when its file opens).
     fn read(path: &Path) -> Result<Project, String> {
-        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = project_path(path);
         let name = file_name(&path);
         // Before reading: a write in between makes the next save here refuse, rather than go unseen.
         let stamp = stamp(&path);
@@ -143,9 +168,7 @@ impl Project {
                 Some(a @ Value::Object(_)) => Some(a.clone()),
                 Some(_) => return Err(at("analysis is a saved analysis (an object) or null")),
             };
-            let p = dir.join(p);
-            let p = std::path::absolute(&p).unwrap_or(p);
-            let p = lexical(&p);
+            let p = key(&dir.join(p));
             if files.iter().any(|e| e.path == p) {
                 return Err(at(&format!("{} is listed twice", short(file_name(&p)))));
             }
@@ -165,10 +188,13 @@ fn written(dir: &Path, path: &Path) -> String {
     }
 }
 
-/// `to` relative to the folder `from` (both absolute), by their parts: `None` when they share no more than their root
-/// (or not even that: two drives).
+/// `to` relative to the folder `from` (both absolute, as [`key`] gives them: a `..` left in stays), by their parts:
+/// `None` when they share no more than their root (or not even that: two drives).
 fn relative(from: &Path, to: &Path) -> Option<PathBuf> {
-    let (from, to) = (lexical(from), lexical(to));
+    // A `..` kept (it goes through a link) counts no level: written absolute, it reads back as the same path.
+    if from.components().chain(to.components()).any(|c| c == Component::ParentDir) {
+        return None;
+    }
     let a: Vec<Component<'_>> = from.components().collect();
     let b: Vec<Component<'_>> = to.components().collect();
     let roots = |c: &[Component<'_>]| c.iter().take_while(|c| matches!(c, Component::Prefix(_) | Component::RootDir)).count();
@@ -190,13 +216,37 @@ fn relative(from: &Path, to: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// `path` with `.` left out and each `..` taking off the part before it (not through links: a project names its
-/// files as a folder's listing does).
-/// Whether the file at `path` says it is a planck project (an analysis is never written over one).
-pub(crate) fn is_project_file(path: &Path) -> bool {
-    matches!(read_project(path), Ok(Some(text)) if serde_json::from_str::<Value>(&text).is_ok_and(|v| v.get("planck").and_then(Value::as_str) == Some(KIND)))
+/// Why an analysis must not be written over the file at `path`: it is a planck project, or it is larger than any
+/// sidecar (or can't be read), so planck can't tell. `None` when there is none, or it isn't a project.
+pub(crate) fn not_for_an_analysis(path: &Path) -> Option<String> {
+    match crate::peek(path, analysis::MAX_LEN) {
+        crate::Peek::Missing | crate::Peek::NotFile => None,
+        crate::Peek::TooLarge => Some(format!("it is over {} MiB, larger than any analysis", analysis::MAX_LEN >> 20)),
+        crate::Peek::Unreadable(e) => Some(e),
+        // Its marker read as a stream, not the whole text parsed.
+        crate::Peek::Bytes(b) => (crate::marker(&b).as_deref() == Some(KIND)).then(|| "it is a planck project".to_owned()),
+    }
 }
 
+/// The key a project knows a thermogram by: absolute, with `.` and `..` left out where that names the same file
+/// (through a link, `link/..` may be elsewhere: then the path stays as given).
+pub(crate) fn key(path: &Path) -> PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let l = lexical(&abs);
+    if l == abs || std::fs::metadata(&abs).is_err() || planck_thermogram::same_file(&l, &abs) { l } else { abs }
+}
+
+/// Where a project is read and written: [`key`], and a project reached through a link is the file linked to, so a
+/// save writes where it was read from (not a new file in the link's place).
+fn project_path(path: &Path) -> PathBuf {
+    let path = key(path);
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(&path).unwrap_or(path),
+        _ => path,
+    }
+}
+
+/// `path` with `.` left out and each `..` taking off the part before it, by name alone.
 pub(crate) fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
@@ -228,10 +278,29 @@ fn read_project(path: &Path) -> Result<Option<String>, String> {
 /// A file's sidecar as a project takes it in: the saved analysis object, or `None` when there is none or it isn't
 /// one (it would be refused when the file opens; the project then holds the file as it is).
 fn sidecar_value(file: &Path) -> Option<Value> {
-    match read_project(&analysis::sidecar_path(file)) {
-        Ok(Some(text)) => serde_json::from_str::<Value>(&text).ok().filter(Value::is_object),
+    match crate::peek(&analysis::sidecar_path(file), analysis::MAX_LEN) {
+        crate::Peek::Bytes(b) => serde_json::from_slice::<Value>(&b).ok().filter(Value::is_object),
         _ => None,
     }
+}
+
+/// Why `path` can't be a project's file: its name isn't text (UTF-8), or holds a NUL, which the project couldn't
+/// name, or read back.
+fn unnameable(path: &Path) -> Option<String> {
+    match path.to_str() {
+        Some(s) if !s.contains('\0') => None,
+        _ => Some(format!("{} has a name a project can't hold (not UTF-8 text, or with a NUL)", short(file_name(path)))),
+    }
+}
+
+/// Adds an analysis's size to `total`, refusing once the project would be over [`MAX_LEN`].
+fn count(total: &mut u64, analysis: Option<&Value>) -> Result<(), String> {
+    let n = analysis.map_or(0, |a| serde_json::to_vec(a).map_or(0, |v| v.len() as u64));
+    *total = total.saturating_add(n);
+    if *total >= MAX_LEN {
+        return Err(format!("the project would be over {} MiB; nothing written", MAX_LEN >> 20));
+    }
+    Ok(())
 }
 
 impl Session {
@@ -268,7 +337,7 @@ impl Session {
         if matches!(self.files, crate::folder::Files::Memory(..)) {
             return Err("these files were given without a folder: a project needs one".to_owned());
         }
-        let path = lexical(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+        let path = project_path(path);
         if self.project.as_ref().is_some_and(|p| p.path == path || planck_thermogram::same_file(&p.path, &path)) {
             return Err(format!("{} is the project open: Add files to the project… adds to it", file_name(&path)));
         }
@@ -277,7 +346,7 @@ impl Session {
             return Err(format!("{} is there; planck keeps it (project.new with replace writes over it)", file_name(&path)));
         }
         let files = match files {
-            Some(f) => f.into_iter().map(|p| lexical(&std::path::absolute(&p).unwrap_or(p))).collect::<Vec<_>>(),
+            Some(f) => f.iter().map(|p| key(p)).collect::<Vec<_>>(),
             // The folder's thermograms: ordinary images with a thermogram's extension (a photo `.jpg`) left out.
             // The open file's folder (listed afresh while a project is open: the strip shows the project's files).
             None => {
@@ -286,23 +355,24 @@ impl Session {
                     (Some(_), Some(o)) => crate::folder::list_or_self(o),
                     _ => self.folder.clone(),
                 };
-                folder.iter().filter(|p| open.as_ref() == Some(*p) || self.files.probe(p)).map(|p| lexical(p)).collect()
+                folder.iter().filter(|p| open.as_ref() == Some(*p) || self.files.probe(p)).map(|p| key(p)).collect()
             }
         };
         if files.len() > MAX_FILES {
             return Err(format!("a project holds at most {MAX_FILES} files"));
         }
-        if let Some(f) = files.iter().find(|f| f.to_str().is_none()) {
-            return Err(format!("{} has a name that isn't text (UTF-8); a project can't name it", short(file_name(f))));
+        if let Some(why) = files.iter().find_map(|f| unnameable(f)) {
+            return Err(why);
         }
         // The file shown stays shown, with its analysis in the project: nothing on screen is let go of.
-        let open = self.doc.as_ref().map(|d| lexical(&d.path)).ok_or("no file is open")?;
+        let open = self.doc.as_ref().map(|d| key(&d.path)).ok_or("no file is open")?;
         if !files.contains(&open) {
             return Err(format!("the project must hold the open file, {}", short(file_name(&open))));
         }
         // As a save writes it: only what reads back.
         let now = Some(self.analysis_text().and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))?);
         let mut entries: Vec<Entry> = Vec::with_capacity(files.len());
+        let mut total = 0u64;
         for f in files {
             if entries.iter().any(|e| e.path == f) {
                 continue;
@@ -313,6 +383,7 @@ impl Session {
                 Some(e) => e.analysis.clone(),
                 None => sidecar_value(&f),
             };
+            count(&mut total, analysis.as_ref())?;
             entries.push(Entry { path: f, analysis });
         }
         let mut project = Project { path, files: entries, stamp: None };
@@ -327,6 +398,8 @@ impl Session {
             // As the project names it, so it is found among the files listed.
             doc.path = open;
         }
+        // The open file's analysis is the new project's own now, whatever another project held for it.
+        self.project_refused = None;
         Ok(format!("Saved the project {name} ({n} {})", if n == 1 { "file" } else { "files" }))
     }
 
@@ -341,9 +414,7 @@ impl Session {
 
     /// Whether `path` is the open project (by name or as the same file).
     pub(crate) fn is_open_project(&self, path: &Path) -> bool {
-        self.project.as_ref().is_some_and(|p| {
-            p.path == lexical(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())) || planck_thermogram::same_file(&p.path, path)
-        })
+        self.project.as_ref().is_some_and(|p| p.path == project_path(path) || planck_thermogram::same_file(&p.path, path))
     }
 
     /// Opens the project at `path`: its first thermogram that opens is shown, with its analysis.
@@ -366,6 +437,7 @@ impl Session {
     /// with its analysis (one it doesn't list closes it). The open file stays as it is.
     pub fn use_project(&mut self, path: &Path) -> Result<(), String> {
         self.project = Some(Project::read(path)?);
+        self.project_refused = None;
         Ok(())
     }
 
@@ -391,10 +463,14 @@ impl Session {
     pub fn add_to_project(&mut self, files: Vec<PathBuf>) -> Result<String, String> {
         let mut project = self.project.clone().ok_or("no project is open")?;
         let mut added = 0usize;
+        let mut total = 0u64;
+        for e in &project.files {
+            count(&mut total, e.analysis.as_ref())?;
+        }
         for f in files {
-            let f = lexical(&std::path::absolute(&f).unwrap_or(f));
-            if f.to_str().is_none() {
-                return Err(format!("{} has a name that isn't text (UTF-8); a project can't name it", short(file_name(&f))));
+            let f = key(&f);
+            if let Some(why) = unnameable(&f) {
+                return Err(why);
             }
             if project.entry(&f).is_some() {
                 continue;
@@ -403,6 +479,7 @@ impl Session {
                 return Err(format!("a project holds at most {MAX_FILES} files"));
             }
             let analysis = sidecar_value(&f);
+            count(&mut total, analysis.as_ref())?;
             project.files.push(Entry { path: f, analysis });
             added += 1;
         }
@@ -416,8 +493,8 @@ impl Session {
     /// Takes `file` out of the open project (not the open file), and saves it. The file and its sidecar stay.
     pub fn remove_from_project(&mut self, file: &Path) -> Result<String, String> {
         let mut project = self.project.clone().ok_or("no project is open")?;
-        let file = lexical(&std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf()));
-        if self.doc.as_ref().is_some_and(|d| lexical(&d.path) == file) {
+        let file = key(file);
+        if self.doc.as_ref().is_some_and(|d| key(&d.path) == file) {
             return Err("this file is open: open another of the project's first".to_owned());
         }
         let before = project.files.len();
@@ -436,6 +513,7 @@ impl Session {
     /// sidecar again (one already there that wasn't read is kept unless replaced, as for a file opened without it).
     pub fn close_project(&mut self) -> Result<String, String> {
         let project = self.project.take().ok_or("no project is open")?;
+        self.project_refused = None;
         if let Some(doc) = self.doc.as_mut() {
             doc.sidecar = analysis::SidecarState::None;
             let folder = crate::folder::list_or_self(&doc.path);
@@ -465,7 +543,7 @@ impl Session {
         let file = self.doc.as_ref()?.path.clone();
         let name = file_name(&self.project.as_ref()?.path);
         self.project.as_ref()?.entry(&file)?;
-        if !replace && let analysis::SidecarState::Refused(why) = &self.doc.as_ref()?.sidecar {
+        if !replace && let Some((_, why)) = self.project_refused.as_ref().filter(|(p, _)| *p == file) {
             return Some(Err(format!(
                 "the analysis {name} holds for {} was not applied ({why}); planck keeps it: Save analysis as… to {name}, or analysis.save with replace, writes over it",
                 file_name(&file)
@@ -487,6 +565,7 @@ impl Session {
         if let Some(doc) = self.doc.as_mut() {
             doc.sidecar = analysis::SidecarState::Applied;
         }
+        self.project_refused = None;
         self.mark_saved();
         Some(Ok(format!("Saved the analysis to the project {name}")))
     }
@@ -498,11 +577,15 @@ mod tests {
 
     #[test]
     fn paths_are_written_relative_to_the_project_where_they_can_be() {
-        let r = |a: &str, b: &str| relative(Path::new(a), Path::new(b)).map(|p| p.to_string_lossy().into_owned());
-        assert_eq!(r("/a/b", "/a/b/c.jpg").as_deref(), Some("c.jpg"));
-        assert_eq!(r("/a/b", "/a/d/c.jpg").as_deref(), Some("../d/c.jpg"));
-        assert_eq!(r("/a/b", "/a/x/y/c.jpg").as_deref(), Some("../x/y/c.jpg"));
+        // As paths: the separator is the platform's.
+        let r = |a: &str, b: &str| relative(Path::new(a), Path::new(b));
+        let p = |parts: &[&str]| Some(parts.iter().collect::<PathBuf>());
+        assert_eq!(r("/a/b", "/a/b/c.jpg"), p(&["c.jpg"]));
+        assert_eq!(r("/a/b", "/a/d/c.jpg"), p(&["..", "d", "c.jpg"]));
+        assert_eq!(r("/a/b", "/a/x/y/c.jpg"), p(&["..", "x", "y", "c.jpg"]));
         assert_eq!(r("/a/b", "/x/c.jpg"), None, "only the root in common: absolute");
+        assert_eq!(r("/a/l/../b", "/a/c.jpg"), None, "a `..` kept: absolute");
+        assert_eq!(r("/a/b", "/a/link/../c.jpg"), None);
         assert_eq!(written(Path::new("/a/b"), Path::new("/x/c.jpg")), "/x/c.jpg");
         assert_eq!(lexical(Path::new("/a/./b/../c.jpg")), PathBuf::from("/a/c.jpg"));
         assert_eq!(written(Path::new("/a/b"), Path::new("/a/b/sub/c.jpg")), "sub/c.jpg");

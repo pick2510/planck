@@ -280,6 +280,9 @@ pub struct Session {
     read_sidecars: bool,
     /// The analysis project open (its files listed as the folder; their analyses its own, not their sidecars).
     project: Option<project::Project>,
+    /// The open file's analysis in the project couldn't be applied (why): a plain save keeps it. Apart from the
+    /// sidecar's state, so applying or saving a sidecar doesn't clear it.
+    project_refused: Option<(PathBuf, String)>,
     /// Files being read by [`Session::open_at`]'s workers (one at most is started; a worker can't be stopped
     /// mid-read, so one replaced by another choice still counts until it ends).
     opening: Arc<std::sync::atomic::AtomicUsize>,
@@ -319,6 +322,7 @@ impl Session {
             opening: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             read_sidecars: true,
             project: None,
+            project_refused: None,
             next_open: None,
             #[cfg(test)]
             reads: 0,
