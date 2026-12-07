@@ -35,6 +35,7 @@ pub enum Icon {
     Polygon,
     Line,
     Polyline,
+    Difference,
     Wand,
     HotSpots,
     ColdSpots,
@@ -73,7 +74,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 54] = [
+    pub const ALL: [Icon; 55] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -94,6 +95,7 @@ impl Icon {
         Icon::Polygon,
         Icon::Line,
         Icon::Polyline,
+        Icon::Difference,
         Icon::Wand,
         Icon::HotSpots,
         Icon::ColdSpots,
@@ -697,6 +699,16 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             for (x, y) in pts {
                 g.block(x - 1.5, y - 1.5, x + 1.5, y + 1.5, 0.3, p1);
             }
+            g.badge_plus();
+        }
+        Icon::Difference => {
+            // Two spots, a warm and a cool one, the step between them, and "+".
+            for (x, y, fill) in [(4.0, 4.5, g.hot()), (12.5, 9.0, g.cold())] {
+                g.ring(x, y, 2.8, ACTION, c.line);
+                g.disc(x, y, 1.2, fill, false);
+            }
+            g.line(&[(4.0, 7.3), (4.0, 13.0), (9.7, 13.0)], ACTION, c.line);
+            g.line(&[(7.5, 11.2), (9.7, 13.0), (7.5, 14.8)], ACTION, c.line);
             g.badge_plus();
         }
         Icon::Wand => {

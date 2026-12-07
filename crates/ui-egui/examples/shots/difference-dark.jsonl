@@ -1,0 +1,12 @@
+# Temperature differences on the FLIR sample, dark theme: a box, an ellipse and a spot, the box's hottest less the
+# spot and the box's spread (its hottest less its coldest), in the Measurements card.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "ui.strip", "params": {"on": false}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [10, 35, 25, 15], "name": "Socket"}, {"shape": {"ellipse": [44, 8, 74, 40]}, "name": "Panel"}, {"shape": [60, 50], "name": "Wall"}]}}
+{"cmd": "measure.addDifference", "params": {"a": "Socket", "b": "Wall"}}
+{"cmd": "measure.addDifference", "params": {"a": "Panel", "ofA": "max", "b": "Panel", "ofB": "min"}}
+{"click": "Measure", "role": "tab"}
+{"click": "Image"}
+{"hover": [700, 760]}
+{"shot": "difference-dark.png"}

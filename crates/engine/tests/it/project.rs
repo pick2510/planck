@@ -419,3 +419,43 @@ fn links_keep_the_files_and_the_project_they_name() {
     assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link stays a link");
     assert_eq!(read(&p)["files"][0]["analysis"]["measurements"][0]["name"], "ThroughLink");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_project_in_a_linked_folder_names_its_files_so_they_read_back() {
+    let dir = temp_dir("project-linked-folder");
+    let _cleanup = Cleanup(dir.clone());
+    let (survey, archive) = (dir.join("survey"), dir.join("archive"));
+    std::fs::create_dir_all(archive.join("sub")).unwrap();
+    std::fs::create_dir_all(&survey).unwrap();
+    tiff(&survey.join("a.tiff"), 8, 6, 10.0);
+    tiff(&archive.join("a.tiff"), 8, 6, 30.0);
+    std::os::unix::fs::symlink(archive.join("sub"), survey.join("link")).unwrap();
+    // The project in survey/link (really archive/sub): `../a.tiff` would read back as the archive's.
+    let p = survey.join("link").join("p.planck-project.json");
+    let mut s = opened(&survey.join("a.tiff"));
+    s.run("measure.add", &json!({"items": [{"shape": [1, 1], "name": "Survey"}]})).unwrap();
+    s.run("project.new", &json!({"path": p, "files": [survey.join("a.tiff")]})).unwrap();
+    let mut again = Session::default();
+    again.run("project.open", &json!({"path": p})).unwrap();
+    assert_eq!(labels(&again), ["Survey"], "the survey's a.tiff, with its analysis");
+}
+
+#[test]
+fn a_difference_between_measurements_goes_into_the_project_and_back() {
+    let dir = temp_dir("project-difference");
+    let _cleanup = Cleanup(dir.clone());
+    let a = dir.join("a.tiff");
+    tiff(&a, 8, 6, 10.0);
+    let p = dir.join("p.planck-project.json");
+    let mut s = opened(&a);
+    s.run("measure.add", &json!({"items": [{"shape": [1, 1], "name": "One"}, {"shape": [5, 4], "name": "Two"}]})).unwrap();
+    s.run("measure.addDifference", &json!({"a": "One", "b": "Two"})).unwrap();
+    let before = format!("{:?}", s.differences());
+    s.run("project.new", &json!({"path": p})).unwrap();
+    assert!(read(&p)["files"][0]["analysis"]["differences"].is_array());
+    let mut again = Session::default();
+    again.run("project.open", &json!({"path": p})).unwrap();
+    assert_eq!(format!("{:?}", again.differences()), before);
+    assert!(!again.differences().is_empty());
+}

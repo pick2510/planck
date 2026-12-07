@@ -180,7 +180,17 @@ impl Project {
 
 /// `path` as a project in `dir` writes it: relative to `dir` with `/` where it can be, else as it is.
 fn written(dir: &Path, path: &Path) -> String {
-    match relative(dir, path) {
+    // Read back from a folder reached through a link, `..` climbs from where the link points: a relative path that
+    // then names another file is written absolute.
+    // (Only a path that climbs: one below the folder stays in it.)
+    let rel = relative(dir, path).filter(|r| {
+        if !r.starts_with("..") {
+            return true;
+        }
+        let back = dir.join(r);
+        std::fs::metadata(path).is_err() || planck_thermogram::same_file(&back, path)
+    });
+    match rel {
         Some(r) => r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"),
         // `/` on Windows too (it reads them), so a project made there names its files alike.
         None if cfg!(windows) => path.to_string_lossy().replace('\\', "/"),
@@ -436,8 +446,12 @@ impl Session {
     /// Takes the project at `path` as the open one without opening a file: the next file opened that it lists comes
     /// with its analysis (one it doesn't list closes it). The open file stays as it is.
     pub fn use_project(&mut self, path: &Path) -> Result<(), String> {
-        self.project = Some(Project::read(path)?);
-        self.project_refused = None;
+        let project = Project::read(path)?;
+        // The same project read again keeps what it refused for the open file.
+        if self.project.as_ref().is_none_or(|open| open.path != project.path) {
+            self.project_refused = None;
+        }
+        self.project = Some(project);
         Ok(())
     }
 

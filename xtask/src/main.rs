@@ -209,9 +209,15 @@ fn web_parity() -> Result<(), String> {
     // How the first difference came about, to say so.
     let mut first_difference = None;
     for s in &samples {
-        let jobs: [(String, Vec<String>); 13] = [
+        let jobs: [(String, Vec<String>); 14] = [
             (format!("{s}.json"), vec!["inspect".into(), s.clone(), "--json".into()]),
             (format!("{s}-histogram.json"), vec!["inspect".into(), s.clone(), "--histogram=16".into(), "--json".into()]),
+            (
+                format!("{s}-difference.json"),
+                ["inspect", s.as_str(), "--box", "Q=1,1,9,7", "--spot", "P=2.5,3.5", "--difference", "Q median - P", "--json"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
             (format!("{s}-align.json"), vec!["align".into(), s.clone(), "--json".into()]),
             (format!("{s}-thermal.png"), vec!["render".into(), s.clone(), "-o".into(), "OUT".into()]),
             (format!("{s}-thermal.jpg"), vec!["render".into(), s.clone(), "-o".into(), "OUT".into()]),
