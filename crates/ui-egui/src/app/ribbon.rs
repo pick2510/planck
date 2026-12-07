@@ -73,6 +73,9 @@ impl App {
             "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" => file,
             "ui.rename" => file.or_else(|| self.session.disabled_reason("measure.remove")).or_else(|| self.selected.is_none().then_some(SELECT)),
             "ui.parameters" | "ui.uncertainties" => self.session.disabled_reason("params.set"),
+            "ui.uncertainty" => {
+                (!self.session.uncertainties().is_empty()).then_some("Shown while uncertainties are given: clear them to hide the tools")
+            }
             "params.uncertaintyClear" => {
                 self.session.disabled_reason(id).or_else(|| self.session.uncertainties().is_empty().then_some("No uncertainties are given"))
             }
@@ -604,6 +607,9 @@ impl App {
                 }
             });
         });
+        if !self.uncertainty_shown() {
+            return;
+        }
         self.group(ui, "Uncertainty", |this, ui| {
             let on = this.view().uncertainty_map;
             if this.toggle(ui, Size::Big, "view.uncertaintyMap", Icon::Uncertainty, "Uncertainty\nmap", on) {
@@ -716,11 +722,13 @@ impl App {
                 this.export_dialog(Export::Temperatures);
             }
         });
-        self.group(ui, "Uncertainty", |this, ui| {
-            if this.button(ui, Size::Big, "export.uncertainty", Icon::ExportUncertainty, "Uncertainty\nmap…") {
-                this.export_dialog(Export::Uncertainty);
-            }
-        });
+        if self.uncertainty_shown() {
+            self.group(ui, "Uncertainty", |this, ui| {
+                if this.button(ui, Size::Big, "export.uncertainty", Icon::ExportUncertainty, "Uncertainty\nmap…") {
+                    this.export_dialog(Export::Uncertainty);
+                }
+            });
+        }
         self.group(ui, "Measurements", |this, ui| {
             if this.button(ui, Size::Big, "export.measurements", Icon::ExportMeasurements, "Measure-\nments…") {
                 this.export_dialog(Export::Measurements);
@@ -752,6 +760,9 @@ impl App {
             }
             if this.toggle(ui, Size::Big, "ui.strip", Icon::Strip, "Folder strip", this.strip) {
                 this.run_ui("ui.strip", &Value::Null);
+            }
+            if this.toggle(ui, Size::Big, "ui.uncertainty", Icon::Uncertainty, "Uncertainty", this.uncertainty_shown()) {
+                this.run_ui("ui.uncertainty", &Value::Null);
             }
             if this.toggle(ui, Size::Big, "ui.ribbon", Icon::RibbonCollapse, "Minimise ribbon", this.ribbon_minimized) {
                 this.run_ui("ui.ribbon", &Value::Null);

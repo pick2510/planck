@@ -7,7 +7,7 @@ What you do to a thermogram in planck can be saved beside it, in a sidecar file:
 - the colour scale;
 - the photo alignment.
 
-The parameters' uncertainties (Measure › Uncertainty) are not saved in it: they are kept while browsing, for every
+The parameters' uncertainties (Measure › Uncertainty, shown with View › Uncertainty) are not saved in it: they are kept while browsing, for every
 file, and an analysis applied or gone back from leaves them and the uncertainty map as they are.
 
 The thermogram itself is never written. The sidecar takes the thermogram's whole name with `.planck.json` after it,

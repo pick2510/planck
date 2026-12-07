@@ -178,6 +178,9 @@ pub struct App {
     inspector: bool,
     /// The folder strip is shown (when the open file has others beside it).
     strip: bool,
+    /// The uncertainty tools are shown: the ribbon's Uncertainty groups and the Parameters card's ± column (also
+    /// while uncertainties are given, whatever this says).
+    uncertainty: bool,
     /// The window had room for the strip in the last frame.
     strip_room: bool,
     strip_state: strip::StripState,
@@ -247,6 +250,7 @@ enum Pref {
     Ribbon,
     Inspector,
     Strip,
+    Uncertainty,
     Palette,
     Unit,
     Colours,
@@ -416,6 +420,13 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         "on?: bool (default: toggle; saved for the next start)",
     ),
     ui_cmd(
+        "ui.uncertainty",
+        "Show the uncertainty tools: the Uncertainty groups on Measure and Export and the ± column of the parameters \
+         (always while uncertainties are given)",
+        None,
+        "on?: bool (default: toggle; saved for the next start)",
+    ),
+    ui_cmd(
         "ui.card",
         "Show a card of the inspector",
         None,
@@ -581,6 +592,7 @@ impl App {
             peek: false,
             inspector: prefs.inspector.unwrap_or(true),
             strip: prefs.strip.unwrap_or(true),
+            uncertainty: prefs.uncertainty.unwrap_or(false),
             strip_room: true,
             strip_state: strip::StripState::default(),
             selected: None,
@@ -658,7 +670,7 @@ impl App {
         }
         let allowed: &[&str] = match id {
             "ui.theme" => &["mode"],
-            "ui.ribbon" | "ui.inspector" | "ui.strip" => &["on"],
+            "ui.ribbon" | "ui.inspector" | "ui.strip" | "ui.uncertainty" => &["on"],
             "ui.card" => &["card", "on"],
             "ui.wand" => &["on", "tolerance"],
             _ => &[],
@@ -698,6 +710,10 @@ impl App {
             "ui.strip" => {
                 self.strip = on(self.strip)?;
                 self.save_pref(Pref::Strip)
+            }
+            "ui.uncertainty" => {
+                self.uncertainty = on(self.uncertainty)?;
+                self.save_pref(Pref::Uncertainty)
             }
             "ui.card" => {
                 let name = p.get("card").and_then(Value::as_str).ok_or("card: image, measurements, histogram, parameters, camera or notes")?;
@@ -771,9 +787,25 @@ impl App {
                 self.open_profile(i);
                 Ok(String::new())
             }
-            "ui.parameters" | "ui.uncertainties" => {
+            "ui.parameters" => {
                 self.focus_params = true;
                 self.show_card(Card::Parameters)
+            }
+            // Asked for: the uncertainty tools are turned on (and kept for next time) where they are hidden; shown
+            // only while uncertainties are given, the setting stays as chosen.
+            "ui.uncertainties" => {
+                self.focus_params = true;
+                let shown = self.show_card(Card::Parameters);
+                // Hidden: turned on. Shown: left as chosen, a choice still to be saved retried as it is.
+                if self.uncertainty_shown() {
+                    if !self.pending(Pref::Uncertainty) {
+                        return shown;
+                    }
+                } else {
+                    self.uncertainty = true;
+                }
+                let saved = self.save_pref(Pref::Uncertainty);
+                shown.and(saved)
             }
             "ui.quit" => {
                 self.quit = true;
@@ -905,6 +937,7 @@ impl App {
             Pref::Ribbon => format!("{:?}", p.ribbon_minimized),
             Pref::Inspector => format!("{:?}", p.inspector),
             Pref::Strip => format!("{:?}", p.strip),
+            Pref::Uncertainty => format!("{:?}", p.uncertainty),
             Pref::Palette => format!("{:?}", p.palette),
             Pref::Unit => format!("{:?}", p.unit),
             Pref::Colours => format!("{:?}", p.colours),
@@ -922,6 +955,7 @@ impl App {
             Pref::Ribbon => p.ribbon_minimized = Some(self.ribbon_minimized),
             Pref::Inspector => p.inspector = Some(self.inspector),
             Pref::Strip => p.strip = Some(self.strip),
+            Pref::Uncertainty => p.uncertainty = Some(self.uncertainty),
             Pref::Palette => p.palette = Some(planck_engine::cmd::palette_id(view.palette)),
             Pref::Unit => p.unit = Some(planck_engine::cmd::unit_id(view.unit).to_owned()),
             Pref::Colours => p.colours = Some(view.colours),
@@ -1241,6 +1275,12 @@ impl App {
 
     pub fn busy(&self) -> bool {
         self.session.searching().is_some() || self.session.fit_status() == FitStatus::Running
+    }
+
+    /// The uncertainty tools are shown: chosen on the View tab, or uncertainties are given (their ± shows, so the
+    /// tools to change or clear them do too).
+    pub fn uncertainty_shown(&self) -> bool {
+        self.uncertainty || !self.session.uncertainties().is_empty()
     }
 
     fn view(&self) -> View {
