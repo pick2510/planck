@@ -107,7 +107,8 @@ it belongs to, what is refused) holds for it.
   planck's) is reported as a refused sidecar is, and the file opens as it is. A plain save keeps it; *Save analysis
   as…* to the project's name, or `analysis.save` with `"replace": true`, replaces it; saving or applying a sidecar
   meanwhile doesn't. A project changed since this
-  planck read or wrote it (by another window, or `planck-cli`) is not written over: the save, *Add* or `remove`
+  planck read or wrote it (by another window, `planck-cli`, a sync or a restore: its bytes are compared, not its
+  time) is not written over: the save, *Add* or `remove`
   fails and says so, and the changes stay on screen, unsaved. Opening the project again reads what the other wrote
   (the viewer asks first, and the changes are let go of); to keep them, *Save analysis as…* to a file of their own,
   open the project again, and apply it with *Apply analysis…*. (Two planck windows saving the same project within
@@ -137,7 +138,9 @@ it belongs to, what is refused) holds for it.
 
 - `files`: in order, at most 10 000, each `path` named once. A `path` is relative to the project's folder, with `/`
   between its parts, when the two share a folder below the root; else it is absolute (as is one on another drive),
-  also with `/` on Windows. Either is read. `analysis` is a saved analysis
+  also with `/` on Windows. A path that climbs (`..`) is written absolute where read back it wouldn't name the same
+  file (a folder reached through a link, or a file missing, which can't be checked). A folder is not an entry.
+  Either form is read. A `..` in a project's own name is resolved as the folders are on disk. `analysis` is a saved analysis
   (checked when its file opens) or `null`: the file as it is.
 - Refused: another `planck` value, a version this planck doesn't know, any other key, a path given twice, an
   analysis that isn't an object or `null`, a project over 256 MiB or one that is no plain file; one whose files

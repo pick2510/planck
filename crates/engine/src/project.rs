@@ -34,14 +34,15 @@ pub(crate) struct Project {
     stamp: Option<Stamp>,
 }
 
-type Stamp = (u64, Option<std::time::SystemTime>);
+/// A project's revision: its length and a hash of its bytes (not the time it changed, which a copy or a sync may
+/// keep, or a coarse clock may not tell apart).
+type Stamp = (u64, u64);
 
-fn stamp(path: &Path) -> Option<Stamp> {
-    std::fs::metadata(path).ok().map(|m| seen(&m))
-}
-
-fn seen(m: &std::fs::Metadata) -> Stamp {
-    (m.len(), m.modified().ok())
+fn stamp_of(bytes: &[u8]) -> Stamp {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    h.write(bytes);
+    (bytes.len() as u64, h.finish())
 }
 
 /// A writer that refuses to grow past [`MAX_LEN`].
@@ -103,7 +104,7 @@ impl Project {
     /// without spaces.
     fn write(&mut self) -> Result<(), String> {
         if let Some(seen) = self.stamp
-            && stamp(&self.path) != Some(seen)
+            && read_project(&self.path).ok().flatten().map(|t| stamp_of(t.as_bytes())) != Some(seen)
         {
             return Err(format!(
                 "{} changed since planck read it (another window, or planck-cli?); nothing written: open it again (Open project…)",
@@ -122,9 +123,9 @@ impl Project {
             }
         }
         text.push(b'\n');
-        // The time stamp of what this write made, before another process may write the name again.
-        let meta = analysis::write_replacing_seen(&self.path, &text).map_err(|e| format!("cannot save {}: {e}", file_name(&self.path)))?;
-        self.stamp = Some(seen(&meta));
+        analysis::write_replacing(&self.path, &text).map_err(|e| format!("cannot save {}: {e}", file_name(&self.path)))?;
+        // What this write made, whatever another process writes after it.
+        self.stamp = Some(stamp_of(&text));
         Ok(())
     }
 
@@ -133,8 +134,6 @@ impl Project {
     fn read(path: &Path) -> Result<Project, String> {
         let path = project_path(path);
         let name = file_name(&path);
-        // Before reading: a write in between makes the next save here refuse, rather than go unseen.
-        let stamp = stamp(&path);
         let text = read_project(&path)?.ok_or_else(|| format!("{name} does not exist"))?;
         let v: Value = serde_json::from_str(&text).map_err(|e| format!("{name} is not a planck project: {e}"))?;
         let o = v.as_object().ok_or_else(|| format!("{name} is not a planck project"))?;
@@ -174,7 +173,8 @@ impl Project {
             }
             files.push(Entry { path: p, analysis });
         }
-        Ok(Project { path, files, stamp })
+        // The revision of the very bytes read.
+        Ok(Project { path, files, stamp: Some(stamp_of(text.as_bytes())) })
     }
 }
 
@@ -187,8 +187,9 @@ fn written(dir: &Path, path: &Path) -> String {
         if !r.starts_with("..") {
             return true;
         }
+        // A missing file can't be checked: absolute, so it can't come back as another.
         let back = dir.join(r);
-        std::fs::metadata(path).is_err() || planck_thermogram::same_file(&back, path)
+        planck_thermogram::same_file(&back, path)
     });
     match rel {
         Some(r) => r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"),
@@ -223,7 +224,8 @@ fn relative(from: &Path, to: &Path) -> Option<PathBuf> {
     for c in b.iter().skip(common) {
         out.push(c.as_os_str());
     }
-    Some(out)
+    // The project's own folder has no relative name a reader takes.
+    (!out.as_os_str().is_empty()).then_some(out)
 }
 
 /// Why an analysis must not be written over the file at `path`: it is a planck project, or it is larger than any
@@ -249,7 +251,19 @@ pub(crate) fn key(path: &Path) -> PathBuf {
 /// Where a project is read and written: [`key`], and a project reached through a link is the file linked to, so a
 /// save writes where it was read from (not a new file in the link's place).
 fn project_path(path: &Path) -> PathBuf {
-    let path = key(path);
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    // A `..` is resolved through the folder it climbs from as it is on disk (`link/..` is where the link points),
+    // never by name alone: another file of the same name elsewhere is not taken for it. A folder that can't be
+    // resolved leaves the path as given.
+    // By name where that is the same folder (as [`key`] names its files, so they compare alike).
+    let path = match (abs.components().any(|c| c == Component::ParentDir), abs.parent(), abs.file_name()) {
+        (true, Some(dir), Some(name)) => match std::fs::canonicalize(dir) {
+            Ok(real) if planck_thermogram::same_file(&lexical(dir), &real) => lexical(&abs),
+            Ok(real) => real.join(name),
+            Err(_) => abs.clone(),
+        },
+        _ => abs,
+    };
     match std::fs::symlink_metadata(&path) {
         Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(&path).unwrap_or(path),
         _ => path,
@@ -297,6 +311,9 @@ fn sidecar_value(file: &Path) -> Option<Value> {
 /// Why `path` can't be a project's file: its name isn't text (UTF-8), or holds a NUL, which the project couldn't
 /// name, or read back.
 fn unnameable(path: &Path) -> Option<String> {
+    if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
+        return Some(format!("{} is a folder, not a thermogram", short(file_name(path))));
+    }
     match path.to_str() {
         Some(s) if !s.contains('\0') => None,
         _ => Some(format!("{} has a name a project can't hold (not UTF-8 text, or with a NUL)", short(file_name(path)))),
@@ -445,13 +462,14 @@ impl Session {
 
     /// Takes the project at `path` as the open one without opening a file: the next file opened that it lists comes
     /// with its analysis (one it doesn't list closes it). The open file stays as it is.
+    /// Only before a file is open: an analysis on screen was not read from this project's entries as they are now,
+    /// and must not be saved over them.
     pub fn use_project(&mut self, path: &Path) -> Result<(), String> {
-        let project = Project::read(path)?;
-        // The same project read again keeps what it refused for the open file.
-        if self.project.as_ref().is_none_or(|open| open.path != project.path) {
-            self.project_refused = None;
+        if self.doc.is_some() {
+            return Err("a project is taken before its file opens (Open project… opens one)".to_owned());
         }
-        self.project = Some(project);
+        self.project = Some(Project::read(path)?);
+        self.project_refused = None;
         Ok(())
     }
 

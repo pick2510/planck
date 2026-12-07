@@ -987,12 +987,6 @@ fn recorded(data: &[u8]) -> Option<Image> {
 /// leaves the old one as it was. The temporary file is new (never one that is there already, such as a
 /// thermogram of that name): created only where nothing has the name, else the next name is tried.
 pub(crate) fn write_replacing(target: &Path, data: &[u8]) -> std::io::Result<()> {
-    write_replacing_seen(target, data).map(|_| ())
-}
-
-/// [`write_replacing`], giving the written file's metadata as it was before the rename put it in place (what this
-/// write made, whatever another process does to the name after).
-pub(crate) fn write_replacing_seen(target: &Path, data: &[u8]) -> std::io::Result<std::fs::Metadata> {
     use std::io::Write;
     // Not the process id: WASI has none.
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
@@ -1010,7 +1004,7 @@ pub(crate) fn write_replacing_seen(target: &Path, data: &[u8]) -> std::io::Resul
             }
             Err(e) => return Err(e),
         };
-        let r = written.and_then(|()| std::fs::metadata(&tmp)).and_then(|meta| std::fs::rename(&tmp, target).map(|()| meta));
+        let r = written.and_then(|()| std::fs::rename(&tmp, target));
         if r.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }

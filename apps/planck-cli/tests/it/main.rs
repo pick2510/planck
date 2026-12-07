@@ -1002,4 +1002,12 @@ fn a_project_gives_its_files_their_analyses_and_run_saves_into_it() {
     assert_eq!(cli(&["inspect", file_s, "--project", file_s]).status.code(), Some(1));
     assert_eq!(cli(&["inspect", file_s, "--project", project_s, "--no-analysis"]).status.code(), Some(2));
     assert_eq!(cli(&["inspect", file_s, "--project", project_s, "--analysis", "x.json"]).status.code(), Some(2));
+    // An analysis in it this file refuses: the hint says how to retry (not --no-analysis beside --project).
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
+    v["files"][0]["analysis"] = serde_json::json!({"planck": "analysis", "version": 99});
+    std::fs::write(&project, v.to_string()).unwrap();
+    let o = cli(&["inspect", file_s, "--project", project_s]);
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("--no-analysis instead of --project"), "{err}");
 }

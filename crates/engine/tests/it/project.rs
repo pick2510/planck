@@ -459,3 +459,95 @@ fn a_difference_between_measurements_goes_into_the_project_and_back() {
     assert_eq!(format!("{:?}", again.differences()), before);
     assert!(!again.differences().is_empty());
 }
+
+#[test]
+fn a_project_replaced_with_the_same_length_and_time_is_still_noticed() {
+    let dir = temp_dir("project-same-stamp");
+    let _cleanup = Cleanup(dir.clone());
+    let a = dir.join("a.tiff");
+    tiff(&a, 8, 6, 10.0);
+    let p = dir.join("p.planck-project.json");
+    let mut s = opened(&a);
+    s.run("project.new", &json!({"path": p})).unwrap();
+    // Another revision of the same length, its time put back as a sync or a restore may.
+    let text = std::fs::read_to_string(&p).unwrap();
+    let time = std::fs::metadata(&p).unwrap().modified().unwrap();
+    let other = text.replacen("planck 0.", "planck 9.", 1);
+    assert_eq!(other.len(), text.len());
+    assert_ne!(other, text);
+    std::fs::write(&p, &other).unwrap();
+    std::fs::File::options().write(true).open(&p).unwrap().set_modified(time).unwrap();
+    let e = s.run("analysis.save", &Value::Null).unwrap_err();
+    assert!(e.contains("changed since planck read it"), "{e}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), other);
+}
+
+#[test]
+fn a_folder_or_a_missing_file_is_named_so_it_reads_back() {
+    let dir = temp_dir("project-entries");
+    let _cleanup = Cleanup(dir.clone());
+    let a = dir.join("a.tiff");
+    tiff(&a, 8, 6, 10.0);
+    let p = dir.join("p.planck-project.json");
+    let mut s = opened(&a);
+    s.run("project.new", &json!({"path": p})).unwrap();
+    let before = std::fs::read(&p).unwrap();
+    // The project's own folder: refused, the project as it was.
+    let e = s.run("project.add", &json!({"paths": [dir]})).unwrap_err();
+    assert!(e.contains("is a folder"), "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), before);
+    // A missing file above the project's folder: written absolute (it can't be checked), and the project reads back.
+    let gone = dir.parent().unwrap().join("gone-planck-test.tiff");
+    s.run("project.add", &json!({"paths": [gone]})).unwrap();
+    let v = read(&p);
+    let written = v["files"][1]["path"].as_str().unwrap();
+    assert!(!written.starts_with(".."), "{written}");
+    let mut again = Session::default();
+    again.run("project.open", &json!({"path": p})).unwrap();
+    assert_eq!(again.folder().len(), 2);
+    // A project is taken before its file opens, not under an analysis already on screen.
+    assert!(again.use_project(&p).unwrap_err().contains("before its file opens"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_project_through_link_dot_dot_goes_where_the_link_leads() {
+    let dir = temp_dir("project-new-link");
+    let _cleanup = Cleanup(dir.clone());
+    let (survey, archive) = (dir.join("survey"), dir.join("archive"));
+    std::fs::create_dir_all(archive.join("sub")).unwrap();
+    std::fs::create_dir_all(&survey).unwrap();
+    let a = survey.join("a.tiff");
+    tiff(&a, 8, 6, 10.0);
+    std::os::unix::fs::symlink(archive.join("sub"), survey.join("link")).unwrap();
+    // A project already in survey: not the one `survey/link/../p` names.
+    let mine = survey.join("p.planck-project.json");
+    let mut s = opened(&a);
+    s.run("project.new", &json!({"path": mine})).unwrap();
+    let kept = std::fs::read(&mine).unwrap();
+    s.run("project.close", &Value::Null).unwrap();
+    s.run("project.new", &json!({"path": survey.join("link").join("..").join("p.planck-project.json"), "replace": true})).unwrap();
+    assert_eq!(std::fs::read(&mine).unwrap(), kept, "survey's project untouched");
+    assert!(archive.join("p.planck-project.json").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_project_named_with_dot_dot_inside_a_linked_folder_finds_its_files() {
+    let dir = temp_dir("project-dotdot-linked");
+    let _cleanup = Cleanup(dir.clone());
+    let real = dir.join("real");
+    std::fs::create_dir_all(real.join("proj").join("sub")).unwrap();
+    std::os::unix::fs::symlink(&real, dir.join("lnk")).unwrap();
+    let sub = dir.join("lnk").join("proj").join("sub");
+    let a = sub.join("a.tiff");
+    tiff(&a, 8, 6, 10.0);
+    let p = sub.join("..").join("p.planck-project.json");
+    let mut s = opened(&a);
+    s.run("project.new", &json!({"path": p})).unwrap();
+    assert_eq!(read(&dir.join("lnk").join("proj").join("p.planck-project.json"))["files"][0]["path"], "sub/a.tiff");
+    let mut again = Session::default();
+    again.use_project(&p).unwrap();
+    again.open(&a, false).unwrap();
+    assert!(again.project().is_some(), "a.tiff through the link is the project's");
+}

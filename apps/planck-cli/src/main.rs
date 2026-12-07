@@ -728,12 +728,12 @@ fn load_with(path: &Path, params: &Params, strict: bool) -> Result<Session, Stri
         return Err(format!("{} is not in {}", planck_engine::file_name(path), planck_engine::file_name(p)));
     }
     if let planck_engine::analysis::SidecarState::Refused(why) = s.sidecar_state() {
-        let side = match s.project() {
-            Some(p) => format!("the analysis in {}", planck_engine::file_name(p)),
-            None => planck_engine::file_name(&planck_engine::analysis::sidecar_path(path)),
+        let (side, retry) = match s.project() {
+            Some(p) => (format!("the analysis in {}", planck_engine::file_name(p)), "--no-analysis instead of --project opens the file without it"),
+            None => (planck_engine::file_name(&planck_engine::analysis::sidecar_path(path)), "--no-analysis opens the file without it"),
         };
         if strict {
-            return Err(format!("{side} not applied: {why} (--no-analysis opens the file without it)"));
+            return Err(format!("{side} not applied: {why} ({retry})"));
         }
         eprintln!("warning: {side} not applied: {why}");
     }
