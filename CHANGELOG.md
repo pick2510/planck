@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- MCP: `inspect` tells whether each measurement is the camera's own (`camera`), whether the breaks were placed by hand
+  (`breaks_placed`) and whether the photo's alignment is kept with the analysis (`alignment_stored`), as a saved
+  analysis does. A test now fails when a saved analysis can hold something `inspect` doesn't show: the analysis
+  reader's keys are listed in `planck_engine::analysis::keys`, and each must have its place in `inspect`.
 - MCP server for AI agents: `planck-cli mcp --read-root DIR --write-root DIR [--open FILE]` serves planck over the
   Model Context Protocol on stdio. Its tools list and run the engine's commands by id, inspect the open file, read a
   pixel, a profile or a histogram, and return the picture as an image. Files are read only from the read root and

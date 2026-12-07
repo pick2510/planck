@@ -695,3 +695,133 @@ fn a_name_that_is_not_utf8_is_listed() {
     run(&mut s, "file.openAt", json!({ "index": i })).unwrap();
     assert!(s.session().doc().unwrap().path.file_name().unwrap().as_bytes().starts_with(b"bad-"));
 }
+
+/// Everything a saved analysis can hold, agents see in `inspect`: each key the analysis reader takes (its lists in
+/// `planck_engine::analysis::keys`) is shown there, or said here why not. A new kind of saved data fails this test
+/// until `inspect` shows it (AGENTS.md, rule 5).
+#[test]
+fn inspect_shows_everything_an_analysis_can_hold() {
+    use planck_engine::analysis::keys;
+    let d = dir("coverage");
+    std::fs::create_dir_all(d.0.join("in")).unwrap();
+    std::fs::create_dir_all(d.0.join("out")).unwrap();
+    let file = d.0.join("in/flir.jpg");
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testfiles/flir_c2.jpg"), &file).unwrap();
+    let mut s = Server::new(Access::new(&d.0.join("in"), &d.0.join("out")).unwrap());
+    run(&mut s, "file.open", json!({ "path": file })).unwrap();
+    // Each optional part in use, so that each of its keys has a place to be found.
+    run(&mut s, "measure.add", json!({ "items": [{ "shape": "0,0,4,4", "name": "A" }, { "shape": "1,1", "name": "B" }] })).unwrap();
+    run(&mut s, "measure.addDifference", json!({ "a": "A", "ofA": "max", "b": "B", "ofB": "max" })).unwrap();
+    run(&mut s, "scale.isotherm", json!({ "from": 20, "to": 30 })).unwrap();
+    run(&mut s, "scale.transparent", json!({ "below": 10, "above": 40 })).unwrap();
+    run(&mut s, "scale.breaks", json!({ "breaks": [15, 25] })).unwrap();
+    let report = tool_json(&mut s, "inspect", json!({}));
+    assert!(report["metadata"]["radiometry"].is_object(), "the premise: a file with parameters: {}", report["metadata"]);
+    assert_eq!(report["alignment_stored"], true, "the premise: a photo whose alignment is saved");
+    assert_eq!(report["breaks_placed"], true, "the premise: breaks placed by hand");
+
+    // Where inspect shows each key (a JSON pointer into its report), or why it needn't.
+    // Each level of the analysis: its name, the keys it may hold, and for each key its place or why it has none.
+    type Places<'a> = &'a [(&'a str, Result<&'a str, &'a str>)];
+    let shown: &[(&str, &[&str], Places)] = &[
+        (
+            "analysis",
+            keys::ANALYSIS,
+            &[
+                ("planck", Err("marks the file as an analysis")),
+                ("version", Err("the file layout's version")),
+                ("savedBy", Err("the planck that wrote the file")),
+                ("file", Ok("/file")),
+                ("measurements", Ok("/measurements")),
+                ("parameters", Ok("/metadata/radiometry")),
+                ("scale", Ok("/view")),
+                ("alignment", Ok("/alignment_stored")),
+                ("differences", Ok("/differences")),
+            ],
+        ),
+        (
+            "file",
+            keys::FILE,
+            &[
+                ("name", Ok("/file")),
+                ("width", Ok("/width")),
+                ("height", Ok("/height")),
+                ("fingerprint", Err("ties the analysis to the thermogram's data, for the reader only")),
+            ],
+        ),
+        (
+            "measurement",
+            keys::MEASUREMENT,
+            &[("name", Ok("/measurements/0/name")), ("shape", Ok("/measurements/0/shape")), ("camera", Ok("/measurements/0/camera"))],
+        ),
+        (
+            "shape",
+            keys::SHAPE,
+            &[
+                ("ellipse", Err("a shape's kind: inspect gives each measurement's shape whole, its kind included")),
+                ("polygon", Err("a shape's kind: inspect gives each measurement's shape whole, its kind included")),
+            ],
+        ),
+        (
+            "parameters",
+            keys::PARAMETERS,
+            &[
+                ("emissivity", Ok("/metadata/radiometry/emissivity")),
+                ("distance", Ok("/metadata/radiometry/distance_m")),
+                ("reflected", Ok("/metadata/radiometry/reflected_c")),
+                ("air", Ok("/metadata/radiometry/atmosphere_c")),
+                // A fraction (0–1) in inspect, in percent when saved.
+                ("humidity", Ok("/metadata/radiometry/humidity")),
+                ("window", Ok("/metadata/radiometry/window_transmission")),
+            ],
+        ),
+        (
+            "scale",
+            keys::SCALE,
+            &[
+                ("palette", Ok("/view/palette")),
+                ("auto", Ok("/view/auto_range")),
+                ("low", Ok("/view/range/0")),
+                ("high", Ok("/view/range/1")),
+                ("colours", Ok("/view/colours")),
+                ("breaks", Ok("/breaks_placed")),
+                ("below", Ok("/view/below")),
+                ("above", Ok("/view/above")),
+                ("isotherm", Ok("/view/isotherm")),
+            ],
+        ),
+        ("alignment", keys::ALIGNMENT, &[("auto", Ok("/view/auto_align")), ("shift", Ok("/view/shift"))]),
+        (
+            "isotherm",
+            keys::ISOTHERM,
+            &[("from", Ok("/view/isotherm/from")), ("to", Ok("/view/isotherm/to")), ("colour", Ok("/view/isotherm/colour"))],
+        ),
+        (
+            "difference",
+            keys::DIFFERENCE,
+            &[("a", Ok("/differences/0/a")), ("ofA", Ok("/differences/0/ofA")), ("b", Ok("/differences/0/b")), ("ofB", Ok("/differences/0/ofB"))],
+        ),
+    ];
+    // Each level the analysis has is here, and no other.
+    for (level, saved) in keys::ALL {
+        let row = shown.iter().find(|(l, ..)| l == level);
+        let row = row.unwrap_or_else(|| panic!("an analysis's {level} isn't in this table: add it, and its keys' places in inspect"));
+        assert_eq!(row.1, *saved, "{level}");
+    }
+    assert_eq!(shown.len(), keys::ALL.len(), "a level in this table the analysis doesn't have");
+    for (level, saved, table) in shown {
+        for key in *saved {
+            let (_, place) = table.iter().find(|(k, _)| k == key).unwrap_or_else(|| {
+                panic!("an analysis's {level} holds {key:?}, which inspect doesn't show: add it to inspect (crates/mcp/src/tools.rs) and here")
+            });
+            if let Ok(pointer) = place {
+                // Each was set up above, so it is a value, not null.
+                let at = report.pointer(pointer);
+                assert!(at.is_some_and(|v| !v.is_null()), "{level} {key:?}: nothing at {pointer} in inspect: {report:#}");
+            }
+        }
+        for (key, _) in *table {
+            assert!(saved.contains(key), "{level} {key:?} is no longer saved: take it out of this table");
+        }
+    }
+}

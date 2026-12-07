@@ -26,7 +26,9 @@ rules that fit a small, single-purpose viewer. planck is not a Craft app.
    all of them, and so does an agent through `planck-cli mcp`, which lists the commands as they are, without a change
    there. A feature that produces new data (a reading, a result, not only a picture) also shows it to agents, in the
    MCP server's `inspect` or a tool of its own (`crates/mcp/src/tools.rs`), as it does in `planck-cli`. The view's
-   settings need nothing: `inspect` gives the whole `View`.
+   settings need nothing: `inspect` gives the whole `View`. Every key a saved analysis may hold is listed in
+   `planck_engine::analysis::keys` (the reader takes no other), and a test in `crates/mcp` fails until `inspect`
+   shows each one: a new kind of saved data adds its keys there, and a new level of them to `keys::ALL`.
 6. **Clean room.** Format knowledge comes from public documentation and from our own files, never from another
    implementation's source. Do not read Blackbody's or libblackbody's code (EUPL-1.2), or any GPL/LGPL/AGPL
    code. Record where every fact comes from in [`docs/formats.md`](docs/formats.md). Exception, decided by the

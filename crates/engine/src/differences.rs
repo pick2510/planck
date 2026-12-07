@@ -109,7 +109,7 @@ pub(crate) fn from_json(v: Option<&Value>, n: usize) -> Result<Vec<Difference>, 
         .iter()
         .map(|item| {
             let o = item.as_object().ok_or_else(|| format!("differences: objects, not {}", short(item)))?;
-            if let Some(k) = o.keys().find(|k| !["a", "ofA", "b", "ofB"].contains(&k.as_str())) {
+            if let Some(k) = o.keys().find(|k| !crate::analysis::keys::DIFFERENCE.contains(&k.as_str())) {
                 return Err(format!("differences: unknown key {}", short(format!("{k:?}"))));
             }
             let side = |at: &str, of: &str| -> Result<Term, String> {
