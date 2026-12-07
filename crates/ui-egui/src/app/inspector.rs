@@ -67,6 +67,7 @@ impl App {
                 below: view.below,
                 above: view.above,
                 isotherm: view.isotherm,
+                analysis: self.session.measurements_generation(),
             };
             match self.session.uncertainty_map_range().filter(|_| view.uncertainty_map) {
                 Some((_, hi)) => uncertainty_legend(ui, &view.palette.lut_for(t), hi, unit),

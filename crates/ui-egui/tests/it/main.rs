@@ -2696,7 +2696,8 @@ fn the_inspector_sets_an_isotherm_band_and_shows_it_on_the_bar() {
     h.get_by_label("Isotherm").click();
     h.run_steps(3);
     let i = iso(&h).unwrap();
-    let near = |v: Option<f32>, share: f32| v.is_some_and(|v| (v - (lo + (hi - lo) * share)).abs() < 0.01);
+    let near_in = |v: Option<f32>, lo: f32, hi: f32, share: f32| v.is_some_and(|v| (v - (lo + (hi - lo) * share)).abs() < 0.01);
+    let near = |v: Option<f32>, share: f32| near_in(v, lo, hi, share);
     assert!(near(i.from, 0.6) && near(i.to, 0.8), "{i:?} in {lo}…{hi}");
     assert_eq!(i.colour, planck_thermogram::palette::Isotherm::COLOUR);
     // To off: all from 60 % up.
@@ -2761,5 +2762,19 @@ fn the_inspector_sets_an_isotherm_band_and_shows_it_on_the_bar() {
     h.run_steps(3);
     let i = iso(&h).unwrap();
     assert_eq!((i.from, i.to), (Some(160.0), Some(180.0)), "{i:?}");
+    // A band saved with an analysis is not brought back after "Back to the file's own" (the file was opened without
+    // one): switched on then, it starts afresh from the range shown.
+    h.state_mut().command("scale.isotherm", &json!({"from": 101, "to": 102, "colour": "#ff00ff"})).unwrap();
+    h.run_steps(3);
+    h.state_mut().command("analysis.save", &json!(null)).unwrap();
+    h.state_mut().command("analysis.revert", &json!(null)).unwrap();
+    h.run_steps(3);
+    assert_eq!(iso(&h), None, "the file's own has none");
+    let (lo, hi) = h.state().session().view().range;
+    let (lo, hi) = (lo.min(hi), lo.max(hi));
+    h.get_by_label("Isotherm").click();
+    h.run_steps(3);
+    let i = iso(&h).unwrap();
+    assert!(near_in(i.from, lo, hi, 0.6) && near_in(i.to, lo, hi, 0.8) && i.colour == planck_thermogram::palette::Isotherm::COLOUR, "{i:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

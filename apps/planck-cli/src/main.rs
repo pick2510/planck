@@ -474,7 +474,11 @@ fn parse_finite_f32(s: &str) -> Result<f32, String> {
 /// `FROM,TO` with either left out (not both).
 fn parse_band(s: &str) -> Result<(Option<f32>, Option<f32>), String> {
     let (from, to) = s.split_once(',').ok_or_else(|| format!("{s:?}: FROM,TO (40,60; 40, for all from 40; ,10 for all up to 10)"))?;
-    let end = |t: &str| if t.trim().is_empty() { Ok(None) } else { parse_finite_f32(t.trim()).map(Some) };
+    // Within ±10⁶ °C, as a saved analysis keeps temperatures.
+    let end = |t: &str| match t.trim() {
+        "" => Ok(None),
+        t => parse_finite_f32(t).and_then(|v| if v.abs() < 1e6 { Ok(Some(v)) } else { Err(format!("isotherm {v} °C: within ±10⁶ °C")) }),
+    };
     match (end(from)?, end(to)?) {
         (None, None) => Err("an isotherm needs FROM, TO or both".to_owned()),
         (Some(f), Some(t)) if f > t => Err(format!("isotherm from {f} to {t} °C is empty: FROM must not be above TO")),

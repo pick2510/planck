@@ -58,6 +58,9 @@ pub(super) struct Look {
     pub below: Option<f32>,
     pub above: Option<f32>,
     pub isotherm: Option<Isotherm>,
+    /// Changes when another file is opened or an analysis replaces what it set (applied, or back to the file's
+    /// own): what the isotherm's switches remember is for one such state.
+    pub analysis: u64,
 }
 
 /// The colours a stepped palette gets when switched on.
@@ -135,7 +138,7 @@ pub(super) fn show(ui: &mut egui::Ui, lut: &Lut, look: &Look, unit: Unit, genera
     if let Some(c) = transparent(ui, look, unit) {
         change = Some(c);
     }
-    if let Some(c) = isotherm(ui, look, unit, generation) {
+    if let Some(c) = isotherm(ui, look, unit) {
         change = Some(c);
     }
     change
@@ -199,7 +202,8 @@ fn transparent(ui: &mut egui::Ui, look: &Look, unit: Unit) -> Option<Change> {
 
 /// What the inspector remembers of the open file's isotherm, to switch it or an end on again as it was: each end's
 /// last temperature (kept while that end is off), which ends were on, and the colour (one chosen while off too).
-/// For one file only (`generation`): another file starts afresh, not with a band its predecessor's analysis set.
+/// For one file and analysis only ([`Look::analysis`]): another file, or an analysis applied or reverted, starts
+/// afresh, not with a band from what was replaced.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Memory {
     generation: u64,
@@ -213,7 +217,8 @@ struct Memory {
 /// On, a second row has the band's ends, each switched on and off (one off: open on that side; both off: no
 /// isotherm). Switched on again, it comes back as it was for this file; the first time, from 60 % to 80 % of the
 /// range shown then.
-fn isotherm(ui: &mut egui::Ui, look: &Look, unit: Unit, generation: u64) -> Option<Change> {
+fn isotherm(ui: &mut egui::Ui, look: &Look, unit: Unit) -> Option<Change> {
+    let generation = look.analysis;
     let mut change = None;
     let (lo, hi) = (look.range.0.min(look.range.1), look.range.0.max(look.range.1));
     let key = egui::Id::unique("planck isotherm memory");

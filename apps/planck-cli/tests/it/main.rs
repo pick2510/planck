@@ -491,13 +491,24 @@ fn render_leaves_temperatures_past_a_threshold_transparent() {
 
 #[test]
 fn render_shows_an_isotherm_in_one_colour() {
+    // Its own folder, removed however the test ends (a saved analysis is made in it).
+    struct Gone(PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let own = dir().join("isotherm");
+    let _gone = Gone(own.clone());
+    let _ = std::fs::remove_dir_all(&own);
+    std::fs::create_dir_all(&own).unwrap();
     // 8 × 4 pixels from 20 °C to 34 °C, 2 °C apart across.
-    let path = dir().join("ramp-isotherm.png");
+    let path = own.join("ramp-isotherm.png");
     let ck = |c: f32| ((c + 273.15) * 100.0).round() as u16;
     image::ImageBuffer::<image::Luma<u16>, _>::from_fn(8, 4, |x, _| image::Luma([ck(20.0 + 2.0 * x as f32)])).save(&path).unwrap();
     let input = path.to_string_lossy().into_owned();
     let render = |name: &str, extra: &[&str]| {
-        let out = dir().join(name);
+        let out = own.join(name);
         let o = cli(&[&["render", input.as_str(), "-o", out.to_str().unwrap()], extra].concat());
         (o, out)
     };
@@ -516,7 +527,14 @@ fn render_shows_an_isotherm_in_one_colour() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(&row(&out)[5..], &[[255, 0, 128, 255]; 3]);
     // Usage errors, before the file is read: no end, an empty band, a colour not #rrggbb, a colour without a band.
-    for bad in [&["--isotherm", ","][..], &["--isotherm", "30,20"], &["--isotherm", "20,30", "--isotherm-colour", "green"], &["--isotherm", "-5"]] {
+    for bad in [
+        &["--isotherm", ","][..],
+        &["--isotherm", "30,20"],
+        &["--isotherm", "20,30", "--isotherm-colour", "green"],
+        &["--isotherm", "-5"],
+        &["--isotherm", "1e6,"],
+        &["--isotherm", ",-1e6"],
+    ] {
         let (o, _) = render("bad.png", bad);
         assert_eq!(o.status.code(), Some(2), "{bad:?}");
     }
