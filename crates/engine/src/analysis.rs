@@ -19,7 +19,8 @@ use crate::{MAX_MEASUREMENTS, ParamsChange, Session, View, file_name};
 pub const SUFFIX: &str = ".planck.json";
 /// The schema version this planck writes and reads.
 pub const VERSION: u64 = 1;
-/// A sidecar larger than this is refused unread (500 polylines of 1000 points stay well under it).
+/// A sidecar larger than this is refused unread (500 polylines of 1000 points stay well under it; it may hold some
+/// hundred traced polygons of 20 000 corners, slow to read and draw but bounded).
 pub const MAX_LEN: u64 = 16 << 20;
 
 /// A name given with thermograms (a browser's pick or drop) that may be an analysis: `<file>.planck.json`, or any
@@ -85,6 +86,50 @@ pub(crate) fn shape_json(shape: &Shape) -> Value {
     }
 }
 
+/// The points a shape is saved with.
+pub(crate) fn points_in(shape: &Shape) -> usize {
+    match shape {
+        Shape::Polygon { points } | Shape::Polyline { points } => points.len(),
+        Shape::Spot { .. } => 1,
+        _ => 2,
+    }
+}
+
+/// The bytes [`shape_json`] takes written without spaces, exactly; counted only up to a little past `limit`, where
+/// it stops (no more work than that room allows, and no text kept).
+pub(crate) fn saved_len(shape: &Shape, limit: u64) -> u64 {
+    // Bytes written, not kept.
+    struct Count(u64);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len() as u64;
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut c = Count(0);
+    match shape {
+        Shape::Polygon { points } | Shape::Polyline { points } => {
+            // `{"polygon":[` … `]}`, or `[` … `]`; then `[x,y]` for each point, with a comma between them.
+            c.0 = if matches!(shape, Shape::Polygon { .. }) { 14 } else { 2 } + points.len().saturating_sub(1) as u64;
+            for &(x, y) in points {
+                c.0 += 3;
+                let _ = serde_json::to_writer(&mut c, &num(x));
+                let _ = serde_json::to_writer(&mut c, &num(y));
+                if c.0 > limit {
+                    break;
+                }
+            }
+        }
+        _ => {
+            let _ = serde_json::to_writer(&mut c, &shape_json(shape));
+        }
+    }
+    c.0
+}
+
 /// Part of a sidecar quoted in a message: at most 40 characters (a hostile sidecar may hold megabytes in one).
 pub(crate) fn short(v: impl std::fmt::Display) -> String {
     let text = v.to_string();
@@ -130,8 +175,8 @@ fn parse_shape(v: &Value) -> Result<Shape, String> {
             match (o.get("ellipse").and_then(Value::as_array).map(Vec::as_slice), o.get("polygon").and_then(Value::as_array)) {
                 (Some([x1, y1, x2, y2]), None) => Ok(Shape::Ellipse { x1: coord(x1)?, y1: coord(y1)?, x2: coord(x2)?, y2: coord(y2)? }),
                 (None, Some(a)) => {
-                    if a.len() > measure::MAX_POINTS {
-                        return Err(format!("a polygon has at most {} corners", measure::MAX_POINTS));
+                    if a.len() > measure::MAX_CORNERS {
+                        return Err(format!("a polygon has at most {} corners", measure::MAX_CORNERS));
                     }
                     let corners = a
                         .iter()

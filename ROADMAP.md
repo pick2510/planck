@@ -161,9 +161,8 @@ software.
 - [x] Polygon measurement regions (which pixels each shape reads: `docs/measurements.md`)
 - [ ] Temperature difference (delta) measurements
 - [ ] Custom measurement formulas
-- [ ] Automatic detection of local hot and cold spots as measurement regions (the image's hottest and coldest
-  pixels are marked already)
-- [ ] Temperature-based magic wand selection
+- [x] Automatic detection of local hot and cold spots as measurement regions
+- [x] Temperature-based magic wand selection (both as polygons: `docs/measurements.md`)
 - [ ] Physical distance measurements using calibrated image geometry
 - [ ] Physical area measurements using calibrated image geometry
 

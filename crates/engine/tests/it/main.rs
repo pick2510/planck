@@ -1411,6 +1411,204 @@ fn uncertainties_are_propagated_kept_while_browsing_and_shown_as_a_map() {
 }
 
 #[test]
+fn the_wand_and_spots_add_polygons_that_read_their_regions() {
+    let dir = temp_dir("wand");
+    let file = dir.join("w.tiff");
+    // 20 °C, with a 4×3 block at 35 °C and a 2×2 block at 45 °C apart, and a cold 3×1 strip at 5 °C.
+    let c = |x: usize, y: usize| match (x, y) {
+        (2..=5, 2..=4) => 35.0,
+        (10..=11, 1..=2) => 45.0,
+        (8..=10, 7) => 5.0,
+        _ => 20.0,
+    };
+    let celsius = (0..16 * 10).map(|i| c(i % 16, i / 16)).collect();
+    plain::write_tiff(&Thermogram::new(16, 10, celsius, SourceFormat::Tiff).unwrap(), &file).unwrap();
+    let mut s = opened(&file);
+    let reading = |s: &Session, i: usize| s.doc().unwrap().measurements[i].read(&s.doc().unwrap().t).unwrap();
+    // A click in the 35 °C block: the block, a polygon.
+    let msg = s.run("measure.wand", &json!({"x": 3.5, "y": 3.2, "name": "Block"})).unwrap();
+    assert!(msg.contains("12 pixels"), "{msg}");
+    let r = reading(&s, 0);
+    assert_eq!((r.min, r.max, r.mean), (35.0, 35.0, 35.0));
+    assert!(matches!(s.doc().unwrap().measurements[0].shape, Shape::Polygon { ref points } if points.len() == 4));
+    // Wide: the background with the blocks cut out (holes), so its readings are 20 °C only.
+    s.run("measure.wand", &json!({"x": 0, "y": 0, "tolerance": 1})).unwrap();
+    let r = reading(&s, 1);
+    assert_eq!((r.min, r.max), (20.0, 20.0));
+    assert_eq!(labels(&s), ["Block", "Pg1"]);
+    // Hot spots above 30 °C: the hottest block first; cold below 10 °C.
+    s.run("measure.spots", &json!({"kind": "hot", "threshold": 30, "min": 1})).unwrap();
+    s.run("measure.spots", &json!({"kind": "cold", "threshold": 10, "min": 1})).unwrap();
+    assert_eq!(labels(&s), ["Block", "Pg1", "Hot1", "Hot2", "Cold1"]);
+    assert_eq!(reading(&s, 2).max, 45.0);
+    assert_eq!(reading(&s, 3).max, 35.0);
+    assert_eq!(reading(&s, 4).min, 5.0);
+    // Again: the next names.
+    s.run("measure.spots", &json!({"kind": "hot", "threshold": 40, "min": 1, "count": 1})).unwrap();
+    assert_eq!(labels(&s).last().map(String::as_str), Some("Hot3"));
+    // By default at or above the 95th percentile (here 35 °C: 16 of 160 pixels are that warm or warmer), of 4 pixels
+    // or more: both blocks; and the 5th percentile (20 °C) for cold spots takes the background, which holds 141.
+    let mut t = opened(&file);
+    t.run("measure.spots", &json!({"kind": "hot"})).unwrap();
+    assert_eq!(labels(&t), ["Hot1", "Hot2"]);
+    t.run("measure.spots", &json!({"kind": "cold", "count": 1})).unwrap();
+    assert_eq!(labels(&t), ["Hot1", "Hot2", "Cold1"]);
+    assert_eq!(reading(&t, 2).min, 5.0);
+    t.run("measure.remove", &json!({"name": "Cold1"})).unwrap();
+    // Refused: off the image, a bad tolerance or count, nothing beyond the threshold.
+    for (id, p) in [
+        ("measure.wand", json!({"x": 16, "y": 0})),
+        ("measure.wand", json!({"x": -1, "y": 0})),
+        ("measure.wand", json!({"x": 1, "y": 1, "tolerance": -1})),
+        ("measure.spots", json!({"kind": "warm"})),
+        ("measure.spots", json!({"kind": "hot", "count": 0})),
+        ("measure.spots", json!({"kind": "hot", "count": 2.5})),
+        ("measure.spots", json!({"kind": "hot", "threshold": 100})),
+    ] {
+        assert!(t.run(id, &p).is_err(), "{id} {p}");
+    }
+    assert_eq!(labels(&t), ["Hot1", "Hot2"]);
+    // Saved and read back as they are.
+    s.run("analysis.save", &Value::Null).unwrap();
+    let back = opened(&file);
+    assert_eq!(back.doc().unwrap().measurements, s.doc().unwrap().measurements);
+}
+
+#[test]
+fn an_addition_that_would_make_the_analysis_too_large_to_save_is_refused() {
+    let dir = temp_dir("too-large");
+    let file = dir.join("big.tiff");
+    plain::write_tiff(&Thermogram::new(20, 20, vec![20.0; 20 * 20], SourceFormat::Tiff).unwrap(), &file).unwrap();
+    let mut s = opened(&file);
+    // Polygons of 20 000 corners each, about 22 bytes a corner when saved: a few dozen pass the 16 MiB a sidecar may
+    // have, well below the 500 measurements allowed.
+    let polygon = |k: usize| {
+        let points: Vec<Value> = (0..20_000)
+            .map(|i| {
+                let a = i as f64 / 20_000.0 * std::f64::consts::TAU;
+                let r = 8.0 + k as f64 * 0.001;
+                json!([10.123 + r * a.cos(), 10.456 + r * a.sin()])
+            })
+            .collect();
+        json!({"shape": {"polygon": points}})
+    };
+    // Ten at a time (each is checked for its place on the image, which takes a while here), then one at a time.
+    let mut added = 0;
+    for batch in [10, 1] {
+        let refusal = loop {
+            let items: Vec<Value> = (added..added + batch).map(polygon).collect();
+            match s.run("measure.add", &json!({ "items": items })) {
+                Ok(_) => added += batch,
+                Err(e) => break e,
+            }
+            assert!(added < 200, "never refused");
+        };
+        assert!(refusal.contains("too large to save"), "{refusal}");
+    }
+    // Nothing of the refused ones is kept, and what was added can still be saved: refused near the limit, not early.
+    assert_eq!(s.doc().unwrap().measurements.len(), added);
+    let text = s.analysis_text().unwrap();
+    eprintln!("saved {} bytes", text.len());
+    assert!(text.len() > (16 << 20) - (1 << 20), "{}", text.len());
+    // Reshaping counts too: a small polygon made one of 20 000 corners is refused, one of those made small is taken.
+    let small = json!({"polygon": [[2, 2], [6, 2], [6, 6]]});
+    s.run("measure.add", &json!({"items": [{"shape": small, "name": "Small"}]})).unwrap();
+    let e = s.run("measure.setShape", &json!({"name": "Small", "shape": polygon(999)["shape"]})).unwrap_err();
+    assert!(e.contains("too large to save"), "{e}");
+    s.run("measure.setShape", &json!({"index": 0, "shape": small})).unwrap();
+    s.run("measure.setShape", &json!({"name": "Small", "shape": polygon(999)["shape"]})).unwrap();
+    s.analysis_text().unwrap();
+    // A drag on the picture likewise: whole corners made fractional take more room.
+    let circle = |off: f32| {
+        let points = (0..20_000)
+            .map(|i| {
+                let a = i as f32 / 20_000.0 * std::f32::consts::TAU;
+                ((10.0 + 8.0 * a.cos()).round() + off, (10.0 + 8.0 * a.sin()).round() + off)
+            })
+            .collect();
+        Shape::Polygon { points }
+    };
+    let (whole, longer) = (circle(0.0), circle(0.123_457));
+    s.run("measure.setShape", &json!({"index": 0, "shape": small})).unwrap();
+    let k = s.doc().unwrap().measurements.len() - 1;
+    s.drag_shape(k, whole).unwrap();
+    s.drag_shape(0, longer.clone()).unwrap();
+    let e = s.drag_shape(k, longer).unwrap_err();
+    assert!(e.contains("too large to save"), "{e}");
+    s.analysis_text().unwrap();
+}
+
+#[test]
+fn a_reshape_that_saves_longer_is_checked_however_its_numbers_look() {
+    // Corners at x = 1e-7 are saved as "1e-7"; moved to 0.123456 they take twice as much, though the number looks
+    // shorter written out in full ("0.0000001"). Polygons of such corners (a rectangle gone round an odd number of
+    // times, so it holds its pixels) fill the analysis, then each is moved.
+    let dir = temp_dir("saves-longer");
+    let file = dir.join("small.tiff");
+    plain::write_tiff(&Thermogram::new(8, 8, vec![20.0; 64], SourceFormat::Tiff).unwrap(), &file).unwrap();
+    let mut s = opened(&file);
+    let rectangle = |left: f32| -> Vec<[f32; 2]> { (0..4 * 4999).map(|i| [[left, 1.0], [5.0, 1.0], [5.0, 5.0], [left, 5.0]][i % 4]).collect() };
+    let item = |left: f32| json!({"shape": {"polygon": rectangle(left)}});
+    let mut added = 0;
+    for batch in [10, 1] {
+        loop {
+            let items: Vec<Value> = (0..batch).map(|_| item(1e-7)).collect();
+            match s.run("measure.add", &json!({ "items": items })) {
+                Ok(_) => added += batch,
+                Err(e) => {
+                    assert!(e.contains("too large to save"), "{e}");
+                    break;
+                }
+            }
+            assert!(added < 500, "never refused");
+        }
+    }
+    let mut moved = 0;
+    let refusal = loop {
+        assert!(moved < added, "every one moved");
+        match s.run("measure.setShape", &json!({"index": moved, "shape": item(0.123_456)["shape"]})) {
+            Ok(_) => moved += 1,
+            Err(e) => break e,
+        }
+    };
+    assert!(refusal.contains("too large to save"), "{refusal}");
+    s.analysis_text().unwrap();
+    // Moved back, it is taken again however full the analysis is.
+    s.run("measure.setShape", &json!({"index": 0, "shape": item(1e-7)["shape"]})).unwrap();
+}
+
+#[test]
+fn a_large_json_export_is_written_without_spaces_and_can_be_written_over() {
+    // Polygons of 20 000 corners: indented, each corner takes a few lines, several times the room it takes without.
+    let dir = temp_dir("large-export");
+    let file = dir.join("big.tiff");
+    plain::write_tiff(&Thermogram::new(20, 20, vec![20.0; 400], SourceFormat::Tiff).unwrap(), &file).unwrap();
+    let mut s = opened(&file);
+    let polygon = |k: usize| {
+        let points: Vec<Value> = (0..20_000)
+            .map(|i| {
+                let a = i as f64 / 20_000.0 * std::f64::consts::TAU;
+                let r = 8.0 + k as f64 * 0.001;
+                json!([10.123 + r * a.cos(), 10.456 + r * a.sin()])
+            })
+            .collect();
+        json!({"shape": {"polygon": points}})
+    };
+    s.run("measure.add", &json!({ "items": (0..16).map(polygon).collect::<Vec<_>>() })).unwrap();
+    let analysis = s.analysis_text().unwrap().len();
+    let out = dir.join("stats.json");
+    s.run("export.measurements", &json!({ "path": out })).unwrap();
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert!(!written.contains("\n "), "indented: {} bytes, analysis {analysis}", written.len());
+    // About as large as the analysis (itself written without spaces then), far below what is looked into before
+    // writing over a file.
+    assert!(written.len() < analysis + (1 << 20) && written.len() < 16 << 20, "{} against {analysis}", written.len());
+    assert_eq!(serde_json::from_str::<Value>(&written).unwrap()["measurements"].as_array().unwrap().len(), 16);
+    // Written over again: it is still taken as an export.
+    s.run("export.measurements", &json!({ "path": out })).unwrap();
+}
+
+#[test]
 fn measurement_statistics_are_exported_as_csv_and_json() {
     let dir = temp_dir("stats");
     let _cleanup = Cleanup(dir.clone());

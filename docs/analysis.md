@@ -24,7 +24,11 @@ file back as the camera wrote it.
   analysis is applied over them, the viewer asks: Save, Save as…, Don't save, or Cancel. The header shows *●
   unsaved* while there are such changes. The sidecar is first written under a temporary name, then renamed over the
   old one, so a failed save leaves the old sidecar whole. A large analysis is written without spaces; one that would
-  still be over 16 MiB is not saved, and the changes stay unsaved.
+  still be over 16 MiB is not saved, and the changes stay unsaved. So that it doesn't come to that, adding
+  measurements (a traced region, hot and cold spots, a drawn shape, Measure › Spot, Box or Ellipse, a paste,
+  `measure.add`) and making one larger when saved (a drag, `measure.setShape`) are refused when the analysis would
+  then be over 16 MiB, counting what isn't measurements as 256 KiB; making one smaller is always taken.
+  (`planck-cli inspect` and `profile`, which only read, don't check it.)
 - **In a browser** there is no folder planck can write to, so saving (and *Save analysis as…*) downloads the
   sidecar under its usual name. The page can't tell whether the browser's own save dialog was cancelled, so a
   download counts as saved, and the status bar says to save again if it was. Closing or reloading the tab with
@@ -125,7 +129,7 @@ pixel.
     - `[x, y, w, h]`: a box;
     - `[[x, y], …]`: a line (two points) or a polyline (up to 1000 points);
     - `{"ellipse": [x1, y1, x2, y2]}`: an ellipse, by two opposite corners of the box around it;
-    - `{"polygon": [[x, y], …]}`: a polygon, three to 1000 corners.
+    - `{"polygon": [[x, y], …]}`: a polygon, three to 20 000 corners.
 
     Which pixels each shape reads: [`measurements.md`](measurements.md).
   - `camera`: `true` while the measurement is exactly as the camera stored it (the file's own name and shape).

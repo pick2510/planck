@@ -19,7 +19,8 @@ use crate::{Session, file_name, kind};
 pub const JSON_KIND: &str = "measurements";
 pub const JSON_VERSION: u64 = 1;
 
-/// The largest existing file looked into before writing a JSON export over it (an export is far smaller).
+/// The largest existing file looked into before writing a JSON export over it (an export is far smaller: a large
+/// one is written without spaces, about the size of the analysis, at most 16 MiB).
 const MAX_PEEK: u64 = 64 << 20;
 
 /// How the statistics are written.
@@ -83,7 +84,12 @@ impl Session {
             StatsFormat::Csv(sep) => csv(&rows, sep, uncertain).into_bytes(),
             StatsFormat::Json => {
                 let v = self.stats_json(&rows, uncertain)?;
+                // Without spaces when large (traced regions' corners each take a line of their own otherwise, six
+                // times the room), so an export stays about as small as the analysis and can be written over again.
                 let mut out = serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?;
+                if out.len() as u64 >= crate::analysis::MAX_LEN {
+                    out = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
+                }
                 out.push(b'\n');
                 out
             }

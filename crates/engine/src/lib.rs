@@ -27,7 +27,7 @@ use planck_thermogram::compare;
 use planck_thermogram::compose::{self, Composite, Mode};
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::uncertainty::{self, Propagation, ReadingBudget, Uncertainties};
-use planck_thermogram::{Palette, Radiometry, Stats, Thermogram, Unit, palette, plain};
+use planck_thermogram::{Palette, Radiometry, Stats, Thermogram, Unit, palette, plain, region};
 
 pub use cmd::{CommandSpec, commands};
 
@@ -274,6 +274,11 @@ pub struct Session {
     /// The measurements' readings and their uncertainties, kept until what they depend on changes (the viewer asks
     /// for them every frame; a large polygon costs a scan of its edges).
     readings: std::cell::RefCell<ReadingsCache>,
+    /// The bytes a polygon or polyline takes saved, by its points (a hash of them and their count): counting a large
+    /// one again for each addition or drag frame would cost a moment each ([`Session::check_room`]).
+    saved_lens: std::cell::RefCell<std::collections::HashMap<(u64, usize), u64>>,
+    /// The keys of that hash, random for each session (no shape can be made to look like another one).
+    saved_lens_keys: std::collections::hash_map::RandomState,
 }
 
 impl Default for Session {
@@ -304,6 +309,8 @@ impl Session {
             replaced: 0,
             status: String::new(),
             readings: std::cell::RefCell::default(),
+            saved_lens: std::cell::RefCell::default(),
+            saved_lens_keys: std::collections::hash_map::RandomState::new(),
         }
     }
 
@@ -1315,6 +1322,73 @@ impl Session {
         Ok(if names.is_empty() { String::new() } else { format!("Added {}", names.join(", ")) })
     }
 
+    /// Refused when the analysis, with `added` after its measurements and the one at `replaced` taken out, could
+    /// no longer be saved (over [`analysis::MAX_LEN`]): a region's outline may have up to 20 000 corners, so a few
+    /// hundred can pass that size, and what was added would be kept but not saved. Checked by the commands that add
+    /// measurements and by every reshape (a drag of a traced outline makes its whole corners fractional, longer),
+    /// not by [`Session::add_measurements`], which reading alone (`planck-cli inspect`) uses.
+    /// Counted from the points, stopping once over: no more work than the size allows.
+    pub(crate) fn check_room(&self, added: &[&Shape], replaced: Option<usize>) -> Result<(), String> {
+        let Some(doc) = self.doc.as_ref() else { return Ok(()) };
+        // A shape replaced by one no larger when saved is always taken (a drag, or one made smaller to make room).
+        if let Some(old) = replaced.and_then(|i| doc.measurements.get(i)) {
+            let before = self.saved_len(&old.shape, u64::MAX);
+            let mut after = 0u64;
+            for s in added {
+                after = after.saturating_add(self.saved_len(s, before.saturating_add(1)));
+            }
+            if after <= before {
+                return Ok(());
+            }
+        }
+        let kept = doc.measurements.iter().enumerate().filter(|&(i, _)| Some(i) != replaced).map(|(_, m)| (m.label.len(), &m.shape));
+        let shapes: Vec<(usize, &Shape)> = kept.chain(added.iter().map(|&s| (measure::MAX_LABEL * 4, s))).collect();
+        let points: usize = shapes.iter().map(|(_, s)| analysis::points_in(s)).sum();
+        if points < ROOMY_POINTS {
+            return Ok(());
+        }
+        // What isn't measurements (parameters, view, notes) is given room too.
+        let limit = analysis::MAX_LEN.saturating_sub(ROOM_FOR_THE_REST);
+        let mut bytes = 0u64;
+        for (label, shape) in shapes {
+            bytes = bytes.saturating_add(self.saved_len(shape, limit.saturating_sub(bytes))).saturating_add(label as u64 * 2 + 96);
+            if bytes >= limit {
+                return Err(format!(
+                    "the analysis would be too large to save (over {} MiB): remove some measurements first",
+                    analysis::MAX_LEN >> 20
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// [`analysis::saved_len`], remembered for large shapes counted to their end.
+    fn saved_len(&self, shape: &Shape, limit: u64) -> u64 {
+        let (Shape::Polygon { points } | Shape::Polyline { points }) = shape else { return analysis::saved_len(shape, limit) };
+        if points.len() < 64 {
+            return analysis::saved_len(shape, limit);
+        }
+        let mut h = std::hash::BuildHasher::build_hasher(&self.saved_lens_keys);
+        std::hash::Hash::hash(&matches!(shape, Shape::Polygon { .. }), &mut h);
+        for &(x, y) in points {
+            std::hash::Hash::hash(&(x.to_bits(), y.to_bits()), &mut h);
+        }
+        let key = (std::hash::Hasher::finish(&h), points.len());
+        if let Some(&n) = self.saved_lens.borrow().get(&key) {
+            return n;
+        }
+        let n = analysis::saved_len(shape, limit);
+        if n <= limit {
+            let mut lens = self.saved_lens.borrow_mut();
+            // Those of shapes dragged on or gone are let go now and then.
+            if lens.len() >= 4 * MAX_MEASUREMENTS {
+                lens.clear();
+            }
+            lens.insert(key, n);
+        }
+        n
+    }
+
     /// The shown thermal area, composing the picture first if the settings changed.
     fn current_shown_area(&mut self) -> Result<[f32; 4], String> {
         self.update_picture()?;
@@ -1324,7 +1398,9 @@ impl Session {
     /// Adds a spot in the middle of the shown thermal area.
     pub fn add_spot_in_view(&mut self) -> Result<String, String> {
         let [x0, y0, x1, y1] = self.current_shown_area()?;
-        self.add_measurements(&[(None, Shape::Spot { x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0 })])
+        let shape = Shape::Spot { x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0 };
+        self.check_room(&[&shape], None)?;
+        self.add_measurements(&[(None, shape)])
     }
 
     /// Adds a box half the shown thermal area's width and height, in its middle.
@@ -1338,7 +1414,80 @@ impl Session {
             doc.t.height(),
         )
         .ok_or("the shown area is too small for a box")?;
+        self.check_room(&[&shape], None)?;
         self.add_measurements(&[(None, shape)])
+    }
+
+    /// Adds the magic wand's region from thermal pixel `(x, y)`: the pixels connected to it by sides within
+    /// `tolerance` kelvin of its temperature, as a polygon reading exactly them (`docs/measurements.md`).
+    pub fn add_wand(&mut self, x: f64, y: f64, tolerance: f64, name: Option<String>) -> Result<String, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        regions_fit(&doc.t)?;
+        if !(0.0..=MAX_TOLERANCE).contains(&tolerance) {
+            return Err(format!("tolerance: 0 to {MAX_TOLERANCE} K"));
+        }
+        let (w, h) = (doc.t.width(), doc.t.height());
+        #[allow(clippy::cast_precision_loss)] // image sizes
+        if !(x.is_finite() && y.is_finite() && (0.0..w as f64).contains(&x) && (0.0..h as f64).contains(&y)) {
+            return Err(format!("pixel {x},{y} is not on the {w}×{h} image"));
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // on the image
+        let (px, py) = (x.floor() as usize, y.floor() as usize);
+        #[allow(clippy::cast_possible_truncation)] // bounded above
+        let mask = region::wand(&doc.t, px, py, tolerance as f32).ok_or_else(|| format!("pixel {px},{py} has no temperature"))?;
+        let n = mask.count();
+        let shape = region::outline(&mask)
+            .ok_or_else(|| format!("this region's outline has more than {} corners: try another tolerance or pixel", measure::MAX_CORNERS))?;
+        self.check_room(&[&shape], None)?;
+        let done = self.add_measurements(&[(name, shape)])?;
+        // Rounded: a tolerance typed in a field (f32) reaches here with float noise.
+        let shown = (tolerance * 1000.0).round() / 1000.0;
+        Ok(format!("{done}: {n} pixels within ±{shown} K of pixel {px},{py}"))
+    }
+
+    /// Adds hot (or cold) spots: the regions of pixels connected by sides at or above (at or below) `threshold`
+    /// (°C; by default the image's 95th, or 5th, percentile), of `min_pixels` or more, hottest (coldest) first, at
+    /// most `count`; each a polygon named `Hot1`, `Hot2`, … (`Cold1`, …).
+    pub fn add_spots(&mut self, hot: bool, threshold: Option<f32>, count: usize, min_pixels: usize) -> Result<String, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        regions_fit(&doc.t)?;
+        if !(1..=MAX_SPOTS).contains(&count) {
+            return Err(format!("count: 1 to {MAX_SPOTS}"));
+        }
+        let threshold = match threshold {
+            Some(t) if t.is_finite() => t,
+            Some(_) => return Err("threshold: a number".to_owned()),
+            None => region::percentile(&doc.t, if hot { 0.95 } else { 0.05 }).ok_or("this image has no temperatures")?,
+        };
+        let what = if hot { "hot" } else { "cold" };
+        let masks = region::spots(&doc.t, hot, threshold, min_pixels, count);
+        if masks.is_empty() {
+            let side = if hot { "at or above" } else { "at or below" };
+            return Err(format!("no {what} spot of {} pixels or more {side} {threshold:.2} °C", min_pixels.max(1)));
+        }
+        let prefix = if hot { "Hot" } else { "Cold" };
+        let mut named = doc.measurements.clone();
+        let mut added = Vec::new();
+        let mut too_jagged = 0usize;
+        for m in &masks {
+            let Some(shape) = region::outline(m) else {
+                too_jagged += 1;
+                continue;
+            };
+            let label = measure::next_label(&named, prefix);
+            named.push(Measurement { label: label.clone(), shape: shape.clone() });
+            added.push((Some(label), shape));
+        }
+        if added.is_empty() {
+            return Err(format!("the {what} spots' outlines have more than {} corners", measure::MAX_CORNERS));
+        }
+        self.check_room(&added.iter().map(|(_, s)| s).collect::<Vec<_>>(), None)?;
+        let done = self.add_measurements(&added)?;
+        let skipped = match too_jagged {
+            0 => String::new(),
+            n => format!("; {n} more left out: their outlines have more than {} corners", measure::MAX_CORNERS),
+        };
+        Ok(format!("{done} ({what} spots: {threshold:.2} °C or {}{skipped})", if hot { "above" } else { "below" }))
     }
 
     /// Adds an ellipse in the middle of the shown area, as [`Session::add_box_in_view`] adds a box.
@@ -1352,6 +1501,7 @@ impl Session {
             doc.t.height(),
         )
         .ok_or("the shown area is too small for an ellipse")?;
+        self.check_room(&[&shape], None)?;
         self.add_measurements(&[(None, shape)])
     }
 
@@ -1368,6 +1518,7 @@ impl Session {
         if !shape.is_finite() {
             return Err("a shape needs finite numbers".to_owned());
         }
+        self.check_room(&[&shape], Some(index))?;
         let doc = self.doc_mut()?;
         let m = doc.measurements.get_mut(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?;
         if std::mem::discriminant(&m.shape) != std::mem::discriminant(&shape) {
@@ -1653,6 +1804,24 @@ pub(crate) fn background(name: &str, job: impl FnOnce() + Send + 'static) -> std
 /// Most measurements an image holds (each is drawn and read every frame; naming them scans the others).
 pub const MAX_MEASUREMENTS: usize = 500;
 
+/// Regions are traced only on an image whose sides are at most 2^24 pixels: a polygon's corners are `f32`, which
+/// holds every whole number only up to there, so a corner further out would move and the polygon read other pixels.
+fn regions_fit(t: &Thermogram) -> Result<(), String> {
+    const MAX_SIDE: usize = 1 << 24;
+    if t.width().max(t.height()) > MAX_SIDE {
+        return Err(format!("regions are found only on images at most {MAX_SIDE} pixels wide and high"));
+    }
+    Ok(())
+}
+
+/// Below this many points in all measurements together, an analysis is far smaller than a sidecar may be (each point
+/// takes a few dozen bytes at most), so [`Session::check_room`] doesn't count them.
+const ROOMY_POINTS: usize = 100_000;
+
+/// Room in a sidecar kept for what isn't measurements, when checking that measurements fit
+/// ([`Session::check_room`]).
+const ROOM_FOR_THE_REST: u64 = 256 << 10;
+
 /// How temperatures are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TemperatureFormat {
@@ -1714,6 +1883,11 @@ fn check_placed(t: &Thermogram, shape: &Shape) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Largest magic wand tolerance, kelvin.
+pub const MAX_TOLERANCE: f64 = 1000.0;
+/// Most hot or cold spots added at once.
+pub const MAX_SPOTS: usize = 20;
 
 /// Why measurements can't be added: they go on the thermal image.
 pub const NOT_ON_THERMAL: &str = "Measurements are placed on the thermal image: switch to Thermal or Overlay";
@@ -1829,7 +2003,7 @@ pub(crate) fn refuse_camera_file(path: &Path) -> Result<(), String> {
 /// The file at `path` (through links) is not a saved analysis: an error if it is JSON with `"planck": "analysis"`,
 /// or if it is there but can't be read to tell. One larger than a save can be (16 MiB) is none.
 pub(crate) fn refuse_analysis(path: &Path) -> Result<(), String> {
-    let bytes = match peek(path, 17 << 20) {
+    let bytes = match peek(path, analysis::MAX_LEN + (1 << 20)) {
         Peek::Missing | Peek::NotFile | Peek::TooLarge => return Ok(()),
         Peek::Unreadable(e) => return Err(e),
         Peek::Bytes(b) => b,

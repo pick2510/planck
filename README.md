@@ -51,6 +51,10 @@ file, and hovering it says why).*
   its corners; clicking the first again, a double-click or Enter closes it. Drag a corner to move it, an edge or the
   label to move the whole polygon. Both show the same statistics as a box, read from the pixels whose centre lies
   inside ([docs/measurements.md](docs/measurements.md)).
+- **Magic wand, hot and cold spots:** Measure › **Magic wand**, then click the image: the pixels connected to the
+  clicked one within the tolerance (±2 K unless set beside the button) become a polygon. Each click adds one (a double-click's second click adds none); Esc or
+  the button again stops. Measure › **Hot spots** and **Cold spots** add the warmest and coldest regions (at or
+  above the image's 95th, or at or below its 5th percentile) as polygons `Hot1`, `Cold1`, ….
 - **Profiles:** draw a straight line (Measure › **Line**: click its start and end) or a polyline (Measure ›
   **Polyline**: click its points; a double-click or Enter ends it, Backspace takes back a point, Esc or the button
   again cancels). Clicking one, on the image or in the inspector, opens its profile: the temperature along it against

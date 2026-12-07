@@ -1,0 +1,10 @@
+# The magic wand and hot spots on the Testo sample, dark theme: three hot spots, then a wand click (±1.5 K) on the
+# image's left; the wand stays on.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/SR000574.BMT"}
+{"click": "Measure", "role": "tab"}
+{"cmd": "measure.spots", "params": {"kind": "hot"}}
+{"cmd": "ui.wand", "params": {"on": true, "tolerance": 1.5}}
+{"clickAt": [300, 560]}
+{"hover": [700, 420]}
+{"shot": "wand-dark.png"}

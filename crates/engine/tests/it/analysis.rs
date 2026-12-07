@@ -250,7 +250,7 @@ fn hostile_sidecars_are_refused_without_a_crash() {
         set("/measurements/0/shape", json!({"polygon": [[1, 1], [5, 1]]})),
         set("/measurements/0/shape", json!({"polygon": [[1, 1], [5, 1], ["x", 4]]})),
         set("/measurements/0/shape", json!({"polygon": [[500, 500], [505, 500], [503, 504]]})),
-        set("/measurements/0/shape", json!({"polygon": Value::Array((0..5000).map(|i| json!([i % 30, 1 + i % 3])).collect())})),
+        set("/measurements/0/shape", json!({"polygon": Value::Array((0..25000).map(|i| json!([i % 30, 1 + i % 3])).collect())})),
         set("/measurements/0/shape", json!({"circle": [1, 1, 5]})),
         set("/measurements/0/name", json!("")),
         set("/measurements/0/name", json!("A\u{0}B")),
