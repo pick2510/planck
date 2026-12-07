@@ -12,4 +12,4 @@ Layout in short (layers depend only on lower ones, and nothing below L3 uses a G
 `crates/ui-egui` (L3: the viewer's screens, the window's own `ui.*` commands, themes, icons, headless tests and
 `ui_shot` screenshots),
 `apps/planck` (desktop window), `apps/planck-cli` (command line), `apps/planck-web` (browser page),
-`xtask` (`cargo xtask ci`, `layers`, `web-parity`, `changelog`).
+`xtask` (`cargo xtask ci`, `layers`, `web-parity`).
