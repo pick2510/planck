@@ -352,8 +352,9 @@ fn difference_sides(s: &Session, given: &str) -> Result<(TermChange, TermChange)
     let readings = |side: &str| -> Vec<TermChange> {
         let side = side.trim();
         let mut found = Vec::new();
+        // A statistic left out is the maximum, on either side (so "Box - Box" is 0 K).
         if let Ok(index) = s.find_measurement(side) {
-            found.push(TermChange { index: Some(index), stat: None });
+            found.push(TermChange { index: Some(index), stat: Some(Stat::Max) });
         }
         if let Some((name, stat)) = side.rsplit_once(' ')
             && let Some(stat) = Stat::parse(stat)
@@ -364,7 +365,8 @@ fn difference_sides(s: &Session, given: &str) -> Result<(TermChange, TermChange)
         found
     };
     let mut meant = Vec::new();
-    for (at, _) in given.match_indices(" - ") {
+    // Every place a " - " starts, also where two overlap ("Left - - Right" for a measurement named "Left -").
+    for at in given.char_indices().map(|(i, _)| i).filter(|&i| given[i..].starts_with(" - ")) {
         let (a, b) = (&given[..at], &given[at + 3..]);
         for ra in readings(a) {
             for rb in readings(b) {

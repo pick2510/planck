@@ -1623,6 +1623,14 @@ fn differences_take_what_they_are_given_and_go_with_their_measurements() {
     let read = |s: &Session, i: usize| s.doc().unwrap().measurements[i].read(&s.doc().unwrap().t).unwrap();
     let bx = read(&s, 0);
     assert_eq!(s.differences()[0].1, Some(bx.max - bx.min));
+    // Whatever it takes first, the same measurement's minimum second.
+    s.run("measure.addDifference", &json!({ "ofA": "mean" })).unwrap();
+    assert_eq!(s.differences()[1].1, Some(bx.mean - bx.min));
+    s.run("measure.removeDifference", &json!({ "index": 1 })).unwrap();
+    // From its minimum: less its maximum, not its minimum again.
+    s.run("measure.addDifference", &json!({ "ofA": "min" })).unwrap();
+    assert_eq!(s.differences()[1].1, Some(bx.min - bx.max));
+    s.run("measure.removeDifference", &json!({ "index": 1 })).unwrap();
     s.run("measure.add", &json!({ "items": [{ "shape": [6.5, 2.5], "name": "Hot" }, { "shape": [0.5, 0.5], "name": "Cold" }] })).unwrap();
     // From the measurement given to the first other one, maximum to maximum; by index or name.
     assert_eq!(s.run("measure.addDifference", &json!({ "a": 1 })).unwrap(), "Added the difference Hot − Box max");

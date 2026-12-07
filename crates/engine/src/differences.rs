@@ -32,7 +32,9 @@ impl Session {
     }
 
     /// Adds a difference: measurement `a`'s statistic less `b`'s. Left out, `a` is the first measurement and `b`
-    /// the first other one (with one measurement, its maximum less its minimum); each statistic is the maximum.
+    /// the first other one (with one measurement, the same); `ofA` is the maximum, and `ofB` the maximum, or where
+    /// `b` is the same measurement as `a` its other end: the minimum (its maximum less its minimum), the maximum when
+    /// `ofA` is the minimum.
     pub fn add_difference(&mut self, a: TermChange, b: TermChange) -> Result<String, String> {
         let doc = self.doc_mut()?;
         let n = doc.measurements.len();
@@ -44,8 +46,8 @@ impl Session {
         }
         let ai = a.index.unwrap_or(0);
         let bi = b.index.unwrap_or_else(|| (0..n).find(|&i| i != ai).unwrap_or(ai));
-        // A measurement less itself: its maximum less its minimum, unless told otherwise.
-        let b_default = if bi == ai && a.stat.is_none_or(|s| s == Stat::Max) { Stat::Min } else { Stat::Max };
+        // A measurement less itself: less its other end, unless told otherwise.
+        let b_default = if bi == ai && a.stat != Some(Stat::Min) { Stat::Min } else { Stat::Max };
         let d = Difference { a: Term { index: ai, stat: a.stat.unwrap_or(Stat::Max) }, b: Term { index: bi, stat: b.stat.unwrap_or(b_default) } };
         check(&d, n)?;
         let label = d.label(&doc.measurements);

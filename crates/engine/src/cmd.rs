@@ -615,7 +615,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Difference",
         "Measure › Add",
         "a?: measurement (index from 0, or name; default the first), ofA?: \"max\" | \"min\" | \"mean\" | \"median\" (default max), \
-         b?: measurement (default the first other; with one, the same), ofB? (default max; min for the same measurement)",
+         b?: measurement (default the first other; with one, the same), ofB? (default max; for the same measurement min, or max where ofA is min)",
         &["a", "ofA", "b", "ofB"],
         need_measurement,
         |s, p| {

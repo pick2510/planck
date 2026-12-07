@@ -120,6 +120,23 @@ fn inspect_gives_differences_between_measurements() {
     let named = ["inspect", &thermal_png(), "--box", "Left=0,0,4,4", "--spot", "Pipe - in=7,0", "--json", "--difference", "Pipe - in - Left"];
     let v: serde_json::Value = serde_json::from_slice(&cli(&named).stdout).unwrap();
     assert_eq!((&v["differences"][0]["a"], &v["differences"][0]["b"]), (&"Pipe - in".into(), &"Left".into()));
+    // A statistic left out is the maximum on both sides: a measurement less itself is 0 K. A name ending in " -".
+    let same = [
+        "inspect",
+        &thermal_png(),
+        "--box",
+        "All=0,0,8,4",
+        "--spot",
+        "Left -=0,0",
+        "--json",
+        "--difference",
+        "All - All",
+        "--difference",
+        "Left - - All",
+    ];
+    let v: serde_json::Value = serde_json::from_slice(&cli(&same).stdout).unwrap();
+    assert_eq!(v["differences"][0]["kelvin"], 0.0);
+    assert_eq!((&v["differences"][1]["a"], &v["differences"][1]["b"]), (&"Left -".into(), &"All".into()));
     let two_ways = ["inspect", &thermal_png(), "--box", "Left=0,0,4,4", "--spot", "Left min=7,0", "--difference", "Left min - Left"];
     let out = cli(&two_ways);
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("more than one way"));
