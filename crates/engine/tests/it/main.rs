@@ -513,6 +513,15 @@ fn settings_survive_broken_files_and_keep_what_they_do_not_know() {
     assert_eq!(back, json!({"folderStrip": true}));
     std::fs::write(&path, r#"{"folderStrip": "below"}"#).unwrap();
     assert_eq!(Prefs::load(&path).strip, None);
+    // Whether the uncertainty tools are shown likewise (none until chosen: off).
+    std::fs::write(&path, "{}").unwrap();
+    let mut p = Prefs::load(&path);
+    assert_eq!(p.uncertainty, None);
+    p.uncertainty = Some(true);
+    p.save(&path).unwrap();
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(back, json!({"uncertainty": true}));
+    assert_eq!(Prefs::load(&path).uncertainty, Some(true));
     // The number of colours: kept; one this planck can't show is left as it was.
     std::fs::write(&path, r#"{"colours": 6}"#).unwrap();
     let mut p = Prefs::load(&path);

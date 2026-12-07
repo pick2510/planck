@@ -1,0 +1,11 @@
+# The uncertainty tools off (the default) on the FLIR sample, dark theme: the Measure tab without its Uncertainty
+# group and the Parameters card without a ± column, then the View tab's Uncertainty toggle that shows them.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "ui.parameters"}
+{"click": "Measure", "role": "tab"}
+{"steps": 2}
+{"shot": "uncertainty-off-measure-dark.png"}
+{"click": "View", "role": "tab"}
+{"steps": 2}
+{"shot": "uncertainty-off-view-dark.png"}

@@ -88,7 +88,8 @@ file, and hovering it says why).*
   every temperature shows the uncertainty propagated from them: ± on readings and under the pointer, an uncertainty
   map (Measure › Uncertainty map), saved as a TIFF. First-order propagation as the GUM describes it, checked
   against a Monte Carlo simulation ([docs/radiometry.md](docs/radiometry.md), section 8); an estimate from your
-  assumptions, not the camera's accuracy. Off until you give an uncertainty.
+  assumptions, not the camera's accuracy. Off until you give an uncertainty; its tools (the Uncertainty groups on
+  Measure and Export, the ± column) show once View › **Uncertainty** is on, and always while uncertainties are given.
 - **Copy and paste values:** right-click the image, a measurement, or the inspector's Measurements or Parameters
   card. Copy a temperature or readings (maximum, minimum, mean, median, standard deviation) as text for a
   spreadsheet; copy measurements, the measurement parameters or the colour scale (the range with its colours, breaks, transparency and isotherm), and paste them
