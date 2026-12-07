@@ -334,3 +334,29 @@ fn an_export_keeps_a_measurements_own_uncertainty() {
     assert!(v["measurements"][0]["uncertainty"]["mean"].is_number(), "{}", v["measurements"][0]);
     assert!(v["measurements"][2]["uncertainty"].is_null());
 }
+
+/// Parameters that pass every check yet leave nothing of the object's radiation to read (a faint object before a hot
+/// reflection): said when set, and when an analysis giving them is applied.
+#[test]
+fn own_parameters_that_leave_nothing_to_read_are_said_when_set_and_applied() {
+    let dir = temp_dir("region-nothing");
+    let path = file(&dir, "wall.jpg", true);
+    let mut s = measured(&path);
+    let msg = s.run("measure.setParameters", &json!({ "name": "A", "emissivity": 0.01, "reflected": 1000 })).unwrap();
+    assert!(s.readings()[0].0.is_none(), "the premise: nothing to read");
+    assert!(msg.contains("(no temperatures: none of its pixels gives a temperature"), "{msg}");
+    // Added with them: said too.
+    let item = json!({ "items": [{ "shape": [1, 1], "name": "Faint", "parameters": { "emissivity": 0.01, "reflected": 1000 } }] });
+    let msg = s.run("measure.add", &item).unwrap();
+    assert!(msg.contains("Faint is read with local") && msg.contains("none of its pixels"), "{msg}");
+    s.save_analysis(None, true).unwrap();
+    let mut again = opened(&path);
+    let msg = again.apply_analysis_file(&planck_engine::analysis::sidecar_path(&path)).unwrap();
+    assert!(msg.contains("no temperatures with their local parameters: A, Faint)"), "{msg}");
+    // Usable ones: nothing said.
+    again.run("measure.setParameters", &json!({ "name": "A", "emissivity": 0.6, "reflected": 5 })).unwrap();
+    again.run("measure.clearParameters", &json!({ "name": "Faint" })).unwrap();
+    again.save_analysis(None, true).unwrap();
+    let msg = opened(&path).apply_analysis_file(&planck_engine::analysis::sidecar_path(&path)).unwrap();
+    assert!(!msg.contains("no temperatures"), "{msg}");
+}

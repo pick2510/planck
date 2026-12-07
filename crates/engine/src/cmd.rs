@@ -647,11 +647,7 @@ static COMMANDS: &[CommandSpec] = &[
                     match s.set_region_params(before + k, change) {
                         // Taken, but they leave it no temperatures: said as when set alone.
                         Ok(set) => {
-                            let unusable = s.doc().is_some_and(|d| {
-                                let p = d.measurements.get(before + k).and_then(|m| m.parameters);
-                                matches!((p, d.t.metadata.radiometry), (Some(p), Some(r)) if p.applied_to(r).problem().is_some())
-                            });
-                            if unusable {
+                            if s.local_unusable(before + k).is_some() {
                                 msg += &format!("; {set}");
                             }
                         }

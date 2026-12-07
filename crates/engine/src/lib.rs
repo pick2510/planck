@@ -732,9 +732,53 @@ impl Session {
         msg + &applied + &self.uncertainty_note()
     }
 
-    /// " (no uncertainties: …)" where the uncertainties given can't be propagated for the open file; else empty.
+    /// " (no uncertainties: …)" where the uncertainties given can't be propagated for the open file, and " (no
+    /// temperatures with their local parameters: …)" naming the measurements those leave none; else empty.
     pub(crate) fn uncertainty_note(&self) -> String {
-        self.doc.as_ref().and_then(|d| d.uncertainty_problem.as_ref()).map(|p| format!(" (no uncertainties: {p})")).unwrap_or_default()
+        let mut note =
+            self.doc.as_ref().and_then(|d| d.uncertainty_problem.as_ref()).map(|p| format!(" (no uncertainties: {p})")).unwrap_or_default();
+        // Measurements whose local parameters leave them no temperatures (taken, as when set alone, and said).
+        let Some(doc) = self.doc.as_ref() else { return note };
+        if doc.measurements.iter().all(|m| m.parameters.is_none_or(|p| p.is_empty())) {
+            return note;
+        }
+        let readings = self.readings();
+        let none: Vec<String> = (0..doc.measurements.len())
+            .filter(|&i| self.local_unusable_in(i, &readings).is_some())
+            .filter_map(|i| doc.measurements.get(i).map(planck_thermogram::Measurement::display_label))
+            .collect();
+        const NAMED: usize = 5;
+        if let Some(first) = none.get(..none.len().min(NAMED)) {
+            let more = none.len() - first.len();
+            if more > 0 {
+                note += &format!(" (no temperatures with their local parameters: {} and {more} more)", first.join(", "));
+            } else if !first.is_empty() {
+                note += &format!(" (no temperatures with their local parameters: {})", first.join(", "));
+            }
+        }
+        note
+    }
+
+    /// Why measurement `index`'s local parameters leave it no temperatures where the image's give some (`None` when
+    /// they give some, or it has none of its own).
+    pub(crate) fn local_unusable(&self, index: usize) -> Option<String> {
+        self.local_unusable_in(index, &self.readings())
+    }
+
+    /// [`Session::local_unusable`] with the readings at hand.
+    fn local_unusable_in(&self, index: usize, readings: &Readings) -> Option<String> {
+        let doc = self.doc.as_ref()?;
+        let m = doc.measurements.get(index)?;
+        let p = m.parameters.filter(|p| !p.is_empty())?;
+        let r = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric())?;
+        if let Some(problem) = p.applied_to(r).problem() {
+            return Some(problem);
+        }
+        // Possible, yet nothing to read (a reflection brighter than all the object gives, or more than the
+        // calibration reaches).
+        let read = readings.get(index).is_some_and(|r| r.0.is_some());
+        (!read && m.read(&doc.t).is_some())
+            .then(|| "none of its pixels gives a temperature with them (the object's signal falls outside what the calibration converts)".to_owned())
     }
 
     /// Starts a background search for the next (`delta` = 1) or previous (-1) thermogram in the folder; the result
@@ -1801,7 +1845,7 @@ impl Session {
             return Ok(format!("{name} is read with the image's parameters"));
         }
         let mut msg = format!("{name} is read with local {}", region_params_text(&p));
-        if let Some(problem) = p.applied_to(r).problem() {
+        if let Some(problem) = self.local_unusable(index) {
             msg += &format!(" (no temperatures: {problem})");
         }
         Ok(msg)
