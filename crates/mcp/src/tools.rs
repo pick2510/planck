@@ -184,15 +184,24 @@ fn admit(server: &Server, id: &str, mut params: Map<String, Value>) -> Result<Ma
     Ok(params)
 }
 
-/// Background work done, or `deadline` passed: whether it is still running.
+/// Whether work a command waits for is running: a folder search (or an open) or the parallax fit. Thumbnails, which
+/// `Session::poll` also reports, are not waited for (the MCP server asks for none, but a session may hold some).
+fn busy(s: &Session) -> bool {
+    s.searching().is_some() || matches!(s.fit_status(), planck_engine::FitStatus::Running)
+}
+
+/// That work done, or `deadline` passed: whether it is still running.
 fn settle(s: &mut Session, deadline: Instant) -> bool {
-    while s.poll() {
+    loop {
+        s.poll();
+        if !busy(s) {
+            return false;
+        }
         if Instant::now() >= deadline {
             return true;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    false
 }
 
 fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Value>, String> {
@@ -205,7 +214,8 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     let params = admit(server, id, params)?;
     let s = &mut server.session;
     // What earlier work left (finished since the last call, or still running) is told apart from this command's.
-    let earlier_running = s.poll();
+    s.poll();
+    let earlier_running = busy(s);
     let earlier = s.status.strip_prefix("error: ").map(|e| format!("earlier background work failed: {e}"));
     s.status.clear();
     let generation = s.generation();
@@ -221,7 +231,8 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     };
     let mut paused = false;
     if let Some(delta) = delta {
-        while !running && s.generation() == generation && s.search_paused(delta) && !s.status.starts_with("error: ") {
+        // The search's own state decides (not other work, such as the fit, which may still run).
+        while s.searching().is_none() && s.generation() == generation && s.search_paused(delta) && !s.status.starts_with("error: ") {
             if Instant::now() >= deadline {
                 paused = true;
                 break;
@@ -245,10 +256,12 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     // Browsing that hasn't opened another file fails, as in `planck-cli run`: what the agent does next would act on
     // the file it meant to leave. It says whether the search ended, paused or still runs.
     if delta.is_some() && s.generation() == generation {
-        let why = if paused {
-            format!("the search paused at its limit without finding a thermogram yet; the open file is unchanged; run {id} again to go on")
-        } else if running {
+        let why = if s.searching().is_some() {
             "the search is still running and has opened nothing yet; the open file is unchanged until it does (file.stopSearch stops it)".to_owned()
+        } else if paused {
+            format!("the search paused at its limit without finding a thermogram yet; the open file is unchanged; run {id} again to go on")
+        } else if message.is_empty() {
+            "no other thermogram was opened; the open file is unchanged".to_owned()
         } else {
             message
         };

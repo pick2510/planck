@@ -295,13 +295,44 @@ fn a_link_is_never_a_place_to_write() {
     std::os::unix::fs::symlink(d.0.join("a.json"), d.0.join("t.png.planck.json")).unwrap();
     let mut s = Server::new(Access::new(&d.0, &d.0).unwrap());
     run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
-    for path in ["alias.csv", "alias.csv/", "alias.csv/."] {
+    let e = run(&mut s, "export.temperatures", json!({ "path": "alias.csv" })).unwrap_err();
+    assert!(e.contains("link"), "{e}");
+    // A trailing `/` or `/.` names a folder: refused as such, before any link is looked at.
+    for path in ["alias.csv/", "alias.csv/.", "new.csv/."] {
         let e = run(&mut s, "export.temperatures", json!({ "path": path })).unwrap_err();
-        assert!(e.contains("link") || e.contains("folder"), "{path}: {e}");
+        assert!(e.contains("folder"), "{path}: {e}");
     }
+    assert!(!d.0.join("new.csv").exists());
     let e = run(&mut s, "analysis.save", json!({ "replace": true })).unwrap_err();
     assert!(e.contains("link"), "{e}");
     assert_eq!(std::fs::read_to_string(d.0.join("real.csv")).unwrap(), "x");
     assert_eq!(std::fs::read_to_string(d.0.join("a.json")).unwrap(), "{}");
     assert!(std::fs::symlink_metadata(d.0.join("t.png.planck.json")).unwrap().file_type().is_symlink());
+}
+
+/// Browsing fails unless another file opened, with the engine's own reason when the folder has none.
+#[test]
+fn browsing_past_the_last_file_says_so() {
+    let (_d, mut s) = setup("browse-end");
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    let e = run(&mut s, "file.next", json!({})).unwrap_err();
+    assert!(!e.contains("still running") && e.len() > "file.next: ".len(), "{e}");
+    assert!(s.session().doc().unwrap().path.ends_with("t.png"));
+}
+
+/// A search that stops at its limit of files that fail to open goes on by itself within the call, as pressing Next
+/// again would, and reaches the thermogram beyond them.
+#[test]
+fn browsing_goes_on_past_the_search_limit() {
+    let (d, mut s) = setup("browse-limit");
+    let valid = std::fs::read(d.0.join("in/t.png")).unwrap();
+    // a.png, then 30 files cut short after the header (they look like thermograms, then fail to open), then t.png.
+    std::fs::write(d.0.join("in/a.png"), &valid).unwrap();
+    for i in 0..30 {
+        std::fs::write(d.0.join(format!("in/m{i:02}.png")), &valid[..valid.len() / 2]).unwrap();
+    }
+    run(&mut s, "file.open", json!({ "path": "a.png" })).unwrap();
+    let said = run(&mut s, "file.next", json!({})).unwrap();
+    let now = &s.session().doc().unwrap().path;
+    assert!(now.ends_with("t.png"), "{said}: {}", now.display());
 }
