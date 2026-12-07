@@ -529,7 +529,8 @@ fn work_is_told_in_order_and_owned_by_who_started_it() {
     assert_eq!(view[1]["type"], "image");
 }
 
-/// Choosing the file shown while a folder search from an earlier call runs starts nothing, and says so.
+/// Choosing the file shown while a folder search from an earlier call runs starts nothing: its reply doesn't say
+/// "started".
 #[test]
 fn choosing_the_file_shown_starts_nothing() {
     let (d, mut s) = setup("shown");
@@ -538,8 +539,12 @@ fn choosing_the_file_shown_starts_nothing() {
     s.set_wait(std::time::Duration::ZERO);
     let e = run(&mut s, "file.next", json!({})).unwrap_err();
     assert!(e.contains("still running"), "the premise: the search outlives the call: {e}");
-    let said = run(&mut s, "file.openAt", json!({ "index": 0 })).unwrap();
-    assert!(!said.starts_with("started"), "{said}");
+    let reply = s.call_tool("run_command", &args(json!({ "id": "file.openAt", "params": { "index": 0 } }))).unwrap();
+    let texts: Vec<&str> = reply.iter().filter_map(|c| c["text"].as_str()).collect();
+    // The premise: the search was still pending, so index 0 is the file shown (no news taken in before the command).
+    assert!(!texts.iter().any(|t| t.starts_with("from background work")), "{texts:?}");
+    // The command's own result.
+    assert!(!texts[0].starts_with("started"), "{texts:?}");
 }
 
 /// A wrong argument to `view` is refused before the wait for background work: nothing that wait would bring is in
@@ -555,4 +560,17 @@ fn view_refuses_a_wrong_format_before_waiting() {
     s.set_wait(std::time::Duration::from_secs(30));
     let e = s.call_tool("view", &args(json!({ "format": "gif" }))).unwrap_err();
     assert!(e.contains("format") && !e.contains("started earlier"), "{e}");
+}
+
+/// On Windows a last name with a `:` (a drive, `C:x.csv` relative to drive C; or a data stream, which through a link
+/// leads out) can't take a write out of the write root: refused as a path outside is.
+#[cfg(windows)]
+#[test]
+fn a_last_name_with_a_colon_is_refused_on_windows() {
+    let (d, s) = setup("drive-name");
+    std::fs::create_dir_all(d.0.join("out/sub")).unwrap();
+    for name in [r"sub\C:x.csv", "x.csv:stream"] {
+        let path = PathBuf::from(name);
+        assert_eq!(s.access().check(&path, Kind::Write).unwrap_err(), s.access().refusal(&path, Kind::Write));
+    }
 }

@@ -71,7 +71,8 @@ impl Access {
     /// write need not exist yet, but its folder must.
     ///
     /// For writing, the name written is checked, not what it may point to: its folder resolved, then its own name,
-    /// which must be a plain name (no trailing `/`, `.` or `..`) and must not be a link (to a file in the root or
+    /// which must be a plain name (no trailing `/`, `.` or `..`, nothing that reads otherwise on its own; on Windows,
+    /// for reads too, no `:`) and must not be a link (to a file in the root or
     /// anywhere else, or to nothing). The exports write the file in place; `analysis.save` writes a temporary file
     /// and renames it over the name. A file hard-linked from elsewhere is the same file either way, which only
     /// someone else with access to the folder can arrange (see below).
@@ -102,12 +103,24 @@ impl Access {
             Some(Component::Normal(n)) => n.to_owned(),
             _ => return Err(folder_named()),
         };
+        // The name must stay one plain name on its own (a guard behind the `:` rule on Windows): on Windows `sub\C:x.csv` ends in `C:x.csv`, which joined to
+        // a folder replaces it (relative to drive C). Refused alike, whatever is there.
+        // On Windows a `:` in a name always means a drive or a data stream (`link.csv:s`, which the link check would
+        // miss: the stream is opened through the link): refused too.
+        let colon = cfg!(windows) && name.to_string_lossy().contains(':');
+        if colon || !matches!(Path::new(&name).components().collect::<Vec<_>>()[..], [Component::Normal(n)] if n == name) {
+            return Err(refuse());
+        }
         // Its folder, walked as the system walks it (see `walk`), must lie inside the root. A path in the root's
         // given spelling is walked from the root.
         let parent = path.parent().unwrap_or(Path::new(""));
         let parent = if path.is_absolute() { parent.strip_prefix(given).unwrap_or(parent) } else { parent };
         let folder = walk(parent, root).filter(|f| f.starts_with(root)).ok_or_else(refuse)?;
-        let entry = folder.join(name);
+        let entry = folder.join(&name);
+        // And the file joined lies in the folder checked.
+        if entry.parent() != Some(folder.as_path()) {
+            return Err(refuse());
+        }
         let resolved = match kind {
             // A read follows a link at the end too: where it leads must be inside.
             Kind::Read => std::fs::canonicalize(&entry).ok().filter(|p| p.starts_with(root)).ok_or_else(refuse)?,

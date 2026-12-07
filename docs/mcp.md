@@ -44,8 +44,9 @@ The server refuses to start without both folders, and each must exist.
   only here. `analysis.save` without a path writes `<file>.planck.json` beside the thermogram, so it works only when
   the thermogram's folder is inside the write root too. Give the same folder for both if that is what you want.
 
-A relative path is taken from the root concerned. (On Windows, a path neither relative to the root nor absolute, such as `C:out.csv` or
-`\out.csv`, is refused.) Every path is resolved before the command runs, and one that
+A relative path is taken from the root concerned. On Windows, for reading and writing alike, a last name with a `:`
+(a drive, as in `sub\C:x.csv`, or a data stream, as in `x.csv:s`) is refused, and so is a path neither relative
+to the root nor absolute, such as `C:out.csv` or `\out.csv`. Every path is resolved before the command runs, and one that
 lands outside its root is refused. The command then gets the resolved path.
 
 - **Reading:** links are followed and `..` removed, and the file reached must lie inside the read root.
@@ -108,17 +109,19 @@ The viewer's own `ui.*` commands (ribbon, cards, theme) aren't part of the engin
 - **End:** the server ends when its input closes.
 
 Background work can outlive its call: a browse or an open past its wait ends between calls. Two plain rules keep
-the agent's picture right:
+the agent's picture right. They are about tool replies (`tools/call` answered with a result): other replies (`initialize`, `ping`, the
+lists, and a `tools/call` refused as a protocol error, such as an unknown tool) say nothing of it, and the next tool
+reply does.
 
 - whatever that work left (a file opened, a file not opened, a failure) is passed on once, as planck said it, in the
-  next reply: "from background work since the last call, taken in before this call ran", first in the reply, as
+  next tool reply: "from background work since the last call, taken in before this call ran", first in the reply, as
   that work was taken in (a file it opened made the open file) before the call did anything. Or, if it ended while a later command waited, "from
   background work started earlier" in that command's reply; a failure is labelled the same way, followed by
   ", a failure:". A failure of that work doesn't make the later command fail, except where the command took that
   work up as its own: a browse that took up a search still running the same way, or `file.openAt` of the file
   still being opened;
-- every reply ends with "the open file is now X" (named from the read root) whenever the open file differs from
-  the one the previous reply ended with, or was opened again. The first reply after `--open` names it too.
+- every tool reply ends with "the open file is now X" (named from the read root) whenever the open file differs from
+  the one the previous tool reply ended with, or was opened again. The first tool reply after `--open` names it too.
 
 A command that drops a file still being opened without opening another (a browse, which goes from the file shown,
 or `file.openAt` of the file shown), or ends a folder search still running from an earlier call, says so. Choosing
