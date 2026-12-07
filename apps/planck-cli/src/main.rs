@@ -606,12 +606,23 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::from(1)
-        }
+        // A usage error found only once the file was read (exit 2, as one found before).
+        Err(e) => match e.strip_prefix(USAGE) {
+            Some(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(2)
+            }
+            None => {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            }
+        },
     }
 }
+
+/// Starts an error from [`run`] that is a usage error (exit 2), not a failure: options that make sense only with
+/// what the file holds. Not shown.
+const USAGE: &str = "\u{1}usage\u{1}";
 
 /// The comparison as lines of text: the pixels compared, each target, and the pixel that differs most.
 fn comparison_text(c: &planck_thermogram::compare::Comparison) -> String {
@@ -848,7 +859,7 @@ fn run(command: Command) -> Result<String, String> {
             let colour = isotherm_colour.or(saved_iso.map(|i| i.colour)).unwrap_or(planck_thermogram::palette::Isotherm::COLOUR);
             let band = isotherm.or(saved_iso.map(|i| (i.from, i.to)));
             if isotherm_colour.is_some() && band.is_none() {
-                return Err("--isotherm-colour needs --isotherm (or a saved isotherm)".to_owned());
+                return Err(format!("{USAGE}--isotherm-colour needs --isotherm (or a saved analysis with an isotherm)"));
             }
             s.set_isotherm(band.map(|(from, to)| planck_thermogram::palette::Isotherm { from, to, colour }))?;
             s.set_auto_align(!alignment.stored_alignment && (!analysed || saved.auto_align));

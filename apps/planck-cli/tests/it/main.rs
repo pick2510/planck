@@ -488,9 +488,18 @@ fn render_shows_an_isotherm_in_one_colour() {
         let (o, _) = render("bad.png", bad);
         assert_eq!(o.status.code(), Some(2), "{bad:?}");
     }
+    // A colour without a band (none saved either): a usage error too, found once the file is read.
     let (o, _) = render("bad.png", &["--isotherm-colour", "#00ff00"]);
-    assert_eq!(o.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("--isotherm"));
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.starts_with("error: --isotherm-colour needs --isotherm"), "{err:?}");
+    // With a saved isotherm, the colour alone recolours it.
+    let ok = cli(&["run", input.as_str(), "--cmd", r#"scale.isotherm={"from":30}"#, "--cmd", "analysis.save"]);
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    let (o, out) = render("iso-saved.png", &["--isotherm-colour", "#0000ff"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(&row(&out)[5..], &[[0, 0, 255, 255]; 3]);
+    let _ = std::fs::remove_file(format!("{input}.planck.json"));
 }
 
 #[test]

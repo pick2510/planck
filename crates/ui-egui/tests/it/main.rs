@@ -2655,9 +2655,10 @@ fn the_inspector_sets_an_isotherm_band_and_shows_it_on_the_bar() {
     h.get_by_label("Isotherm to").click();
     h.run_steps(3);
     assert!(iso(&h).unwrap().to.is_none() && h.get_by_label("Isotherm to temperature").accesskit_node().is_disabled());
-    // On again, then typed below from: it stops at from (about a band of one temperature).
+    // On again: back where it was; then typed below from, it stops at from (about a band of one temperature).
     h.get_by_label("Isotherm to").click();
     h.run_steps(3);
+    assert_eq!(iso(&h).unwrap().to, i.to, "the end comes back at its temperature");
     h.get_by_label("Isotherm to temperature").click();
     h.run_steps(1);
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
@@ -2674,9 +2675,18 @@ fn the_inspector_sets_an_isotherm_band_and_shows_it_on_the_bar() {
     h.get_by_label("Isotherm to").click();
     h.run_steps(3);
     assert_eq!(iso(&h), None);
-    // Off and on again: back as it was.
+    // Switched on: as it was last, with only the end that was on last (to, its temperature kept); off and on
+    // again, the same, an open end too.
     h.get_by_label("Isotherm").click();
     h.run_steps(3);
+    let before = iso(&h).unwrap();
+    assert_eq!((before.from, before.to), (None, i.to), "{before:?}");
+    h.get_by_label("Isotherm").click();
+    h.run_steps(3);
+    assert_eq!(iso(&h), None);
+    h.get_by_label("Isotherm").click();
+    h.run_steps(3);
+    assert_eq!(iso(&h), Some(before));
     h.state_mut().command("scale.isotherm", &json!({"from": 1, "to": 2})).unwrap();
     h.run_steps(3);
     h.get_by_label("Isotherm").click();
@@ -2689,5 +2699,19 @@ fn the_inspector_sets_an_isotherm_band_and_shows_it_on_the_bar() {
     h.state_mut().command("scale.isotherm", &json!({"from": null, "to": hi, "colour": "#0000ff"})).unwrap();
     h.run_steps(3);
     assert_eq!(iso(&h).map(|i| (i.from, i.to, i.colour)), Some((None, Some(hi), [0, 0, 255])));
+    // Another file starts afresh: switched on, 60 % to 80 % of the range it shows then, not the last file's band.
+    let next = dir.join("next.png");
+    let ck = |c: f32| ((c + 273.15) * 100.0).round() as u16;
+    image::ImageBuffer::<image::Luma<u16>, _>::from_fn(8, 4, |x, _| image::Luma([ck(100.0 + 10.0 * x as f32)])).save(&next).unwrap();
+    h.state_mut().command("scale.isotherm", &json!({"on": false})).unwrap();
+    h.state_mut().command("file.open", &json!({"path": next})).unwrap();
+    settle(&mut h);
+    h.run_steps(3);
+    h.state_mut().command("range.set", &json!({"low": 100, "high": 200})).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Isotherm").click();
+    h.run_steps(3);
+    let i = iso(&h).unwrap();
+    assert_eq!((i.from, i.to), (Some(160.0), Some(180.0)), "{i:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

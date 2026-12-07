@@ -135,7 +135,7 @@ pub(super) fn show(ui: &mut egui::Ui, lut: &Lut, look: &Look, unit: Unit, genera
     if let Some(c) = transparent(ui, look, unit) {
         change = Some(c);
     }
-    if let Some(c) = isotherm(ui, look, unit) {
+    if let Some(c) = isotherm(ui, look, unit, generation) {
         change = Some(c);
     }
     change
@@ -197,18 +197,38 @@ fn transparent(ui: &mut egui::Ui, look: &Look, unit: Unit) -> Option<Change> {
     change
 }
 
+/// What the inspector remembers of the open file's isotherm, to switch it or an end on again as it was: each end's
+/// last temperature (kept while that end is off), which ends were on, and the colour (one chosen while off too).
+/// For one file only (`generation`): another file starts afresh, not with a band its predecessor's analysis set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Memory {
+    generation: u64,
+    from: Option<f32>,
+    to: Option<f32>,
+    ends: Option<(bool, bool)>,
+    colour: Option<[u8; 3]>,
+}
+
 /// The isotherm: a band from one temperature to another in one colour. Off, it takes one row: its switch and colour.
 /// On, a second row has the band's ends, each switched on and off (one off: open on that side; both off: no
-/// isotherm). Switched on again, it comes back where it was; the first time, from 60 % to 80 % of the range.
-fn isotherm(ui: &mut egui::Ui, look: &Look, unit: Unit) -> Option<Change> {
+/// isotherm). Switched on again, it comes back as it was for this file; the first time, from 60 % to 80 % of the
+/// range shown then.
+fn isotherm(ui: &mut egui::Ui, look: &Look, unit: Unit, generation: u64) -> Option<Change> {
     let mut change = None;
     let (lo, hi) = (look.range.0.min(look.range.1), look.range.0.max(look.range.1));
-    let key = egui::Id::unique("planck isotherm last");
+    let key = egui::Id::unique("planck isotherm memory");
+    let fresh = Memory { generation, from: None, to: None, ends: None, colour: None };
+    let mut memory = ui.data(|d| d.get_temp::<Memory>(key)).filter(|m| m.generation == generation).unwrap_or(fresh);
+    // What is on now is remembered as it is.
+    if let Some(i) = look.isotherm {
+        memory.from = i.from.or(memory.from);
+        memory.to = i.to.or(memory.to);
+        memory.ends = Some((i.from.is_some(), i.to.is_some()));
+        memory.colour = Some(i.colour);
+    }
     let span = hi - lo;
     let first = (lo + span * 0.6, lo + span * 0.8);
-    let (last_from, last_to, last_colour) =
-        ui.data(|d| d.get_temp::<(Option<f32>, Option<f32>, [u8; 3])>(key)).unwrap_or((Some(first.0), Some(first.1), Isotherm::COLOUR));
-    let colour = look.isotherm.map_or(last_colour, |i| i.colour);
+    let colour = look.isotherm.map(|i| i.colour).or(memory.colour).unwrap_or(Isotherm::COLOUR);
     let (from, to) = (look.isotherm.and_then(|i| i.from), look.isotherm.and_then(|i| i.to));
     // The band as it would be, or none when neither end is on.
     let band = |from: Option<f32>, to: Option<f32>| (from.is_some() || to.is_some()).then_some(Isotherm { from, to, colour });
@@ -223,8 +243,14 @@ fn isotherm(ui: &mut egui::Ui, look: &Look, unit: Unit) -> Option<Change> {
         ui.add_space((128.0 - slot.response.rect.width()).max(0.0));
         let r = slot.inner;
         if named(r, "Isotherm").changed() {
-            // Where it was (as one temperature band at least), else from 60 % to 80 % of the range.
-            let (f, t) = if last_from.is_none() && last_to.is_none() { (Some(first.0), Some(first.1)) } else { (last_from, last_to) };
+            // As it was for this file, else from 60 % to 80 % of the range shown now.
+            let (on_from, on_to) = memory.ends.unwrap_or((true, true));
+            let f = on_from.then(|| memory.from.unwrap_or(first.0));
+            let t = on_to.then(|| memory.to.unwrap_or(first.1));
+            let (f, t) = match (f, t) {
+                (Some(f), Some(t)) if f > t => (Some(f), Some(f)),
+                ft => ft,
+            };
             change = Some(Change::Isotherm(if on { band(f, t) } else { None }, false));
         }
         let mut c = colour;
@@ -232,10 +258,8 @@ fn isotherm(ui: &mut egui::Ui, look: &Look, unit: Unit) -> Option<Change> {
         if r.changed() && c != colour {
             match look.isotherm {
                 Some(i) => change = Some(Change::Isotherm(Some(Isotherm { colour: c, ..i }), false)),
-                // Off: kept for when it is switched on.
-                None => {
-                    ui.data_mut(|d| d.insert_temp(key, (last_from, last_to, c)));
-                }
+                // Off: only the colour is kept, for when it is switched on.
+                None => memory.colour = Some(c),
             }
         }
     });
@@ -270,21 +294,17 @@ fn isotherm(ui: &mut egui::Ui, look: &Look, unit: Unit) -> Option<Change> {
         };
         ui.horizontal(|ui| {
             ui.add_space(INSET_LEFT + 18.0);
-            if let Some((f, dragged)) = end(ui, true, from, last_from, to) {
+            if let Some((f, dragged)) = end(ui, true, from, memory.from, to) {
                 change = Some(Change::Isotherm(band(f, to), dragged));
             }
             ui.add_space(6.0);
-            if let Some((t, dragged)) = end(ui, false, to, last_to, from) {
+            if let Some((t, dragged)) = end(ui, false, to, memory.to, from) {
                 change = Some(Change::Isotherm(band(from, t), dragged));
             }
         });
     }
-    // What was on, for switching it on again.
-    if let Some(i) = look.isotherm {
-        let keep = (i.from, i.to, i.colour);
-        if keep != (last_from, last_to, last_colour) {
-            ui.data_mut(|d| d.insert_temp(key, keep));
-        }
+    if ui.data(|d| d.get_temp::<Memory>(key)) != Some(memory) {
+        ui.data_mut(|d| d.insert_temp(key, memory));
     }
     change
 }
