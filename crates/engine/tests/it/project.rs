@@ -551,3 +551,26 @@ fn a_project_named_with_dot_dot_inside_a_linked_folder_finds_its_files() {
     again.open(&a, false).unwrap();
     assert!(again.project().is_some(), "a.tiff through the link is the project's");
 }
+
+/// A project reads and lists the files it names past a read guard: under one, none is made, opened or taken.
+#[test]
+fn no_project_under_a_read_guard() {
+    let dir = temp_dir("project-guard");
+    let _cleanup = Cleanup(dir.clone());
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.tiff");
+    tiff(&a, 8, 6, 10.0);
+    let p = dir.join("p.planck-project.json");
+    opened(&a).run("project.new", &json!({"path": p})).unwrap();
+    let guard = |s: &mut Session| s.set_read_guard(Some(std::sync::Arc::new(|_: &Path| true)));
+    let mut s = Session::default();
+    guard(&mut s);
+    assert!(s.use_project(&p).unwrap_err().contains("limited to a folder"));
+    assert!(s.run("project.open", &json!({"path": p})).unwrap_err().contains("limited to a folder"));
+    let mut s = Session::default();
+    guard(&mut s);
+    s.open(&a, false).unwrap();
+    let other = dir.join("q.planck-project.json");
+    assert!(s.run("project.new", &json!({"path": other})).unwrap_err().contains("limited to a folder"));
+    assert!(!other.exists() && s.project().is_none());
+}

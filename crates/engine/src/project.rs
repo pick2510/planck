@@ -361,6 +361,7 @@ impl Session {
     /// A new project at `path` with `files` (none given: the open file's folder, as listed), each with its sidecar
     /// (the open file with its analysis as it is now); saved at once, and open from then on.
     pub fn new_project(&mut self, path: &Path, files: Option<Vec<PathBuf>>, replace: bool) -> Result<String, String> {
+        self.projects_allowed()?;
         if matches!(self.files, crate::folder::Files::Memory(..)) {
             return Err("these files were given without a folder: a project needs one".to_owned());
         }
@@ -446,6 +447,7 @@ impl Session {
 
     /// Opens the project at `path`: its first thermogram that opens is shown, with its analysis.
     pub fn open_project(&mut self, path: &Path) -> Result<String, String> {
+        self.projects_allowed()?;
         let project = Project::read(path)?;
         if project.files.is_empty() {
             return Err(format!("{} lists no thermograms", file_name(&project.path)));
@@ -465,12 +467,21 @@ impl Session {
     /// Only before a file is open: an analysis on screen was not read from this project's entries as they are now,
     /// and must not be saved over them.
     pub fn use_project(&mut self, path: &Path) -> Result<(), String> {
+        self.projects_allowed()?;
         if self.doc.is_some() {
             return Err("a project is taken before its file opens (Open project… opens one)".to_owned());
         }
         self.project = Some(Project::read(path)?);
         self.project_refused = None;
         Ok(())
+    }
+
+    /// Projects read and list the files they name past a read guard ([`Session::set_read_guard`]): none under one.
+    fn projects_allowed(&self) -> Result<(), String> {
+        match self.read_guard {
+            Some(_) => Err("analysis projects aren't available while reading is limited to a folder".to_owned()),
+            None => Ok(()),
+        }
     }
 
     /// Opens the open project's first thermogram that opens, listing the project's files.
@@ -493,6 +504,7 @@ impl Session {
 
     /// Adds `files` to the open project (each with its sidecar; one listed already is left as it is), and saves it.
     pub fn add_to_project(&mut self, files: Vec<PathBuf>) -> Result<String, String> {
+        self.projects_allowed()?;
         let mut project = self.project.clone().ok_or("no project is open")?;
         let mut added = 0usize;
         let mut total = 0u64;

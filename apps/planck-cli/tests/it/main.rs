@@ -1011,3 +1011,53 @@ fn a_project_gives_its_files_their_analyses_and_run_saves_into_it() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("--no-analysis instead of --project"), "{err}");
 }
+
+#[test]
+fn mcp_needs_both_roots_and_speaks_only_the_protocol_on_stdout() {
+    // Without the folders it may use: a usage error, before anything is read.
+    let o = cli(&["mcp"]);
+    assert_eq!(o.status.code(), Some(2));
+    let root = dir().join("mcp-root");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::copy(thermal_png(), root.join("t.png")).unwrap();
+    let r = root.to_str().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_planck-cli"))
+        // --open is from the current folder, like every file argument.
+        .current_dir(&root)
+        .args(["mcp", "--read-root", r, "--write-root", r, "--open", "t.png"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        let too_long = format!("\"{}\"\n", "x".repeat(planck_mcp::MAX_MESSAGE + 10));
+        let messages = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#.to_owned() + "\n",
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_owned() + "\n",
+            too_long,
+            // Exactly as long as a message may be, ended by \r\n: read.
+            {
+                let ping = r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#;
+                format!("{ping}{}\r\n", " ".repeat(planck_mcp::MAX_MESSAGE - ping.len()))
+            },
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"temperature_at","arguments":{"x":7,"y":0}}}"#.to_owned() + "\n",
+        ];
+        for m in messages {
+            stdin.write_all(m.as_bytes()).unwrap();
+        }
+    }
+    let o = child.wait_with_output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let replies: Vec<serde_json::Value> = String::from_utf8(o.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    // One reply per request and one for the line too long to read; none for the notification.
+    assert_eq!(replies.len(), 4, "{replies:?}");
+    assert_eq!(replies[0]["id"], 1);
+    assert!(replies[1]["error"].is_object());
+    assert_eq!(replies[2]["id"], 3, "{}", replies[2]);
+    let at: serde_json::Value = serde_json::from_str(replies[3]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    // The file --open opened: its right half is the warm one.
+    assert!(at["celsius"].as_f64().unwrap() > 25.0, "{at}");
+}

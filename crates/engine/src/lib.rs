@@ -36,8 +36,9 @@ use planck_thermogram::{Palette, Radiometry, Stats, Thermogram, Unit, palette, p
 pub use cmd::{CommandSpec, commands};
 
 /// How the open thermogram is shown. Changed through commands; kept when another file opens (except the
-/// alignment shift, which belongs to one file).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// alignment shift, which belongs to one file). Serialised whole for agents (the MCP server's `inspect`), so a
+/// setting added here shows there too.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct View {
     pub palette: Palette,
     pub unit: Unit,
@@ -287,6 +288,8 @@ pub struct Session {
     /// The open file's analysis in the project couldn't be applied (why): a plain save keeps it. Apart from the
     /// sidecar's state, so applying or saving a sidecar doesn't clear it.
     project_refused: Option<(PathBuf, String)>,
+    /// Which files on disk may be read ([`Session::set_read_guard`]).
+    read_guard: folder::ReadGuard,
     /// Files being read by [`Session::open_at`]'s workers (one at most is started; a worker can't be stopped
     /// mid-read, so one replaced by another choice still counts until it ends).
     opening: Arc<std::sync::atomic::AtomicUsize>,
@@ -319,7 +322,7 @@ impl Session {
         Self {
             doc: None,
             folder: Vec::new(),
-            files: folder::Files::Disk,
+            files: folder::Files::Disk(None),
             resume: None,
             search: None,
             thumbs: thumbs::Thumbs::new(view.palette),
@@ -327,6 +330,7 @@ impl Session {
             read_sidecars: true,
             project: None,
             project_refused: None,
+            read_guard: None,
             next_open: None,
             #[cfg(test)]
             reads: 0,
@@ -342,6 +346,14 @@ impl Session {
             saved_lens: std::cell::RefCell::default(),
             saved_lens_keys: std::collections::hash_map::RandomState::new(),
         }
+    }
+
+    /// Limits which files on disk this session reads (see [`folder::ReadGuard`]); applies to files opened from now
+    /// on, their folders and the analyses beside them. A folder already open keeps its list and the guard it was read
+    /// with (a later file.openAt or browse in it too) until a file is opened anew ([`Session::open`],
+    /// [`Session::open_files`]): set it before the first open. Analysis projects are refused under a guard.
+    pub fn set_read_guard(&mut self, guard: folder::ReadGuard) {
+        self.read_guard = guard;
     }
 
     /// Whether a file's sidecar is applied when it opens (default: yes). Off, files open as the camera wrote them.
@@ -516,12 +528,14 @@ impl Session {
 
     /// Opens a file; on failure the open document stays. `list_folder`: also list its folder for browsing.
     pub fn open(&mut self, path: &Path, list_folder: bool) -> Result<String, planck_thermogram::Error> {
-        let t = Thermogram::open(path)?;
+        let files = folder::Files::Disk(self.read_guard.clone());
+        let t = files.open(path)?;
         // Absolute, so the folder listing and the open file compare equal (after reading: errors name the path as
         // given).
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let folder = if list_folder { folder::list_or_self(&path) } else { vec![path.clone()] };
-        self.files = folder::Files::Disk;
+        let folder = folder.into_iter().filter(|p| *p == path || folder::admitted(&self.read_guard, p)).collect();
+        self.files = files;
         Ok(self.install(path, t, folder))
     }
 
