@@ -11,9 +11,11 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 
+use planck_engine::differences::TermChange;
 use planck_engine::{ParamsChange, Session};
 use planck_thermogram::align::Geometry;
 use planck_thermogram::compose::Mode;
+use planck_thermogram::difference::Stat;
 use planck_thermogram::histogram::{self, Histogram};
 use planck_thermogram::measure;
 use planck_thermogram::uncertainty::{Budget, ReadingBudget, Uncertainties};
@@ -62,6 +64,11 @@ enum Command {
         /// --box, --line, --polyline, --ellipse and --polygon, so it can rename the file's measurements or added ones; repeatable, in the order given.
         #[arg(long = "rename", value_name = "OLD=NEW", value_parser = parse_rename, allow_hyphen_values = true)]
         renames: Vec<(String, String)>,
+        /// Also give the temperature difference "A - B" (spaces around the "-"): each side a measurement's name,
+        /// optionally followed by max, min, mean or median (default max), as "Box1 max - Sp1"; after --rename, so
+        /// added or renamed measurements can be named; repeatable.
+        #[arg(long = "difference", value_name = "\"A [STAT] - B [STAT]\"", value_parser = parse_difference, allow_hyphen_values = true)]
+        differences: Vec<String>,
         /// Also give the histogram of the image's temperatures and of each measurement's: counts in BINS equal bins
         /// (default 32, at most 1000) from the lowest to the highest temperature.
         #[arg(long, value_name = "BINS", num_args = 0..=1, require_equals = true, default_missing_value = "32", value_parser = clap::value_parser!(u16).range(1..=histogram::MAX_BINS as i64))]
@@ -327,6 +334,51 @@ fn parse_path(s: &str) -> Result<Shape, String> {
     match measure::parse_shape(s)? {
         path @ (Shape::Line { .. } | Shape::Polyline { .. }) => Ok(path),
         _ => Err("use X,Y;X,Y (a line) or three or more points (a polyline)".to_owned()),
+    }
+}
+
+/// `A - B` as given: checked for its " - " here, split once the measurements are known ([`difference_sides`]).
+fn parse_difference(s: &str) -> Result<String, String> {
+    if !s.contains(" - ") {
+        return Err("use \"A - B\", with spaces around the -".to_owned());
+    }
+    Ok(s.to_owned())
+}
+
+/// The sides of `A - B`: each a measurement's name, or a name followed by max, min, mean or median. Every way of
+/// splitting it at a " - ", and of reading each side, is tried; exactly one must name measurements, so a name holding
+/// " - " or ending in a statistic's word is found when it is meant, and refused when it could be meant two ways.
+fn difference_sides(s: &Session, given: &str) -> Result<(TermChange, TermChange), String> {
+    let readings = |side: &str| -> Vec<TermChange> {
+        let side = side.trim();
+        let mut found = Vec::new();
+        // A statistic left out is the maximum, on either side (so "Box - Box" is 0 K).
+        if let Ok(index) = s.find_measurement(side) {
+            found.push(TermChange { index: Some(index), stat: Some(Stat::Max) });
+        }
+        if let Some((name, stat)) = side.rsplit_once(' ')
+            && let Some(stat) = Stat::parse(stat)
+            && let Ok(index) = s.find_measurement(name.trim())
+        {
+            found.push(TermChange { index: Some(index), stat: Some(stat) });
+        }
+        found
+    };
+    let mut meant = Vec::new();
+    // Every place a " - " starts, also where two overlap ("Left - - Right" for a measurement named "Left -").
+    for at in given.char_indices().map(|(i, _)| i).filter(|&i| given[i..].starts_with(" - ")) {
+        let (a, b) = (&given[..at], &given[at + 3..]);
+        for ra in readings(a) {
+            for rb in readings(b) {
+                meant.push((ra, rb));
+            }
+        }
+    }
+    match meant.as_slice() {
+        [one] => Ok(*one),
+        [] => Err("no measurement on one side or both (each side a measurement's name, optionally followed by max, min, mean or median)".to_owned()),
+        _ => Err("it can be read more than one way (a name holding \" - \" or ending in max, min, mean or median); rename the measurement first"
+            .to_owned()),
     }
 }
 
@@ -705,9 +757,22 @@ struct Inspect<'a> {
     /// With --histogram: the histogram of all the image's temperatures (`null` for none).
     #[serde(skip_serializing_if = "Option::is_none")]
     histogram_celsius: Option<Option<Histogram>>,
+    /// The temperature differences (with --difference, or from the file's saved analysis).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    differences: Vec<DifferenceReport>,
     /// The standard uncertainties assumed for the parameters, with --u-….
     #[serde(skip_serializing_if = "Option::is_none")]
     uncertainties: Option<Uncertainties>,
+}
+
+/// A temperature difference: measurement `a`'s `of_a` less `b`'s `of_b`, kelvin (`null` where a side has none).
+#[derive(Serialize)]
+struct DifferenceReport {
+    a: String,
+    of_a: Stat,
+    b: String,
+    of_b: Stat,
+    kelvin: Option<f32>,
 }
 
 #[derive(Serialize)]
@@ -726,7 +791,7 @@ struct MeasurementReport {
 
 fn run(command: Command) -> Result<String, String> {
     match command {
-        Command::Inspect { file, params, u, spots, boxes, lines, polylines, ellipses, polygons, renames, histogram, json: as_json } => {
+        Command::Inspect { file, params, u, spots, boxes, lines, polylines, ellipses, polygons, renames, differences, histogram, json: as_json } => {
             let bins = histogram.map(usize::from);
             let mut s = load(&file, &params)?;
             u.apply(&mut s)?;
@@ -738,6 +803,11 @@ fn run(command: Command) -> Result<String, String> {
             for (old, new) in renames {
                 let i = s.find_measurement(&old)?;
                 s.rename_measurement(i, &new).map_err(|e| format!("can't rename {old:?}: {e}"))?;
+            }
+            for given in differences {
+                difference_sides(&s, &given)
+                    .and_then(|(a, b)| s.add_difference(a, b))
+                    .map_err(|e| format!("can't take the difference {given:?}: {e}"))?;
             }
             // Only what is printed is worked out (histograms read every pixel).
             if !as_json {
@@ -766,6 +836,14 @@ fn run(command: Command) -> Result<String, String> {
                     })
                     .collect(),
                 histogram_celsius: bins.map(|b| histogram::image(t, b)),
+                differences: s
+                    .differences()
+                    .into_iter()
+                    .map(|(diff, v)| {
+                        let name = |i: usize| d.measurements.get(i).map(planck_thermogram::measure::Measurement::display_label).unwrap_or_default();
+                        DifferenceReport { a: name(diff.a.index), of_a: diff.a.stat, b: name(diff.b.index), of_b: diff.b.stat, kelvin: v }
+                    })
+                    .collect(),
                 uncertainties: u.uncertainties(),
             };
             json(&report)
@@ -1193,6 +1271,10 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
         if let Some(h) = bins.and_then(|b| meas.histogram(t, b)) {
             lines.push(format!("  {}", histogram_text(&h)));
         }
+    }
+    for (diff, v) in s.differences() {
+        let v = v.map_or_else(|| "no temperature".to_owned(), |v| format!("{v:+.2} K"));
+        lines.push(format!("difference {}: {v}", diff.label(measurements)));
     }
     for n in &m.notes {
         lines.push(format!("note: {n}"));

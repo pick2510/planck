@@ -25,6 +25,18 @@ shows the selected measurement's (the image's when none, or a spot, is selected;
 count); `planck-cli inspect --histogram[=BINS]` prints them, and the measurements export's JSON holds each
 measurement's (`crates/thermogram/src/histogram.rs`).
 
+A **temperature difference** takes one measurement's maximum, minimum, mean or median less another's (or less
+another of its own, as a region's maximum less its minimum), in kelvin (the viewer shows it as a span in the unit
+chosen, so ×1.8 in °F); a spot's is its one temperature, whichever is asked. It has no value where either side has no temperature. Removing a measurement removes the differences it is a side of; the others keep
+their measurements. In the viewer: **+ Difference** in the Measurements card (or Measure › **Difference**) adds one
+from the selected measurement (else the first) to the first other one, maximum to maximum (a single measurement's
+maximum less its minimum), then each side is picked below it, and its ✕ removes it. Commands `measure.addDifference`,
+`measure.setDifference` and `measure.removeDifference`; `planck-cli inspect --difference "A [STAT] - B [STAT]"`;
+there each side is a measurement's name, optionally followed by its statistic, and one that can be read two ways (a
+name holding " - " or ending in a statistic's word) is refused. The saved analysis keeps them and the measurements
+export's JSON holds them (CSV doesn't); copying measurements to another image leaves them behind
+(`crates/thermogram/src/difference.rs`).
+
 Coordinates are thermal pixels, with (0, 0) at the top-left corner of the first pixel. Pixel (i, j) covers
 [i, i + 1) × [j, j + 1), and its centre is at (i + 0.5, j + 0.5). The rules below are implemented in
 `crates/thermogram/src/measure.rs` (`Measurement::for_each_pixel`), and the tests in

@@ -235,6 +235,20 @@ impl Radiometry {
         format!("{self:?}")
     }
 
+    /// The same parameters, number for number: as [`Radiometry::key`] tells, so parameters with a `NaN` in a field
+    /// the file doesn't use are the same as themselves (`==` never finds them so).
+    pub fn same(&self, other: &Radiometry) -> bool {
+        self == other || self.key() == other.key()
+    }
+
+    /// [`Radiometry::same`] for parameters that may be missing: both missing, or both there and the same.
+    pub fn same_or_none(a: Option<&Radiometry>, b: Option<&Radiometry>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => a.same(b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+
     /// Raw value a black body at `celsius` would produce.
     pub fn raw_from_celsius(&self, celsius: f64) -> f64 {
         self.calibration.raw(self.calibration.signal_of_kelvin(celsius + KELVIN))

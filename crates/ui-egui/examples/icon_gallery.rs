@@ -40,6 +40,7 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::Polygon, "Polygon"),
             (Icon::Line, "Line"),
             (Icon::Polyline, "Polyline"),
+            (Icon::Difference, "Difference"),
             (Icon::Wand, "Wand"),
             (Icon::HotSpots, "Hot spots"),
             (Icon::ColdSpots, "Cold spots"),

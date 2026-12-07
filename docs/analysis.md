@@ -114,7 +114,8 @@ image.
   "parameters": { "emissivity": 0.8, "distance": 3.0, "reflected": 20.0, "air": 20.0, "humidity": 50.0, "window": 1.0 },
   "scale": { "palette": "inferno", "auto": false, "low": 5.5, "high": 33.25, "breaks": [10.0, 15.5, 30.0],
              "below": 6.0, "above": null, "isotherm": { "colour": "#ff00ff", "from": 25.5, "to": null } },
-  "alignment": { "auto": false, "shift": [2.5, -1.0] }
+  "alignment": { "auto": false, "shift": [2.5, -1.0] },
+  "differences": [{ "a": 1, "ofA": "max", "b": 0, "ofB": "max" }]
 }
 ```
 
@@ -157,6 +158,10 @@ pixel.
   they are not saved.
 - **`alignment`**: whether the photo alignment fit is used (`auto`), and the shift by hand (`shift`, in photo
   pixels, not thermal ones). `null` for files without a photo alignment.
+- **`differences`**: the temperature differences between the measurements, written only when there are any (an
+  analysis without them is as before, and an older planck reads it; one with them, an older planck refuses as a key
+  it doesn't know). Each is measurement `a`'s `ofA` less `b`'s `ofB`: `a` and `b` a measurement's place in
+  `measurements`, from 0; `ofA` and `ofB` one of `max`, `min`, `mean`, `median`. At most 500.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that isn't finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that

@@ -13,7 +13,7 @@ use planck_thermogram::{Palette, Unit};
 use serde_json::{Map, Value};
 
 use crate::clip::CopyWhat;
-use crate::{NOT_ON_THERMAL, ParamsChange, Session, Steps, TemperatureFormat};
+use crate::{NOT_ON_THERMAL, ParamsChange, Session, Steps, TemperatureFormat, differences};
 
 /// A command: what it is called, where the viewer offers it, and what it does.
 pub struct CommandSpec {
@@ -77,6 +77,10 @@ fn need_thermal(s: &Session) -> Option<&'static str> {
 
 fn need_measurement(s: &Session) -> Option<&'static str> {
     need_file(s).or_else(|| s.doc().is_some_and(|d| d.measurements.is_empty()).then_some("There are no measurements"))
+}
+
+fn need_difference(s: &Session) -> Option<&'static str> {
+    need_file(s).or_else(|| s.doc().is_some_and(|d| d.differences.is_empty()).then_some("There are no differences"))
 }
 
 fn need_radiometric(s: &Session) -> Option<&'static str> {
@@ -253,14 +257,22 @@ pub fn measurement_target(s: &Session, params: &Value) -> Result<usize, String> 
 
 fn target(s: &Session, p: &Map<String, Value>) -> Result<usize, String> {
     match (p.get("index"), text(p, "name")?) {
-        (Some(v), None) => v
-            .as_u64()
-            .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && (0.0..1e15).contains(f)).map(|f| f as u64))
-            .and_then(|i| usize::try_from(i).ok())
-            .ok_or_else(|| format!("index: a whole number from 0, not {v}")),
+        (Some(v), None) => whole_index(v).ok_or_else(|| format!("index: a whole number from 0, not {v}")),
         (None, Some(name)) => s.find_measurement(name),
         _ => Err("give the measurement's index or its name".to_owned()),
     }
+}
+
+/// A place in a list, from 0: a whole number, also written as a float (`1.0`).
+pub(crate) fn whole_index(v: &Value) -> Option<usize> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked whole and in range
+    v.as_u64().or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && (0.0..1e15).contains(f)).map(|f| f as u64)).and_then(|i| usize::try_from(i).ok())
+}
+
+/// The difference a command's `index` (from 0) picks.
+fn difference_index(p: &Map<String, Value>) -> Result<usize, String> {
+    let v = p.get("index").ok_or("index is required")?;
+    whole_index(v).ok_or_else(|| format!("index: a whole number from 0, not {v}"))
 }
 
 fn toggle(p: &Map<String, Value>, current: bool) -> Result<bool, String> {
@@ -598,6 +610,46 @@ static COMMANDS: &[CommandSpec] = &[
         let i = target(s, p)?;
         s.remove_measurement(i)
     }),
+    spec(
+        "measure.addDifference",
+        "Difference",
+        "Measure › Add",
+        "a?: measurement (index from 0, or name; default the first), ofA?: \"max\" | \"min\" | \"mean\" | \"median\" (default max), \
+         b?: measurement (default the first other; with one, the same), ofB? (default max; for the same measurement min, or max where ofA is min)",
+        &["a", "ofA", "b", "ofB"],
+        need_measurement,
+        |s, p| {
+            let a = differences::term_change(s, p, "a", "ofA")?;
+            let b = differences::term_change(s, p, "b", "ofB")?;
+            s.add_difference(a, b)
+        },
+    ),
+    spec(
+        "measure.setDifference",
+        "Change difference",
+        "Inspector › Measurements",
+        "index: number (from 0), a?, ofA?, b?, ofB? (as measure.addDifference; what is left out stays)",
+        &["index", "a", "ofA", "b", "ofB"],
+        need_difference,
+        |s, p| {
+            let i = difference_index(p)?;
+            let a = differences::term_change(s, p, "a", "ofA")?;
+            let b = differences::term_change(s, p, "b", "ofB")?;
+            s.set_difference(i, a, b)
+        },
+    ),
+    spec(
+        "measure.removeDifference",
+        "Remove difference",
+        "Inspector › Measurements",
+        "index: number (from 0)",
+        &["index"],
+        need_difference,
+        |s, p| {
+            let i = difference_index(p)?;
+            s.remove_difference(i)
+        },
+    ),
     spec(
         "params.set",
         "Measurement parameters",
