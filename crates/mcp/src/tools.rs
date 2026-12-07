@@ -51,7 +51,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "run_command",
             "title": "Run a planck command",
-            "description": "Runs one command by id with its parameters (a JSON object with only the keys list_commands gives; file.openAt also takes `name`, the name inspect listed for that index, to have the index checked; a name with the replacement character � can't check it, give the index alone), and waits for the background work it starts. Paths are checked against the server's read and write roots.",
+            "description": "Runs one command by id with its parameters (a JSON object with only the keys list_commands gives; file.openAt also takes `name`, the name inspect listed for that index, to have the index checked; a name with the replacement character � can't check it; an index alone, unchecked, opens the file at that number when the call runs), and waits for the background work it starts. Paths are checked against the server's read and write roots.",
             "inputSchema": { "type": "object", "required": ["id"], "properties": {
                 "id": { "type": "string", "description": "The command's id, e.g. file.open or view.mode." },
                 "params": { "type": "object", "description": "Its parameters, e.g. {\"path\": \"IR_0001.jpg\"}." }
