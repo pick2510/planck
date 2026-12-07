@@ -113,7 +113,7 @@ image.
   ],
   "parameters": { "emissivity": 0.8, "distance": 3.0, "reflected": 20.0, "air": 20.0, "humidity": 50.0, "window": 1.0 },
   "scale": { "palette": "inferno", "auto": false, "low": 5.5, "high": 33.25, "breaks": [10.0, 15.5, 30.0],
-             "below": 6.0, "above": null },
+             "below": 6.0, "above": null, "isotherm": { "colour": "#ff00ff", "from": 25.5, "to": null } },
   "alignment": { "auto": false, "shift": [2.5, -1.0] },
   "differences": [{ "a": 1, "ofA": "max", "b": 0, "ofB": "max" }]
 }
@@ -150,6 +150,9 @@ pixel.
     - `colours`: 0 for smooth colours, else 2 to 64 flat colours;
     - `breaks`: breaks placed by hand, rising.
   - `below` and `above`: the transparency thresholds, `null` when off.
+  - `isotherm`, only when one is on: `from` and `to` (°C, both included; `null`: open on that side, but not both)
+    and `colour` (`#rrggbb`; left out: green). A file without it has no isotherm, and earlier versions of planck
+    read such a file as before.
 
   The unit, the view mode, edges, smoothing and the theme are preferences of the viewer, not of the analysis, so
   they are not saved.
@@ -161,7 +164,7 @@ pixel.
   `measurements`, from 0; `ofA` and `ofB` one of `max`, `min`, `mean`, `median`. At most 500.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
-coordinate or shift that isn't finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`) that
+coordinate or shift that isn't finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that
 isn't finite or reaches 10⁶ °C; parameters that `params.set` refuses; a sidecar over 16 MiB, or a sidecar that is no
 plain file (a pipe, a device). A refusal quotes at most 40 characters of any text or value from the sidecar (a
 parameter's number is shown as `params.set` shows it). A later version that changes the meaning of a key gets a new

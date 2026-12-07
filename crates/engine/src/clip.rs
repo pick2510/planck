@@ -129,6 +129,9 @@ impl Session {
                 }
                 p.insert("below".to_owned(), v.below.map_or(Value::Null, num));
                 p.insert("above".to_owned(), v.above.map_or(Value::Null, num));
+                if let Some(i) = v.isotherm {
+                    p.insert("isotherm".to_owned(), crate::analysis::isotherm_json(i));
+                }
                 Ok(json!({ "cmd": "scale.set", "params": p }).to_string())
             }
             CopyWhat::Readings(index) => {

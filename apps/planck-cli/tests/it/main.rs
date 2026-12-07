@@ -531,6 +531,69 @@ fn render_leaves_temperatures_past_a_threshold_transparent() {
 }
 
 #[test]
+fn render_shows_an_isotherm_in_one_colour() {
+    // Its own folder, removed however the test ends (a saved analysis is made in it).
+    struct Gone(PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let own = dir().join("isotherm");
+    let _gone = Gone(own.clone());
+    let _ = std::fs::remove_dir_all(&own);
+    std::fs::create_dir_all(&own).unwrap();
+    // 8 × 4 pixels from 20 °C to 34 °C, 2 °C apart across.
+    let path = own.join("ramp-isotherm.png");
+    let ck = |c: f32| ((c + 273.15) * 100.0).round() as u16;
+    image::ImageBuffer::<image::Luma<u16>, _>::from_fn(8, 4, |x, _| image::Luma([ck(20.0 + 2.0 * x as f32)])).save(&path).unwrap();
+    let input = path.to_string_lossy().into_owned();
+    let render = |name: &str, extra: &[&str]| {
+        let out = own.join(name);
+        let o = cli(&[&["render", input.as_str(), "-o", out.to_str().unwrap()], extra].concat());
+        (o, out)
+    };
+    let row = |out: &std::path::Path| -> Vec<[u8; 4]> {
+        let img = image::open(out).unwrap().to_rgba8();
+        (0..8).map(|x| img.get_pixel(x, 0).0).collect()
+    };
+    let green = [0, 255, 0, 255];
+    // 20 22 | 24 26 28 | 30 32 34: green from 24 to 28, both included.
+    let (o, out) = render("iso.png", &["--isotherm", "24,28"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let r = row(&out);
+    assert_eq!(r.iter().map(|p| *p == green).collect::<Vec<_>>(), [false, false, true, true, true, false, false, false]);
+    // Open above, in another colour, before a transparency threshold.
+    let (o, out) = render("iso-open.png", &["--isotherm", "30,", "--isotherm-colour", "#FF0080", "--transparent-above", "31"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(&row(&out)[5..], &[[255, 0, 128, 255]; 3]);
+    // Usage errors, before the file is read: no end, an empty band, a colour not #rrggbb, a colour without a band.
+    for bad in [
+        &["--isotherm", ","][..],
+        &["--isotherm", "30,20"],
+        &["--isotherm", "20,30", "--isotherm-colour", "green"],
+        &["--isotherm", "-5"],
+        &["--isotherm", "1e6,"],
+        &["--isotherm", ",-1e6"],
+    ] {
+        let (o, _) = render("bad.png", bad);
+        assert_eq!(o.status.code(), Some(2), "{bad:?}");
+    }
+    // A colour without a band (none saved either): a usage error too, found once the file is read.
+    let (o, _) = render("bad.png", &["--isotherm-colour", "#00ff00"]);
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.starts_with("error: --isotherm-colour needs --isotherm"), "{err:?}");
+    // With a saved isotherm, the colour alone recolours it.
+    let ok = cli(&["run", input.as_str(), "--cmd", r#"scale.isotherm={"from":30}"#, "--cmd", "analysis.save"]);
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    let (o, out) = render("iso-saved.png", &["--isotherm-colour", "#0000ff"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(&row(&out)[5..], &[[0, 0, 255, 255]; 3]);
+    let _ = std::fs::remove_file(format!("{input}.planck.json"));
+}
+
+#[test]
 fn a_saved_analysis_is_applied_unless_told_not_to() {
     let file = thermal_png();
     let side = format!("{file}.planck.json");

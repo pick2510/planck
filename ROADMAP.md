@@ -178,7 +178,7 @@ software.
 - [x] Temperature percentiles
 - [x] Standard deviation and variance
 - [x] Temperature distribution visualisation (the inspector's Histogram card)
-- [ ] Isotherms
+- [x] Isotherms
 - [ ] Configurable temperature thresholds
 
 ### Radiometric analysis

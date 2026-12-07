@@ -1,0 +1,10 @@
+# An isotherm on the FLIR sample, light theme: the band from 40 to 46 °C in green over the palette and on the
+# colour bar, with its controls under the transparency thresholds; then open above 44 °C in magenta in Overlay.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "light"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "scale.isotherm", "params": {"from": 40, "to": 46}}
+{"hover": [700, 700]}
+{"shot": "isotherm-light.png"}
+{"cmd": "scale.isotherm", "params": {"from": 44, "to": null, "colour": "#ff00ff"}}
+{"cmd": "view.mode", "params": {"mode": "overlay"}}
+{"shot": "isotherm-overlay-light.png"}

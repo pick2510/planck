@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use planck_thermogram::compose::Mode;
 use planck_thermogram::measure::{self, Shape};
+use planck_thermogram::palette::Isotherm;
 use planck_thermogram::uncertainty::Uncertainties;
 use planck_thermogram::{Palette, Unit};
 use serde_json::{Map, Value};
@@ -435,11 +436,45 @@ static COMMANDS: &[CommandSpec] = &[
         },
     ),
     spec(
+        "scale.isotherm",
+        "Isotherm",
+        "Inspector › Image › Isotherm",
+        "on?: bool (false: off; left out: on), from?: number | null, to?: number | null (°C; null: open on that side; left out: unchanged, or switched on without either: 60 % to 80 % of the range), colour?: \"#rrggbb\" (left out: unchanged, at first green)",
+        &["on", "from", "to", "colour"],
+        always,
+        |s, p| {
+            if p.get("on").and_then(Value::as_bool) == Some(false) {
+                if p.keys().any(|k| k != "on") {
+                    return Err("an isotherm switched off takes no temperatures or colour".to_owned());
+                }
+                return s.set_isotherm(None);
+            }
+            if p.get("on").is_some_and(|v| !v.is_boolean()) {
+                return Err("on: true or false".to_owned());
+            }
+            let was = s.view().isotherm;
+            let colour = match p.get("colour") {
+                None => was.map_or(Isotherm::COLOUR, |i| i.colour),
+                Some(c) => c.as_str().and_then(crate::analysis::parse_colour).ok_or("colour: #rrggbb, as #00ff00")?,
+            };
+            // Switched on without a band: 60 % to 80 % up the range shown (as the inspector's switch does the first time).
+            let (lo, hi) = (s.view().range.0.min(s.view().range.1), s.view().range.0.max(s.view().range.1));
+            let first = match was {
+                Some(i) => (i.from, i.to),
+                None if !p.contains_key("from") && !p.contains_key("to") => (Some(lo + (hi - lo) * 0.6), Some(lo + (hi - lo) * 0.8)),
+                None => (None, None),
+            };
+            let from = threshold(p, "from", first.0)?;
+            let to = threshold(p, "to", first.1)?;
+            s.set_isotherm(Some(Isotherm { from, to, colour }))
+        },
+    ),
+    spec(
         "scale.set",
         "Set colour scale",
         "Inspector › Image",
-        "low: number, high: number (°C), colours?: number (0 smooth, else 2 to 64, even; left out: smooth) | breaks?: [number], below?: number | null, above?: number | null (left out or null: off)",
-        &["low", "high", "colours", "breaks", "below", "above"],
+        "low: number, high: number (°C), colours?: number (0 smooth, else 2 to 64, even; left out: smooth) | breaks?: [number], below?: number | null, above?: number | null, isotherm?: {from?: number | null, to?: number | null, colour?: \"#rrggbb\"} | null (left out or null: off)",
+        &["low", "high", "colours", "breaks", "below", "above", "isotherm"],
         always,
         |s, p| {
             #[allow(clippy::cast_possible_truncation)] // temperatures fit f32
@@ -457,7 +492,8 @@ static COMMANDS: &[CommandSpec] = &[
                 }
             };
             // Left out: off (a copied scale says what it has).
-            s.set_scale(range, steps, threshold(p, "below", None)?, threshold(p, "above", None)?)
+            let isotherm = p.get("isotherm").map(crate::analysis::parse_isotherm).transpose()?.flatten();
+            s.set_scale(range, steps, threshold(p, "below", None)?, threshold(p, "above", None)?, isotherm)
         },
     ),
     spec(

@@ -16,6 +16,16 @@
   as they were, and going back to a saved analysis no longer recomputes the temperatures for nothing.
 - The `ui_shot` script step `click` takes `"right": true` (a right-click on the control with that label); the menu
   screenshot script uses it, so it no longer depends on where the inspector's cards are.
+- Isotherms (roadmap P1): *Isotherm* on the inspector's colour scale shows the temperatures in a band (*from* and
+  *to*, both included; one end off: all above or all below the other) in one colour, green unless another is
+  picked beside it. The band comes before the transparency thresholds (shown even past one), is
+  drawn on the colour bar, and shows in both views and in saved pictures. Command `scale.isotherm` (`on`, `from`,
+  `to`, `colour`); `planck-cli render --isotherm FROM,TO --isotherm-colour '#rrggbb'`. The saved analysis keeps it
+  (`scale.isotherm`, written only when on, so files without one stay as before), and copying the colour scale
+  carries it. Changed defaults: `scale.set` (and pasting a colour scale) switches an isotherm off when it gives
+  none, as it does the transparency thresholds; a saved analysis with an isotherm, and a colour scale copied with
+  one, are refused by earlier versions of planck (an unknown key); the colour scale has one row more (two while an isotherm is on), so the
+  cards below it start lower.
 - Histograms (roadmap P1): the inspector's new Histogram card shows how the selected measurement's temperatures are
   spread, in 32 equal bins from its lowest to its highest (the whole image's when nothing, or a spot, is selected);
   hover a bar for its range and count. It can be hidden like the other cards (View tab, `ui.card` with

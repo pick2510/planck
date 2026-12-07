@@ -1993,3 +1993,78 @@ fn no_export_writes_over_a_camera_thermogram_under_another_name() {
     assert!(Thermogram::from_bytes(&std::fs::read(&mentions).unwrap()).is_err());
     s.run("export.render", &json!({ "path": mentions })).unwrap();
 }
+
+#[test]
+fn an_isotherm_shows_its_band_in_one_colour_and_goes_with_the_scale() {
+    let dir = temp_dir("isotherm");
+    let _cleanup = Cleanup(dir.clone());
+    let a = dir.join("a.tiff");
+    tiff(&a, 40, 4, 0.0); // 0 … 39 °C across
+    let mut s = opened(&a);
+    let pixel = |s: &mut Session, x: usize| {
+        s.update_picture().unwrap();
+        let c = s.doc().unwrap().composite().unwrap();
+        <[u8; 4]>::try_from(&c.rgba[x * 4..x * 4 + 4]).unwrap()
+    };
+    let palette = pixel(&mut s, 20);
+    assert_eq!(s.view().isotherm, None, "off by default");
+    // A band, both ends in it; green unless another colour is chosen.
+    s.run("scale.isotherm", &json!({"from": 20, "to": 25})).unwrap();
+    let green = [0, 255, 0, 255];
+    assert_eq!((pixel(&mut s, 19) == green, pixel(&mut s, 20), pixel(&mut s, 25), pixel(&mut s, 26) == green), (false, green, green, false));
+    assert_ne!(palette, green);
+    // Left out: unchanged; null: open on that side; a colour as #rrggbb.
+    s.run("scale.isotherm", &json!({"to": null, "colour": "#FF0080"})).unwrap();
+    let i = s.view().isotherm.unwrap();
+    assert_eq!((i.from, i.to, i.colour), (Some(20.0), None, [255, 0, 128]));
+    assert_eq!(pixel(&mut s, 39), [255, 0, 128, 255]);
+    // Before transparency: shown even past a threshold.
+    s.run("scale.transparent", &json!({"above": 30})).unwrap();
+    assert_eq!((pixel(&mut s, 35), pixel(&mut s, 5)[3]), ([255, 0, 128, 255], 255));
+    s.run("scale.transparent", &json!({"above": null})).unwrap();
+    // Refused, nothing changed: no end, an empty band, not a number, a colour not #rrggbb, off with a band.
+    let before = s.view().isotherm;
+    for bad in [
+        json!({"from": null}),
+        json!({"to": 10}),
+        json!({"from": "warm"}),
+        json!({"from": 1e39}),
+        json!({"colour": "green"}),
+        json!({"colour": "#00ff0"}),
+        json!({"on": false, "from": 3}),
+        json!({"on": "yes"}),
+        json!({"from": 2e6}),
+        json!({"to": -1e6}),
+    ] {
+        assert!(s.run("scale.isotherm", &bad).is_err(), "{bad}");
+        assert_eq!(s.view().isotherm, before, "{bad}");
+    }
+    // Copied with the scale, pasted back; a scale copied without one (or by an earlier planck) switches it off.
+    let copied = s.run("edit.copy", &json!({"what": "range"})).unwrap();
+    assert!(copied.contains(r##""isotherm":{"colour":"#ff0080","from":20.0,"to":null}"##), "{copied}");
+    s.run("scale.isotherm", &json!({"on": false})).unwrap();
+    assert_eq!(s.view().isotherm, None);
+    let off = s.run("edit.copy", &json!({"what": "range"})).unwrap();
+    assert!(!off.contains("isotherm"), "{off}");
+    s.run("edit.paste", &json!({ "text": copied })).unwrap();
+    assert_eq!(s.view().isotherm, before);
+    s.run("edit.paste", &json!({ "text": off })).unwrap();
+    assert_eq!(s.view().isotherm, None);
+    // All or nothing: a bad isotherm leaves the whole scale as it was.
+    let view = *s.view();
+    assert!(s.run("scale.set", &json!({"low": 0, "high": 10, "isotherm": {"from": 5, "to": 1}})).is_err());
+    assert_eq!(*s.view(), view);
+    // Switched on with only a colour (or nothing): 60 % to 80 % up the range, as the inspector's switch does.
+    s.run("range.set", &json!({"low": 0, "high": 40})).unwrap();
+    s.run("scale.isotherm", &json!({"colour": "#ffffff"})).unwrap();
+    let i = s.view().isotherm.unwrap();
+    assert_eq!((i.from, i.to, i.colour), (Some(24.0), Some(32.0), [255, 255, 255]));
+    s.run("scale.isotherm", &json!({"on": false})).unwrap();
+    s.run("scale.isotherm", &json!({})).unwrap();
+    assert_eq!(s.view().isotherm.map(|i| (i.from, i.to)), Some((Some(24.0), Some(32.0))));
+    s.run("scale.isotherm", &json!({"on": false})).unwrap();
+    // Rendered as shown.
+    s.run("scale.isotherm", &json!({"to": 0.5})).unwrap();
+    s.export_render(&dir.join("r.png")).unwrap();
+    assert_eq!(image::open(dir.join("r.png")).unwrap().to_rgba8().get_pixel(0, 0).0, green);
+}

@@ -28,6 +28,7 @@ use planck_thermogram::compare;
 use planck_thermogram::compose::{self, Composite, Mode};
 use planck_thermogram::histogram::{self, Histogram};
 use planck_thermogram::measure::{self, Measurement, Shape};
+use planck_thermogram::palette::Isotherm;
 use planck_thermogram::uncertainty::{self, Propagation, ReadingBudget, Uncertainties};
 use planck_thermogram::{Palette, Radiometry, Stats, Thermogram, Unit, palette, plain, region};
 
@@ -59,6 +60,8 @@ pub struct View {
     /// Thermal view. `None`: off.
     pub below: Option<f32>,
     pub above: Option<f32>,
+    /// Temperatures in this band show in its colour, in both views and in renders. `None`: off.
+    pub isotherm: Option<Isotherm>,
     /// The Thermal view shows each pixel's propagated uncertainty instead of its temperature (only while
     /// uncertainties are given).
     pub uncertainty_map: bool,
@@ -80,6 +83,7 @@ impl Default for View {
             colours: 0,
             below: None,
             above: None,
+            isotherm: None,
             uncertainty_map: false,
         }
     }
@@ -926,9 +930,41 @@ impl Session {
         Ok(String::new())
     }
 
+    /// Temperatures in `isotherm`'s band shown in its colour (`None`: off). Refused (nothing changes) for a band
+    /// without a bound, with one that isn't finite or reaches 10⁶ °C (a saved analysis couldn't be read back), or
+    /// with `from` above `to`.
+    pub fn set_isotherm(&mut self, isotherm: Option<Isotherm>) -> Result<String, String> {
+        if let Some(i) = isotherm {
+            if [i.from, i.to].into_iter().flatten().any(|v| v.abs() >= 1e6) {
+                return Err("an isotherm's temperatures need to lie within ±10⁶ °C".to_owned());
+            }
+            if i.from.is_none() && i.to.is_none() {
+                return Err("an isotherm needs a lowest or a highest temperature (or both)".to_owned());
+            }
+            if !i.is_valid() {
+                return Err(match (i.from, i.to) {
+                    (Some(f), Some(t)) if f > t => format!("an isotherm from {f} °C to {t} °C is empty: from must not be above to"),
+                    _ => "an isotherm's temperatures need numbers".to_owned(),
+                });
+            }
+        }
+        if isotherm != self.view.isotherm {
+            self.view.isotherm = isotherm;
+            self.invalidate();
+        }
+        Ok(String::new())
+    }
+
     /// The whole colour scale at once (as copied): the range, then `colours` with even breaks or `breaks` placed by
-    /// hand, then the transparency. All or nothing: a part refused leaves everything as it was.
-    pub fn set_scale(&mut self, range: (f32, f32), steps: Steps, below: Option<f32>, above: Option<f32>) -> Result<String, String> {
+    /// hand, then the transparency and the isotherm. All or nothing: a part refused leaves everything as it was.
+    pub fn set_scale(
+        &mut self,
+        range: (f32, f32),
+        steps: Steps,
+        below: Option<f32>,
+        above: Option<f32>,
+        isotherm: Option<Isotherm>,
+    ) -> Result<String, String> {
         let (view, breaks) = (self.view, self.breaks.clone());
         let r = self.set_range(range.0, range.1).and_then(|_| match &steps {
             Steps::Even(n) => {
@@ -950,7 +986,7 @@ impl Session {
             }
             Steps::Placed(b) => self.set_breaks(b),
         });
-        match r.and_then(|_| self.set_transparent(below, above)) {
+        match r.and_then(|_| self.set_transparent(below, above)).and_then(|_| self.set_isotherm(isotherm)) {
             Ok(m) => Ok(m),
             Err(e) => {
                 (self.view, self.breaks) = (view, breaks);
@@ -1269,6 +1305,7 @@ impl Session {
                 breaks: &[],
                 below: None,
                 above: None,
+                isotherm: None,
                 edges: 0.0,
                 geometry: None,
                 edge_plane: None,
@@ -1282,6 +1319,7 @@ impl Session {
                 breaks: &breaks,
                 below: self.view.below,
                 above: self.view.above,
+                isotherm: self.view.isotherm,
                 edges: if mode == Mode::Visible { 0.0 } else { edges },
                 geometry,
                 edge_plane: doc.edge_plane.as_ref(),
