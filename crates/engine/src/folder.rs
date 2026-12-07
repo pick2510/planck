@@ -24,10 +24,27 @@ pub(crate) enum Found {
     Failed(String),
 }
 
-/// Where files are browsed: a folder on disk, or files held in memory (picked or dropped together in a browser).
+/// Which files on disk a session may read ([`crate::Session::set_read_guard`]): `None` for any, else those the
+/// check admits (the MCP server's read root). Browsing, thumbnails and the analysis beside a file all ask it.
+pub type ReadGuard = Option<Arc<dyn Fn(&Path) -> bool + Send + Sync>>;
+
+/// Whether `guard` lets `path` be read.
+pub(crate) fn admitted(guard: &ReadGuard, path: &Path) -> bool {
+    guard.as_ref().is_none_or(|g| g(path))
+}
+
+/// Why a file the guard refuses isn't read.
+pub(crate) fn refused(path: &Path) -> String {
+    format!("{} is {OUTSIDE}", crate::file_name(path))
+}
+
+const OUTSIDE: &str = "outside the folders this session may read";
+
+/// Where files are browsed: a folder on disk (as far as its guard admits), or files held in memory (picked or
+/// dropped together in a browser).
 #[derive(Clone)]
 pub(crate) enum Files {
-    Disk,
+    Disk(ReadGuard),
     /// Sorted by name; with the analysis sidecars given among them, by their names.
     Memory(Arc<Vec<(PathBuf, Arc<Vec<u8>>)>>, Arc<crate::analysis::Given>),
 }
@@ -35,7 +52,7 @@ pub(crate) enum Files {
 impl Files {
     fn list(&self, current: &Path) -> std::io::Result<Vec<PathBuf>> {
         match self {
-            Files::Disk => list(current),
+            Files::Disk(guard) => Ok(list(current)?.into_iter().filter(|p| p == current || admitted(guard, p)).collect()),
             Files::Memory(files, _) => Ok(files.iter().map(|(p, _)| p.clone()).collect()),
         }
     }
@@ -47,14 +64,19 @@ impl Files {
 
     pub(crate) fn probe(&self, path: &Path) -> bool {
         match self {
-            Files::Disk => planck_thermogram::probe(path),
+            Files::Disk(guard) => admitted(guard, path) && planck_thermogram::probe(path),
             Files::Memory(files, _) => Self::given(files, path).is_some_and(|data| planck_thermogram::probe_bytes(&path.to_string_lossy(), &data)),
         }
     }
 
     pub(crate) fn open(&self, path: &Path) -> planck_thermogram::Result<Thermogram> {
         match self {
-            Files::Disk => Thermogram::open(path),
+            // An access refusal, not a format problem: "cannot read x.png: outside the folders …".
+            Files::Disk(guard) if !admitted(guard, path) => Err(planck_thermogram::Error::Io {
+                path: crate::file_name(path),
+                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, OUTSIDE),
+            }),
+            Files::Disk(_) => Thermogram::open(path),
             Files::Memory(files, _) => match Self::given(files, path) {
                 // The limit a file on disk has.
                 Some(data) if data.len() as u64 > planck_thermogram::MAX_FILE_LEN => Err(planck_thermogram::Error::TooLarge),

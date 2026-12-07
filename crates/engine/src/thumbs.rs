@@ -115,7 +115,7 @@ impl Thumbs {
         let dir = folder.first().and_then(|p| p.parent()).map(Path::to_path_buf);
         self.listed = folder.iter().cloned().collect();
         let same = match (&self.files, files) {
-            (Some(Files::Disk), Files::Disk) => self.dir == dir,
+            (Some(Files::Disk(_)), Files::Disk(_)) => self.dir == dir,
             (Some(Files::Memory(a, _)), Files::Memory(b, _)) => Arc::ptr_eq(a, b),
             _ => false,
         };

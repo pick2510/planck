@@ -239,6 +239,20 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Serve planck to an AI agent over the Model Context Protocol, on standard input and output (docs/mcp.md).
+    /// stdout carries only the protocol; messages go to stderr. Runs until the client closes the input.
+    Mcp {
+        /// The folder the agent may read thermograms and analyses from (nothing outside it).
+        #[arg(long, value_name = "DIR")]
+        read_root: PathBuf,
+        /// The folder the agent may write exports and saved analyses to (nothing outside it).
+        #[arg(long, value_name = "DIR")]
+        write_root: PathBuf,
+        /// Open this thermogram (inside the read root; a relative path is from the current folder) before the
+        /// first message.
+        #[arg(long, value_name = "FILE")]
+        open: Option<PathBuf>,
+    },
 }
 
 /// `ID` or `ID=JSON`: a known command and a JSON object (or nothing).
@@ -626,6 +640,61 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+    }
+}
+
+/// `mcp`: one JSON-RPC message per line on stdin, each reply on its own line on stdout, until stdin ends.
+fn mcp(read_root: &Path, write_root: &Path, open: Option<&Path>) -> Result<(), String> {
+    use std::io::{BufRead, Read, Write};
+    let access = planck_mcp::Access::new(read_root, write_root)?;
+    let mut server = planck_mcp::Server::new(access);
+    if let Some(file) = open {
+        // From the current folder, as every other file argument (a path given to the server is from its root).
+        let file = std::path::absolute(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        // As a tool call through the protocol, so it runs under the same last-resort guard as the agent's calls.
+        let call = serde_json::json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": { "name": "run_command",
+            "arguments": { "id": "file.open", "params": { "path": file.to_string_lossy() } } } });
+        let reply = server.handle(&call).unwrap_or_default();
+        if let Some(e) = reply["error"]["message"].as_str() {
+            return Err(e.to_owned());
+        }
+        if reply["result"]["isError"] == true {
+            return Err(reply["result"]["content"][0]["text"].as_str().unwrap_or("--open failed").to_owned());
+        }
+    }
+    eprintln!("planck MCP server: reading from {}, writing to {}", server.access().read_root().display(), server.access().write_root().display());
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut stdout = std::io::stdout().lock();
+    let mut line = Vec::new();
+    // The message, its line end (\r\n at most), and one byte more to tell a longer line.
+    let limit = u64::try_from(planck_mcp::MAX_MESSAGE).unwrap_or(u64::MAX).saturating_add(3);
+    loop {
+        line.clear();
+        let n = (&mut input).take(limit).read_until(b'\n', &mut line).map_err(|e| format!("reading input: {e}"))?;
+        if n == 0 {
+            return Ok(());
+        }
+        let ended = line.strip_suffix(b"\n").map_or(&line[..], |l| l.strip_suffix(b"\r").unwrap_or(l)).len();
+        let reply = if ended > planck_mcp::MAX_MESSAGE {
+            // Too long: the rest of the line is passed over, unread.
+            while !line.ends_with(b"\n") {
+                line.clear();
+                if (&mut input).take(limit).read_until(b'\n', &mut line).map_err(|e| format!("reading input: {e}"))? == 0 {
+                    break;
+                }
+            }
+            Some(planck_mcp::too_long())
+        } else {
+            match std::str::from_utf8(&line) {
+                Ok(text) if text.trim().is_empty() => None,
+                Ok(text) => server.handle_line(text.trim_end()),
+                Err(_) => Some(planck_mcp::not_utf8()),
+            }
+        };
+        if let Some(reply) = reply {
+            writeln!(stdout, "{reply}").and_then(|()| stdout.flush()).map_err(|e| format!("writing output: {e}"))?;
+        }
     }
 }
 
@@ -1060,6 +1129,7 @@ fn run(command: Command) -> Result<String, String> {
             }
             report(&done)
         }
+        Command::Mcp { read_root, write_root, open } => mcp(&read_root, &write_root, open.as_deref()).map(|()| String::new()),
         Command::Commands { json: as_json } => {
             #[derive(Serialize)]
             struct Spec {

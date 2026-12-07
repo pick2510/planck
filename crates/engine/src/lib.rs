@@ -277,6 +277,8 @@ pub struct Session {
     thumbs: thumbs::Thumbs,
     /// Apply a sidecar (`<file>.planck.json`) when a file opens.
     read_sidecars: bool,
+    /// Which files on disk may be read ([`Session::set_read_guard`]).
+    read_guard: folder::ReadGuard,
     /// Files being read by [`Session::open_at`]'s workers (one at most is started; a worker can't be stopped
     /// mid-read, so one replaced by another choice still counts until it ends).
     opening: Arc<std::sync::atomic::AtomicUsize>,
@@ -309,12 +311,13 @@ impl Session {
         Self {
             doc: None,
             folder: Vec::new(),
-            files: folder::Files::Disk,
+            files: folder::Files::Disk(None),
             resume: None,
             search: None,
             thumbs: thumbs::Thumbs::new(view.palette),
             opening: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             read_sidecars: true,
+            read_guard: None,
             next_open: None,
             #[cfg(test)]
             reads: 0,
@@ -330,6 +333,12 @@ impl Session {
             saved_lens: std::cell::RefCell::default(),
             saved_lens_keys: std::collections::hash_map::RandomState::new(),
         }
+    }
+
+    /// Limits which files on disk this session reads (see [`folder::ReadGuard`]); applies to files opened from now
+    /// on, their folders and the analyses beside them.
+    pub fn set_read_guard(&mut self, guard: folder::ReadGuard) {
+        self.read_guard = guard;
     }
 
     /// Whether a file's sidecar is applied when it opens (default: yes). Off, files open as the camera wrote them.
@@ -504,12 +513,14 @@ impl Session {
 
     /// Opens a file; on failure the open document stays. `list_folder`: also list its folder for browsing.
     pub fn open(&mut self, path: &Path, list_folder: bool) -> Result<String, planck_thermogram::Error> {
-        let t = Thermogram::open(path)?;
+        let files = folder::Files::Disk(self.read_guard.clone());
+        let t = files.open(path)?;
         // Absolute, so the folder listing and the open file compare equal (after reading: errors name the path as
         // given).
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let folder = if list_folder { folder::list_or_self(&path) } else { vec![path.clone()] };
-        self.files = folder::Files::Disk;
+        let folder = folder.into_iter().filter(|p| *p == path || folder::admitted(&self.read_guard, p)).collect();
+        self.files = files;
         Ok(self.install(path, t, folder))
     }
 

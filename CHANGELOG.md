@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- MCP server for AI agents: `planck-cli mcp --read-root DIR --write-root DIR [--open FILE]` serves planck over the
+  Model Context Protocol on stdio. Its tools list and run the engine's commands by id, inspect the open file, read a
+  pixel, a profile or a histogram, and return the picture as an image. Files are read only from the read root and
+  written only to the write root; the server refuses to start without both (docs/mcp.md). It lives in the new crate
+  `crates/mcp` (L2). Changed: the viewer's crate `ui-egui` moves from L2 to L3 in `cargo xtask layers`.
+
 - Isotherms (roadmap P1): *Isotherm* on the inspector's colour scale shows the temperatures in a band (*from* and
   *to*, both included; one end off: all above or all below the other) in one colour, green unless another is
   picked beside it. The band comes before the transparency thresholds (shown even past one), is

@@ -856,7 +856,8 @@ impl Session {
             Ok(None)
         } else {
             match &self.files {
-                crate::folder::Files::Disk => read_capped(&side),
+                crate::folder::Files::Disk(guard) if !crate::folder::admitted(guard, &side) && side.exists() => Err(crate::folder::refused(&side)),
+                crate::folder::Files::Disk(_) => read_capped(&side),
                 crate::folder::Files::Memory(_, given) => {
                     let image = self.doc.as_ref().map(|d| (d.fingerprint, d.t.width(), d.t.height()));
                     match image.and_then(|image| given.find(&side, image)) {
