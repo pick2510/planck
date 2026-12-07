@@ -7,8 +7,11 @@ the model; planck calls no model and needs no key.
 
 ```sh
 planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms/out
-planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms --open IR_0001.jpg
+planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms --open ~/thermograms/IR_0001.jpg
 ```
+
+`--open` takes its path like any other `planck-cli` argument: a relative one is from the current folder. A path
+an agent gives a tool is different: a relative one is from the root concerned.
 
 You don't start the server yourself. You tell the agent how to start it, and the agent runs it:
 
@@ -41,8 +44,13 @@ The server refuses to start without both folders, and each must exist.
   only here. `analysis.save` without a path writes `<file>.planck.json` beside the thermogram, so it works only when
   the thermogram's folder is inside the write root too. Give the same folder for both if that is what you want.
 
-A relative path is taken from the root concerned. Every path is resolved before the command runs (links followed,
-`..` removed), and one that lands outside its root is refused. The command then gets the resolved path.
+A relative path is taken from the root concerned. Every path is resolved before the command runs, and one that
+lands outside its root is refused. The command then gets the resolved path.
+
+- **Reading:** links are followed and `..` removed, and the file reached must lie inside the read root.
+- **Writing:** what is checked is the name being written (planck writes a temporary file and renames it there),
+  not what it may point to. Its folder must resolve inside the write root, and the name must not be a link, not
+  even one to a file inside the root. This includes the analysis saved beside a thermogram.
 
 What the session reads by itself is held to the read root too, with links resolved: the other thermograms of the
 folder when browsing (`file.next`, `file.previous`, `file.openAt`) and their thumbnails, and the analysis beside a
@@ -54,12 +62,16 @@ planck never writes a thermogram, over MCP or otherwise. Each engine command tha
 `crates/mcp/src/access.rs` with what it does to that file. A test fails while a command is missing from that list,
 and the server refuses such a command meanwhile.
 
+The checks are of names at the time of the call. Someone else who can change these folders at the same moment
+(swapping a folder for a link, say) can still redirect the read or write that follows. The roots confine the
+agent, not other users of the machine.
+
 ## Tools
 
 | Tool | What it does |
 |---|---|
 | `list_commands` | Every command by id: what it does, where the viewer offers it, its parameters, and whether it can run now (and why not). `filter` narrows the list. |
-| `run_command` | Runs one command (`id`, `params`), and waits up to 10 seconds for the background work it starts (the parallax fit, a folder search). Work still running goes on between calls, and the reply says so. An error from work started earlier is reported as such, not as this command's failure. |
+| `run_command` | Runs one command (`id`, `params`), and waits up to 10 seconds for the background work it starts (the parallax fit, a folder search). Work still running goes on between calls, and the reply says so. An error from work started earlier is reported as such, not as this command's failure. The 10 seconds hold for the whole call, a search continued past its limit included. |
 | `inspect` | The open file: format, size, temperature statistics, camera information, every view setting as the engine keeps it (mode, palette, range, colours and breaks, transparency, isotherm, edges, alignment, …), and each measurement with its shape and reading. |
 | `temperature_at` | One thermal pixel's temperature (°C), its raw value where the file has one, and its uncertainty when one was set. |
 | `profile` | The temperatures along a line or polyline (`index` or `name`). |

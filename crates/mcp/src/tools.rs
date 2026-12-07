@@ -100,6 +100,11 @@ pub(crate) fn list() -> Value {
 
 /// Runs tool `name`: the content of its result, or why it failed (a tool error the model sees).
 pub(crate) fn call(server: &mut Server, name: &str, args: &Map<String, Value>) -> Result<Vec<Value>, String> {
+    // Work that finished since the last call (a browse that outlived its wait) is installed first, so a read
+    // describes the file now shown. An error it left stays in the status for run_command to report.
+    if name != "run_command" {
+        server.session.poll();
+    }
     match name {
         "list_commands" => list_commands(&server.session, args),
         "run_command" => run_command(server, args),
@@ -179,11 +184,10 @@ fn admit(server: &Server, id: &str, mut params: Map<String, Value>) -> Result<Ma
     Ok(params)
 }
 
-/// Background work done, or [`SETTLE`] passed: whether it is still running.
-fn settle(s: &mut Session) -> bool {
-    let start = Instant::now();
+/// Background work done, or `deadline` passed: whether it is still running.
+fn settle(s: &mut Session, deadline: Instant) -> bool {
     while s.poll() {
-        if start.elapsed() > SETTLE {
+        if Instant::now() >= deadline {
             return true;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -206,17 +210,24 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     s.status.clear();
     let generation = s.generation();
     let mut message = s.run(id, &Value::Object(params)).map_err(|e| format!("{id}: {e}"))?;
-    let mut running = settle(s);
+    // One deadline for the whole call, a search continued past its limit included.
+    let deadline = Instant::now() + SETTLE;
+    let mut running = settle(s, deadline);
     // As `planck-cli run`: a folder search that paused at its limit goes on, as pressing again would.
     let delta = match id {
         "file.next" => Some(1),
         "file.previous" => Some(-1),
         _ => None,
     };
+    let mut paused = false;
     if let Some(delta) = delta {
         while !running && s.generation() == generation && s.search_paused(delta) && !s.status.starts_with("error: ") {
+            if Instant::now() >= deadline {
+                paused = true;
+                break;
+            }
             s.step(delta)?;
-            running = settle(s);
+            running = settle(s, deadline);
         }
     }
     let mut notes: Vec<String> = earlier.into_iter().collect();
@@ -233,11 +244,14 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     }
     // Browsing that found no other file fails, as in `planck-cli run`: what the agent does next would act on the
     // file it meant to leave.
-    if delta.is_some() && !running && s.generation() == generation {
+    if delta.is_some() && !running && !paused && s.generation() == generation {
         return Err(format!("{id}: {message}"));
     }
     if message.is_empty() {
         message = "done".to_owned();
+    }
+    if paused {
+        notes.push(format!("the search paused at its limit without finding a thermogram yet; run {id} again to go on"));
     }
     if running {
         notes.push("background work is still running; it goes on between calls (run_command file.stopSearch stops a search)".to_owned());
@@ -330,7 +344,7 @@ fn view(s: &mut Session, args: &Map<String, Value>) -> Result<Vec<Value>, String
         Some(f) => return Err(format!("format: png or jpeg, not {f:?}")),
     };
     doc(s)?;
-    settle(s);
+    settle(s, Instant::now() + SETTLE);
     let bytes = s.render_bytes(format)?;
     Ok(vec![json!({ "type": "image", "data": base64::encode(&bytes), "mimeType": mime })])
 }

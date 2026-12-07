@@ -281,3 +281,25 @@ fn inspect_shows_view_settings_set_by_command() {
     assert_eq!(after["isotherm"]["from"], 22.0, "{after}");
     assert_eq!(after["below"], 21.0, "{after}");
 }
+
+/// A write replaces the name it is given: a link there is refused even when it points inside the write root, and
+/// so is a link where the analysis beside a thermogram would go.
+#[cfg(unix)]
+#[test]
+fn a_link_is_never_a_place_to_write() {
+    let d = dir("write-link");
+    thermogram(&d.0.join("t.png"));
+    std::fs::write(d.0.join("real.csv"), "x").unwrap();
+    std::os::unix::fs::symlink(d.0.join("real.csv"), d.0.join("alias.csv")).unwrap();
+    std::fs::write(d.0.join("a.json"), "{}").unwrap();
+    std::os::unix::fs::symlink(d.0.join("a.json"), d.0.join("t.png.planck.json")).unwrap();
+    let mut s = Server::new(Access::new(&d.0, &d.0).unwrap());
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    let e = run(&mut s, "export.temperatures", json!({ "path": "alias.csv" })).unwrap_err();
+    assert!(e.contains("link"), "{e}");
+    let e = run(&mut s, "analysis.save", json!({ "replace": true })).unwrap_err();
+    assert!(e.contains("link"), "{e}");
+    assert_eq!(std::fs::read_to_string(d.0.join("real.csv")).unwrap(), "x");
+    assert_eq!(std::fs::read_to_string(d.0.join("a.json")).unwrap(), "{}");
+    assert!(std::fs::symlink_metadata(d.0.join("t.png.planck.json")).unwrap().file_type().is_symlink());
+}

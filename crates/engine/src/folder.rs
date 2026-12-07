@@ -33,6 +33,15 @@ pub(crate) fn admitted(guard: &ReadGuard, path: &Path) -> bool {
     guard.as_ref().is_none_or(|g| g(path))
 }
 
+/// Whether two guards are the same one (both none, or one shared check).
+pub(crate) fn same_guard(a: &ReadGuard, b: &ReadGuard) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
 /// Why a file the guard refuses isn't read.
 pub(crate) fn refused(path: &Path) -> String {
     format!("{} is {OUTSIDE}", crate::file_name(path))

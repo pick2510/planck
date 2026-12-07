@@ -44,25 +44,35 @@ impl Access {
 
     /// `path` resolved, if it lies in the folder for `kind`. A relative path is taken from that folder. A path to
     /// write need not exist yet, but its folder must.
+    ///
+    /// A write replaces the directory entry it names (the engine writes a temporary file and renames it there), so
+    /// for writing it is that entry that is checked, not what it may point to: its folder resolved, then its own
+    /// name, which must not be a link (to a file in the root or anywhere else, or to nothing).
+    ///
+    /// The check is of names at the time of the call: someone else able to change the folders meanwhile (swap a
+    /// folder for a link) can still redirect the read or write that follows. It confines the agent, not other users
+    /// of the machine.
     pub fn check(&self, path: &Path, kind: Kind) -> Result<PathBuf, String> {
         let root = match kind {
             Kind::Read => &self.read,
             Kind::Write => &self.write,
         };
         let joined = root.join(path);
-        let resolved = match std::fs::canonicalize(&joined) {
-            Ok(p) => p,
-            // Not there yet (nothing at all, not even a link, whose target would be written): its folder resolved,
-            // then its own name (a plain name, not `..` or a root).
-            Err(_) if kind == Kind::Write && std::fs::symlink_metadata(&joined).is_err() => {
+        let resolved = match kind {
+            Kind::Read => std::fs::canonicalize(&joined).map_err(|e| format!("{}: {e}", path.display()))?,
+            Kind::Write => {
+                if std::fs::symlink_metadata(&joined).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return Err(format!("{} is a link; give the file it points to, or another name", path.display()));
+                }
+                // Its own name: a plain name, not `..` or a root.
                 let name = match joined.components().next_back() {
                     Some(Component::Normal(n)) => n.to_owned(),
-                    _ => return Err(format!("{} is not a file name", path.display())),
+                    // `.`, `..` or a root: a folder.
+                    _ => return Err(format!("{} is a folder, not a file", path.display())),
                 };
                 let parent = joined.parent().ok_or_else(|| format!("{} has no folder", path.display()))?;
                 std::fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?.join(name)
             }
-            Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         if resolved.is_dir() {
             Err(format!("{} is a folder, not a file", path.display()))
