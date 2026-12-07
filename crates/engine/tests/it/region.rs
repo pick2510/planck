@@ -276,9 +276,9 @@ fn many_measurements_with_their_own_parameters_each_read_with_theirs() {
     let dir = temp_dir("region-many");
     let path = file(&dir, "wall.jpg", true);
     let mut s = opened(&path);
-    let n = 20;
-    // Every other pair shares its emissivity, so some read from one recomputed image.
-    let e = |i: u32| 0.5 + 0.02 * f64::from(i / 2 * 2);
+    // 18 sets, more than are kept recomputed, each shared by two measurements.
+    let n = 36;
+    let e = |i: u32| 0.5 + 0.02 * f64::from(i / 2);
     let u = json!({ "emissivity": 0.02 });
     s.run("params.uncertainty", &u).unwrap();
     let items: Vec<Value> =
