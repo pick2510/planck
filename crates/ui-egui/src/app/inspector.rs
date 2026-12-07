@@ -812,8 +812,8 @@ pub(crate) enum FormulaField {
 }
 
 /// A formula's name or text as typed so far (one for each field typed into); `bad` once refused. `of` is the
-/// formula's name: `index` follows it when formulas above go, and the edit goes with its formula. `scope` is
-/// [`formula_scope`] when it was typed: a text that counts places (`m[i]`, `f[i]`) is dropped once that changes.
+/// formula's name: a name's edit follows it when formulas above go, and an edit goes with its formula. `scope` is
+/// [`formula_scope`] when last seen: a text is dropped once a measurement or formula goes.
 #[derive(Debug, Clone)]
 pub(crate) struct FormulaEdit {
     index: usize,
@@ -824,24 +824,18 @@ pub(crate) struct FormulaEdit {
     scope: (usize, usize),
 }
 
-/// What a formula's places (`m[i]`, `f[i]`) count in: how many measurements and formulas there are. Places move only
-/// when one is added or removed (nothing reorders them, and a new file or analysis drops what was typed), so a
-/// rename leaves a text that counts places as it was.
+/// How many measurements and formulas there are: fewer than when a text was typed means one went, and with it what
+/// the text's names or places (`m[i]`, `f[i]`) named. Added ones come last, so they move nothing; nothing reorders
+/// them, and a new file or analysis drops what was typed.
 fn formula_scope(doc: &planck_engine::Doc) -> (usize, usize) {
     (doc.measurements.len(), doc.formulas.len())
-}
-
-/// Whether a formula as typed refers to something by its place in a list (`m[0]`, `F [1]`).
-fn by_place(text: &str) -> bool {
-    let squeezed: String = text.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
-    squeezed.contains("m[") || squeezed.contains("f[")
 }
 
 impl super::App {
     /// What is typed into formulas, kept up with the engine after each command and before the card is drawn: it follows
     /// its formula by name (names are unique among formulas, ignoring case) when those above go, and goes with it, so a
-    /// name taken anew never inherits it. A text that counts places is dropped once the lists it counted in change, as
-    /// its places would name others then.
+    /// name taken anew never inherits it. A text goes whenever a measurement or formula goes, as what it named may be
+    /// gone or another in its place (by place, or by a name given anew); one added or renamed leaves it.
     pub(super) fn follow_formulas(&mut self) {
         if self.formula_edit.is_empty() {
             return;
@@ -852,9 +846,11 @@ impl super::App {
         };
         let scope = formula_scope(doc);
         self.formula_edit.retain_mut(|e| {
-            if e.field == FormulaField::Text && e.scope != scope && by_place(&e.text) {
+            if e.field == FormulaField::Text && (scope.0 < e.scope.0 || scope.1 < e.scope.1) {
                 return false;
             }
+            // Counted from here on, so an addition then a removal is still seen.
+            e.scope = scope;
             match doc.formulas.iter().position(|f| f.name.to_lowercase() == e.of.to_lowercase()) {
                 Some(i) => {
                     e.index = i;
