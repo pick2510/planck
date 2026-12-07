@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Region statistics (roadmap P1): every measurement but a spot also gives its median, 5th and 95th percentile
+  (interpolated linearly, as a spreadsheet's `PERCENTILE.INC`), standard deviation and variance (over all its pixels,
+  divided by n), written down in `docs/measurements.md`. The inspector shows the median and standard deviation on a
+  second line under each region's minimum, maximum and mean, the rest on hover; `planck-cli inspect` prints them
+  below each region. Changed defaults: the measurements export has five more columns
+  (`median_celsius,p5_celsius,p95_celsius,std_dev_k,variance_k2`, before the uncertainties) and fields (`median`,
+  `p5`, `p95`, `stdDev`, `variance`; still version 1); copied readings have two more columns (`Median`, `Std dev`);
+  `inspect --json` and `profile --json` readings carry `median`, `p5`, `p95`, `std_dev` and `variance`.
 - No export writes over a camera's thermogram under another name: an existing destination that holds a radiometric
   JPEG, an FFF container, an InfraTec IRB or a Testo BMT is refused by what it holds, whatever it is called (a hard
   link named `notes.txt` or `render.png`, say, or a command with `"format"` and any name). Before, only the open

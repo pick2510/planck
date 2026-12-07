@@ -262,15 +262,15 @@ These are planck's own conventions, documented here so other tools can read the 
 
 ## Measurement statistics
 
-The measurements' readings, one per measurement, as the viewer shows them (Export › Measurements…, `planck-cli
+The measurements' statistics, one row per measurement, as the viewer shows them (Export › Measurements…, `planck-cli
 export FILE --measurements -o stats.csv|stats.json`, command `export.measurements`). Temperatures are in °C, each
 the shortest decimal that reads back as the same 32-bit float; uncertainties are standard (k = 1) in kelvin, as
 short a decimal as that too (rounded to a 32-bit float), and
 are written only when the parameters' uncertainties are given.
 
 - **CSV:** a header row, then one row per measurement, lines ending in `\r\n` (as RFC 4180 has it):
-  `name,kind,camera,pixels,min_celsius,max_celsius,mean_celsius`, then `u_min_k,u_max_k,u_mean_k` with
-  uncertainties. Separated as the temperature CSV (comma, semicolon with a decimal comma, or tab). `kind` is
+  `name,kind,camera,pixels,min_celsius,max_celsius,mean_celsius,`
+  `median_celsius,p5_celsius,p95_celsius,std_dev_k,variance_k2`, then `u_min_k,u_max_k,u_mean_k` with uncertainties (`docs/measurements.md` says how each is worked out). Separated as the temperature CSV (comma, semicolon with a decimal comma, or tab). `kind` is
   `spot`, `box`, `ellipse`, `polygon`, `line` or `polyline`; `camera` is `true` for a measurement as the camera stored it (one
   moved or renamed in planck is one's own); `pixels` is how many temperatures were read (an area's pixels with a
   temperature; a line's or polyline's samples along it, so a pixel may count more than once). A measurement that
@@ -279,8 +279,9 @@ are written only when the parameters' uncertainties are given.
   spreadsheet takes it as text, not a formula.
 - **JSON:** one object: `"planck": "measurements"`, `"version": 1`, `savedBy`, `file` (`name`, `width`, `height`),
   `unit`, `parameters` (as a saved analysis holds them; `null` for a file of temperatures) and `measurements`, each
-  with `name` (as it is), `kind`, `camera`, `shape` (as a saved analysis holds it), `pixels`, `min`, `max`, `mean`
-  (`null` where there is none) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`).
+  with `name` (as it is), `kind`, `camera`, `shape` (as a saved analysis holds it), `pixels`, `min`, `max`, `mean`,
+  `median`, `p5`, `p95` (°C), `stdDev` (kelvin), `variance` (K²) (`null` where there is none; `unit` names each
+  unit) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`).
 
 A JSON export never writes over a saved analysis: not the open file's, nor any `….planck.json`, nor through a link
 to one. An existing `.json` file is replaced only if it is such an export already; any other (a saved analysis

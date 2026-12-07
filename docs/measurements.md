@@ -1,13 +1,21 @@
 # Measurements: which pixels each one reads
 
 Every measurement reads some of the thermogram's pixels and reports their temperatures. A spot shows its one
-temperature. Every other shape shows three numbers:
+temperature. Every other shape shows:
 
 - **minimum** and **maximum**: the lowest and highest temperature among the pixels it reads;
-- **mean**: the arithmetic mean of those temperatures, summed in double precision.
+- **mean**: the arithmetic mean of those temperatures, summed in double precision;
+- **median**, **5th** and **95th percentile**: with the n temperatures sorted and counted from 0, the value at
+  rank (n − 1)·p for p = 0.5, 0.05 and 0.95, interpolated linearly between the two temperatures around it where the
+  rank falls between them (as `PERCENTILE.INC` in a spreadsheet, and NumPy's default). Four pixels at 10, 20, 30 and
+  40 °C have the median 25 °C, the 5th percentile 11.5 °C and the 95th 38.5 °C;
+- **standard deviation** (kelvin) and **variance** (its square, K²): the root of the mean squared deviation from
+  the mean, divided by n, not n − 1. A region's pixels are all the pixels there are, not a sample drawn from them.
+  The deviations are summed in double precision, around the mean already found.
 
-A pixel without a temperature (outside the camera's range, or made so by the parameters) is left out of all
-three. A shape whose pixels have no temperature at all shows none.
+A pixel without a temperature (outside the camera's range, or made so by the parameters) is left out of all of
+them. A shape whose pixels have no temperature at all shows none. For a spot, the median and percentiles are its
+temperature and the spread is 0. Uncertainties, where given, are propagated to the minimum, maximum and mean only.
 
 Coordinates are thermal pixels, with (0, 0) at the top-left corner of the first pixel. Pixel (i, j) covers
 [i, i + 1) × [j, j + 1), and its centre is at (i + 0.5, j + 0.5). The rules below are implemented in
@@ -63,7 +71,7 @@ A line or polyline is a profile: it reads the temperature at points along it, no
 
 Each sample reads the pixel under it. Every column or row that a segment spans gets a sample. A pixel whose corner
 a diagonal only clips may get none, and a pixel may be sampled more than once, where segments meet or along a
-steep segment. The minimum, maximum and mean are taken over the samples, so such a pixel counts once for each
+steep segment. All the statistics are taken over the samples, so such a pixel counts once for each
 sample. A profile has at most 100 000 samples.
 
 ## Placing

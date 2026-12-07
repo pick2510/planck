@@ -1,0 +1,11 @@
+# Region statistics on the FLIR sample, dark theme: a box, an ellipse and a line, each with its median and standard
+# deviation on a second line, then the hover text of the box with its percentiles and variance.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "measure.add", "params": {"items": [{"shape": [10, 35, 25, 15], "name": "Socket"}, {"shape": {"ellipse": [44, 8, 74, 40]}, "name": "Panel"}, {"shape": [[5, 5], [75, 55]], "name": "Edge"}]}}
+{"click": "Measure", "role": "tab"}
+{"click": "Image"}
+{"hover": [700, 700]}
+{"shot": "statistics-dark.png"}
+{"hover": [1150, 308]}
+{"shot": "statistics-hover-dark.png"}

@@ -142,15 +142,27 @@ impl Session {
                     Some(v) => format!("{:.1}", if (v * 10.0).round() == 0.0 { 0.0 } else { v }),
                     None => String::new(),
                 };
-                let mut out = format!("Name\tKind\tMin ({s})\tMax ({s})\tMean ({s})\n");
+                // A spread, not a temperature: no offset (°F and K differ from °C by one).
+                let spread = |c: Option<f32>| match c.filter(|c| c.is_finite()).map(|c| unit.span_from_celsius(c)) {
+                    Some(v) => format!("{v:.2}"),
+                    None => String::new(),
+                };
+                let mut out = format!("Name\tKind\tMin ({s})\tMax ({s})\tMean ({s})\tMedian ({s})\tStd dev ({s})\n");
                 for m in ms {
                     let r = m.read(t);
                     // Tabs and line breaks in a name would split its row; one starting like a formula (a file's name
                     // can be anything) gets an apostrophe first, so a spreadsheet takes it as text, not a formula.
                     let name: String = m.display_label().chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
                     let name = if name.starts_with(['=', '+', '-', '@']) { format!("'{name}") } else { name };
-                    out +=
-                        &format!("{name}\t{}\t{}\t{}\t{}\n", kind(&m.shape), cell(r.map(|r| r.min)), cell(r.map(|r| r.max)), cell(r.map(|r| r.mean)));
+                    out += &format!(
+                        "{name}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                        kind(&m.shape),
+                        cell(r.map(|r| r.min)),
+                        cell(r.map(|r| r.max)),
+                        cell(r.map(|r| r.mean)),
+                        cell(r.map(|r| r.median)),
+                        spread(r.map(|r| r.std_dev))
+                    );
                 }
                 Ok(out)
             }

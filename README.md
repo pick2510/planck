@@ -39,7 +39,8 @@ file, and hovering it says why).*
   to the image again)
 - **Measurements:** the camera's spots, boxes, ellipses and lines with their temperatures, plus your own spots,
   boxes, ellipses, polygons, lines and polylines. Double-click the image (or Measure › **Spot**) to add a spot; Shift+drag on the image
-  (or Measure › **Box**) to draw a box, which shows its maximum, minimum and mean. Drag a spot, or a box's border or
+  (or Measure › **Box**) to draw a box, which shows its maximum, minimum and mean, and below them its median and
+  standard deviation (hover them for the 5th and 95th percentiles and the variance). Drag a spot, or a box's border or
   label, to move it; drag a box's corner to resize it. This works for the camera's boxes too, in the Thermal and
   Overlay views, for every file planck opens. Click a measurement on the image or its name in the inspector to select
   it (Measure tab: Rename, Remove); click its name in the inspector to rename it (Enter or clicking elsewhere applies
@@ -48,7 +49,7 @@ file, and hovering it says why).*
 - **Ellipses and polygons:** Measure › **Ellipse** adds an ellipse in the middle (or Ctrl+Shift+drag on the image,
   Cmd+Shift+drag on a Mac); drag its outline to move it, a corner of its box to resize it. Measure › **Polygon**: click
   its corners; clicking the first again, a double-click or Enter closes it. Drag a corner to move it, an edge or the
-  label to move the whole polygon. Both show their maximum, minimum and mean, read from the pixels whose centre lies
+  label to move the whole polygon. Both show the same statistics as a box, read from the pixels whose centre lies
   inside ([docs/measurements.md](docs/measurements.md)).
 - **Profiles:** draw a straight line (Measure › **Line**: click its start and end) or a polyline (Measure ›
   **Polyline**: click its points; a double-click or Enter ends it, Backspace takes back a point, Esc or the button
@@ -72,8 +73,8 @@ file, and hovering it says why).*
   against a Monte Carlo simulation ([docs/radiometry.md](docs/radiometry.md), section 8); an estimate from your
   assumptions, not the camera's accuracy. Off until you give an uncertainty.
 - **Copy and paste values:** right-click the image, a measurement, or the inspector's Measurements or Parameters
-  card. Copy a temperature or readings (maximum, minimum, mean) as text for a spreadsheet; copy measurements, the
-  measurement parameters or the colour scale (the range with its colours, breaks and transparency), and paste them
+  card. Copy a temperature or readings (maximum, minimum, mean, median, standard deviation) as text for a
+  spreadsheet; copy measurements, the measurement parameters or the colour scale (the range with its colours, breaks and transparency), and paste them
   onto another image (the next file in the folder, say;
   measurements must fit on it). Ctrl+V pastes them from the clipboard, also when copied in another planck window. A
   pasted measurement in the very place of one already there (or pasted with it) is left out; one whose name is taken
@@ -177,7 +178,7 @@ planck-cli inspect IR_0001.jpg --no-analysis      # ignore IR_0001.jpg.planck.js
 planck-cli compare IR_0001.jpg exported.csv       # pixel by pixel against other software's temperatures
 planck-cli at IR_0001.jpg 240 320 --u-emissivity 0.02 --u-reflected 2   # with the uncertainty propagated
 planck-cli export IR_0001.jpg -o u.tiff --uncertainty --u-emissivity 0.02   # the uncertainty map (kelvin)
-planck-cli export IR_0001.jpg --measurements -o stats.csv   # each measurement's pixels, min, max, mean (.json too)
+planck-cli export IR_0001.jpg --measurements -o stats.csv   # each measurement's statistics (.json too)
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
 ```

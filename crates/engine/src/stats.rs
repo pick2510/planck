@@ -1,8 +1,9 @@
 //! The measurements' statistics as a table: one row per measurement, written as CSV (for a spreadsheet) or JSON
 //! (for a program), with the image's name and the parameters they were read under.
 //!
-//! The numbers are the ones the viewer shows (minimum, maximum and mean in °C, from [`Measurement::read`]), at full
-//! precision: each written as the shortest text that reads back as the same 32-bit float. With the parameters'
+//! The numbers are the ones the viewer shows (from [`Measurement::read`]: minimum, maximum, mean, median and the 5th
+//! and 95th percentiles in °C, the standard deviation in kelvin and the variance in K²), at full precision: each
+//! written as the shortest text that reads back as the same 32-bit float. With the parameters'
 //! uncertainties given, each reading's propagated standard uncertainty (k = 1, kelvin) is written beside it.
 
 use std::path::Path;
@@ -107,6 +108,11 @@ impl Session {
                 o.insert("min".to_owned(), r.reading.map_or(Value::Null, |r| num(r.min)));
                 o.insert("max".to_owned(), r.reading.map_or(Value::Null, |r| num(r.max)));
                 o.insert("mean".to_owned(), r.reading.map_or(Value::Null, |r| num(r.mean)));
+                o.insert("median".to_owned(), r.reading.map_or(Value::Null, |r| num(r.median)));
+                o.insert("p5".to_owned(), r.reading.map_or(Value::Null, |r| num(r.p5)));
+                o.insert("p95".to_owned(), r.reading.map_or(Value::Null, |r| num(r.p95)));
+                o.insert("stdDev".to_owned(), r.reading.map_or(Value::Null, |r| num(r.std_dev)));
+                o.insert("variance".to_owned(), r.reading.map_or(Value::Null, |r| num(r.variance)));
                 if uncertain {
                     o.insert(
                         "uncertainty".to_owned(),
@@ -121,7 +127,10 @@ impl Session {
         o.insert("version".to_owned(), json!(JSON_VERSION));
         o.insert("savedBy".to_owned(), Value::String(format!("planck {}", env!("CARGO_PKG_VERSION"))));
         o.insert("file".to_owned(), json!({ "name": file_name(&doc.path), "width": t.width(), "height": t.height() }));
-        o.insert("unit".to_owned(), json!({ "temperature": "celsius", "uncertainty": "kelvin, standard (k = 1)" }));
+        o.insert(
+            "unit".to_owned(),
+            json!({ "temperature": "celsius", "stdDev": "kelvin", "variance": "kelvin squared", "uncertainty": "kelvin, standard (k = 1)" }),
+        );
         o.insert(
             "parameters".to_owned(),
             t.metadata.radiometry.filter(|_| t.is_radiometric()).map_or(Value::Null, |r| Value::Object(params_json(&r))),
@@ -207,7 +216,20 @@ fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool) -> String {
     let f32_cell = |v: Option<f32>| v.filter(|v| v.is_finite()).map(|v| decimal(format!("{v}"))).unwrap_or_default();
     #[allow(clippy::cast_possible_truncation)]
     let f64_cell = |v: Option<f64>| f32_cell(v.map(|v| v as f32));
-    let mut header = vec!["name", "kind", "camera", "pixels", "min_celsius", "max_celsius", "mean_celsius"];
+    let mut header = vec![
+        "name",
+        "kind",
+        "camera",
+        "pixels",
+        "min_celsius",
+        "max_celsius",
+        "mean_celsius",
+        "median_celsius",
+        "p5_celsius",
+        "p95_celsius",
+        "std_dev_k",
+        "variance_k2",
+    ];
     if uncertain {
         header.extend(["u_min_k", "u_max_k", "u_mean_k"]);
     }
@@ -222,6 +244,11 @@ fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool) -> String {
             f32_cell(r.reading.map(|r| r.min)),
             f32_cell(r.reading.map(|r| r.max)),
             f32_cell(r.reading.map(|r| r.mean)),
+            f32_cell(r.reading.map(|r| r.median)),
+            f32_cell(r.reading.map(|r| r.p5)),
+            f32_cell(r.reading.map(|r| r.p95)),
+            f32_cell(r.reading.map(|r| r.std_dev)),
+            f32_cell(r.reading.map(|r| r.variance)),
         ];
         if uncertain {
             let [min, max, mean] = r.uncertainty.map_or([None; 3], |u| u.map(Some));
