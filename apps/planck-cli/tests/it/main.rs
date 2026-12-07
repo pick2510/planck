@@ -85,6 +85,30 @@ fn at_reads_the_temperature_of_a_pixel_in_any_unit() {
 }
 
 #[test]
+fn inspect_gives_histograms_when_asked() {
+    // 20 °C on the left half, 30 °C on the right, 8×4 pixels: two bins of 16.
+    let out = cli(&["inspect", &thermal_png(), "--json", "--histogram=2", "--box", "Left=0,0,4,4", "--box", "All=0,0,8,4"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["histogram_celsius"], serde_json::json!({"lo": 20.0, "hi": 30.0, "counts": [16, 16]}));
+    let m = v["measurements"].as_array().unwrap();
+    assert_eq!(m[0]["histogram"], serde_json::json!({"lo": 20.0, "hi": 20.0, "counts": [16]}), "one temperature, one bin");
+    assert_eq!(m[1]["histogram"], v["histogram_celsius"]);
+    // Not asked: none.
+    let plain: serde_json::Value = serde_json::from_slice(&cli(&["inspect", &thermal_png(), "--json"]).stdout).unwrap();
+    assert!(plain.get("histogram_celsius").is_none());
+    // As text, 32 bins unless given.
+    let text = String::from_utf8(cli(&["inspect", &thermal_png(), "--histogram", "--box", "0,0,8,4"]).stdout).unwrap();
+    let line = format!("histogram 20.0 °C – 30.0 °C in 32 bins: 16{} 16", " 0".repeat(30));
+    assert!(text.lines().any(|l| l == format!("temperature {line}")), "{text}");
+    assert!(text.lines().any(|l| l == format!("  {line}")), "{text}");
+    // No bins, or too many: a usage error.
+    for bad in ["--histogram=0", "--histogram=1001", "--histogram=x"] {
+        assert_eq!(cli(&["inspect", &thermal_png(), bad]).status.code(), Some(2), "{bad}");
+    }
+}
+
+#[test]
 fn inspect_measures_added_ellipses_and_polygons() {
     // 20 °C on the left half (x < 4), 30 °C on the right, 8×4 pixels.
     let out = cli(&["inspect", &thermal_png(), "--json", "--ellipse", "0,0,4,4", "--polygon", "Wedge=2,0;8,0;8,4", "--ellipse", "Right=4,0,4,4"]);

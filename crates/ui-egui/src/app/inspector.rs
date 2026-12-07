@@ -1,8 +1,9 @@
-//! The inspector: a pane of cards about the open file (image and colour bar, measurements, parameters, camera,
-//! notes). The ribbon holds the controls for the view; the inspector what belongs to the file.
+//! The inspector: a pane of cards about the open file (image and colour bar, measurements, histogram, parameters,
+//! camera, notes). The ribbon holds the controls for the view; the inspector what belongs to the file.
 
 use eframe::egui::{self, Sense, vec2};
 use planck_thermogram::Radiometry;
+use planck_thermogram::histogram::{self, Histogram};
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::uncertainty::Uncertainties;
 use serde_json::{Value, json};
@@ -293,6 +294,22 @@ impl App {
             });
         }
 
+        // How the selected measurement's temperatures are spread (a spot's is one), or the whole image's.
+        card(ui, "Histogram", hidden, false, |ui| {
+            let of = selected.and_then(|i| doc.measurements.get(i).map(|m| (i, m))).filter(|(_, m)| !matches!(m.shape, Shape::Spot { .. }));
+            let what = of.map_or_else(|| "Image".to_owned(), |(_, m)| m.display_label());
+            match self.session.histogram(of.map(|(i, _)| i), histogram::DEFAULT_BINS) {
+                Some(h) => {
+                    let counted = if of.is_some_and(|(_, m)| profile::is_path(&m.shape)) { "samples" } else { "pixels" };
+                    ui.label(egui::RichText::new(format!("{what} · {} {}", h.total(), one_or_more(h.total(), counted))).color(tk.muted));
+                    histogram_chart(ui, &h, unit, &what, counted);
+                }
+                None => {
+                    ui.label(egui::RichText::new(format!("{what}: no temperature")).color(tk.muted));
+                }
+            }
+        });
+
         // Measurement parameters, and the uncertainties assumed for them.
         let mut edited: Option<Radiometry> = None;
         let mut u_edited: Option<Uncertainties> = None;
@@ -571,4 +588,53 @@ fn uncertainty_legend(ui: &mut egui::Ui, lut: &planck_thermogram::palette::Lut, 
             ui.label(egui::RichText::new(super::plus_minus(f64::from(hi), unit)).color(tk.muted).size(11.0));
         });
     });
+}
+
+/// A histogram as bars across the pane, the lowest and highest temperature under its ends; a bar's range and count
+/// on hover.
+fn histogram_chart(ui: &mut egui::Ui, h: &Histogram, unit: planck_thermogram::Unit, what: &str, counted: &str) {
+    let tk = theme::tokens(ui.ctx());
+    // Clear of the scroll bar at the pane's edge.
+    let width = (ui.available_width() - 10.0).max(60.0).min(ui.available_width());
+    let (whole, response) = ui.allocate_exact_size(vec2(width, 72.0 + 16.0), Sense::hover());
+    let rect = egui::Rect::from_min_size(whole.min, vec2(width, 72.0));
+    // Known to screen readers (and the tests) by what it shows.
+    let label = format!("Histogram of {what}");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+    let painter = ui.painter_at(whole);
+    painter.rect_filled(rect, 2.0, tk.canvas);
+    let n = h.counts.len().max(1);
+    let most = h.counts.iter().copied().max().unwrap_or(0).max(1);
+    #[allow(clippy::cast_precision_loss)] // a few bins and counts shown as heights
+    let bar_w = rect.width() / n as f32;
+    // Over the bars only, not the temperatures below them.
+    let hovered = response.hover_pos().filter(|p| rect.contains(*p)).map(|p| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // within the chart
+        let i = ((p.x - rect.left()) / bar_w).floor().max(0.0) as usize;
+        i.min(n - 1)
+    });
+    for (i, &c) in h.counts.iter().enumerate() {
+        if c == 0 {
+            continue;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let (x, top) = (rect.left() + bar_w * i as f32, rect.bottom() - (rect.height() - 4.0) * c as f32 / most as f32);
+        let bar = egui::Rect::from_min_max(egui::pos2(x + 0.5, top), egui::pos2((x + bar_w - 0.5).max(x + 1.0), rect.bottom()));
+        let colour = if hovered == Some(i) { tk.text } else { tk.accent };
+        painter.rect_filled(bar, 0.0, colour);
+    }
+    if let Some(i) = hovered {
+        let (a, b) = h.edges(i);
+        let c = h.counts.get(i).copied().unwrap_or(0);
+        response.on_hover_text(format!("{} – {}\n{c} {}", unit.format(Some(a)), unit.format(Some(b)), one_or_more(c, counted)));
+    }
+    // The lowest and highest temperature under the chart's ends.
+    let font = egui::FontId::proportional(12.0);
+    painter.text(egui::pos2(rect.left(), whole.bottom()), egui::Align2::LEFT_BOTTOM, unit.format(Some(h.lo)), font.clone(), tk.muted);
+    painter.text(egui::pos2(rect.right(), whole.bottom()), egui::Align2::RIGHT_BOTTOM, unit.format(Some(h.hi)), font, tk.muted);
+}
+
+/// "pixels" or "samples" as many as `n` are: without the "s" for one.
+fn one_or_more(n: usize, plural: &str) -> &str {
+    if n == 1 { plural.strip_suffix('s').unwrap_or(plural) } else { plural }
 }
