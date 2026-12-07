@@ -81,12 +81,12 @@ impl Project {
     /// The entry for `path`, compared with `.` and `..` left out, as the project holds its paths.
     pub fn entry(&self, path: &Path) -> Option<&Entry> {
         let path = key(path);
-        self.files.iter().find(|e| names(&e.path, &path))
+        self.files.iter().find(|e| e.path == path)
     }
 
     fn entry_mut(&mut self, path: &Path) -> Option<&mut Entry> {
         let path = key(path);
-        self.files.iter_mut().find(|e| names(&e.path, &path))
+        self.files.iter_mut().find(|e| e.path == path)
     }
 
     /// The project as written: each path relative to the project's folder where it can be, with `/` between its
@@ -122,9 +122,6 @@ impl Project {
                 file_name(&self.path)
             ));
         }
-        // Entries that have come to name one file (see [`names`]): the first is kept, as [`Project::entry`] finds it.
-        let mut seen = std::collections::HashSet::new();
-        self.files.retain(|e| seen.insert(key(&e.path)));
         let v = self.to_json();
         // Without spaces first, stopping at the limit; with them only when that stays well under it.
         let too_large = || format!("the project would be over {} MiB; not saved", MAX_LEN >> 20);
@@ -145,13 +142,18 @@ impl Project {
     }
 
     /// Reads the project at `path` (made absolute): refused unless it is one, of this version, whose thermograms
-    /// are named once each (but of two that have come to name one file since, one absolute through `..`, the first
-    /// is kept), and whose analyses are objects (each checked only when its file opens).
+    /// are named once each, and whose analyses are objects (each checked only when its file opens).
     fn read(path: &Path) -> Result<Project, String> {
         let path = project_path(path);
+        // Where it leads, before and after the bytes are read: a link changed in between could tie this text to
+        // another file's place.
+        let real = std::fs::canonicalize(&path).ok();
         let text = read_project(&path)?.ok_or_else(|| format!("{} does not exist", file_name(&path)))?;
+        if std::fs::canonicalize(&path).ok() != real {
+            return Err(format!("{} led elsewhere while it was read (a link in its path changed); open it again", file_name(&path)));
+        }
         let mut project = Self::parse(path, &text)?;
-        project.real = std::fs::canonicalize(&project.path).ok();
+        project.real = real;
         Ok(project)
     }
 
@@ -177,8 +179,6 @@ impl Project {
         }
         let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
         let mut files: Vec<Entry> = Vec::with_capacity(list.len());
-        // Whether each entry kept was written with a `..`.
-        let mut dotted_at: Vec<bool> = Vec::with_capacity(list.len());
         for (i, f) in list.iter().enumerate() {
             let at = |what: &str| format!("{name}: file {}: {what}", i + 1);
             let f = f.as_object().ok_or_else(|| at("an object with path and analysis is expected"))?;
@@ -192,18 +192,10 @@ impl Project {
                 Some(a @ Value::Object(_)) => Some(a.clone()),
                 Some(_) => return Err(at("analysis is a saved analysis (an object) or null")),
             };
-            // Written as planck keeps a name whose `..` it couldn't resolve by name: absolute, `..` and all.
-            let dotted = Path::new(p).is_absolute() && Path::new(p).components().any(|c| c == Component::ParentDir);
             let p = key(&dir.join(p));
-            if let Some(i) = files.iter().position(|e| e.path == p) {
-                // Two names through `..` that have come to be one file (a folder made since, a link pointed
-                // elsewhere): the first is kept, as an open project takes it. Any other name twice is refused.
-                if dotted || dotted_at.get(i).copied().unwrap_or(false) {
-                    continue;
-                }
+            if files.iter().any(|e| e.path == p) {
                 return Err(at(&format!("{} is listed twice", short(file_name(&p)))));
             }
-            dotted_at.push(dotted);
             files.push(Entry { path: p, analysis });
         }
         // The revision of the very bytes read.
@@ -273,53 +265,64 @@ pub(crate) fn not_for_an_analysis(path: &Path) -> Option<String> {
     }
 }
 
-/// The key a project knows a thermogram by: absolute, with `.` and `..` left out where that names the same file
-/// (through a link, `link/..` may be elsewhere: then the path stays as given).
+/// The key a project knows a thermogram by: absolute, without `.`, and a `..` resolved as the folders are on disk
+/// (`link/..` is where the link points), so another file of the same name elsewhere is never taken for it; spelled by
+/// name where that names the same. A key holds no `..`, so it is the same however the file was named. Where the
+/// folders can't be resolved (a dangling link in the way) the path stays as given; where the system resolves no
+/// links (WASI), by name.
 pub(crate) fn key(path: &Path) -> PathBuf {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let l = lexical(&abs);
-    if l == abs || planck_thermogram::same_file(&l, &abs) {
+    if !abs.components().any(|c| c == Component::ParentDir) {
         return l;
     }
-    // A file not there (or not reachable): by name only where its folder is the same either way, so a missing file
-    // is never taken for another one of its name.
-    // (Neither folder there either: by name, so the key stays the same once they appear.)
-    let same_folder = match (abs.parent(), l.parent()) {
-        (Some(d), Some(ld)) => match (std::fs::metadata(d).is_ok(), std::fs::metadata(ld).is_ok()) {
-            (true, true) => planck_thermogram::same_file(ld, d),
-            (false, false) => true,
-            _ => false,
-        },
-        _ => false,
-    };
-    if std::fs::metadata(&abs).is_err() && same_folder { l } else { abs }
+    match resolved(&abs) {
+        Some(r) if resolved(&l).as_ref() == Some(&r) => l,
+        Some(r) => r,
+        None => abs,
+    }
 }
 
-/// Whether the entry held as `stored` is the file whose [`key`] is `file`: one kept with its `..` (its folder wasn't
-/// there, or isn't the same by name) is keyed again as it is now, so it still matches once its folder appears, and
-/// never another file's.
-fn names(stored: &Path, file: &Path) -> bool {
-    stored == file || (stored.components().any(|c| c == Component::ParentDir) && key(stored) == file)
+/// `path` (absolute) as the system finds it: its longest leading part that is there, with links followed, and the
+/// rest by name. That rest begins at a name not there at all, so it holds no link. `None` when the part there can't
+/// be resolved (a dangling link, a folder that can't be read). Where links can't be resolved at all (WASI), by name.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    // No links can be followed here: by name.
+    if cfg!(target_os = "wasi") {
+        return Some(lexical(path));
+    }
+    let parts: Vec<Component> = path.components().collect();
+    // Up to its folder: a link as the file itself is the file's own name.
+    for n in (1..parts.len()).rev() {
+        let lead: PathBuf = parts.iter().take(n).collect();
+        if let Ok(real) = std::fs::canonicalize(&lead) {
+            let rest: PathBuf = parts.iter().skip(n).collect();
+            return Some(lexical(&plain(real).join(rest)));
+        }
+        // Only past a name not there at all; anything else (a link to nothing, a folder that can't be entered)
+        // can't be resolved.
+        if !std::fs::symlink_metadata(&lead).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return None;
+        }
+    }
+    None
 }
 
-/// Where a project is read and written: [`key`], and a project reached through a link is the file linked to, so a
-/// save writes where it was read from (not a new file in the link's place).
+/// `path` as the system resolved it, without Windows's `\\?\` before a drive letter (as a path is otherwise
+/// written), so the file it names is spelled as when named plainly.
+fn plain(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+/// Where a project is read and written: its [`key`], and a project reached through a link is the file linked to,
+/// so a save writes where it was read from (not a new file in the link's place).
 fn project_path(path: &Path) -> PathBuf {
-    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    // A `..` is resolved through the folder it climbs from as it is on disk (`link/..` is where the link points),
-    // never by name alone: another file of the same name elsewhere is not taken for it. A folder that can't be
-    // resolved leaves the path as given.
-    // By name where that is the same folder (as [`key`] names its files, so they compare alike).
-    let path = match (abs.components().any(|c| c == Component::ParentDir), abs.parent(), abs.file_name()) {
-        (true, Some(dir), Some(name)) => match std::fs::canonicalize(dir) {
-            Ok(real) if planck_thermogram::same_file(&lexical(dir), &real) => lexical(&abs),
-            Ok(real) => real.join(name),
-            Err(_) => abs.clone(),
-        },
-        _ => abs,
-    };
+    let path = key(path);
     match std::fs::symlink_metadata(&path) {
-        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(&path).unwrap_or(path),
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(&path).map(plain).unwrap_or(path),
         _ => path,
     }
 }
@@ -385,10 +388,14 @@ fn unnameable(path: &Path) -> Option<String> {
     if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
         return Some(format!("{} is a folder, not a thermogram", short(file_name(path))));
     }
-    match path.to_str() {
-        Some(s) if !s.contains('\0') => None,
-        _ => Some(format!("{} has a name a project can't hold (not UTF-8 text, or with a NUL)", short(file_name(path)))),
+    if path.to_str().is_none_or(|s| s.contains('\0')) {
+        return Some(format!("{} has a name a project can't hold (not UTF-8 text, or with a NUL)", short(file_name(path))));
     }
+    // A `..` its folders can't resolve (a link to nothing in the way): it could come to name a file listed already.
+    if key(path).components().any(|c| c == Component::ParentDir) {
+        return Some(format!("{}: the folders its `..` climbs through can't be followed (a link to nothing?)", short(file_name(path))));
+    }
+    None
 }
 
 /// Adds an analysis's size to `total`, refusing once the project would be over [`MAX_LEN`].
@@ -628,7 +635,7 @@ impl Session {
             return Err("this file is open: open another of the project's first".to_owned());
         }
         let before = project.files.len();
-        project.files.retain(|e| !names(&e.path, &file));
+        project.files.retain(|e| e.path != file);
         if project.files.len() == before {
             return Err(format!("{} is not in the project", short(file_name(&file))));
         }
@@ -689,15 +696,10 @@ impl Session {
         if let Some(e) = project.entry_mut(&file) {
             e.analysis = Some(v);
         }
-        let before = project.files.len();
         if let Err(e) = project.write() {
             return Some(Err(e));
         }
         let name = file_name(&project.path);
-        // A write that left out an entry naming a file listed before it (see [`names`]): listed again.
-        if project.files.len() != before {
-            self.list(project.paths());
-        }
         self.project = Some(project);
         if let Some(doc) = self.doc.as_mut() {
             doc.sidecar = analysis::SidecarState::Applied;

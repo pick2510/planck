@@ -93,7 +93,7 @@ it belongs to, what is refused) holds for it.
   as saved, and stays shown), each other file with the analysis the project open holds for it, else its sidecar if
   it has one that is a saved analysis (marked `"planck": "analysis"`, and not nested deeper than a project can
   hold), else none. The files must include the open one, and their names must be
-  text (UTF-8, without NUL). The name must end in `.planck-project.json`. A file already there is replaced only when it is a
+  text (UTF-8, without NUL), with any `..` in them through folders planck can follow (not a link to nothing). The name must end in `.planck-project.json`. A file already there is replaced only when it is a
   planck project that planck reads as one and the command says `"replace": true` (the viewer's save dialog asks first), and never when it is
   the project open.
 - **While it is open**, the header names it, the folder strip and ←/→ go through its files in its order (each is
@@ -145,11 +145,12 @@ it belongs to, what is refused) holds for it.
   between its parts, when the two share a folder below the root; else it is absolute (as is one on another drive),
   also with `/` on Windows. A path that climbs (`..`) is written absolute where read back it wouldn't name the same
   file (a folder reached through a link, or a file missing, which can't be checked). A folder is not an entry.
-  Either form is read. A `..` in a project's own name is resolved as the folders are on disk. `analysis` is a saved analysis
+  Either form is read. A `..` in a file's name, or the project's own, is resolved as the folders are on disk
+  (`link/..` is where the link points; past a folder not there yet, by name), so a file is one entry however it is
+  named. A path through a dangling link is kept as given; in a WebAssembly build, which can't follow links,
+  `..` is taken by name. `analysis` is a saved analysis
   (checked when its file opens) or `null`: the file as it is.
-- Refused: another `planck` value, a version this planck doesn't know, any other key, a path given twice (but when
-  an absolute one through `..`, kept so because its folder wasn't there, has since come to name a file listed too,
-  the first of the two is kept), an
+- Refused: another `planck` value, a version this planck doesn't know, any other key, a path given twice, an
   analysis that isn't an object or `null`, a project over 256 MiB or one that is no plain file; one whose files
   none open.
 
