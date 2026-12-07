@@ -378,7 +378,9 @@ pub fn is_camera_file<R: std::io::Read + std::io::Seek>(mut f: R, len: u64) -> s
     f.seek(SeekFrom::Start(0))?;
     let mut data = Vec::new();
     f.take(MAX_FILE_LEN).read_to_end(&mut data)?;
-    Ok(flir::extract_fff(&data).is_ok() || testo::find_container(&data).is_some())
+    // FLIR segments found as its reader walks them (not joined), or a Testo container whose header reads and whose
+    // parts fit in the file, as its reader needs: not merely the marker text somewhere.
+    Ok(flir::has_fff(&data) || testo::container_fits(&data, data.len() as u64))
 }
 
 /// [`probe`] for a file already in memory (the browser's picked or dropped files); `name` is its file name.

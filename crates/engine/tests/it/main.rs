@@ -1648,4 +1648,9 @@ fn no_export_writes_over_a_camera_thermogram_under_another_name() {
     std::fs::write(&photo, b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xFF\xD9").unwrap();
     s.run("export.render", &json!({ "path": photo })).unwrap();
     s.run("export.render", &json!({ "path": photo })).unwrap();
+    // A photo whose comment merely holds the Testo marker text (no container a reader could read) stays writable.
+    let mentions = dir.join("mentions.jpg");
+    std::fs::write(&mentions, b"\xFF\xD8\xFF\xFE\x00\x0B <ToFo x \xFF\xD9").unwrap();
+    assert!(Thermogram::from_bytes(&std::fs::read(&mentions).unwrap()).is_err());
+    s.run("export.render", &json!({ "path": mentions })).unwrap();
 }
