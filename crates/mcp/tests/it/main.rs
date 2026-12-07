@@ -719,6 +719,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     assert!(report["metadata"]["radiometry"].is_object(), "the premise: a file with parameters: {}", report["metadata"]);
     assert_eq!(report["alignment_stored"], true, "the premise: a photo whose alignment is saved");
     assert_eq!(report["breaks_placed"], true, "the premise: breaks placed by hand");
+    assert_eq!(report["breaks_celsius"], json!([15.0, 25.0]), "the breaks as placed");
 
     // Where inspect shows each key (a JSON pointer into its report), or why it needn't.
     // Each level of the analysis: its name, the keys it may hold, and for each key its place or why it has none.
@@ -784,7 +785,8 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("low", Ok("/view/range/0")),
                 ("high", Ok("/view/range/1")),
                 ("colours", Ok("/view/colours")),
-                ("breaks", Ok("/breaks_placed")),
+                // The temperatures; that they are placed by hand is `breaks_placed`, checked above.
+                ("breaks", Ok("/breaks_celsius")),
                 ("below", Ok("/view/below")),
                 ("above", Ok("/view/above")),
                 ("isotherm", Ok("/view/isotherm")),
