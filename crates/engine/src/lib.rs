@@ -9,6 +9,7 @@
 pub mod analysis;
 pub mod clip;
 pub mod cmd;
+pub mod differences;
 pub mod folder;
 pub mod prefs;
 pub mod stats;
@@ -127,6 +128,8 @@ pub struct Doc {
     pub extremes: Option<((usize, usize), (usize, usize))>,
     /// Working copy of the measurements (starts as the file's; never written back to it).
     pub measurements: Vec<Measurement>,
+    /// Temperature differences between the measurements (none to start with).
+    pub differences: Vec<planck_thermogram::difference::Difference>,
     pub stored_geometry: Option<Geometry>,
     /// The temperatures' uncertainties from the session's [`Uncertainties`], if any are given.
     pub propagation: Option<Propagation>,
@@ -164,6 +167,7 @@ impl Doc {
             stats: None,
             extremes: None,
             measurements,
+            differences: Vec::new(),
             stored_geometry,
             propagation: None,
             uncertainty_problem: None,
@@ -1643,7 +1647,15 @@ impl Session {
             return Err(format!("no measurement {}", index.saturating_add(1)));
         }
         let m = doc.measurements.remove(index);
-        Ok(format!("Removed {}", m.display_label()))
+        // Its differences go with it; the others keep their measurements, one place nearer after it.
+        let before = doc.differences.len();
+        doc.differences = doc.differences.iter().filter_map(|d| d.after_removal(index)).collect();
+        let gone = match before - doc.differences.len() {
+            0 => String::new(),
+            1 => " and its difference".to_owned(),
+            n => format!(" and its {n} differences"),
+        };
+        Ok(format!("Removed {}{gone}", m.display_label()))
     }
 
     /// Renames the measurement at `index`. A name another measurement shows, an empty one, or one with control or

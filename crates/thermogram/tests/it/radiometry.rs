@@ -572,4 +572,8 @@ fn parameters_are_their_own_key_even_with_a_number_that_is_none() {
     assert_ne!(r.key(), Radiometry { emissivity: r.emissivity + f64::EPSILON, ..r }.key());
     assert_ne!(r.key(), odd.key());
     assert_eq!(r.key(), Radiometry { ..r }.key());
+    // Compared so: the same as itself, not as other parameters; missing only as missing.
+    assert!(odd.same(&odd) && r.same(&r) && !r.same(&odd) && !odd.same(&r));
+    assert!(Radiometry::same_or_none(Some(&odd), Some(&odd)) && Radiometry::same_or_none(None, None));
+    assert!(!Radiometry::same_or_none(Some(&r), None) && !Radiometry::same_or_none(None, Some(&r)));
 }

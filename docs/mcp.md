@@ -84,7 +84,7 @@ agent, not other users of the machine.
 |---|---|
 | `list_commands` | Every command by id: what it does, where the viewer offers it, its parameters, and whether it can run now (and why not). `filter` narrows the list. |
 | `run_command` | Runs one command (`id`, `params`), and waits up to 10 seconds for background work (the parallax fit, a folder search, an open): what it starts, and what earlier calls left running. The 10 seconds bound that wait only: work the command does itself, such as writing an export to a slow disk, comes on top. Work still running goes on between calls, and the reply says so. `file.next` and `file.previous` fail unless another file was opened, and say whether the search ended, paused at its limit, or still runs. |
-| `inspect` | The open file: format, size, temperature statistics, camera information, every view setting as the engine keeps it (mode, palette, range, colours and breaks, transparency, isotherm, edges, alignment, …), and each measurement with its shape and reading. |
+| `inspect` | The open file: format, size, temperature statistics, camera information, every view setting as the engine keeps it (mode, palette, range, colours and breaks, transparency, isotherm, edges, alignment, …), each measurement with its shape and reading, and the temperature differences between them (each side's measurement and statistic, the value in kelvin). |
 | `temperature_at` | One thermal pixel's temperature (°C), its raw value where the file has one, and its uncertainty when one was set. |
 | `profile` | The temperatures along a line or polyline (`index` or `name`). |
 | `histogram` | The temperatures of a measurement, or of the whole image, counted in equal bins. |

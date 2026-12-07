@@ -115,7 +115,7 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   `the_browser_offers_what_the_desktop_does` (headless, both modes: same controls, same reasons, downloads with the
   desktop's bytes) and `cargo xtask web-parity` check this; CI runs both. `web-parity` runs the engine's tests built
   for WebAssembly under WASI (by Node; all but the Unix-only one), then compares `planck-cli` built for WASI and
-  natively on every sample: readings (also with histograms), a profile, a thumbnail, parallax fit, renders and the three temperature exports and the measurements export must be exactly the same bytes (no
+  natively on every sample: readings (also with histograms and a difference), a profile, a thumbnail, parallax fit, renders and the three temperature exports and the measurements export must be exactly the same bytes (no
   tolerance). WASI shares the code and compiler with the browser's build, not its C library. A failing test there
   aborts its program (no unwinding), so the tests after it don't run; the tests run on Unix hosts only (they use
   absolute paths); elsewhere they are compiled, not run. Tests that need a temporary folder take it from `PLANCK_TEST_TMP` when set (WASI has none, nor process ids or threads).

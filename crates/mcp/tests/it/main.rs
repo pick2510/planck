@@ -166,6 +166,18 @@ fn a_measurement_added_by_command_is_read_by_inspect() {
     assert!(left < right);
     let h = tool_json(&mut s, "histogram", json!({ "name": "All", "bins": 4 }));
     assert_eq!(h["counts"].as_array().unwrap().iter().map(|c| c.as_u64().unwrap()).sum::<u64>(), 32);
+    // A difference between two measurements: the box's maximum less the left half's minimum, as inspect reads them.
+    run(&mut s, "measure.add", json!({ "items": [{ "shape": "0,0,4,4", "name": "Left" }] })).unwrap();
+    run(&mut s, "measure.addDifference", json!({ "a": "All", "ofA": "max", "b": "Left", "ofB": "min" })).unwrap();
+    let report = tool_json(&mut s, "inspect", json!({}));
+    let index = |name: &str| report["measurements"].as_array().unwrap().iter().position(|m| m["name"] == name).unwrap();
+    let left_lo = report["measurements"][index("Left")]["celsius"]["min"].as_f64().unwrap();
+    let differences = report["differences"].as_array().unwrap();
+    assert_eq!(differences.len(), 1);
+    let diff = &differences[0];
+    assert_eq!((diff["a"].as_u64(), diff["ofA"].as_str()), (Some(index("All") as u64), Some("max")), "{diff}");
+    assert_eq!((diff["b"].as_u64(), diff["ofB"].as_str()), (Some(index("Left") as u64), Some("min")), "{diff}");
+    assert!((diff["kelvin"].as_f64().unwrap() - (hi - left_lo)).abs() < 1e-3, "{diff}: {hi} - {left_lo}");
 }
 
 #[test]

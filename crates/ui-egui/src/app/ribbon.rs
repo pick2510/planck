@@ -86,7 +86,8 @@ impl App {
             "measure.remove" => self.session.disabled_reason(id).or_else(|| self.selected.is_none().then_some(SELECT)),
             "params.reset" => self.session.disabled_reason(id).or_else(|| {
                 let doc = self.session.doc()?;
-                (doc.file_radiometry == doc.t.metadata.radiometry).then_some("The parameters are the file's")
+                planck_thermogram::Radiometry::same_or_none(doc.file_radiometry.as_ref(), doc.t.metadata.radiometry.as_ref())
+                    .then_some("The parameters are the file's")
             }),
             "align.resetShift" => self.session.disabled_reason(id).or_else(|| (self.view().shift == (0.0, 0.0)).then_some("There is no shift")),
             _ if id.starts_with("ui.") => None,
@@ -495,6 +496,11 @@ impl App {
             }
             if this.toggle(ui, Size::Big, "ui.drawPolyline", Icon::Polyline, "Polyline", drawing == Some(super::profile::PathKind::Polyline)) {
                 this.run_ui("ui.drawPolyline", &Value::Null);
+            }
+            if this.button(ui, Size::Big, "measure.addDifference", Icon::Difference, "Difference") {
+                // From the selected measurement, if one is.
+                let from = this.selected.map_or(Value::Null, |i| json!({ "a": i }));
+                this.run("measure.addDifference", &from);
             }
         });
         self.group(ui, "Find", |this, ui| {

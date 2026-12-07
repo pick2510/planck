@@ -452,6 +452,17 @@ fn inspect(s: &Session) -> Result<Vec<Value>, String> {
             json!({ "index": i, "name": m.display_label(), "shape": m.shape, "celsius": reading, "uncertainty": uncertainty })
         })
         .collect();
+    // The differences between them, like the measurements export, but each side by its position (as the commands
+    // take it) and statistic, with the label the viewer shows, and the value in kelvin (null where a side reads none).
+    let differences: Vec<Value> = s
+        .differences()
+        .iter()
+        .enumerate()
+        .map(|(i, (diff, kelvin))| {
+            json!({ "index": i, "label": diff.label(&d.measurements), "a": diff.a.index, "ofA": diff.a.stat.id(),
+                "b": diff.b.index, "ofB": diff.b.stat.id(), "kelvin": kelvin })
+        })
+        .collect();
     let v = s.view();
     pretty(&json!({
         "file": d.path,
@@ -467,6 +478,7 @@ fn inspect(s: &Session) -> Result<Vec<Value>, String> {
         "view": v,
         "breaks_celsius": s.breaks(),
         "measurements": measurements,
+        "differences": differences,
     }))
 }
 

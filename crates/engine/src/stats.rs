@@ -5,7 +5,9 @@
 //! and 95th percentiles in °C, the standard deviation in kelvin and the variance in K²), at full precision: each
 //! written as the shortest text that reads back as the same 32-bit float. JSON adds each measurement's histogram
 //! ([`DEFAULT_BINS`] bins). With the parameters'
-//! uncertainties given, each reading's propagated standard uncertainty (k = 1, kelvin) is written beside it.
+//! uncertainties given, each reading's propagated standard uncertainty (k = 1, kelvin) is written beside it. JSON
+//! also has the temperature differences between the measurements, when there are any (CSV keeps one row per
+//! measurement, so it hasn't).
 
 use std::path::Path;
 
@@ -147,6 +149,20 @@ impl Session {
             t.metadata.radiometry.filter(|_| t.is_radiometric()).map_or(Value::Null, |r| Value::Object(params_json(&r))),
         );
         o.insert("measurements".to_owned(), Value::Array(measurements));
+        // The differences between them, when there are any: each side by its measurement's name and statistic, and
+        // the value in kelvin (null where a side has no temperature).
+        let differences = self.differences();
+        if !differences.is_empty() {
+            let side = |t: planck_thermogram::difference::Term| doc.measurements.get(t.index).map(Measurement::display_label);
+            let items = differences
+                .iter()
+                .map(|(d, v)| json!({ "a": side(d.a), "ofA": d.a.stat.id(), "b": side(d.b), "ofB": d.b.stat.id(), "difference": v.map_or(Value::Null, num) }))
+                .collect();
+            o.insert("differences".to_owned(), Value::Array(items));
+            if let Some(Value::Object(unit)) = o.get_mut("unit") {
+                unit.insert("difference".to_owned(), Value::String("kelvin".to_owned()));
+            }
+        }
         Ok(Value::Object(o))
     }
 
