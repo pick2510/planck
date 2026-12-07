@@ -117,6 +117,9 @@ file, and hovering it says why).*
   the temperatures as 32-bit float TIFF (°C), 16-bit PNG (centikelvin) or CSV text (°C, for spreadsheets)
 - **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, check alignment, profiles along
   lines, and run any of the viewer's actions by id
+- **AI agents** (`planck-cli mcp`): a Model Context Protocol server, so an agent such as Claude Code can open
+  thermograms, run the viewer's commands, read temperatures and look at the picture, reading and writing only in
+  the folders you give it ([docs/mcp.md](docs/mcp.md))
 
 ## In pictures
 
@@ -196,6 +199,7 @@ planck-cli inspect IR_0001.jpg --histogram=16          # the image's and each me
 planck-cli inspect IR_0001.jpg --box Door=10,10,20,15 --difference "Door max - Sp1"   # a temperature difference
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
+planck-cli mcp --read-root ~/thermograms --write-root ~/out   # serve planck to an AI agent (docs/mcp.md)
 ```
 
 Exit status: 0 success, 1 failure, 2 usage error. With `--json`, stdout holds only JSON.
@@ -207,6 +211,7 @@ Exit status: 0 success, 1 failure, 2 usage error. With `--json`, stdout holds on
 - [docs/analysis.md](docs/analysis.md): the analysis saved beside a thermogram
 - [docs/radiometry.md](docs/radiometry.md): from raw values to temperatures, with sources, bounds and verification
 - [docs/validation.md](docs/validation.md): how planck's temperatures are checked against other software
+- [docs/mcp.md](docs/mcp.md): planck for AI agents over the Model Context Protocol
 - [AGENTS.md](AGENTS.md): rules for contributors
 - [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md)
 
@@ -218,7 +223,7 @@ implementation: no Blackbody code was used, and planck does not share Blackbody'
 
 The headless screenshots (`ui_shot`: egui_kittest with an offscreen wgpu renderer, driven by a JSON-lines script)
 follow the approach of [RustGIS](https://github.com/opengeos/RustGIS) (Apache-2.0), as does the web page's turning
-logo while it loads; no RustGIS code was used.
+logo while it loads, and the MCP server's sans-I/O design (`planck-cli mcp`); no RustGIS code was used.
 
 FLIR is a trademark of Teledyne FLIR LLC. planck is not affiliated with or endorsed by Teledyne FLIR; the name is
 used only to say which files planck opens.

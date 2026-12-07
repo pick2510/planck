@@ -19,10 +19,14 @@ rules that fit a small, single-purpose viewer. planck is not a Craft app.
    new name), never the thermogram, and never without an explicit save ([`docs/analysis.md`](docs/analysis.md)).
    Unsupported or partial behaviour is reported as such (status bar, `notes`, CLI errors), never as success.
 4. **CLI conventions:** `planck-cli` with subcommands; exit 0 success / 1 failure / 2 usage; results on stdout,
-   `error: …` on stderr; `--json` means JSON alone on stdout.
+   `error: …` on stderr; `--json` means JSON alone on stdout. `planck-cli mcp` is the one exception: its stdout
+   carries only the protocol's messages, and everything else goes to stderr.
 5. **Everything without the GUI:** what the viewer shows can also be produced by `planck-cli` (render modes, edges,
    alignment, parameters). Every action is an engine command (see Architecture), so `planck-cli run --cmd` reaches
-   all of them.
+   all of them, and so does an agent through `planck-cli mcp`, which lists the commands as they are, without a change
+   there. A feature that produces new data (a reading, a result, not only a picture) also shows it to agents, in the
+   MCP server's `inspect` or a tool of its own (`crates/mcp/src/tools.rs`), as it does in `planck-cli`. The view's
+   settings need nothing: `inspect` gives the whole `View`.
 6. **Clean room.** Format knowledge comes from public documentation and from our own files, never from another
    implementation's source. Do not read Blackbody's or libblackbody's code (EUPL-1.2), or any GPL/LGPL/AGPL
    code. Record where every fact comes from in [`docs/formats.md`](docs/formats.md). Exception, decided by the
@@ -47,7 +51,8 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
 |---|---|---|
 | L0 | `crates/thermogram` | reading formats, radiometry, palettes, measurements, alignment, composing the picture |
 | L1 | `crates/engine` | the `Session` (open file, folder browsing, view settings, measurements, parameters, alignment, export), the command registry and the saved settings (`Prefs`); background work on plain threads, driven by `Session::poll` |
-| L2 | `crates/ui-egui` | the viewer's screens, the light and dark themes (`theme.rs`: every colour is a named token; no colour literals in widgets except those drawn on the image), the window's own commands (`ui.*`), headless tests and screenshots |
+| L2 | `crates/mcp` | the MCP server for AI agents, sans I/O (`Server::handle_line`; `planck-cli mcp` is its stdio transport): the engine's commands as tools, read-only tools for readings and the picture, and the folders it may read and write ([`docs/mcp.md`](docs/mcp.md)) |
+| L3 | `crates/ui-egui` | the viewer's screens, the light and dark themes (`theme.rs`: every colour is a named token; no colour literals in widgets except those drawn on the image), the window's own commands (`ui.*`), headless tests and screenshots |
 | apps | `apps/planck`, `apps/planck-cli`, `apps/planck-web` | the desktop window (arguments, icon, settings file), the command line, and the browser's page (picker, dropped files, downloads, settings in the browser's storage) |
 
 - **Everything is a command:** a `CommandSpec` in `crates/engine/src/cmd.rs` with a stable id (`view.mode`), a label,
@@ -119,7 +124,11 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
 
 ## Deliberately different
 
-- No craft-libs, i18n, MCP or parity tracking until there is a need for them.
+- No craft-libs, i18n or parity tracking until there is a need for them.
+- The MCP server follows the Craft apps' entry point (`<app>-cli mcp`, refusing to start without a read and a
+  write folder and refusing paths outside them) and RustGIS's sans-I/O server; planck writes its own small
+  JSON-RPC loop rather than take craft-libs' or an SDK. Every engine command that takes a `path` must be listed in
+  `crates/mcp/src/access.rs` (a test fails otherwise), so no file is reached unchecked.
 
 ## Never commit
 

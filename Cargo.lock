@@ -2697,6 +2697,7 @@ dependencies = [
  "clap",
  "image",
  "planck-engine",
+ "planck-mcp",
  "planck-thermogram",
  "serde",
  "serde_json",
@@ -2708,6 +2709,17 @@ version = "0.2.0"
 dependencies = [
  "image",
  "libc",
+ "planck-thermogram",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "planck-mcp"
+version = "0.2.0"
+dependencies = [
+ "image",
+ "planck-engine",
  "planck-thermogram",
  "serde",
  "serde_json",

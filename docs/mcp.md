@@ -1,0 +1,150 @@
+# planck for AI agents (MCP)
+
+`planck-cli mcp` runs planck as a [Model Context Protocol](https://modelcontextprotocol.io) server on standard
+input and output. An agent (Claude Code, Claude Desktop, Cursor, VS Code, …) can then open thermograms, run any of
+the viewer's commands, read temperatures and measurements, and look at the picture. The agent's client supplies
+the model; planck calls no model and needs no key.
+
+```sh
+planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms/out
+planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms --open ~/thermograms/IR_0001.jpg
+```
+
+`--open` takes its path like any other `planck-cli` argument: a relative one is from the current folder. A path
+an agent gives a tool is different: a relative one is from the root concerned.
+
+You don't start the server yourself. You tell the agent how to start it, and the agent runs it:
+
+```sh
+claude mcp add planck -- planck-cli mcp --read-root /abs/path/thermograms --write-root /abs/path/out
+```
+
+For clients that read an `mcpServers` object (Claude Desktop, Cursor):
+
+```json
+{
+  "mcpServers": {
+    "planck": {
+      "command": "/abs/path/planck-cli",
+      "args": ["mcp", "--read-root", "/abs/path/thermograms", "--write-root", "/abs/path/out"]
+    }
+  }
+}
+```
+
+Use absolute paths: clients may start the server in another working folder.
+
+## Folders it may use
+
+The server refuses to start without both folders, and each must exist.
+
+- **Read root:** thermograms are opened, analyses applied (`analysis.apply`) and reference images compared
+  (`measure.compare`) only from here.
+- **Write root:** exports (`export.*`, `measure.saveProfile`) and saved analyses (`analysis.save` with a path) go
+  only here. `analysis.save` without a path writes `<file>.planck.json` beside the thermogram, so it works only when
+  the thermogram's folder is inside the write root too. Give the same folder for both if that is what you want.
+
+A relative path is taken from the root concerned. On Windows, for reading and writing alike, a last name with a `:`
+(a drive, as in `sub\C:x.csv`, or a data stream, as in `x.csv:s`) is refused, and so is a path neither relative
+to the root nor absolute, such as `C:out.csv` or `\out.csv`. Every path is resolved before the command runs, and one that
+lands outside its root is refused. The command then gets the resolved path.
+
+- **Reading:** links are followed and `..` removed, and the file reached must lie inside the read root.
+- **`..` and links on the way:** a path is followed one part at a time, and may not step outside its root and come
+  back: `../out/../in/t.png`, or a link leading out followed by `..`, is refused even when the file it ends at is
+  inside. Climbing up to a folder the root lies in and straight back down by name (`../in/t.png`) is fine. A root reached through a link works in either spelling: the one given at start-up or the resolved one.
+  Names are compared as given, so on a case-insensitive disk the root must be spelled with its own case.
+- **Writing:** what is checked is the name being written, not what it may point to. Its folder must resolve
+  inside the write root. The name must be a plain file name (no trailing `/`) and must not be a link, not even one
+  to a file inside the root. This includes the analysis saved beside a thermogram. Exports write the file in place;
+  `analysis.save` writes a temporary file and renames it.
+- **Hard links are not caught.** A file in the write root that is hard-linked to one elsewhere is the same file, so
+  an export written over it changes that file too, with no change to the folders needed. Only someone with access
+  to the folder can make such a link; the agent can't. Keep the write root free of hard links you didn't make.
+- A path missing, outside its root, or whose folders can't be walked gets the same refusal, so the replies tell
+  nothing about what exists outside the roots. For a file to write, the refusal is about its folder (the file need
+  not exist). A file inside the read root that can't be read is reported as the system says.
+
+What the session reads by itself is held to the read root too, with links resolved: the other thermograms of the
+folder when browsing (`file.next`, `file.previous`, `file.openAt`) and their thumbnails, and the analysis beside a
+file. A link that leads out of the root is left out of the folder's list. An analysis that does is not applied, and
+the status says why.
+
+Before writing, planck reads a file already at the destination (in the write root) to tell what it is, so as not
+to replace what it must not. That can be much of the file (all of a camera's JPEG, up to 512 MiB), and the file may
+lie outside the read root when the roots differ. The reply tells what kind of file it found (a saved analysis, a
+camera's thermogram, a measurements export, or not), never its bytes. An existing entry that is not a plain file (a
+FIFO, a device) is refused.
+
+An export never writes over the open thermogram, a saved analysis (under any name, by what it holds), a file named
+`.json` (but for an earlier measurements export, which a JSON measurements export replaces), or a thermogram a camera
+wrote (by what it holds; a camera's JPEG over 512 MiB isn't read, so not recognised, though planck can't open one
+that large either). Anything else already at its name is replaced, whatever it is: a note, a CSV, an earlier
+export. `analysis.save` given a path replaces any file there but a thermogram or an image (by its first bytes) or one
+with a thermogram's name: a note, a CSV, a PDF too. Without a path it writes beside the file, over the file's own
+analysis only when that was applied (or with `replace`). So give the agent a write root for its output only
+(`run_command` is marked as able to replace files). Each engine command that takes a `path` is listed in
+`crates/mcp/src/access.rs` with what it does to that file. A test fails while a command is missing from that list,
+and the server refuses such a command meanwhile.
+
+The checks are of names at the time of the call. Someone else who can change these folders at the same moment
+(swapping a folder for a link, say) can still redirect the read or write that follows. The roots confine the
+agent, not other users of the machine.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `list_commands` | Every command by id: what it does, where the viewer offers it, its parameters, and whether it can run now (and why not). `filter` narrows the list. |
+| `run_command` | Runs one command (`id`, `params`), and waits up to 10 seconds for background work (the parallax fit, a folder search, an open): what it starts, and what earlier calls left running. The 10 seconds bound that wait only: work the command does itself, such as writing an export to a slow disk, comes on top. Work still running goes on between calls, and the reply says so. `file.next` and `file.previous` fail unless another file was opened, and say whether the search ended, paused at its limit, or still runs. |
+| `inspect` | The open file: format, size, temperature statistics, camera information, every view setting as the engine keeps it (mode, palette, range, colours and breaks, transparency, isotherm, edges, alignment, …), each measurement with its shape and reading, and the temperature differences between them (each side's measurement and statistic, the value in kelvin), the folder's thermograms (`folder`: a window of at most 1000 around the open one in a larger folder; the one at position *i* is `file.openAt` number `folder_from` + *i*, of `folder_count` in all) and the open one's number (`folder_index`), named from the read root as `file` is (as text: a name that isn't UTF-8 shows replacement characters), and the parallax fit's state (running, done, or failed and why: a fit's outcome is told here, not as news). `file.openAt` takes the listed name too (`name`, beside `index`): the index is then checked against the folder as it is now, and refused, nothing opened, when another file is at that number (a search may have changed the list). A name listed with a replacement character (one that isn't UTF-8, or that holds one) can't check an index, as others may list alike: such a call is refused. An index given alone isn't checked: it opens the file at that number when the call runs, so inspect again first if a search may have changed the list since. |
+| `temperature_at` | One thermal pixel's temperature (°C), its raw value where the file has one, and its uncertainty when one was set. |
+| `profile` | The temperatures along a line or polyline (`index` or `name`), and whether they reach its end (`complete`: a very long one is cut short, as in the viewer). |
+| `histogram` | The temperatures of a measurement, or of the whole image, counted in equal bins. |
+| `view` | The picture as the viewer composes it, as a PNG (or JPEG) image, once background work has ended (waiting up to 10 seconds, as `run_command`; what that work brought is told before the picture, and work still running after it is said). |
+
+New features reach agents without a change here when they are engine commands, settings of the view, or statistics
+of a reading. A feature that produces another kind of data gets a field in `inspect` or a tool of its own (AGENTS.md,
+rule 5).
+
+The commands are the ones `planck-cli commands` lists and `planck-cli run --cmd` runs, by the same stable ids.
+The viewer's own `ui.*` commands (ribbon, cards, theme) aren't part of the engine, so they aren't offered here.
+
+## Protocol
+
+- **Transport:** newline-delimited JSON-RPC 2.0, one message per line.
+- **Versions:** 2025-06-18, 2025-03-26 and 2024-11-05. A client asking for another gets the newest.
+- **Message size:** at most 1 MiB, not counting the line end. A longer line is skipped unread and answered with a
+  parse error.
+- **Ids:** a request with a null id is refused as invalid, and nothing runs.
+- **Batches:** not accepted.
+- **Output:** stdout carries only replies. The start-up line and any warnings go to stderr.
+- **End:** the server ends when its input closes.
+
+Background work can outlive its call: a browse or an open past its wait ends between calls. Two plain rules keep
+the agent's picture right. They are about tool replies (`tools/call` answered with a result): other replies (`initialize`, `ping`, the
+lists, and a `tools/call` refused as a protocol error, such as an unknown tool) say nothing of it, and the next tool
+reply does.
+
+- whatever a search or an open left (a file opened, a file not opened, a failure) is passed on once, as planck said it, in the
+  next tool reply: "from background work since the last call, taken in before this call ran", first in the reply, as
+  that work was taken in (a file it opened made the open file) before the call did anything. Or, if it ended while a later command waited, "from
+  background work started earlier" in that command's reply; a failure is labelled the same way, followed by
+  ", a failure:". A failure of that work doesn't make the later command fail, except where the command took that
+  work up as its own: a browse that took up a search still running the same way, or `file.openAt` of the file
+  still being opened;
+- every tool reply ends with "the open file is now X" (named from the read root) whenever the open file differs from
+  the one the previous tool reply ended with, or was opened again. The first tool reply after `--open` names it too.
+
+A command that drops a file still being opened without opening another (a browse, which goes from the file shown,
+or `file.openAt` of the file shown), or ends a folder search still running from an earlier call, says so. Choosing
+another file while one is still being read replaces that read: the newest choice is the one opened. A command
+that only starts work in the background (`file.openAt`) replies "started"; so does choosing again the file still
+being read, which takes that read up as its own.
+
+A failed tool call is a tool result with `isError` set, which the model sees. A tool call that fails unexpectedly
+(a bug) is answered with an internal error, and the session goes on.
+
+The server is a sans-I/O `Server::handle_line` in `crates/mcp` (L2), and `planck-cli mcp` only moves lines in and
+out. The design follows the Craft apps' `<app>-cli mcp` with its read and write roots, and RustGIS's sans-I/O MCP
+server (Apache-2.0). No code was taken from either.
