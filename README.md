@@ -34,6 +34,12 @@ file, and hovering it says why).*
   background; the colour bar shows those parts as a checkerboard. A saved PNG keeps them transparent, a JPEG shows
   the background (Thermal) or the photo (Overlay). The thresholds are kept for the next start. `planck-cli render
   --transparent-below 15 --transparent-above 45` does the same (a JPEG then shows black)
+- **Isotherm:** *Isotherm* on the colour scale shows the temperatures in a band in one colour (green unless you
+  pick another beside it); set the band's ends with *from* and *to*, and switch one off for all above or all below
+  the other. It comes before transparency, so the band shows even past a threshold, and the colour bar shows it
+  too; with edges on, the photo's edges lighten and darken it as they do the palette. It is
+  saved with the analysis and copied with the colour scale. `planck-cli render --isotherm 40,60` (or `40,` or
+  `,10`) `--isotherm-colour '#ff00ff'` does the same
 - **Temperature range** fitted to the image or set by hand, on the Home tab or the inspector's colour scale: type
   the high and low, or drag the colour bar (an end moves that bound, the middle moves both; a double-click fits it
   to the image again)
@@ -79,7 +85,7 @@ file, and hovering it says why).*
   assumptions, not the camera's accuracy. Off until you give an uncertainty.
 - **Copy and paste values:** right-click the image, a measurement, or the inspector's Measurements or Parameters
   card. Copy a temperature or readings (maximum, minimum, mean, median, standard deviation) as text for a
-  spreadsheet; copy measurements, the measurement parameters or the colour scale (the range with its colours, breaks and transparency), and paste them
+  spreadsheet; copy measurements, the measurement parameters or the colour scale (the range with its colours, breaks, transparency and isotherm), and paste them
   onto another image (the next file in the folder, say;
   measurements must fit on it). Ctrl+V pastes them from the clipboard, also when copied in another planck window. A
   pasted measurement in the very place of one already there (or pasted with it) is left out; one whose name is taken

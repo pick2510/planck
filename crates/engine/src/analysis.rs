@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use planck_thermogram::measure::{self, Measurement, Shape};
+use planck_thermogram::palette::Isotherm;
 use planck_thermogram::{Palette, Radiometry};
 use serde_json::{Map, Value, json};
 
@@ -58,6 +59,7 @@ pub(crate) struct Snapshot {
     breaks: Option<Vec<f32>>,
     below: Option<f32>,
     above: Option<f32>,
+    isotherm: Option<Isotherm>,
     auto_align: bool,
     shift: (f32, f32),
     measurements: Vec<Measurement>,
@@ -288,6 +290,7 @@ struct Parsed {
     breaks: Option<Vec<f32>>,
     below: Option<f32>,
     above: Option<f32>,
+    isotherm: Option<Isotherm>,
     alignment: Option<(bool, (f32, f32))>,
 }
 
@@ -342,6 +345,10 @@ impl Session {
         }
         scale.insert("below".to_owned(), v.below.map_or(Value::Null, num));
         scale.insert("above".to_owned(), v.above.map_or(Value::Null, num));
+        // Only when on: a file without one stays as earlier versions of planck read it.
+        if let Some(i) = v.isotherm {
+            scale.insert("isotherm".to_owned(), isotherm_json(i));
+        }
         let mut core = Map::new();
         core.insert(
             "parameters".to_owned(),
@@ -567,6 +574,9 @@ impl Session {
             self.view.below = below;
             self.view.above = above;
         }
+        if v.isotherm == after.isotherm {
+            self.view.isotherm = before.isotherm;
+        }
         if v.auto_align == after.auto_align {
             self.view.auto_align = before.auto_align;
         }
@@ -583,6 +593,7 @@ impl Session {
             breaks: self.breaks.clone(),
             below: v.below,
             above: v.above,
+            isotherm: v.isotherm,
             auto_align: v.auto_align,
             shift: v.shift,
             measurements: doc.measurements.clone(),
@@ -607,6 +618,7 @@ impl Session {
             colours: s.colours,
             below: s.below,
             above: s.above,
+            isotherm: s.isotherm,
             uncertainty_map,
         };
         self.breaks = s.breaks;
@@ -719,7 +731,7 @@ impl Session {
         };
         // Colour scale.
         let s = object(o.get("scale").ok_or("the analysis has no colour scale")?, "scale")?;
-        only(s, "scale", &["palette", "auto", "low", "high", "colours", "breaks", "below", "above"])?;
+        only(s, "scale", &["palette", "auto", "low", "high", "colours", "breaks", "below", "above", "isotherm"])?;
         let palette = s.get("palette").and_then(Value::as_str).ok_or("scale: a palette is required")?;
         let palette = Palette::parse(palette).ok_or_else(|| format!("unknown palette {}", short(format!("{palette:?}"))))?;
         let auto = bool_of(s, "auto")?.ok_or("scale: auto (true or false) is required")?;
@@ -760,6 +772,7 @@ impl Session {
         {
             return Err("transparent below must be under transparent above".to_owned());
         }
+        let isotherm = s.get("isotherm").map(parse_isotherm).transpose()?.flatten();
         // Photo alignment, for files with a photo.
         let alignment = match o.get("alignment") {
             None | Some(Value::Null) => None,
@@ -777,7 +790,7 @@ impl Session {
                 Some((auto, shift))
             }
         };
-        Ok(Parsed { measurements, params, palette, range, colours, breaks, below, above, alignment })
+        Ok(Parsed { measurements, params, palette, range, colours, breaks, below, above, isotherm, alignment })
     }
 
     fn apply_parsed(&mut self, p: Parsed) -> Result<(), String> {
@@ -822,6 +835,7 @@ impl Session {
             }
         }
         self.set_transparent(p.below, p.above)?;
+        self.set_isotherm(p.isotherm)?;
         if let Some((auto, (x, y))) = p.alignment {
             self.set_auto_align(auto);
             self.set_shift(x, y)?;
@@ -1000,4 +1014,36 @@ fn read_capped(path: &Path) -> Result<Option<String>, String> {
         return Err(format!("{} is too large", file_name(path)));
     }
     String::from_utf8(bytes).map(Some).map_err(|_| format!("{} is not text", file_name(path)))
+}
+
+/// An isotherm as a saved analysis and a copied scale hold it: `{"from": °C | null, "to": °C | null, "colour":
+/// "#rrggbb"}`.
+pub(crate) fn isotherm_json(i: Isotherm) -> Value {
+    let [r, g, b] = i.colour;
+    json!({ "from": i.from.map_or(Value::Null, num), "to": i.to.map_or(Value::Null, num), "colour": format!("#{r:02x}{g:02x}{b:02x}") })
+}
+
+/// [`isotherm_json`] read back (`null`: none). Checked as [`Session::set_isotherm`] checks it.
+pub(crate) fn parse_isotherm(v: &Value) -> Result<Option<Isotherm>, String> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let o = object(v, "isotherm")?;
+    only(o, "isotherm", &["from", "to", "colour"])?;
+    let colour = match o.get("colour") {
+        None | Some(Value::Null) => Isotherm::COLOUR,
+        Some(c) => c.as_str().and_then(parse_colour).ok_or_else(|| format!("isotherm: a colour as #rrggbb, not {}", short(c)))?,
+    };
+    let i = Isotherm { from: f32_of(o, "from")?, to: f32_of(o, "to")?, colour };
+    if !i.is_valid() {
+        return Err("isotherm: from and/or to, from not above to".to_owned());
+    }
+    Ok(Some(i))
+}
+
+/// A colour written `#rrggbb` (either case).
+pub(crate) fn parse_colour(text: &str) -> Option<[u8; 3]> {
+    let hex = text.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let byte = |i: usize| hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok());
+    Some([byte(0)?, byte(2)?, byte(4)?])
 }

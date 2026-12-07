@@ -128,6 +128,13 @@ enum Command {
         /// Leave temperatures above this (°C) without colour (see --transparent-below).
         #[arg(long, allow_negative_numbers = true, value_parser = parse_finite_f32)]
         transparent_above: Option<f32>,
+        /// Show the temperatures from FROM to TO °C (both included) in one colour, even past a transparency
+        /// threshold; leave one out for all above or all below the other (40,60 or 40, or ,10).
+        #[arg(long, value_name = "FROM,TO", allow_hyphen_values = true, value_parser = parse_band)]
+        isotherm: Option<(Option<f32>, Option<f32>)>,
+        /// The isotherm's colour, #rrggbb (default: a saved analysis's, else green #00ff00).
+        #[arg(long, value_name = "#RRGGBB", value_parser = parse_hex_colour)]
+        isotherm_colour: Option<[u8; 3]>,
         #[command(flatten)]
         params: Params,
     },
@@ -464,6 +471,30 @@ fn parse_finite_f32(s: &str) -> Result<f32, String> {
     parse_finite(s).map(|v| v as f32).and_then(|v| if v.is_finite() { Ok(v) } else { Err(format!("{s:?} is out of range")) })
 }
 
+/// `FROM,TO` with either left out (not both).
+fn parse_band(s: &str) -> Result<(Option<f32>, Option<f32>), String> {
+    let (from, to) = s.split_once(',').ok_or_else(|| format!("{s:?}: FROM,TO (40,60; 40, for all from 40; ,10 for all up to 10)"))?;
+    // Within ±10⁶ °C, as a saved analysis keeps temperatures.
+    let end = |t: &str| match t.trim() {
+        "" => Ok(None),
+        t => parse_finite_f32(t).and_then(|v| if v.abs() < 1e6 { Ok(Some(v)) } else { Err(format!("isotherm {v} °C: within ±10⁶ °C")) }),
+    };
+    match (end(from)?, end(to)?) {
+        (None, None) => Err("an isotherm needs FROM, TO or both".to_owned()),
+        (Some(f), Some(t)) if f > t => Err(format!("isotherm from {f} to {t} °C is empty: FROM must not be above TO")),
+        band => Ok(band),
+    }
+}
+
+fn parse_hex_colour(s: &str) -> Result<[u8; 3], String> {
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    let byte = |i: usize| hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok());
+    match (hex.len(), byte(0), byte(2), byte(4)) {
+        (6, Some(r), Some(g), Some(b)) if hex.bytes().all(|c| c.is_ascii_hexdigit()) => Ok([r, g, b]),
+        _ => Err(format!("{s:?}: a colour as #rrggbb (e.g. #00ff00)")),
+    }
+}
+
 fn parse_emissivity(s: &str) -> Result<f64, String> {
     parse_finite(s).and_then(|e| if (0.01..=1.0).contains(&e) { Ok(e) } else { Err(format!("emissivity {e} is outside 0.01..1")) })
 }
@@ -584,12 +615,23 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::from(1)
-        }
+        // A usage error found only once the file was read (exit 2, as one found before).
+        Err(e) => match e.strip_prefix(USAGE) {
+            Some(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(2)
+            }
+            None => {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            }
+        },
     }
 }
+
+/// Starts an error from [`run`] that is a usage error (exit 2), not a failure: options that make sense only with
+/// what the file holds. Not shown.
+const USAGE: &str = "\u{1}usage\u{1}";
 
 /// The comparison as lines of text: the pixels compared, each target, and the pixel that differs most.
 fn comparison_text(c: &planck_thermogram::compare::Comparison) -> String {
@@ -783,6 +825,8 @@ fn run(command: Command) -> Result<String, String> {
             breaks,
             transparent_below,
             transparent_above,
+            isotherm,
+            isotherm_colour,
             params,
         } => {
             let mut s = load(&file, &params)?;
@@ -831,6 +875,15 @@ fn run(command: Command) -> Result<String, String> {
                 (transparent_below, transparent_above)
             };
             s.set_transparent(below, above)?;
+            // Given: the options' band, in the colour given, else a saved one's, else green; not given: a saved one,
+            // in the colour given.
+            let saved_iso = saved.isotherm.filter(|_| analysed);
+            let colour = isotherm_colour.or(saved_iso.map(|i| i.colour)).unwrap_or(planck_thermogram::palette::Isotherm::COLOUR);
+            let band = isotherm.or(saved_iso.map(|i| (i.from, i.to)));
+            if isotherm_colour.is_some() && band.is_none() {
+                return Err(format!("{USAGE}--isotherm-colour needs --isotherm (or a saved analysis with an isotherm)"));
+            }
+            s.set_isotherm(band.map(|(from, to)| planck_thermogram::palette::Isotherm { from, to, colour }))?;
             s.set_auto_align(!alignment.stored_alignment && (!analysed || saved.auto_align));
             let (dx, dy) = alignment.shift.unwrap_or(if analysed { saved.shift } else { (0.0, 0.0) });
             s.set_shift(dx, dy)?;

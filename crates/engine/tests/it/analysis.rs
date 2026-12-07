@@ -41,7 +41,10 @@ fn state(s: &Session) -> Value {
         "measurements": ms,
         "radiometry": format!("{:?}", d.t.metadata.radiometry),
         "celsius": d.t.celsius().iter().map(|c| c.to_bits()).collect::<Vec<_>>(),
-        "view": format!("{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}", v.palette, v.auto_range, v.range, v.colours, v.below, v.above, v.auto_align, v.shift),
+        "view": format!(
+            "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+            v.palette, v.auto_range, v.range, v.colours, v.below, v.above, v.isotherm, v.auto_align, v.shift
+        ),
         "breaks": s.breaks(),
     })
 }
@@ -70,6 +73,7 @@ fn an_analysis_saved_comes_back_with_the_same_numbers() {
         ("range.set", json!({"low": 5.5, "high": 33.25})),
         ("scale.breaks", json!({"breaks": [10, 15.5, 30]})),
         ("scale.transparent", json!({"below": 6})),
+        ("scale.isotherm", json!({"from": 25.5, "colour": "#FF00ff"})),
         ("align.auto", json!({"on": false})),
         ("align.shift", json!({"x": 2.5, "y": -1})),
     ] {
@@ -753,4 +757,42 @@ fn drawn_ellipses_and_polygons_are_added_moved_saved_and_copied() {
     t.run("edit.paste", &json!({"text": text})).unwrap();
     let pasted: Vec<String> = shapes(&t).into_iter().filter(|m| m.contains("Ellipse") || m.contains("Polygon")).collect();
     assert_eq!(pasted, shown.into_iter().filter(|m| m.contains("Ellipse") || m.contains("Polygon")).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_saved_isotherm_is_checked_and_goes_back_when_the_next_file_is_shown() {
+    let dir = temp_dir("analysis-isotherm");
+    let path = radiometric(&dir, "wall.jpg");
+    let other = radiometric(&dir, "zz.jpg");
+    let mut s = opened(&path);
+    s.run("scale.isotherm", &json!({"from": 30, "colour": "#ff00ff"})).unwrap();
+    s.run("analysis.save", &Value::Null).unwrap();
+    let text = std::fs::read_to_string(sidecar_path(&path)).unwrap();
+    assert!(text.contains(r##""isotherm": {"##) && text.contains(r##""colour": "#ff00ff""##), "{text}");
+    // Applied when opened; on to the next file it goes back to what it was before (none), as transparency does.
+    let mut again = Session::default();
+    again.set_isotherm(None).unwrap();
+    again.open(&path, true).unwrap();
+    assert_eq!(again.view().isotherm.map(|i| (i.from, i.to, i.colour)), Some((Some(30.0), None, [255, 0, 255])));
+    again.open(&other, true).unwrap();
+    assert_eq!(again.view().isotherm, None);
+    // Refused in a sidecar: no end, an empty band, a colour not #rrggbb, an unknown key, a temperature too large.
+    let v: Value = serde_json::from_str(&text).unwrap();
+    for bad in [
+        json!({}),
+        json!({"from": 5, "to": 1}),
+        json!({"from": 5, "colour": "pink"}),
+        json!({"from": 5, "width": 2}),
+        json!({"from": 2e6}),
+        json!([5, 6]),
+    ] {
+        let mut v = v.clone();
+        v["scale"]["isotherm"] = bad.clone();
+        std::fs::write(sidecar_path(&path), serde_json::to_string(&v).unwrap()).unwrap();
+        let mut s = Session::default();
+        s.open(&path, true).unwrap();
+        assert_ne!(s.sidecar_state(), SidecarState::Applied, "{bad}");
+        assert_eq!(s.view().isotherm, None, "{bad}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

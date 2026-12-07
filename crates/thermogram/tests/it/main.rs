@@ -501,6 +501,7 @@ fn overlay_maps_thermal_points_onto_the_photo_and_back() {
         breaks: &[],
         below: None,
         above: None,
+        isotherm: None,
         edges: 0.0,
         geometry: Geometry::stored(&t),
         edge_plane: None,
@@ -530,6 +531,7 @@ fn edges_in_thermal_mode_upscale_and_change_the_picture() {
         breaks: &[],
         below: None,
         above: None,
+        isotherm: None,
         edges,
         geometry: Geometry::stored(&t),
         edge_plane: Some(&plane),
@@ -560,6 +562,7 @@ fn without_smoothing_each_thermal_pixel_is_a_block() {
         breaks: &[],
         below: None,
         above: None,
+        isotherm: None,
         edges: 1.0,
         geometry: Geometry::stored(&t),
         edge_plane: Some(&flat),
@@ -975,6 +978,7 @@ fn hostile_input_sweep_never_panics() {
                             breaks: &[],
                             below: None,
                             above: None,
+                            isotherm: None,
                             edges: 0.5,
                             geometry: Some(g),
                             edge_plane: None,
@@ -1192,6 +1196,7 @@ fn temperatures_past_a_threshold_have_no_colour_and_show_what_lies_behind() {
         breaks: &[],
         below,
         above: None,
+        isotherm: None,
         edges: 0.0,
         geometry: Geometry::stored(&t),
         edge_plane: None,
@@ -1242,4 +1247,32 @@ fn a_jpeg_shows_its_background_where_the_picture_is_transparent() {
     assert!(near(&black.get_pixel(1, 0).0, [0, 0, 0]));
     let png = image::load_from_memory(&palette::encode_rgba_on(2, 1, rgba, RenderFormat::Png, [40, 200, 40]).unwrap()).unwrap().to_rgba8();
     assert_eq!(png.get_pixel(1, 0).0[3], 0);
+}
+
+#[test]
+fn an_isotherm_colours_its_band_before_the_palette_and_the_transparency() {
+    use planck_thermogram::palette::Isotherm;
+    let lut = Palette::Turbo.lut();
+    let pink = [255, 0, 128];
+    let band = |from, to| Isotherm { from, to, colour: pink };
+    for breaks in [&[][..], &[20.0][..]] {
+        let plain = Scale::new(&lut, 0.0, 40.0, breaks);
+        // Both ends in the band; outside it, the palette.
+        let s = Scale::new(&lut, 0.0, 40.0, breaks).with_isotherm(Some(band(Some(15.0), Some(25.0))));
+        assert_eq!((s.color(15.0), s.color(25.0), s.color(20.0)), (Some(pink), Some(pink), Some(pink)));
+        assert_eq!((s.color(14.9), s.color(25.1)), (plain.color(14.9), plain.color(25.1)));
+        // Open on one side; past a transparency threshold it still shows, and outside it the threshold holds.
+        let s = Scale::new(&lut, 0.0, 40.0, breaks).with_transparent(Some(10.0), Some(30.0)).with_isotherm(Some(band(Some(35.0), None)));
+        assert_eq!((s.color(1e6), s.color(35.0), s.color(31.0), s.color(5.0)), (Some(pink), Some(pink), None, None));
+        let s = Scale::new(&lut, 0.0, 40.0, breaks).with_isotherm(Some(band(None, Some(0.0))));
+        assert_eq!((s.color(-40.0), s.color(0.1)), (Some(pink), plain.color(0.1)));
+        // A missing temperature is in no band; one that makes no sense is no isotherm.
+        assert_eq!(s.color(f32::NAN), None);
+        for bad in [band(None, None), band(Some(5.0), Some(4.0)), band(Some(f32::NAN), None), band(None, Some(f32::INFINITY))] {
+            assert!(!bad.is_valid());
+            assert_eq!(Scale::new(&lut, 0.0, 40.0, breaks).with_isotherm(Some(bad)).color(4.5), plain.color(4.5), "{bad:?}");
+        }
+        // A band of one temperature.
+        assert_eq!(Scale::new(&lut, 0.0, 40.0, breaks).with_isotherm(Some(band(Some(7.0), Some(7.0)))).color(7.0), Some(pink));
+    }
 }
