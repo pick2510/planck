@@ -48,9 +48,10 @@ A relative path is taken from the root concerned. Every path is resolved before 
 lands outside its root is refused. The command then gets the resolved path.
 
 - **Reading:** links are followed and `..` removed, and the file reached must lie inside the read root.
-- **Writing:** what is checked is the name being written (planck writes a temporary file and renames it there),
-  not what it may point to. Its folder must resolve inside the write root, and the name must not be a link, not
-  even one to a file inside the root. This includes the analysis saved beside a thermogram.
+- **Writing:** what is checked is the name being written, not what it may point to. Its folder must resolve
+  inside the write root. The name must be a plain file name (no trailing `/`) and must not be a link, not even one
+  to a file inside the root. This includes the analysis saved beside a thermogram. Exports write the file in place;
+  `analysis.save` writes a temporary file and renames it.
 
 What the session reads by itself is held to the read root too, with links resolved: the other thermograms of the
 folder when browsing (`file.next`, `file.previous`, `file.openAt`) and their thumbnails, and the analysis beside a
@@ -71,7 +72,7 @@ agent, not other users of the machine.
 | Tool | What it does |
 |---|---|
 | `list_commands` | Every command by id: what it does, where the viewer offers it, its parameters, and whether it can run now (and why not). `filter` narrows the list. |
-| `run_command` | Runs one command (`id`, `params`), and waits up to 10 seconds for the background work it starts (the parallax fit, a folder search). Work still running goes on between calls, and the reply says so. An error from work started earlier is reported as such, not as this command's failure. The 10 seconds hold for the whole call, a search continued past its limit included. |
+| `run_command` | Runs one command (`id`, `params`), and waits up to 10 seconds for the background work it starts (the parallax fit, a folder search). Work still running goes on between calls, and the reply says so. An error from work started earlier is reported as such, not as this command's failure. The 10 seconds hold for the whole call, a search continued past its limit included. `file.next` and `file.previous` fail unless another file was opened, and say whether the search ended, paused at its limit, or still runs. |
 | `inspect` | The open file: format, size, temperature statistics, camera information, every view setting as the engine keeps it (mode, palette, range, colours and breaks, transparency, isotherm, edges, alignment, …), and each measurement with its shape and reading. |
 | `temperature_at` | One thermal pixel's temperature (°C), its raw value where the file has one, and its uncertainty when one was set. |
 | `profile` | The temperatures along a line or polyline (`index` or `name`). |

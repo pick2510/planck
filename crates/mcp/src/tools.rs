@@ -242,16 +242,20 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     if message.is_empty() {
         message = std::mem::take(&mut s.status);
     }
-    // Browsing that found no other file fails, as in `planck-cli run`: what the agent does next would act on the
-    // file it meant to leave.
-    if delta.is_some() && !running && !paused && s.generation() == generation {
-        return Err(format!("{id}: {message}"));
+    // Browsing that hasn't opened another file fails, as in `planck-cli run`: what the agent does next would act on
+    // the file it meant to leave. It says whether the search ended, paused or still runs.
+    if delta.is_some() && s.generation() == generation {
+        let why = if paused {
+            format!("the search paused at its limit without finding a thermogram yet; the open file is unchanged; run {id} again to go on")
+        } else if running {
+            "the search is still running and has opened nothing yet; the open file is unchanged until it does (file.stopSearch stops it)".to_owned()
+        } else {
+            message
+        };
+        return Err([format!("{id}: {why}")].into_iter().chain(notes).collect::<Vec<_>>().join("\n"));
     }
     if message.is_empty() {
         message = "done".to_owned();
-    }
-    if paused {
-        notes.push(format!("the search paused at its limit without finding a thermogram yet; run {id} again to go on"));
     }
     if running {
         notes.push("background work is still running; it goes on between calls (run_command file.stopSearch stops a search)".to_owned());

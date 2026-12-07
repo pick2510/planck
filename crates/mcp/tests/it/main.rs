@@ -295,8 +295,10 @@ fn a_link_is_never_a_place_to_write() {
     std::os::unix::fs::symlink(d.0.join("a.json"), d.0.join("t.png.planck.json")).unwrap();
     let mut s = Server::new(Access::new(&d.0, &d.0).unwrap());
     run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
-    let e = run(&mut s, "export.temperatures", json!({ "path": "alias.csv" })).unwrap_err();
-    assert!(e.contains("link"), "{e}");
+    for path in ["alias.csv", "alias.csv/", "alias.csv/."] {
+        let e = run(&mut s, "export.temperatures", json!({ "path": path })).unwrap_err();
+        assert!(e.contains("link") || e.contains("folder"), "{path}: {e}");
+    }
     let e = run(&mut s, "analysis.save", json!({ "replace": true })).unwrap_err();
     assert!(e.contains("link"), "{e}");
     assert_eq!(std::fs::read_to_string(d.0.join("real.csv")).unwrap(), "x");

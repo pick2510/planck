@@ -45,9 +45,11 @@ impl Access {
     /// `path` resolved, if it lies in the folder for `kind`. A relative path is taken from that folder. A path to
     /// write need not exist yet, but its folder must.
     ///
-    /// A write replaces the directory entry it names (the engine writes a temporary file and renames it there), so
-    /// for writing it is that entry that is checked, not what it may point to: its folder resolved, then its own
-    /// name, which must not be a link (to a file in the root or anywhere else, or to nothing).
+    /// For writing, the name written is checked, not what it may point to: its folder resolved, then its own name,
+    /// which must be a plain name (no trailing `/`, `.` or `..`) and must not be a link (to a file in the root or
+    /// anywhere else, or to nothing). The exports write the file in place; `analysis.save` writes a temporary file
+    /// and renames it over the name. A file hard-linked from elsewhere is the same file either way, which only
+    /// someone else with access to the folder can arrange (see below).
     ///
     /// The check is of names at the time of the call: someone else able to change the folders meanwhile (swap a
     /// folder for a link) can still redirect the read or write that follows. It confines the agent, not other users
@@ -61,17 +63,21 @@ impl Access {
         let resolved = match kind {
             Kind::Read => std::fs::canonicalize(&joined).map_err(|e| format!("{}: {e}", path.display()))?,
             Kind::Write => {
-                if std::fs::symlink_metadata(&joined).is_ok_and(|m| m.file_type().is_symlink()) {
-                    return Err(format!("{} is a link; give the file it points to, or another name", path.display()));
-                }
-                // Its own name: a plain name, not `..` or a root.
+                // A trailing separator names a folder (and would make the link check below follow a link): the path
+                // as given must end in a plain name. `components` drops a trailing `/`, so the text is looked at.
+                let ends_in_separator = path.as_os_str().to_string_lossy().ends_with(std::path::is_separator);
                 let name = match joined.components().next_back() {
-                    Some(Component::Normal(n)) => n.to_owned(),
-                    // `.`, `..` or a root: a folder.
+                    Some(Component::Normal(n)) if !ends_in_separator => n.to_owned(),
+                    // `.`, `..`, a root or a trailing separator: a folder.
                     _ => return Err(format!("{} is a folder, not a file", path.display())),
                 };
                 let parent = joined.parent().ok_or_else(|| format!("{} has no folder", path.display()))?;
-                std::fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?.join(name)
+                let entry = std::fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?.join(name);
+                // The entry that will be written, as resolved: not a link.
+                if std::fs::symlink_metadata(&entry).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return Err(format!("{} is a link; give the file it points to, or another name", path.display()));
+                }
+                entry
             }
         };
         if resolved.is_dir() {
