@@ -305,6 +305,34 @@ fn item_index(p: &Map<String, Value>) -> Result<usize, String> {
     whole_index(v).ok_or_else(|| format!("index: a whole number from 0, not {v}"))
 }
 
+/// A `measure.add` item's local `parameters`, checked (keys, numbers, ranges): `None` without any.
+pub(crate) fn item_parameters(it: &Map<String, Value>) -> Result<Option<RegionChange>, String> {
+    Ok(match it.get("parameters") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(p)) => {
+            if let Some(k) = p.keys().find(|k| !matches!(k.as_str(), "emissivity" | "reflected" | "distance")) {
+                return Err(format!("unknown parameter {k:?} (local parameters are emissivity, reflected and distance)"));
+            }
+            let change = RegionChange {
+                emissivity: number(p, "emissivity")?.map(Some),
+                reflected: number(p, "reflected")?.map(Some),
+                distance: number(p, "distance")?.map(Some),
+            };
+            // Out of range is refused whatever the file; a file that can't take them only says so.
+            let p = planck_thermogram::RegionParameters {
+                emissivity: change.emissivity.flatten(),
+                reflected_c: change.reflected.flatten(),
+                distance_m: change.distance.flatten(),
+            };
+            if let Some(problem) = p.range_problem() {
+                return Err(problem);
+            }
+            (!change.is_empty()).then_some(change)
+        }
+        Some(v) => return Err(format!("parameters: an object, not {v}")),
+    })
+}
+
 /// A formula's `index`, checked against `of` (its name, ignoring case) when given.
 fn formula_index(s: &Session, p: &Map<String, Value>) -> Result<usize, String> {
     let i = item_index(p)?;
@@ -596,30 +624,7 @@ static COMMANDS: &[CommandSpec] = &[
                     if let Some(k) = it.keys().find(|k| !matches!(k.as_str(), "shape" | "name" | "parameters")) {
                         return Err(format!("unknown item key {k:?} (an item takes shape, name and parameters)"));
                     }
-                    let own = match it.get("parameters") {
-                        None | Some(Value::Null) => None,
-                        Some(Value::Object(p)) => {
-                            if let Some(k) = p.keys().find(|k| !matches!(k.as_str(), "emissivity" | "reflected" | "distance")) {
-                                return Err(format!("unknown parameter {k:?} (local parameters are emissivity, reflected and distance)"));
-                            }
-                            let change = RegionChange {
-                                emissivity: number(p, "emissivity")?.map(Some),
-                                reflected: number(p, "reflected")?.map(Some),
-                                distance: number(p, "distance")?.map(Some),
-                            };
-                            // Out of range is refused whatever the file; a file that can't take them only says so.
-                            let p = planck_thermogram::RegionParameters {
-                                emissivity: change.emissivity.flatten(),
-                                reflected_c: change.reflected.flatten(),
-                                distance_m: change.distance.flatten(),
-                            };
-                            if let Some(problem) = p.range_problem() {
-                                return Err(problem);
-                            }
-                            (!change.is_empty()).then_some(change)
-                        }
-                        Some(v) => return Err(format!("parameters: an object, not {v}")),
-                    };
+                    let own = item_parameters(it)?;
                     let shape = shape(it.get("shape").ok_or("each item needs a shape")?)?;
                     let name = match it.get("name") {
                         None | Some(Value::Null) => None,

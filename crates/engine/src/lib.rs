@@ -1269,15 +1269,34 @@ impl Session {
         {
             return Arc::clone(r);
         }
-        let readings: Readings = doc
-            .measurements
-            .iter()
-            .map(|m| match self.read_by(m) {
-                // A measurement with its own parameters: the uncertainties propagated with those.
-                Some(ReadBy::Own(o)) => (m.read(&o.t), o.propagation.as_ref().and_then(|p| p.reading(m, &o.t))),
-                _ => (m.read(&doc.t), doc.propagation.as_ref().and_then(|p| p.reading(m, &doc.t))),
-            })
-            .collect();
+        // Those with the same local parameters read from one recomputed image, worked out once in a pass however many
+        // other sets there are (taken in order, a pass over more sets than are kept would work out each again).
+        let ms = &doc.measurements;
+        let keys: Vec<Option<String>> = ms.iter().map(|m| m.parameters.filter(|p| !p.is_empty()).map(|p| format!("{p:?}"))).collect();
+        let mut out: Vec<Option<_>> = vec![None; ms.len()];
+        for (i, m) in ms.iter().enumerate() {
+            if out.get(i).is_some_and(Option::is_some) {
+                continue;
+            }
+            match (keys.get(i).cloned().flatten(), self.read_by(m)) {
+                // With its own parameters: the uncertainties propagated with those, for each with the same.
+                (Some(key), Some(ReadBy::Own(o))) => {
+                    for (j, n) in ms.iter().enumerate().skip(i) {
+                        if let Some(slot) = out.get_mut(j).filter(|s| s.is_none())
+                            && keys.get(j).and_then(Option::as_ref) == Some(&key)
+                        {
+                            *slot = Some((n.read(&o.t), o.propagation.as_ref().and_then(|p| p.reading(n, &o.t))));
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(slot) = out.get_mut(i) {
+                        *slot = Some((m.read(&doc.t), doc.propagation.as_ref().and_then(|p| p.reading(m, &doc.t))));
+                    }
+                }
+            }
+        }
+        let readings: Readings = out.into_iter().map(Option::unwrap_or_default).collect();
         *cache = ReadingsCache { key: Some(key), readings: Some(Arc::clone(&readings)) };
         readings
     }
@@ -1286,12 +1305,12 @@ impl Session {
     /// parameters, kept for the next time (`None` without a file).
     pub fn read_by(&self, m: &Measurement) -> Option<ReadBy<'_>> {
         let doc = self.doc.as_ref()?;
+        // Another file's are of no more use: let go of at the first read after it is opened, whatever is read.
+        self.own.borrow_mut().retain(|(k, _)| k.0 == self.generation);
         let Some(p) = m.parameters.filter(|p| !p.is_empty()) else { return Some(ReadBy::Image(&doc.t)) };
         let given = self.uncertainties.given();
         let key: OwnKey = (self.generation, radiometry_key(doc.t.metadata.radiometry), format!("{p:?}"), given.clone());
         let mut kept = self.own.borrow_mut();
-        // Another file's are of no more use.
-        kept.retain(|(k, _)| k.0 == self.generation);
         if let Some(at) = kept.iter().position(|(k, _)| *k == key) {
             // The newest again, so those in use stay while others go.
             let hit = kept.remove(at);

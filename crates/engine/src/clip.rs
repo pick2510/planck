@@ -236,6 +236,9 @@ impl Session {
                         item.as_object().is_some_and(|o| {
                             o.keys().all(|k| k == "shape" || k == "name" || k == "parameters")
                                 && o.get("name").is_none_or(|n| n.as_str().is_some_and(|n| measure::check_name(n).is_ok()))
+                                // Its local parameters too: one in the place of another but with bad parameters is
+                                // refused, not left out as a repeat.
+                                && crate::cmd::item_parameters(o).is_ok()
                         })
                     };
                     items.retain(|item| {

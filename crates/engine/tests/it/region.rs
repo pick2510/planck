@@ -269,3 +269,57 @@ fn a_formula_reads_a_measurements_own_parameters() {
     assert!((own - (f64::from(a.max) - f64::from(b.max))).abs() < 1e-4, "{own} from {} and {}", a.max, b.max);
     assert!(own > image, "a lower emissivity: a warmer A");
 }
+
+/// More measurements with parameters of their own than are kept recomputed: each still reads what it would alone.
+#[test]
+fn many_measurements_with_their_own_parameters_each_read_with_theirs() {
+    let dir = temp_dir("region-many");
+    let path = file(&dir, "wall.jpg", true);
+    let mut s = opened(&path);
+    let n = 20;
+    // Every other pair shares its emissivity, so some read from one recomputed image.
+    let e = |i: u32| 0.5 + 0.02 * f64::from(i / 2 * 2);
+    let u = json!({ "emissivity": 0.02 });
+    s.run("params.uncertainty", &u).unwrap();
+    let items: Vec<Value> =
+        (0..n).map(|i| json!({ "shape": format!("{},{},3,3", 2 + i, 5), "name": format!("R{i}"), "parameters": { "emissivity": e(i) } })).collect();
+    s.run("measure.add", &json!({ "items": items })).unwrap();
+    let all = s.readings();
+    for i in 0..n {
+        let mut alone = opened(&path);
+        alone.run("params.uncertainty", &u).unwrap();
+        alone.run("measure.add", &json!({ "items": [{ "shape": format!("{},{},3,3", 2 + i, 5) }] })).unwrap();
+        alone.run("params.set", &json!({ "emissivity": e(i) })).unwrap();
+        let usize_i = usize::try_from(i).unwrap();
+        assert_eq!(format!("{:?}", all[usize_i]), format!("{:?}", alone.readings()[0]), "R{i}: reading and uncertainty");
+    }
+}
+
+/// A pasted measurement in the place of one here but with parameters it can't have is refused, not left out.
+#[test]
+fn a_pasted_repeat_with_bad_parameters_is_refused() {
+    let dir = temp_dir("region-paste-bad");
+    let mut s = measured(&file(&dir, "wall.jpg", true));
+    let before = s.doc().unwrap().measurements.len();
+    let text = json!({ "cmd": "measure.add", "params": { "items": [{ "shape": [3, 4], "name": "New" }, { "shape": "5,5,10,8", "parameters": { "emissivity": 5 } }] } });
+    let e = s.paste_text(&text.to_string()).unwrap_err();
+    assert!(e.contains("emissivity"), "{e}");
+    assert_eq!(s.doc().unwrap().measurements.len(), before, "nothing added");
+}
+
+/// A measurement's own uncertainties are exported even where the image's can't be propagated.
+#[test]
+fn an_export_keeps_a_measurements_own_uncertainty() {
+    let dir = temp_dir("region-export-u");
+    let mut s = measured(&file(&dir, "wall.jpg", true));
+    s.run("params.uncertainty", &json!({ "emissivity": 0.02 })).unwrap();
+    s.run("measure.setParameters", &json!({ "name": "A", "emissivity": 0.9, "distance": 1 })).unwrap();
+    // The image seen from so far through so little emissivity that hardly any of its radiation reaches the camera:
+    // nothing to propagate to, while A, close and bright, still has.
+    s.run("params.set", &json!({ "emissivity": 0.01, "distance": 100000, "humidity": 100, "air": 50 })).unwrap();
+    assert!(s.doc().unwrap().propagation.is_none(), "the premise: the image's can't be propagated");
+    assert!(s.reading_uncertainty(0).is_some(), "the premise: A's own can");
+    let v: Value = serde_json::from_slice(&s.measurements_bytes(StatsFormat::Json).unwrap()).unwrap();
+    assert!(v["measurements"][0]["uncertainty"]["mean"].is_number(), "{}", v["measurements"][0]);
+    assert!(v["measurements"][2]["uncertainty"].is_null());
+}

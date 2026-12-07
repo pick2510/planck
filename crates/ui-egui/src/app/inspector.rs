@@ -769,6 +769,10 @@ impl App {
                 e.bad = true;
             }
         }
+        // A local parameter typed for the measurement at its index before a removal moves those after it.
+        if let Some(change) = own_edit {
+            self.run("measure.setParameters", &change);
+        }
         if let Some(i) = remove {
             self.remove_measurement(i);
         }
@@ -799,9 +803,6 @@ impl App {
             self.run("params.reset", &Value::Null);
         } else if let (Some(new), Some(old)) = (edited, self.session.doc().and_then(|d| d.t.metadata.radiometry)) {
             self.run("params.set", &params_change(&old, &new));
-        }
-        if let Some(change) = own_edit {
-            self.run("measure.setParameters", &change);
         }
         if let Some(n) = u_edited {
             self.run(

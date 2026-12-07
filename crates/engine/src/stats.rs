@@ -81,7 +81,8 @@ impl Session {
     /// The measurements' statistics encoded as `format`: the bytes [`Session::export_measurements`] writes.
     pub fn measurements_bytes(&self, format: StatsFormat) -> Result<Vec<u8>, String> {
         let rows = self.stats_rows()?;
-        let uncertain = self.doc.as_ref().is_some_and(|d| d.propagation.is_some());
+        // The image's propagated, or a measurement's own (its local parameters may allow it where the image's don't).
+        let uncertain = self.doc.as_ref().is_some_and(|d| d.propagation.is_some()) || rows.iter().any(|r| r.uncertainty.is_some());
         Ok(match format {
             StatsFormat::Csv(sep) => csv(&rows, sep, uncertain).into_bytes(),
             StatsFormat::Json => {

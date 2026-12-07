@@ -963,6 +963,8 @@ fn run(command: Command) -> Result<String, String> {
             }
             let d = doc(&s)?;
             let t = &d.t;
+            let readings = s.readings();
+            let uncertain = d.propagation.is_some() || readings.iter().any(|r| r.1.is_some());
             let report = Inspect {
                 format: t.format,
                 width: t.width(),
@@ -974,17 +976,15 @@ fn run(command: Command) -> Result<String, String> {
                 measurements: d
                     .measurements
                     .iter()
-                    .enumerate()
-                    .map(|(i, m)| MeasurementReport {
+                    .zip(readings.iter())
+                    .map(|(m, (celsius, budget))| MeasurementReport {
                         label: m.display_label(),
                         shape: m.shape.clone(),
-                        celsius: s.readings().get(i).and_then(|r| r.0),
+                        celsius: *celsius,
                         parameters: m.parameters,
-                        uncertainty: s
-                            .doc()
-                            .and_then(|d| d.propagation.as_ref())
-                            .filter(|_| s.readings().get(i).is_some_and(|r| r.0.is_some()))
-                            .map(|_| s.reading_uncertainty(i)),
+                        // Where uncertainties are propagated (the image's, or this measurement's own): its budget,
+                        // `null` where it has none.
+                        uncertainty: (uncertain && celsius.is_some()).then(|| budget.clone()),
                         histogram: bins.map(|b| s.read_by(m).and_then(|t| m.histogram(&t, b))),
                     })
                     .collect(),
@@ -1397,7 +1397,7 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
     let readings = s.readings();
     for (i, meas) in measurements.iter().enumerate() {
         let r = readings.get(i).and_then(|r| r.0);
-        let u = s.reading_uncertainty(i);
+        let u = readings.get(i).and_then(|r| r.1.clone());
         let unknown = u.is_none() && d.propagation.is_some();
         let pm = |b: Option<&Budget>| match b {
             Some(b) => format!(" {}", plus_minus(b.combined_k, Unit::Celsius)),
