@@ -17,7 +17,7 @@
 //! | `{"cmd": "id", "params": {…}}` | runs a command by id: the engine's (`planck-cli commands`) or the window's (`ui.*`) |
 //! | `{"settle": true}` | draws frames until the folder search, the parallax fit and the strip's thumbnails are done |
 //! | `{"steps": n}` | draws `n` frames |
-//! | `{"click": "label", "role": "button"}` | clicks the control with that accessible label (role optional: `button` or `tab`) |
+//! | `{"click": "label", "role": "button", "right": false}` | clicks the control with that accessible label (role optional: `button` or `tab`), with the primary button or the right one (in its middle) |
 //! | `{"key": "ArrowRight", "ctrl": false, "shift": false}` | presses a key (egui's key names) |
 //! | `{"type": "text"}` | types text into the focused field |
 //! | `{"hover": [x, y]}` | moves the pointer (points from the window's top left) |
@@ -243,6 +243,20 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
             Some(r) => return Err(Failure::Script(format!("unknown role {r:?} (button or tab)"))),
         };
         match nodes.as_slice() {
+            [node] if flag(step, "right") => {
+                let at = node.rect().center();
+                h.event(Event::PointerMoved(at));
+                h.step();
+                for pressed in [true, false] {
+                    h.input_mut().events.push(Event::PointerButton {
+                        pos: at,
+                        button: PointerButton::Secondary,
+                        pressed,
+                        modifiers: modifiers(step),
+                    });
+                }
+                h.step();
+            }
             [node] => node.click(),
             [] => return Err(Failure::Step(format!("no control labelled {label:?}"))),
             more => {

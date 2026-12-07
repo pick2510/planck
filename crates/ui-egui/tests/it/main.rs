@@ -304,6 +304,75 @@ fn the_ribbon_minimises_and_its_choice_is_kept() {
 }
 
 #[test]
+fn parameters_without_a_number_where_unused_are_the_files() {
+    // A FLIR file made here whose window's temperature has no number (a window letting everything through: unused).
+    let dir = temp_dir("nan-parameters");
+    let b = fixture::Builder { window_c_none: true, ..fixture::Builder::gradient(12, 8, 10.0, 40.0) };
+    std::fs::write(dir.join("a.jpg"), b.jpeg()).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.jpg")), ..Start::default() });
+    settle(&mut h);
+    assert!(h.state().session().doc().unwrap().t.metadata.radiometry.unwrap().window_c.is_nan());
+    let generation = h.state().session().generation();
+    h.run_steps(4);
+    // Nothing to reset, in the inspector nor on the ribbon, and the parameters shown are no edit to apply.
+    assert!(h.query_by_label("Reset to the file's values").is_none());
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Reset to the file's").accesskit_node().is_disabled());
+    assert_eq!(h.state().session().generation(), generation, "nothing recomputed");
+    assert!(!h.state().session().unsaved());
+}
+
+#[test]
+fn differences_are_added_picked_and_removed_in_the_measurements_card() {
+    // 16 × 10, each pixel 20 °C + its column.
+    let dir = temp_dir("differences");
+    #[allow(clippy::cast_precision_loss)]
+    let celsius: Vec<f32> = (0..160).map(|i| 20.0 + (i % 16) as f32).collect();
+    let t = planck_thermogram::Thermogram::new(16, 10, celsius, planck_thermogram::SourceFormat::Tiff).unwrap();
+    planck_thermogram::plain::write_tiff(&t, &dir.join("a.tiff")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.tiff")), ..Start::default() });
+    settle(&mut h);
+    for card in ["image", "histogram"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    assert!(h.get_by_label("+ Difference").accesskit_node().is_disabled(), "nothing to take a difference of");
+    h.state_mut()
+        .command("measure.add", &json!({ "items": [{ "shape": [2, 2, 3, 2], "name": "Box" }, { "shape": [12.5, 4.5], "name": "Hot" }] }))
+        .unwrap();
+    h.run_steps(2);
+    // From the selected measurement (selected by clicking its name, which opens its name to edit; Esc keeps it).
+    h.get_by_label("Hot").click();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().selected(), Some(1));
+    h.get_by_label("+ Difference").click();
+    h.run_steps(2);
+    let (d, read) = {
+        let doc = h.state().session().doc().unwrap();
+        (doc.differences.clone(), doc.measurements[1].read(&doc.t).unwrap().max - doc.measurements[0].read(&doc.t).unwrap().max)
+    };
+    assert_eq!(d.len(), 1);
+    assert!(h.query_by_label("Δ Hot − Box max").is_some());
+    assert!(h.query_by_label(&format!("{read:+.1} °C")).is_some(), "the value, signed");
+    // The box's minimum instead: picked from its list.
+    h.get_by_label("What Hot − Box max takes of the second measurement").click();
+    h.run_steps(2);
+    h.get_all_by_label("min").last().unwrap().click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Δ Hot − Box min").is_some());
+    assert_eq!(h.state().session().doc().unwrap().differences[0].b.stat, planck_thermogram::difference::Stat::Min);
+    // A spot has nothing to pick.
+    assert!(h.query_by_label("What Hot − Box min takes of the first measurement").is_none());
+    // Removed with its ✕.
+    h.get_by_label("Remove the difference Hot − Box min").click();
+    h.run_steps(2);
+    assert!(h.state().session().doc().unwrap().differences.is_empty());
+    assert!(h.query_by_label_contains("Δ ").is_none());
+}
+
+#[test]
 fn the_histogram_card_shows_the_selected_measurement_or_the_image() {
     // 16 × 10, each pixel 20 °C + its column.
     let dir = temp_dir("histogram");
@@ -698,8 +767,9 @@ fn a_peek_opens_over_the_picture() {
     // A click on the peek's empty part, over the picture, reaches neither the picture nor closes it.
     h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [4, 3] }] })).unwrap();
     h.run_steps(2);
+    // Below the Spot button, on its group's caption, which does nothing.
     let spot = h.get_by_role_and_label(Role::Button, "Spot").rect();
-    click_at(&mut h, egui::pos2(700.0, spot.center().y));
+    click_at(&mut h, egui::pos2(spot.center().x, spot.bottom() + 22.0));
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "Spot").is_some(), "still open");
     assert_eq!(h.state().session().doc().unwrap().measurements.len(), 1);

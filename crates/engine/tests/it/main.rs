@@ -1609,6 +1609,99 @@ fn a_large_json_export_is_written_without_spaces_and_can_be_written_over() {
 }
 
 #[test]
+fn differences_take_what_they_are_given_and_go_with_their_measurements() {
+    // 8 × 6, each pixel 20 °C + its column.
+    let dir = temp_dir("differences");
+    let _cleanup = Cleanup(dir.clone());
+    let file = dir.join("a.tiff");
+    tiff(&file, 8, 6, 20.0);
+    let mut s = opened(&file);
+    assert!(s.run("measure.addDifference", &Value::Null).unwrap_err().contains("no measurements"));
+    s.run("measure.add", &json!({ "items": [{ "shape": [1, 1, 3, 2], "name": "Box" }] })).unwrap();
+    // One measurement: its maximum less its minimum.
+    s.run("measure.addDifference", &Value::Null).unwrap();
+    let read = |s: &Session, i: usize| s.doc().unwrap().measurements[i].read(&s.doc().unwrap().t).unwrap();
+    let bx = read(&s, 0);
+    assert_eq!(s.differences()[0].1, Some(bx.max - bx.min));
+    s.run("measure.add", &json!({ "items": [{ "shape": [6.5, 2.5], "name": "Hot" }, { "shape": [0.5, 0.5], "name": "Cold" }] })).unwrap();
+    // From the measurement given to the first other one, maximum to maximum; by index or name.
+    assert_eq!(s.run("measure.addDifference", &json!({ "a": 1 })).unwrap(), "Added the difference Hot − Box max");
+    s.run("measure.addDifference", &json!({ "a": "hot", "b": "Cold", "ofB": "mean" })).unwrap();
+    let (hot, cold) = (read(&s, 1), read(&s, 2));
+    let values: Vec<Option<f32>> = s.differences().iter().map(|(_, v)| *v).collect();
+    assert_eq!(values, [Some(bx.max - bx.min), Some(hot.max - bx.max), Some(hot.max - cold.max)]);
+    // Changed: only what is given.
+    s.run("measure.setDifference", &json!({ "index": 1, "ofB": "min", "a": "Cold" })).unwrap();
+    assert_eq!(s.differences()[1].1, Some(cold.max - bx.min));
+    // Refused without a trace: a measurement or difference that isn't there, a statistic there is none of.
+    let before = s.differences();
+    for (id, p) in [
+        ("measure.addDifference", json!({ "a": 3 })),
+        ("measure.addDifference", json!({ "b": "Nobody" })),
+        ("measure.addDifference", json!({ "ofA": "p95" })),
+        ("measure.addDifference", json!({ "a": -1 })),
+        ("measure.setDifference", json!({ "index": 3, "a": 0 })),
+        ("measure.setDifference", json!({ "index": 0, "b": 9 })),
+        ("measure.removeDifference", json!({ "index": 3 })),
+        ("measure.removeDifference", json!({})),
+    ] {
+        assert!(s.run(id, &p).is_err(), "{id} {p}");
+    }
+    assert_eq!(s.differences(), before);
+    // The JSON export: each difference by its measurements' names, the value in kelvin.
+    let export: Value = serde_json::from_slice(&s.measurements_bytes(planck_engine::stats::StatsFormat::Json).unwrap()).unwrap();
+    assert_eq!(export["unit"]["difference"], "kelvin");
+    assert_eq!(export["differences"][2]["a"], "Hot");
+    assert_eq!(export["differences"][2]["ofB"], "mean");
+    assert_eq!(export["differences"][2]["difference"].as_f64().map(|v| v as f32), Some(hot.max - cold.max));
+    // Removing a measurement removes its differences; the others keep theirs, wherever they now are in the list.
+    assert_eq!(s.run("measure.remove", &json!({ "name": "Box" })).unwrap(), "Removed Box and its 2 differences");
+    let left: Vec<String> = s.differences().iter().map(|(d, _)| d.label(&s.doc().unwrap().measurements)).collect();
+    assert_eq!(left, ["Hot − Cold"]);
+    assert_eq!(s.differences()[0].1, Some(hot.max - cold.max));
+    s.run("measure.removeDifference", &json!({ "index": 0 })).unwrap();
+    assert!(s.differences().is_empty());
+    assert_eq!(s.disabled_reason("measure.removeDifference"), Some("There are no differences"));
+    // Without differences, the export has none, nor their unit.
+    let export: Value = serde_json::from_slice(&s.measurements_bytes(planck_engine::stats::StatsFormat::Json).unwrap()).unwrap();
+    assert!(export.get("differences").is_none() && export["unit"].get("difference").is_none());
+}
+
+#[test]
+fn parameters_without_a_number_where_unused_are_the_files_and_reuse_what_was_worked_out() {
+    // A FLIR file made here whose window's temperature has no number: a window letting everything through, unused.
+    let dir = temp_dir("nan-parameters");
+    let _cleanup = Cleanup(dir.clone());
+    let file = dir.join("a.jpg");
+    let b = fixture::Builder { window_c_none: true, ..fixture::Builder::gradient(12, 8, 10.0, 40.0) };
+    std::fs::write(&file, b.jpeg()).unwrap();
+    let mut s = opened(&file);
+    let r = s.doc().unwrap().t.metadata.radiometry.unwrap();
+    assert!(r.window_c.is_nan() && r.window_transmission == 1.0);
+    assert!(s.doc().unwrap().stats.is_some(), "temperatures all the same");
+    s.run("measure.add", &json!({ "items": [{ "shape": [1, 1, 4, 3] }] })).unwrap();
+    // Asked again with nothing changed (every frame, in the viewer): what was worked out, not worked out anew.
+    assert!(std::sync::Arc::ptr_eq(&s.readings(), &s.readings()));
+    assert!(std::sync::Arc::ptr_eq(&s.histogram(Some(0), 8).unwrap(), &s.histogram(Some(0), 8).unwrap()));
+    // The parameters are the file's, and saved and read back as they are.
+    assert!(planck_thermogram::Radiometry::same_or_none(s.doc().unwrap().file_radiometry.as_ref(), Some(&r)));
+    s.run("analysis.save", &Value::Null).unwrap();
+    let again = opened(&file);
+    assert_eq!(again.sidecar_state(), planck_engine::analysis::SidecarState::Applied);
+    assert!(!again.unsaved());
+
+    // A window that does take its temperature, without a number: no temperatures, but parameters left as the file
+    // gave them are still saved (only parameters changed to ones that give none are refused).
+    let file = dir.join("b.jpg");
+    let b = fixture::Builder { window_c_none: true, stored_window_transmission: Some(0.9), ..fixture::Builder::gradient(12, 8, 10.0, 40.0) };
+    std::fs::write(&file, b.jpeg()).unwrap();
+    let mut s = opened(&file);
+    assert!(s.doc().unwrap().t.metadata.radiometry.unwrap().problem().is_some());
+    s.run("measure.add", &json!({ "items": [{ "shape": [1, 1, 4, 3] }] })).unwrap();
+    s.run("analysis.save", &Value::Null).unwrap();
+}
+
+#[test]
 fn a_histogram_follows_what_it_counts() {
     // 8 × 6, each pixel 20 °C + its column.
     let dir = temp_dir("histogram");

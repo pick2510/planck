@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
+use planck_thermogram::difference::Difference;
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::{Palette, Radiometry};
 use serde_json::{Map, Value, json};
@@ -62,6 +63,7 @@ pub(crate) struct Snapshot {
     shift: (f32, f32),
     measurements: Vec<Measurement>,
     radiometry: Option<Radiometry>,
+    differences: Vec<Difference>,
 }
 
 /// A number as JSON, as short as the f32 it is (0.1, not 0.10000000149011612); it reads back as the same f32.
@@ -289,6 +291,7 @@ struct Parsed {
     below: Option<f32>,
     above: Option<f32>,
     alignment: Option<(bool, (f32, f32))>,
+    differences: Vec<Difference>,
 }
 
 impl Session {
@@ -348,6 +351,10 @@ impl Session {
             t.metadata.radiometry.filter(|_| t.is_radiometric()).map_or(Value::Null, |r| Value::Object(params_json(&r))),
         );
         core.insert("scale".to_owned(), Value::Object(scale));
+        // Only when there are any: an analysis without stays as an older planck reads it.
+        if !doc.differences.is_empty() {
+            core.insert("differences".to_owned(), crate::differences::to_json(&doc.differences));
+        }
         core.insert(
             "alignment".to_owned(),
             if doc.stored_geometry.is_some() { json!({ "auto": v.auto_align, "shift": point(v.shift.0, v.shift.1) }) } else { Value::Null },
@@ -391,7 +398,7 @@ impl Session {
         self.parse_analysis(&text).map_err(|e| format!("planck couldn't read this analysis back ({e}); change that before saving"))?;
         if let Some(doc) = self.doc.as_ref()
             && let Some(r) = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric())
-            && doc.file_state.as_ref().is_some_and(|s| s.radiometry != Some(r))
+            && doc.file_state.as_ref().is_some_and(|s| !Radiometry::same_or_none(s.radiometry.as_ref(), Some(&r)))
             && let Some(p) = r.problem()
         {
             return Err(format!("the parameters give no temperatures ({p}); change them before saving"));
@@ -587,6 +594,7 @@ impl Session {
             shift: v.shift,
             measurements: doc.measurements.clone(),
             radiometry: doc.t.metadata.radiometry,
+            differences: doc.differences.clone(),
         })
     }
 
@@ -610,9 +618,13 @@ impl Session {
             uncertainty_map,
         };
         self.breaks = s.breaks;
-        let recompute = self.doc.as_ref().is_some_and(|d| d.t.is_radiometric() && d.t.metadata.radiometry != s.radiometry);
+        let recompute = self
+            .doc
+            .as_ref()
+            .is_some_and(|d| d.t.is_radiometric() && !Radiometry::same_or_none(d.t.metadata.radiometry.as_ref(), s.radiometry.as_ref()));
         if let Some(doc) = self.doc.as_mut() {
             doc.measurements = s.measurements;
+            doc.differences = s.differences;
         }
         if recompute && let Some(r) = s.radiometry {
             let auto = self.view.auto_range;
@@ -638,7 +650,7 @@ impl Session {
         if version != VERSION {
             return Err(format!("analysis version {version}: this planck reads version {VERSION} (a newer planck saved it?)"));
         }
-        only(o, "analysis", &["planck", "version", "savedBy", "file", "measurements", "parameters", "scale", "alignment"])?;
+        only(o, "analysis", &["planck", "version", "savedBy", "file", "measurements", "parameters", "scale", "alignment", "differences"])?;
         // The image.
         let f = object(o.get("file").ok_or("the analysis names no file")?, "file")?;
         only(f, "file", &["name", "width", "height", "fingerprint"])?;
@@ -777,7 +789,8 @@ impl Session {
                 Some((auto, shift))
             }
         };
-        Ok(Parsed { measurements, params, palette, range, colours, breaks, below, above, alignment })
+        let differences = crate::differences::from_json(o.get("differences"), measurements.len())?;
+        Ok(Parsed { measurements, params, palette, range, colours, breaks, below, above, alignment, differences })
     }
 
     fn apply_parsed(&mut self, p: Parsed) -> Result<(), String> {
@@ -828,6 +841,7 @@ impl Session {
         }
         if let Some(doc) = self.doc.as_mut() {
             doc.measurements = p.measurements;
+            doc.differences = p.differences;
         }
         self.invalidate();
         Ok(())

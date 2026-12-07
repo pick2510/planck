@@ -85,6 +85,47 @@ fn at_reads_the_temperature_of_a_pixel_in_any_unit() {
 }
 
 #[test]
+fn inspect_gives_differences_between_measurements() {
+    // 20 °C on the left half, 30 °C on the right, 8×4 pixels.
+    let args = ["inspect", &thermal_png(), "--box", "Left=0,0,4,4", "--box", "All=0,0,8,4", "--spot", "Hot=7,0"];
+    let mut json_args = args.to_vec();
+    json_args.extend(["--json", "--difference", "Hot - Left", "--difference", "All max - All min", "--difference", "all MEAN - Hot"]);
+    let out = cli(&json_args);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let reading = |name: &str| v["measurements"].as_array().unwrap().iter().find(|m| m["label"] == name).unwrap()["celsius"].clone();
+    let k = |a: &serde_json::Value, b: &serde_json::Value| (a.as_f64().unwrap() as f32 - b.as_f64().unwrap() as f32) as f64;
+    let d = v["differences"].as_array().unwrap();
+    // A spot's one temperature less the left half's maximum; a region's spread; its mean less the spot.
+    assert_eq!((&d[0]["a"], &d[0]["of_a"], &d[0]["b"], &d[0]["of_b"]), (&"Hot".into(), &"max".into(), &"Left".into(), &"max".into()));
+    assert_eq!(d[0]["kelvin"].as_f64(), Some(k(&reading("Hot")["max"], &reading("Left")["max"])));
+    assert_eq!(d[1]["kelvin"].as_f64(), Some(k(&reading("All")["max"], &reading("All")["min"])));
+    assert_eq!((&d[2]["of_a"], d[2]["kelvin"].as_f64()), (&"mean".into(), Some(k(&reading("All")["mean"], &reading("Hot")["max"]))));
+    // Not asked: none.
+    assert!(serde_json::from_slice::<serde_json::Value>(&cli(&["inspect", &thermal_png(), "--json"]).stdout).unwrap().get("differences").is_none());
+    // As text.
+    let mut text_args = args.to_vec();
+    text_args.extend(["--difference", "Hot - Left"]);
+    let text = String::from_utf8(cli(&text_args).stdout).unwrap();
+    assert!(text.contains(&format!("difference Hot − Left max: {:+.2} K", d[0]["kelvin"].as_f64().unwrap())), "{text}");
+    // A measurement there isn't, or a side without its "-": refused.
+    let mut unknown = args.to_vec();
+    unknown.extend(["--difference", "Hot - Nobody"]);
+    let out = cli(&unknown);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("no measurement"));
+    let mut malformed = args.to_vec();
+    malformed.extend(["--difference", "Hot-Left"]);
+    assert_eq!(cli(&malformed).status.code(), Some(2));
+    // A name holding " - " is found; one that can be read two ways ("Left min" a name, or Left's minimum) refused.
+    let named = ["inspect", &thermal_png(), "--box", "Left=0,0,4,4", "--spot", "Pipe - in=7,0", "--json", "--difference", "Pipe - in - Left"];
+    let v: serde_json::Value = serde_json::from_slice(&cli(&named).stdout).unwrap();
+    assert_eq!((&v["differences"][0]["a"], &v["differences"][0]["b"]), (&"Pipe - in".into(), &"Left".into()));
+    let two_ways = ["inspect", &thermal_png(), "--box", "Left=0,0,4,4", "--spot", "Left min=7,0", "--difference", "Left min - Left"];
+    let out = cli(&two_ways);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("more than one way"));
+}
+
+#[test]
 fn inspect_gives_histograms_when_asked() {
     // 20 °C on the left half, 30 °C on the right, 8×4 pixels: two bins of 16.
     let out = cli(&["inspect", &thermal_png(), "--json", "--histogram=2", "--box", "Left=0,0,4,4", "--box", "All=0,0,8,4"]);

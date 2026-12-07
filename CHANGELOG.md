@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Temperature differences (roadmap P1): one measurement's maximum, minimum, mean or median less another's (or less
+  another of its own), in kelvin. **+ Difference** in the inspector's Measurements card (or Measure › Difference)
+  adds one from the selected measurement; each side is picked below it, its ✕ removes it, and removing a measurement
+  removes its differences. Commands `measure.addDifference`, `measure.setDifference`, `measure.removeDifference`;
+  `planck-cli inspect --difference "A [STAT] - B [STAT]"` (`differences` in `--json`). The saved analysis keeps
+  them (`differences`, written only when there are any; still version 1) and the measurements export's JSON holds
+  them. Rules in `docs/measurements.md`. Changed defaults: the Measure tab's Add group has one more button, so the
+  groups after it move right; in the Measurements card the add buttons wrap onto a second line in a narrow pane.
+- Parameters with no number in a field the file doesn't use (a FLIR file's window temperature when its window lets
+  everything through) count as the file's: "Reset to the file's values" no longer shows for them, the Parameters
+  card no longer sends an empty change every frame, saving the analysis is no longer refused for parameters left
+  as they were, and going back to a saved analysis no longer recomputes the temperatures for nothing.
+- The `ui_shot` script step `click` takes `"right": true` (a right-click on the control with that label); the menu
+  screenshot script uses it, so it no longer depends on where the inspector's cards are.
 - Histograms (roadmap P1): the inspector's new Histogram card shows how the selected measurement's temperatures are
   spread, in 32 equal bins from its lowest to its highest (the whole image's when nothing, or a spot, is selected);
   hover a bar for its range and count. It can be hidden like the other cards (View tab, `ui.card` with

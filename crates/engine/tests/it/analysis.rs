@@ -754,3 +754,53 @@ fn drawn_ellipses_and_polygons_are_added_moved_saved_and_copied() {
     let pasted: Vec<String> = shapes(&t).into_iter().filter(|m| m.contains("Ellipse") || m.contains("Polygon")).collect();
     assert_eq!(pasted, shown.into_iter().filter(|m| m.contains("Ellipse") || m.contains("Polygon")).collect::<Vec<_>>());
 }
+
+#[test]
+fn differences_are_saved_reopened_refused_when_broken_and_go_back_with_the_file() {
+    let dir = temp_dir("analysis-differences");
+    let path = radiometric(&dir, "wall.jpg");
+    let mut s = opened(&path);
+    // Without differences, an analysis has no such key: one saved so stays as an older planck reads it.
+    assert!(s.analysis_json().unwrap().get("differences").is_none());
+    s.run("measure.add", &json!({"items": [{"shape": "20,20", "name": "Pipe"}]})).unwrap();
+    s.run("measure.addDifference", &json!({"a": "Box A", "ofA": "median", "b": "Pipe"})).unwrap();
+    assert!(s.unsaved());
+    let taken = s.differences();
+    assert_eq!(taken.len(), 1);
+    s.run("analysis.save", &Value::Null).unwrap();
+    assert!(!s.unsaved());
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(sidecar_path(&path)).unwrap()).unwrap();
+    let names: Vec<&str> = saved["measurements"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+    let at = |name: &str| names.iter().position(|n| *n == name).unwrap();
+    assert_eq!(saved["differences"], json!([{ "a": at("Box A"), "ofA": "median", "b": at("Pipe"), "ofB": "max" }]));
+
+    // Opened again: the same difference, and the same value bit for bit.
+    let mut again = opened(&path);
+    assert_eq!(again.sidecar_state(), SidecarState::Applied);
+    assert_eq!(again.differences(), taken);
+    assert!(!again.unsaved());
+    // A change to it is a change to the analysis.
+    again.run("measure.setDifference", &json!({"index": 0, "ofA": "max"})).unwrap();
+    assert!(again.unsaved());
+    again.run("measure.setDifference", &json!({"index": 0, "ofA": "median"})).unwrap();
+    assert!(!again.unsaved());
+    // Back to the file's own: its measurements have none.
+    again.run("analysis.revert", &Value::Null).unwrap();
+    assert!(again.differences().is_empty());
+
+    // A difference naming a measurement the analysis hasn't, a statistic there is none of, or a key planck doesn't
+    // know: the whole sidecar is refused.
+    let text = std::fs::read_to_string(sidecar_path(&path)).unwrap();
+    for (bad, why) in [
+        (json!([{ "a": names.len(), "ofA": "max", "b": 0, "ofB": "max" }]), "a measurement's place in the list"),
+        (json!([{ "a": 0, "ofA": "p95", "b": 0, "ofB": "max" }]), "max, min, mean or median"),
+        (json!([{ "a": 0, "ofA": "max", "b": 0 }]), "ofB is max, min, mean or median"),
+        (json!([{ "a": 0, "ofA": "max", "b": 0, "ofB": "min", "unit": "k" }]), "unknown key"),
+        (json!({ "a": 0 }), "a list is required"),
+    ] {
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        v["differences"] = bad;
+        std::fs::write(sidecar_path(&path), serde_json::to_string(&v).unwrap()).unwrap();
+        refused(&path, why);
+    }
+}

@@ -41,7 +41,9 @@ file, and hovering it says why).*
   boxes, ellipses, polygons, lines and polylines. Double-click the image (or Measure › **Spot**) to add a spot; Shift+drag on the image
   (or Measure › **Box**) to draw a box, which shows its maximum, minimum and mean, and below them its median and
   standard deviation (hover them for the 5th and 95th percentiles and the variance); the inspector's Histogram card
-  shows how the selected measurement's temperatures (or the whole image's) are spread. Drag a spot, or a box's border or
+  shows how the selected measurement's temperatures (or the whole image's) are spread. **+ Difference** (or Measure ›
+  **Difference**) adds the temperature difference between two measurements, each side's maximum, minimum, mean or
+  median picked below it. Drag a spot, or a box's border or
   label, to move it; drag a box's corner to resize it. This works for the camera's boxes too, in the Thermal and
   Overlay views, for every file planck opens. Click a measurement on the image or its name in the inspector to select
   it (Measure tab: Rename, Remove); click its name in the inspector to rename it (Enter or clicking elsewhere applies
@@ -185,6 +187,7 @@ planck-cli at IR_0001.jpg 240 320 --u-emissivity 0.02 --u-reflected 2   # with t
 planck-cli export IR_0001.jpg -o u.tiff --uncertainty --u-emissivity 0.02   # the uncertainty map (kelvin)
 planck-cli export IR_0001.jpg --measurements -o stats.csv   # each measurement's statistics (.json too)
 planck-cli inspect IR_0001.jpg --histogram=16          # the image's and each measurement's histogram
+planck-cli inspect IR_0001.jpg --box Door=10,10,20,15 --difference "Door max - Sp1"   # a temperature difference
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
 ```

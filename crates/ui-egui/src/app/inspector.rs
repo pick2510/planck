@@ -82,6 +82,11 @@ impl App {
         let mut add_spot = false;
         let mut add_box = false;
         let mut add_ellipse = false;
+        let mut add_difference = false;
+        // A difference's sides picked anew (as `measure.setDifference` takes them), or one to remove.
+        let mut set_difference: Option<Value> = None;
+        let mut remove_difference: Option<usize> = None;
+        let differences = self.session.differences();
         let renaming = &mut self.renaming;
         let typing = renaming.is_some();
         let shown = card(ui, "Measurements", hidden, typing, |ui| {
@@ -263,7 +268,56 @@ impl App {
             if doc.measurements.is_empty() {
                 ui.label(egui::RichText::new("No measurements").color(tk.muted));
             }
-            ui.horizontal(|ui| {
+            // Temperature differences: what they take and their value, then each side to pick anew.
+            for (k, (d, value)) in differences.iter().enumerate() {
+                let label = d.label(&doc.measurements);
+                let shown = difference_text(*value, unit);
+                // ✕ and the value at the right, what it takes in the rest (cut, whole on hover).
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if named(ui.small_button("✕"), &format!("Remove the difference {label}")).on_hover_text("Remove").clicked() {
+                            remove_difference = Some(k);
+                        }
+                        ui.label(&shown).on_hover_text(format!("{label}: {shown}"));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(egui::RichText::new(format!("Δ {label}")).strong()).truncate())
+                                .on_hover_text(format!("{label}: {shown}\nThe temperature difference between them"));
+                        });
+                    });
+                });
+                // A line per side, the second after "−".
+                for (side, t, key, of) in [("first", d.a, "a", "ofA"), ("second", d.b, "b", "ofB")] {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.add_sized(vec2(10.0, 18.0), egui::Label::new(if side == "second" { "−" } else { "" }));
+                        let mut index = t.index;
+                        let name = doc.measurements.get(index).map(planck_thermogram::measure::Measurement::display_label).unwrap_or_default();
+                        let r = egui::ComboBox::from_id_salt(("difference", k, key)).width(110.0).truncate().selected_text(&name).show_ui(ui, |ui| {
+                            for (i, m) in doc.measurements.iter().enumerate() {
+                                ui.selectable_value(&mut index, i, m.display_label());
+                            }
+                        });
+                        named(r.response, &format!("The {side} measurement of {label}"));
+                        if index != t.index {
+                            set_difference = Some(json!({ "index": k, key: index }));
+                        }
+                        // A spot has one temperature: nothing to pick.
+                        if doc.measurements.get(t.index).is_some_and(|m| !matches!(m.shape, Shape::Spot { .. })) {
+                            let mut stat = t.stat;
+                            let r = egui::ComboBox::from_id_salt(("difference", k, of)).width(64.0).selected_text(stat.id()).show_ui(ui, |ui| {
+                                for s in planck_thermogram::difference::Stat::ALL {
+                                    ui.selectable_value(&mut stat, s, s.id());
+                                }
+                            });
+                            named(r.response, &format!("What {label} takes of the {side} measurement"));
+                            if stat != t.stat {
+                                set_difference = Some(json!({ "index": k, of: stat.id() }));
+                            }
+                        }
+                    });
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
                 let off = planck_engine::NOT_ON_THERMAL;
                 add_spot = ui
                     .add_enabled(can_add, egui::Button::new("+ Spot"))
@@ -283,6 +337,11 @@ impl App {
                         "Add an ellipse in the middle (or Ctrl+Shift+drag on the image); drag its outline to move it, a corner of its box to resize it"
                     })
                     .on_disabled_hover_text(off)
+                    .clicked();
+                add_difference = ui
+                    .add_enabled(!doc.measurements.is_empty(), egui::Button::new("+ Difference"))
+                    .on_hover_text("Add the temperature difference between two measurements (from the selected one), then pick what each side takes")
+                    .on_disabled_hover_text("Add a measurement first")
                     .clicked();
             });
         });
@@ -401,7 +460,8 @@ impl App {
                     }
                     ui.end_row();
                 });
-                if e != r {
+                // Compared number for number: a NaN in a field the file doesn't use is no edit.
+                if !e.same(&r) {
                     edited = Some(e);
                 }
                 if un != u {
@@ -413,7 +473,7 @@ impl App {
                     let given: Vec<String> = p.inputs().iter().map(|(i, u)| format!("{} {}", i.label(), i.format(*u))).collect();
                     ui.label(egui::RichText::new(format!("Propagated from the assumed {}", given.join(", "))).color(tk.muted).size(11.0));
                 }
-                if doc.file_radiometry.is_some_and(|f| f != r) && ui.button("Reset to the file's values").clicked() {
+                if doc.file_radiometry.is_some_and(|f| !f.same(&r)) && ui.button("Reset to the file's values").clicked() {
                     reset = true;
                 }
             });
@@ -533,6 +593,16 @@ impl App {
         if let Some(i) = remove {
             self.remove_measurement(i);
         }
+        if add_difference {
+            let from = selected.map_or(Value::Null, |i| json!({ "a": i }));
+            self.run("measure.addDifference", &from);
+        }
+        if let Some(p) = set_difference {
+            self.run("measure.setDifference", &p);
+        }
+        if let Some(k) = remove_difference {
+            self.run("measure.removeDifference", &json!({ "index": k }));
+        }
         if add_spot {
             self.run("measure.addSpot", &Value::Null);
         }
@@ -637,4 +707,17 @@ fn histogram_chart(ui: &mut egui::Ui, h: &Histogram, unit: planck_thermogram::Un
 /// "pixels" or "samples" as many as `n` are: without the "s" for one.
 fn one_or_more(n: usize, plural: &str) -> &str {
     if n == 1 { plural.strip_suffix('s').unwrap_or(plural) } else { plural }
+}
+
+/// A temperature difference as shown, with its sign: `"+3.2 °C"` (a span in the unit, so kelvin and °C alike), `"–"`
+/// where there is none.
+fn difference_text(v: Option<f32>, unit: planck_thermogram::Unit) -> String {
+    match v.filter(|v| v.is_finite()) {
+        Some(v) => {
+            let v = unit.span_from_celsius(v);
+            // Rounding to zero shows "0.0", without a sign.
+            if (v * 10.0).round() == 0.0 { format!("0.0 {}", unit.symbol()) } else { format!("{v:+.1} {}", unit.symbol()) }
+        }
+        None => "–".to_owned(),
+    }
 }

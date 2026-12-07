@@ -34,6 +34,10 @@ pub struct Builder {
     pub real_to_ir: f32,
     /// Emissivity written to the file instead of the one the raw values were made with.
     pub stored_emissivity: Option<f64>,
+    /// No number (`NaN`) for the window's temperature, which a window letting everything through doesn't use.
+    pub window_c_none: bool,
+    /// Window transmission written to the file instead of the one the raw values were made with (1).
+    pub stored_window_transmission: Option<f64>,
 }
 
 impl Builder {
@@ -55,6 +59,8 @@ impl Builder {
             photo_bytes: None,
             real_to_ir: 1.25,
             stored_emissivity: None,
+            window_c_none: false,
+            stored_window_transmission: None,
         }
     }
 
@@ -119,8 +125,8 @@ impl Builder {
         f(&mut v, 0x24, r.distance_m);
         f(&mut v, 0x28, r.reflected_c + 273.15);
         f(&mut v, 0x2c, r.atmosphere_c + 273.15);
-        f(&mut v, 0x30, r.window_c + 273.15);
-        f(&mut v, 0x34, r.window_transmission);
+        f(&mut v, 0x30, if self.window_c_none { f64::NAN } else { r.window_c + 273.15 });
+        f(&mut v, 0x34, self.stored_window_transmission.unwrap_or(r.window_transmission));
         f(&mut v, 0x3c, r.humidity);
         let (r1, r2, b, pf, o) = PLANCK;
         f(&mut v, 0x58, r1);
