@@ -490,6 +490,54 @@ fn formulas_are_added_typed_into_and_removed_in_the_measurements_card() {
     assert!(h.query_by_label(field).is_none());
 }
 
+/// What is typed into a formula and refused never comes to mean something else: one that counts places (`f[1]`)
+/// goes when the lists change, and one whose formula is removed never passes to another given its name.
+#[test]
+fn formula_text_as_typed_never_changes_meaning() {
+    let dir = temp_dir("formula-drafts");
+    let t = planck_thermogram::Thermogram::new(16, 10, vec![20.0; 160], planck_thermogram::SourceFormat::Tiff).unwrap();
+    planck_thermogram::plain::write_tiff(&t, &dir.join("a.tiff")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.tiff")), ..Start::default() });
+    settle(&mut h);
+    for card in ["image", "histogram"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [2, 2], "name": "Spot" }] })).unwrap();
+    for (name, text) in [("A", "10"), ("B", "20"), ("C", "30"), ("D", "1")] {
+        h.state_mut().command("measure.addFormula", &json!({ "name": name, "formula": text })).unwrap();
+    }
+    h.run_steps(2);
+    let field = |k: usize| format!("The formula of formula {k}");
+    let refuse = |h: &mut Harness<'_, App>, k: usize, text: &str| {
+        h.get_by_label(&field(k)).click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.get_by_label(&field(k)).type_text(text);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.get_by_label(&field(k)).accesskit_node().value().as_deref(), Some(text), "kept, refused");
+    };
+    let shown = |h: &Harness<'_, App>, k: usize| h.get_by_label(&field(k)).accesskit_node().value();
+    // By place: A removed, f[1] would name C now, so the text goes.
+    refuse(&mut h, 4, "f[1] + Nobody");
+    refuse(&mut h, 3, "Nobody");
+    h.state_mut().command("measure.removeFormula", &json!({ "index": 0, "of": "A" })).unwrap();
+    h.run_steps(2);
+    assert_eq!(shown(&h, 3).as_deref(), Some("1"), "D's own text: the one by place went");
+    assert_eq!(shown(&h, 2).as_deref(), Some("Nobody"), "C's, by name only, moved up with it");
+    // C removed, then B given C's name before a frame is drawn: C's text doesn't pass to it.
+    h.state_mut().command("measure.removeFormula", &json!({ "index": 1, "of": "C" })).unwrap();
+    h.state_mut().command("measure.setFormula", &json!({ "index": 0, "of": "B", "name": "C" })).unwrap();
+    h.run_steps(2);
+    assert_eq!(shown(&h, 1).as_deref(), Some("20"), "the renamed B's own text");
+    // One by place survives renames (its own formula's and others'): no place moved.
+    refuse(&mut h, 1, "f[0] + Nobody");
+    h.state_mut().command("measure.setFormula", &json!({ "index": 1, "of": "D", "name": "Dee" })).unwrap();
+    h.state_mut().command("measure.rename", &json!({ "index": 0, "to": "Hot" })).unwrap();
+    h.run_steps(2);
+    assert_eq!(shown(&h, 1).as_deref(), Some("f[0] + Nobody"), "kept through renames");
+}
+
 #[test]
 fn the_histogram_card_shows_the_selected_measurement_or_the_image() {
     // 16 × 10, each pixel 20 °C + its column.

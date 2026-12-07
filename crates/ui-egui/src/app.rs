@@ -958,7 +958,6 @@ impl App {
         self.selected = self.selected.and_then(shift);
         self.profile = self.profile.and_then(|w| shift(w.index).map(|index| profile::ProfileWindow { index, ..w }));
         self.renaming = self.renaming.take().and_then(|(r, text)| shift(r).map(|r| (r, text)));
-        // Formulas that used it went with it: what was typed into one goes when the inspector next finds it gone.
         // A drag on another measurement goes on; one on the removed measurement ends.
         self.gesture = match self.gesture {
             Gesture::Edit(e, handle) => shift(e).map_or(Gesture::Stale, |e| Gesture::Edit(e, handle)),
@@ -1484,6 +1483,7 @@ impl App {
 
     /// Screen state that belonged to the previous file is dropped when another one opens.
     fn follow_session(&mut self) {
+        self.follow_formulas();
         // The magic wand stops when it can't add regions (the visible photo is shown, say), as its button is off then.
         // A return pending after a folder search is cancelled too, as the stop was meant to last.
         if self.reason("ui.wand").is_some() {
