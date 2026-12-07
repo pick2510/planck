@@ -47,7 +47,8 @@ pub(crate) fn refused(path: &Path) -> String {
     format!("{} is {OUTSIDE}", crate::file_name(path))
 }
 
-const OUTSIDE: &str = "outside the folders this session may read";
+// The guard refuses alike what is outside, missing or unreadable (telling which could say what exists outside).
+const OUTSIDE: &str = "outside the folders this session may read, or not there, or not readable";
 
 /// Where files are browsed: a folder on disk (as far as its guard admits), or files held in memory (picked or
 /// dropped together in a browser).

@@ -70,7 +70,19 @@ folder when browsing (`file.next`, `file.previous`, `file.openAt`) and their thu
 file. A link that leads out of the root is left out of the folder's list. An analysis that does is not applied, and
 the status says why.
 
-planck never writes a thermogram, over MCP or otherwise. Each engine command that takes a `path` is listed in
+Before writing, planck reads a file already at the destination (in the write root) to tell what it is, so as not
+to replace what it must not. That can be much of the file (all of a camera's JPEG, up to 512 MiB), and the file may
+lie outside the read root when the roots differ. The reply tells what kind of file it found (a saved analysis, a
+camera's thermogram, a measurements export, or not), never its bytes. An existing entry that is not a plain file (a
+FIFO, a device) is refused.
+
+An export never writes over the open thermogram, a saved analysis (under any name, by what it holds), a file named
+`.json` (but for an earlier measurements export, which a JSON measurements export replaces), or a thermogram a camera
+wrote (by what it holds). Anything else already at its name is replaced, whatever it is: a note, a CSV, an earlier
+export. `analysis.save` given a path replaces any file there but a thermogram or an image (by its first bytes) or one
+with a thermogram's name: a note, a CSV, a PDF too. Without a path it writes beside the file, over the file's own
+analysis only when that was applied (or with `replace`). So give the agent a write root for its output only
+(`run_command` is marked as able to replace files). Each engine command that takes a `path` is listed in
 `crates/mcp/src/access.rs` with what it does to that file. A test fails while a command is missing from that list,
 and the server refuses such a command meanwhile.
 
@@ -84,9 +96,9 @@ agent, not other users of the machine.
 |---|---|
 | `list_commands` | Every command by id: what it does, where the viewer offers it, its parameters, and whether it can run now (and why not). `filter` narrows the list. |
 | `run_command` | Runs one command (`id`, `params`), and waits up to 10 seconds for background work (the parallax fit, a folder search, an open): what it starts, and what earlier calls left running. The 10 seconds bound that wait only: work the command does itself, such as writing an export to a slow disk, comes on top. Work still running goes on between calls, and the reply says so. `file.next` and `file.previous` fail unless another file was opened, and say whether the search ended, paused at its limit, or still runs. |
-| `inspect` | The open file: format, size, temperature statistics, camera information, every view setting as the engine keeps it (mode, palette, range, colours and breaks, transparency, isotherm, edges, alignment, …), each measurement with its shape and reading, and the temperature differences between them (each side's measurement and statistic, the value in kelvin). |
+| `inspect` | The open file: format, size, temperature statistics, camera information, every view setting as the engine keeps it (mode, palette, range, colours and breaks, transparency, isotherm, edges, alignment, …), each measurement with its shape and reading, and the temperature differences between them (each side's measurement and statistic, the value in kelvin), the folder's thermograms (`folder`: a window of at most 1000 around the open one in a larger folder; the one at position *i* is `file.openAt` number `folder_from` + *i*, of `folder_count` in all) and the open one's number (`folder_index`), named from the read root as `file` is, and the parallax fit's state (running, done, or failed and why: a fit's outcome is told here, not as news). |
 | `temperature_at` | One thermal pixel's temperature (°C), its raw value where the file has one, and its uncertainty when one was set. |
-| `profile` | The temperatures along a line or polyline (`index` or `name`). |
+| `profile` | The temperatures along a line or polyline (`index` or `name`), and whether they reach its end (`complete`: a very long one is cut short, as in the viewer). |
 | `histogram` | The temperatures of a measurement, or of the whole image, counted in equal bins. |
 | `view` | The picture as the viewer composes it, as a PNG (or JPEG) image, once background work has ended (waiting up to 10 seconds, as `run_command`; what that work brought is told before the picture, and work still running after it is said). |
 
@@ -113,7 +125,7 @@ the agent's picture right. They are about tool replies (`tools/call` answered wi
 lists, and a `tools/call` refused as a protocol error, such as an unknown tool) say nothing of it, and the next tool
 reply does.
 
-- whatever that work left (a file opened, a file not opened, a failure) is passed on once, as planck said it, in the
+- whatever a search or an open left (a file opened, a file not opened, a failure) is passed on once, as planck said it, in the
   next tool reply: "from background work since the last call, taken in before this call ran", first in the reply, as
   that work was taken in (a file it opened made the open file) before the call did anything. Or, if it ended while a later command waited, "from
   background work started earlier" in that command's reply; a failure is labelled the same way, followed by

@@ -248,6 +248,49 @@ fn browsing_and_sidecars_never_follow_a_link_out_of_the_read_root() {
         "{:?}",
         s.session().sidecar_state()
     );
+    // The same when what it links to isn't there: the reply tells nothing of what exists outside.
+    let refused = |s: &mut Server| {
+        let said = run(s, "file.open", json!({ "path": "t.png" })).unwrap();
+        (said, format!("{:?}", s.session().sidecar_state()))
+    };
+    let live = refused(&mut s);
+    std::fs::remove_file(d.0.join("outside.json")).unwrap();
+    assert_eq!(refused(&mut s), live);
+}
+
+/// An existing entry that is no plain file (a FIFO, which a write would wait on) is refused for writing.
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_no_place_to_write() {
+    let (d, s) = setup("fifo");
+    let fifo = d.0.join("out/pipe.csv");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let e = s.access().check(Path::new("pipe.csv"), Kind::Write).unwrap_err();
+    assert!(e.contains("not a plain file"), "{e}");
+}
+
+/// Whole numbers written as floats are whole numbers; inspect numbers the folder as file.openAt does, and says how
+/// the parallax fit stands.
+#[test]
+fn inspect_gives_the_folder_and_the_fit_and_floats_count() {
+    let (d, mut s) = setup("folder");
+    thermogram(&d.0.join("in/u.png"));
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    let a = tool_json(&mut s, "temperature_at", json!({ "x": 1, "y": 0 }));
+    let b = tool_json(&mut s, "temperature_at", json!({ "x": 1.0, "y": 0.0 }));
+    assert_eq!(a, b);
+    assert!(s.call_tool("temperature_at", &args(json!({ "x": 1.5, "y": 0 }))).is_err());
+    let report = tool_json(&mut s, "inspect", json!({}));
+    let folder: Vec<&str> = report["folder"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    let index = report["folder_index"].as_u64().unwrap() as usize;
+    assert_eq!(folder[index], "t.png", "{folder:?}");
+    // The other one, by the number inspect gave it (its place in the list, from `folder_from`).
+    let other = report["folder_from"].as_u64().unwrap() as usize + folder.iter().position(|f| *f == "u.png").unwrap();
+    run(&mut s, "file.openAt", json!({ "index": other })).unwrap();
+    assert!(s.session().doc().unwrap().path.ends_with("u.png"));
+    // A file with no photo needs no alignment.
+    assert_eq!(report["fit"]["state"], "not needed", "{}", report["fit"]);
+    assert_eq!(report["folder_count"].as_u64(), Some(folder.len() as u64));
 }
 
 #[test]
@@ -584,5 +627,45 @@ fn a_last_name_with_a_colon_is_refused_on_windows() {
     for name in [r"sub\C:x.csv", "x.csv:stream"] {
         let path = PathBuf::from(name);
         assert_eq!(s.access().check(&path, Kind::Write).unwrap_err(), s.access().refusal(&path, Kind::Write));
+    }
+}
+
+/// A profile says whether it reaches its end: a short line does, one needing more samples than are taken doesn't.
+#[test]
+fn a_profile_says_whether_it_is_complete() {
+    let (d, mut s) = setup("profile");
+    large_thermogram(&d.0.join("in/big.png"));
+    run(&mut s, "file.open", json!({ "path": "big.png" })).unwrap();
+    run(&mut s, "measure.add", json!({ "items": [{ "shape": "0,0;7,3", "name": "Short" }] })).unwrap();
+    // 39 segments across the image: more samples than a profile takes.
+    let zigzag: Vec<&str> = (0..40).map(|i| if i % 2 == 0 { "0,0" } else { "2999,0" }).collect();
+    run(&mut s, "measure.add", json!({ "items": [{ "shape": zigzag.join(";"), "name": "Long" }] })).unwrap();
+    assert_eq!(tool_json(&mut s, "profile", json!({ "name": "Short" }))["complete"], true);
+    assert_eq!(tool_json(&mut s, "profile", json!({ "name": "Long" }))["complete"], false);
+}
+
+/// A folder larger than inspect lists is given as a window around the open file, numbered as file.openAt takes it,
+/// at either end.
+#[test]
+fn a_large_folder_is_listed_around_the_open_file() {
+    let (d, mut s) = setup("window");
+    for i in 0..1100 {
+        std::fs::copy(d.0.join("in/t.png"), d.0.join(format!("in/f{i:04}.png"))).unwrap();
+    }
+    for name in ["f0000.png", "t.png", "f0600.png"] {
+        run(&mut s, "file.open", json!({ "path": name })).unwrap();
+        let report = tool_json(&mut s, "inspect", json!({}));
+        let folder: Vec<&str> = report["folder"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+        let (from, index, count) =
+            (report["folder_from"].as_u64().unwrap(), report["folder_index"].as_u64().unwrap(), report["folder_count"].as_u64().unwrap());
+        assert_eq!(count as usize, s.session().folder().len());
+        assert!(folder.len() < count as usize, "{name}: the window is smaller than the folder");
+        assert_eq!(folder[(index - from) as usize], name);
+        assert_eq!(report["file"], name);
+        // The first and the last listed, opened by their numbers.
+        for (i, listed) in [(0, folder[0]), (folder.len() - 1, folder[folder.len() - 1])] {
+            run(&mut s, "file.openAt", json!({ "index": from as usize + i })).unwrap();
+            assert!(s.session().doc().unwrap().path.ends_with(listed), "{name}: {listed}");
+        }
     }
 }

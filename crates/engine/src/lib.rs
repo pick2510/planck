@@ -341,7 +341,9 @@ impl Session {
     }
 
     /// Limits which files on disk this session reads (see [`folder::ReadGuard`]); applies to files opened from now
-    /// on, their folders and the analyses beside them.
+    /// on, their folders and the analyses beside them. A folder already open keeps its list and the guard it was read
+    /// with (a later file.openAt or browse in it too) until a file is opened anew ([`Session::open`],
+    /// [`Session::open_files`]): set it before the first open.
     pub fn set_read_guard(&mut self, guard: folder::ReadGuard) {
         self.read_guard = guard;
     }

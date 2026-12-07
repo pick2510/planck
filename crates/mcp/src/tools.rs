@@ -56,12 +56,13 @@ pub(crate) fn list() -> Value {
                 "id": { "type": "string", "description": "The command's id, e.g. file.open or view.mode." },
                 "params": { "type": "object", "description": "Its parameters, e.g. {\"path\": \"IR_0001.jpg\"}." }
             } },
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
+            // It can replace a file in the write root (an export over an earlier one).
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false },
         },
         {
             "name": "inspect",
             "title": "Inspect the open thermogram",
-            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, and each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation).",
+            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation), the differences between them, the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i; folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         },
@@ -118,7 +119,7 @@ pub(crate) fn call(server: &mut Server, name: &str, args: &Map<String, Value>) -
     let mut content = match name {
         "list_commands" => list_commands(&server.session, args),
         "run_command" => run_command(server, args),
-        "inspect" => inspect(&server.session),
+        "inspect" => inspect(&server.session, server.access.read_root()),
         "temperature_at" => temperature_at(&server.session, args),
         "profile" => profile(&server.session, args),
         "histogram" => histogram(&server.session, args),
@@ -211,7 +212,13 @@ fn string<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>
 fn count(args: &Map<String, Value>, key: &str) -> Result<Option<usize>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).map(Some).ok_or_else(|| format!("{key}: a whole number from 0, not {v}")),
+        // A whole number written as a float (`1.0`) is one too.
+        Some(v) => v
+            .as_u64()
+            .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f < u64::MAX as f64).map(|f| f as u64))
+            .and_then(|n| usize::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| format!("{key}: a whole number from 0, not {v}")),
     }
 }
 
@@ -439,7 +446,10 @@ fn doc(s: &Session) -> Result<&planck_engine::Doc, String> {
     s.doc().ok_or_else(|| "no file is open: run_command file.open {\"path\": …} first".to_owned())
 }
 
-fn inspect(s: &Session) -> Result<Vec<Value>, String> {
+/// The most of a folder's files `inspect` lists (around the open one), so a reply stays a reasonable size.
+const FOLDER_LISTED: usize = 1000;
+
+fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, String> {
     let d = doc(s)?;
     let t = &d.t;
     let readings = s.readings();
@@ -464,8 +474,26 @@ fn inspect(s: &Session) -> Result<Vec<Value>, String> {
         })
         .collect();
     let v = s.view();
+    let from_root = |p: &std::path::Path| p.strip_prefix(server_root).unwrap_or(p).to_path_buf();
+    let index = s.folder().iter().position(|p| *p == d.path);
+    let from = index.unwrap_or(0).saturating_sub(FOLDER_LISTED / 2).min(s.folder().len().saturating_sub(FOLDER_LISTED));
+    let folder: Vec<_> = s.folder().iter().skip(from).take(FOLDER_LISTED).collect();
     pretty(&json!({
-        "file": d.path,
+        // Named from the read root, as the folder's files.
+        "file": from_root(&d.path),
+        // The folder's thermograms as file.openAt numbers them (from 0), and the open one's place. A large folder is
+        // given around the open file (`folder_from`: the number of the first one given; `folder_count`: all).
+        "folder": folder.iter().map(|p| from_root(p)).collect::<Vec<_>>(),
+        "folder_from": from,
+        "folder_count": s.folder().len(),
+        "folder_index": index,
+        // The parallax fit (photo alignment): its outcome is here, not in the status.
+        "fit": match s.fit_status() {
+            planck_engine::FitStatus::NotNeeded => json!({ "state": "not needed" }),
+            planck_engine::FitStatus::Running => json!({ "state": "running" }),
+            planck_engine::FitStatus::Done(_) => json!({ "state": "done" }),
+            planck_engine::FitStatus::Failed(e) => json!({ "state": "failed", "error": e }),
+        },
         "format": t.format,
         "width": t.width(),
         "height": t.height(),
@@ -510,7 +538,9 @@ fn target(s: &Session, args: &Map<String, Value>) -> Result<Option<usize>, Strin
 fn profile(s: &Session, args: &Map<String, Value>) -> Result<Vec<Value>, String> {
     let i = target(s, args)?.ok_or("index or name is required (a line or polyline)")?;
     let samples = s.profile(i)?;
-    pretty(&json!({ "samples": samples }))
+    // Cut short past the most samples a profile takes (as the viewer says it): the samples are those of its start.
+    let complete = doc(s)?.measurements.get(i).and_then(|m| m.shape.path()).is_none_or(|p| planck_thermogram::measure::profile_complete(&p));
+    pretty(&json!({ "samples": samples, "complete": complete }))
 }
 
 fn histogram(s: &Session, args: &Map<String, Value>) -> Result<Vec<Value>, String> {

@@ -703,9 +703,11 @@ fn mcp(read_root: &Path, write_root: &Path, open: Option<&Path>) -> Result<(), S
     if let Some(file) = open {
         // From the current folder, as every other file argument (a path given to the server is from its root).
         let file = std::path::absolute(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        // As it is: a name that isn't UTF-8 can't go through JSON, and a lossy one could name another file.
+        let file = file.to_str().ok_or_else(|| format!("{}: --open takes a path that is UTF-8", file.display()))?.to_owned();
         // As a tool call through the protocol, so it runs under the same last-resort guard as the agent's calls.
         let call = serde_json::json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": { "name": "run_command",
-            "arguments": { "id": "file.open", "params": { "path": file.to_string_lossy() } } } });
+            "arguments": { "id": "file.open", "params": { "path": file } } } });
         let reply = server.handle(&call).unwrap_or_default();
         if let Some(e) = reply["error"]["message"].as_str() {
             return Err(e.to_owned());

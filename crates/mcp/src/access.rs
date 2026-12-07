@@ -129,6 +129,10 @@ impl Access {
                 if std::fs::symlink_metadata(&entry).is_ok_and(|m| m.file_type().is_symlink()) {
                     return Err(format!("{} is a link; give the file it points to, or another name", path.display()));
                 }
+                // Nor anything but a file: writing to a FIFO waits for a reader, and would hang the server.
+                if std::fs::symlink_metadata(&entry).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+                    return Err(format!("{} is not a plain file; give another name", path.display()));
+                }
                 entry
             }
         };
