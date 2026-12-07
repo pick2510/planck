@@ -283,29 +283,64 @@ pub(crate) fn key(path: &Path) -> PathBuf {
     }
 }
 
-/// `path` (absolute) as the system finds it: its longest leading part that is there, with links followed, and the
-/// rest by name. That rest begins at a name not there at all, so it holds no link. `None` when the part there can't
-/// be resolved (a dangling link, a folder that can't be read). Where links can't be resolved at all (WASI), by name.
+/// `path` (absolute) as the system finds it, part by part: each folder that is there with its links followed, each
+/// name not there by name (a `..` after it takes it off again, and what follows is followed on disk once more).
+/// `None` when a part there can't be resolved (a dangling link, a folder that can't be entered). Where links can't
+/// be resolved at all (WASI), by name.
 fn resolved(path: &Path) -> Option<PathBuf> {
     // No links can be followed here: by name.
     if cfg!(target_os = "wasi") {
         return Some(lexical(path));
     }
-    let parts: Vec<Component> = path.components().collect();
+    let mut parts: Vec<Component> = path.components().collect();
     // Up to its folder: a link as the file itself is the file's own name.
-    for n in (1..parts.len()).rev() {
-        let lead: PathBuf = parts.iter().take(n).collect();
-        if let Ok(real) = std::fs::canonicalize(&lead) {
-            let rest: PathBuf = parts.iter().skip(n).collect();
-            return Some(lexical(&plain(real).join(rest)));
+    let name = match parts.last() {
+        Some(Component::Normal(n)) => {
+            let n = n.to_os_string();
+            parts.pop();
+            Some(n)
         }
-        // Only past a name not there at all; anything else (a link to nothing, a folder that can't be entered)
-        // can't be resolved.
-        if !std::fs::symlink_metadata(&lead).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-            return None;
+        _ => None,
+    };
+    let mut at = PathBuf::new();
+    // Names below `at` that aren't there.
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    for c in parts {
+        match c {
+            Component::Prefix(_) | Component::RootDir => at.push(c.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // Out of a name not there; else the folder's own parent, as the system takes `..`.
+                if missing.pop().is_none() {
+                    at.pop();
+                }
+            }
+            Component::Normal(n) if missing.is_empty() => {
+                let next = at.join(n);
+                match std::fs::symlink_metadata(&next) {
+                    // `at` is resolved already: only a link needs following.
+                    Ok(m) if m.file_type().is_symlink() => {
+                        let real = plain(std::fs::canonicalize(&next).ok()?);
+                        if !std::fs::metadata(&real).is_ok_and(|m| m.is_dir()) {
+                            return None;
+                        }
+                        at = real;
+                    }
+                    Ok(m) if m.is_dir() => at = next,
+                    // A file can't be climbed out of (the system refuses `a.tiff/..`).
+                    Ok(_) => return None,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(n.to_os_string()),
+                    Err(_) => return None,
+                }
+            }
+            Component::Normal(n) => missing.push(n.to_os_string()),
         }
     }
-    None
+    at.extend(missing);
+    if let Some(n) = name {
+        at.push(n);
+    }
+    Some(at)
 }
 
 /// `path` as the system resolved it, without Windows's `\\?\` before a drive letter (as a path is otherwise

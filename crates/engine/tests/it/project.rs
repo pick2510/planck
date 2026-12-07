@@ -803,14 +803,21 @@ fn a_dot_dot_after_a_link_never_names_another_file() {
     let files = read(&p)["files"].as_array().unwrap().clone();
     assert_eq!(files.len(), 2, "{files:?}");
     assert!(files[1]["path"].as_str().unwrap().contains("archive"), "{files:?}");
-    // Through a dangling link: as given, so the survey's project isn't taken for it.
+    // Through a dangling link: no file is taken in through it (it could come to name one listed already).
     std::os::unix::fs::symlink(dir.join("nowhere"), survey.join("dangling")).unwrap();
-    let before = std::fs::read(&p).unwrap();
-    let through = survey.join("dangling").join("..").join("p.planck-project.json");
-    // Nor is a file through it taken in: it could come to name one listed already.
     let e = s.run("project.add", &json!({"paths": [survey.join("dangling").join("..").join("a.tiff")]})).unwrap_err();
     assert!(e.contains("can't be followed"), "{e}");
+    // Out of a name not there and back into a link: followed again (survey/missing/../link/.. is the archive), so
+    // the survey's project is not replaced for it.
+    let back = survey.join("missing").join("..").join("link").join("..").join("p.planck-project.json");
+    let before = std::fs::read(&p).unwrap();
     s.run("project.close", &Value::Null).unwrap();
+    s.run("project.new", &json!({"path": back, "replace": true})).unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), before, "the survey's project untouched");
+    assert!(archive.join("p.planck-project.json").exists(), "written where the path leads");
+    s.run("project.close", &Value::Null).unwrap();
+    // A project path through the dangling link: as given, so the survey's project isn't taken for it.
+    let through = survey.join("dangling").join("..").join("p.planck-project.json");
     assert!(s.run("project.new", &json!({"path": through, "replace": true})).is_err());
     assert!(Session::default().run("project.open", &json!({"path": through})).is_err());
     assert_eq!(std::fs::read(&p).unwrap(), before);

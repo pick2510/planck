@@ -103,7 +103,8 @@ it belongs to, what is refused) holds for it.
   sidecar). *Save analysis as…* still writes a sidecar where asked; to the project's own name it saves into the
   project. An analysis is never saved over a project (also one named as a sidecar, also with `"replace": true`),
   nor over a file larger than any analysis (16 MiB), which planck can't tell from one. The thermograms and their
-  sidecars are never written. A project opened through a link is saved to the file linked to; if a link in its path is pointed elsewhere
+  sidecars are never written. A project opened through a link to it is saved to the file the link led to when it was opened (pointing the link
+  elsewhere later doesn't move it); if a link in its path is pointed elsewhere
   after it was opened, a save writes nothing and says so (open it again; where planck can resolve links, so not in a
   WebAssembly build).
 - **Kept, not written over.** An analysis the project holds that this file refuses (another image's, a newer
