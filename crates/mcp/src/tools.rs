@@ -51,7 +51,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "run_command",
             "title": "Run a planck command",
-            "description": "Runs one command by id with its parameters (a JSON object with only the keys list_commands gives), and waits for the background work it starts. Paths are checked against the server's read and write roots.",
+            "description": "Runs one command by id with its parameters (a JSON object with only the keys list_commands gives; file.openAt also takes `name`, the name inspect listed for that index, to have the index checked), and waits for the background work it starts. Paths are checked against the server's read and write roots.",
             "inputSchema": { "type": "object", "required": ["id"], "properties": {
                 "id": { "type": "string", "description": "The command's id, e.g. file.open or view.mode." },
                 "params": { "type": "object", "description": "Its parameters, e.g. {\"path\": \"IR_0001.jpg\"}." }
@@ -62,7 +62,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "inspect",
             "title": "Inspect the open thermogram",
-            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation), the differences between them, the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i; folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
+            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation), the differences between them, the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i (give its name too, as `name`, to have the index checked against the folder now); folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         },
@@ -245,6 +245,28 @@ fn list_commands(s: &Session, args: &Map<String, Value>) -> Result<Vec<Value>, S
 /// The command's parameters with its path resolved within the roots (see [`crate::access`]).
 fn admit(server: &Server, id: &str, mut params: Map<String, Value>) -> Result<Map<String, Value>, String> {
     let spec = cmd::find(id).ok_or_else(|| format!("unknown command {id:?} (list_commands lists them)"))?;
+    // file.openAt with the name inspect gave for that number: checked against the folder now (a search may have
+    // changed its list since), so a number from an older reply never opens another file. Taken off before the engine.
+    // (null is no name; with no file open the engine says so itself.)
+    if id == "file.openAt"
+        && let Some(name) = params.remove("name").filter(|n| !n.is_null())
+        && server.session.doc().is_some()
+    {
+        let name = name.as_str().ok_or("name: the name inspect gave in `folder`")?;
+        let index = count(&params, "index")?.ok_or("index is required")?;
+        let root = server.access.read_root();
+        let now = server.session.folder().get(index).map(|p| listed(p, root));
+        if now.as_deref() != Some(name) {
+            return Err(match now {
+                Some(now) => format!("file.openAt: number {index} is {now}, not {name}; inspect again"),
+                None => format!("file.openAt: the folder holds {} files, so none is number {index}; inspect again", server.session.folder().len()),
+            });
+        }
+        // Names that aren't UTF-8 may list alike: such a name can't tell its file from another.
+        if server.session.folder().iter().filter(|p| listed(p, root) == name).count() > 1 {
+            return Err(format!("file.openAt: more than one file lists as {name}, so the name can't check number {index}; give the index alone"));
+        }
+    }
     let kind = match crate::access::files(id) {
         Some(Files::Read) => Kind::Read,
         Some(Files::Write) => Kind::Write,
@@ -446,6 +468,12 @@ fn doc(s: &Session) -> Result<&planck_engine::Doc, String> {
     s.doc().ok_or_else(|| "no file is open: run_command file.open {\"path\": …} first".to_owned())
 }
 
+/// A file as `inspect` names it: from the read root, as text (a name that isn't UTF-8 shown with replacement
+/// characters; its number still picks it).
+fn listed(p: &std::path::Path, root: &std::path::Path) -> String {
+    p.strip_prefix(root).unwrap_or(p).to_string_lossy().into_owned()
+}
+
 /// The most of a folder's files `inspect` lists (around the open one), so a reply stays a reasonable size.
 const FOLDER_LISTED: usize = 1000;
 
@@ -474,7 +502,7 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
         })
         .collect();
     let v = s.view();
-    let from_root = |p: &std::path::Path| p.strip_prefix(server_root).unwrap_or(p).to_path_buf();
+    let from_root = |p: &std::path::Path| listed(p, server_root);
     let index = s.folder().iter().position(|p| *p == d.path);
     let from = index.unwrap_or(0).saturating_sub(FOLDER_LISTED / 2).min(s.folder().len().saturating_sub(FOLDER_LISTED));
     let folder: Vec<_> = s.folder().iter().skip(from).take(FOLDER_LISTED).collect();

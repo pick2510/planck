@@ -286,7 +286,13 @@ fn inspect_gives_the_folder_and_the_fit_and_floats_count() {
     assert_eq!(folder[index], "t.png", "{folder:?}");
     // The other one, by the number inspect gave it (its place in the list, from `folder_from`).
     let other = report["folder_from"].as_u64().unwrap() as usize + folder.iter().position(|f| *f == "u.png").unwrap();
-    run(&mut s, "file.openAt", json!({ "index": other })).unwrap();
+    // A name that isn't the one at that number now is refused, and nothing opens.
+    let e = run(&mut s, "file.openAt", json!({ "index": other, "name": "t.png" })).unwrap_err();
+    assert!(e.contains("inspect again"), "{e}");
+    // A null name is no name.
+    run(&mut s, "file.openAt", json!({ "index": index, "name": null })).unwrap();
+    assert!(s.session().doc().unwrap().path.ends_with("t.png"));
+    run(&mut s, "file.openAt", json!({ "index": other, "name": "u.png" })).unwrap();
     assert!(s.session().doc().unwrap().path.ends_with("u.png"));
     // A file with no photo needs no alignment.
     assert_eq!(report["fit"]["state"], "not needed", "{}", report["fit"]);
@@ -668,4 +674,21 @@ fn a_large_folder_is_listed_around_the_open_file() {
             assert!(s.session().doc().unwrap().path.ends_with(listed), "{name}: {listed}");
         }
     }
+}
+
+/// A file whose name isn't UTF-8 is listed (as text), and inspect still answers.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_utf8_is_listed() {
+    use std::os::unix::ffi::OsStrExt;
+    let (d, mut s) = setup("not-utf8");
+    std::fs::copy(d.0.join("in/t.png"), d.0.join("in").join(std::ffi::OsStr::from_bytes(b"bad-\xff.png"))).unwrap();
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    let report = tool_json(&mut s, "inspect", json!({}));
+    assert_eq!(report["folder_count"], 2, "{report}");
+    // Listed as text, and its number and listed name open it.
+    let folder: Vec<&str> = report["folder"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    let i = folder.iter().position(|f| f.contains('\u{FFFD}')).unwrap();
+    run(&mut s, "file.openAt", json!({ "index": i, "name": folder[i] })).unwrap();
+    assert!(s.session().doc().unwrap().path.file_name().unwrap().as_bytes().starts_with(b"bad-"));
 }
