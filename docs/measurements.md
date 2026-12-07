@@ -71,7 +71,8 @@ exactly those pixels.
 The polygon runs along the pixels' edges and turns only at their corners. Holes, and parts that touch only at a
 corner, are joined to the outline by a line out and back along the same path: the even-odd rule counts it twice,
 so it changes nothing. A region whose outline would need more than 20 000 corners is refused (another tolerance or
-pixel may give a simpler one); a hot or cold spot left out for that is named in the status. Once added, the polygon
+pixel may give a simpler one); a hot or cold spot left out for that is named in the status. Regions are found
+only on images at most 16 777 216 (2²⁴) pixels wide and high, where every corner is exact. Once added, the polygon
 is like any other: moved, edited and saved as one. Dragging a corner moves every pass of the outline through that
 place together, so the lines out to holes and back stay matched.
 

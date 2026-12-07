@@ -140,3 +140,17 @@ fn spots_are_the_regions_beyond_a_threshold_hottest_first() {
     assert_eq!(region::percentile(&ramp, 0.0), Some(0.0));
     assert_eq!(region::percentile(&ramp, 1.0), Some(99.0));
 }
+
+#[test]
+fn an_outline_is_traced_only_where_its_corners_are_exact() {
+    // One pixel at the far end of a row: at 2^24 pixels its corners are still whole f32 numbers; one more, and the
+    // far corner (2^24 + 1) is not, so no outline is given rather than one through other pixels.
+    let row = |w: usize| {
+        let mut on = vec![false; w];
+        on[w - 1] = true;
+        Mask { width: w, height: 1, on }
+    };
+    let fits = region::outline(&row(1 << 24)).expect("traced");
+    assert!(matches!(fits, Shape::Polygon { ref points } if points.iter().all(|&(x, _)| x == ((1 << 24) - 1) as f32 || x == (1 << 24) as f32)));
+    assert_eq!(region::outline(&row((1 << 24) + 1)), None);
+}

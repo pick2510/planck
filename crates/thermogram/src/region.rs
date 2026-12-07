@@ -129,8 +129,12 @@ pub fn percentile(t: &Thermogram, fraction: f64) -> Option<f32> {
 /// The polygon that reads exactly `mask`'s pixels: the pixel edges between the mask and the rest, as rings (the
 /// outline and those of any holes) with only their corners; rings after the first are reached from its first corner
 /// and back again along the same line, which the even-odd rule cancels (both ways give the same crossings). `None`
-/// for an empty mask, or one whose outline would have more than [`MAX_CORNERS`] corners.
+/// for an empty mask, one whose outline would have more than [`MAX_CORNERS`] corners, or one more than 2^24 pixels
+/// wide or high (beyond that, `f32` corners would no longer lie exactly on pixel edges).
 pub fn outline(mask: &Mask) -> Option<Shape> {
+    if mask.width.max(mask.height) > 1 << 24 {
+        return None;
+    }
     // Each boundary edge, directed so that the mask lies on its left (y grows downwards: on its right as seen on
     // screen); keyed by its start corner.
     let mut from: HashMap<(i64, i64), Vec<(i64, i64)>> = HashMap::new();

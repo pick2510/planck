@@ -95,36 +95,39 @@ pub(crate) fn points_in(shape: &Shape) -> usize {
     }
 }
 
-/// At least as many bytes as [`shape_json`] takes written without spaces, counted only up to a little past `limit`.
+/// The bytes [`shape_json`] takes written without spaces, exactly; counted only up to a little past `limit`, where
+/// it stops (no more work than that room allows, and no text kept).
 pub(crate) fn saved_len(shape: &Shape, limit: u64) -> u64 {
-    // Each number as `num` writes it (its shortest form, which serde_json writes no longer), and ".0" more where it
-    // is whole; then "[x,y]," around a pair.
+    // Bytes written, not kept.
     struct Count(u64);
-    impl std::fmt::Write for Count {
-        fn write_str(&mut self, s: &str) -> std::fmt::Result {
-            self.0 += s.len() as u64;
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len() as u64;
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
     }
-    let pair = |x: f32, y: f32| {
-        let mut c = Count(0);
-        let _ = std::fmt::Write::write_fmt(&mut c, format_args!("{x}{y}"));
-        let whole = |v: f32| if v.fract() == 0.0 { 2 } else { 0 };
-        c.0 + 4 + whole(x) + whole(y)
-    };
+    let mut c = Count(0);
     match shape {
         Shape::Polygon { points } | Shape::Polyline { points } => {
-            let mut n = 16;
+            // `{"polygon":[` … `]}`, or `[` … `]`; then `[x,y]` for each point, with a comma between them.
+            c.0 = if matches!(shape, Shape::Polygon { .. }) { 14 } else { 2 } + points.len().saturating_sub(1) as u64;
             for &(x, y) in points {
-                n += pair(x, y);
-                if n > limit {
+                c.0 += 3;
+                let _ = serde_json::to_writer(&mut c, &num(x));
+                let _ = serde_json::to_writer(&mut c, &num(y));
+                if c.0 > limit {
                     break;
                 }
             }
-            n
         }
-        _ => 160,
+        _ => {
+            let _ = serde_json::to_writer(&mut c, &shape_json(shape));
+        }
     }
+    c.0
 }
 
 /// Part of a sidecar quoted in a message: at most 40 characters (a hostile sidecar may hold megabytes in one).

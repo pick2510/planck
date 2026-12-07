@@ -1520,3 +1520,42 @@ fn an_addition_that_would_make_the_analysis_too_large_to_save_is_refused() {
     assert!(e.contains("too large to save"), "{e}");
     s.analysis_text().unwrap();
 }
+
+#[test]
+fn a_reshape_that_saves_longer_is_checked_however_its_numbers_look() {
+    // Corners at x = 1e-7 are saved as "1e-7"; moved to 0.123456 they take twice as much, though the number looks
+    // shorter written out in full ("0.0000001"). Polygons of such corners (a rectangle gone round an odd number of
+    // times, so it holds its pixels) fill the analysis, then each is moved.
+    let dir = temp_dir("saves-longer");
+    let file = dir.join("small.tiff");
+    plain::write_tiff(&Thermogram::new(8, 8, vec![20.0; 64], SourceFormat::Tiff).unwrap(), &file).unwrap();
+    let mut s = opened(&file);
+    let rectangle = |left: f32| -> Vec<[f32; 2]> { (0..4 * 4999).map(|i| [[left, 1.0], [5.0, 1.0], [5.0, 5.0], [left, 5.0]][i % 4]).collect() };
+    let item = |left: f32| json!({"shape": {"polygon": rectangle(left)}});
+    let mut added = 0;
+    for batch in [10, 1] {
+        loop {
+            let items: Vec<Value> = (0..batch).map(|_| item(1e-7)).collect();
+            match s.run("measure.add", &json!({ "items": items })) {
+                Ok(_) => added += batch,
+                Err(e) => {
+                    assert!(e.contains("too large to save"), "{e}");
+                    break;
+                }
+            }
+            assert!(added < 500, "never refused");
+        }
+    }
+    let mut moved = 0;
+    let refusal = loop {
+        assert!(moved < added, "every one moved");
+        match s.run("measure.setShape", &json!({"index": moved, "shape": item(0.123_456)["shape"]})) {
+            Ok(_) => moved += 1,
+            Err(e) => break e,
+        }
+    };
+    assert!(refusal.contains("too large to save"), "{refusal}");
+    s.analysis_text().unwrap();
+    // Moved back, it is taken again however full the analysis is.
+    s.run("measure.setShape", &json!({"index": 0, "shape": item(1e-7)["shape"]})).unwrap();
+}
