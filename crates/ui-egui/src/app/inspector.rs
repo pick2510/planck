@@ -420,6 +420,7 @@ impl App {
         let mut edited: Option<Radiometry> = None;
         let mut u_edited: Option<Uncertainties> = None;
         let u = *self.session.uncertainties();
+        let show_u = self.uncertainty_shown();
         let mut reset = false;
         if let Some(r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) {
             let shown = card(ui, "Parameters", hidden, focus_params, |ui| {
@@ -428,18 +429,20 @@ impl App {
                 let span = span_symbol(unit);
                 let temp_scale = f64::from(unit.span_from_celsius(1.0));
                 egui::Grid::new("params").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
-                    ui.label("");
-                    ui.label("");
-                    ui.label(egui::RichText::new("±").color(tk.muted)).on_hover_text(
-                        "Standard uncertainties (k = 1) you assume for the parameters. Given any, each temperature shows \
+                    if show_u {
+                        ui.label("");
+                        ui.label("");
+                        ui.label(egui::RichText::new("±").color(tk.muted)).on_hover_text(
+                            "Standard uncertainties (k = 1) you assume for the parameters. Given any, each temperature shows \
                          the uncertainty propagated from them (± on readings and under the pointer, and the uncertainty \
                          map): an estimate from your assumptions, not the camera's accuracy.",
-                    );
-                    ui.end_row();
+                        );
+                        ui.end_row();
+                    }
                     let l = ui.label("Emissivity");
                     ui.add(egui::DragValue::new(&mut e.emissivity).speed(0.005).range(0.01..=1.0).clamp_existing_to_range(false).fixed_decimals(3))
                         .labelled_by(l.id);
-                    if let Some(v) = uncertainty_field(ui, "the emissivity", u.emissivity, 1.0, 0.001, 3, "") {
+                    if show_u && let Some(v) = uncertainty_field(ui, "the emissivity", u.emissivity, 1.0, 0.001, 3, "") {
                         un.emissivity = v;
                     }
                     ui.end_row();
@@ -456,19 +459,23 @@ impl App {
                                 .suffix(" m"),
                         )
                         .labelled_by(l.id);
-                        if let Some(v) = uncertainty_field(ui, "the distance", u.distance_m, 1.0, 0.05, 2, " m") {
+                        if show_u && let Some(v) = uncertainty_field(ui, "the distance", u.distance_m, 1.0, 0.05, 2, " m") {
                             un.distance_m = v;
                         }
                         ui.end_row();
                     }
                     temperature_field(ui, "Reflected temperature", &mut e.reflected_c, unit);
-                    if let Some(v) = uncertainty_field(ui, "the reflected temperature", u.reflected_k, temp_scale, 0.1, 1, &format!(" {span}")) {
+                    if show_u
+                        && let Some(v) = uncertainty_field(ui, "the reflected temperature", u.reflected_k, temp_scale, 0.1, 1, &format!(" {span}"))
+                    {
                         un.reflected_k = v;
                     }
                     ui.end_row();
                     if atmosphere {
                         temperature_field(ui, "Air temperature", &mut e.atmosphere_c, unit);
-                        if let Some(v) = uncertainty_field(ui, "the air temperature", u.atmosphere_k, temp_scale, 0.1, 1, &format!(" {span}")) {
+                        if show_u
+                            && let Some(v) = uncertainty_field(ui, "the air temperature", u.atmosphere_k, temp_scale, 0.1, 1, &format!(" {span}"))
+                        {
                             un.atmosphere_k = v;
                         }
                         ui.end_row();
@@ -488,7 +495,7 @@ impl App {
                         {
                             e.humidity = rh / 100.0;
                         }
-                        if let Some(v) = uncertainty_field(ui, "the relative humidity", u.humidity, 100.0, 0.5, 0, " %") {
+                        if show_u && let Some(v) = uncertainty_field(ui, "the relative humidity", u.humidity, 100.0, 0.5, 0, " %") {
                             un.humidity = v;
                         }
                         ui.end_row();
@@ -502,7 +509,7 @@ impl App {
                             .fixed_decimals(3),
                     )
                     .labelled_by(l.id);
-                    if let Some(v) = uncertainty_field(ui, "the window transmission", u.window_transmission, 1.0, 0.001, 3, "") {
+                    if show_u && let Some(v) = uncertainty_field(ui, "the window transmission", u.window_transmission, 1.0, 0.001, 3, "") {
                         un.window_transmission = v;
                     }
                     ui.end_row();

@@ -860,9 +860,10 @@ fn a_peek_opens_over_the_picture() {
     // A click on the peek's empty part, over the picture, reaches neither the picture nor closes it.
     h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [4, 3] }] })).unwrap();
     h.run_steps(2);
-    // Below the Spot button, on its group's caption, which does nothing.
+    // Below the Spot button, on its group's caption, which does nothing (just under the button: the tab may fit
+    // the window, with no scroll bar below the captions).
     let spot = h.get_by_role_and_label(Role::Button, "Spot").rect();
-    click_at(&mut h, egui::pos2(spot.center().x, spot.bottom() + 22.0));
+    click_at(&mut h, egui::pos2(spot.center().x, spot.bottom() + 12.0));
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "Spot").is_some(), "still open");
     assert_eq!(h.state().session().doc().unwrap().measurements.len(), 1);
@@ -1236,6 +1237,8 @@ fn in_a_browser_files_come_as_bytes_and_leave_as_downloads() {
     for s in [&mut h, &mut desktop] {
         s.state_mut().command("params.uncertainty", &json!({ "emissivity": 0.02 })).unwrap();
     }
+    // Uncertainties given: the Uncertainty group shows, though the tools are off.
+    h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Uncertainty\nmap…").click();
     h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Download").click();
@@ -2282,6 +2285,16 @@ fn uncertainties_are_typed_in_the_parameters_card_and_shown_as_a_map() {
     settle(&mut h);
     h.get_by_role_and_label(Role::Tab, "Measure").click();
     h.run_steps(2);
+    // Off by default: no Uncertainty group, no ± column, until shown from the View tab.
+    assert!(h.query_by_role_and_label(Role::Button, "Uncertainty\nmap").is_none(), "hidden by default");
+    assert!(h.query_by_label("Uncertainty of the emissivity").is_none(), "no ± column");
+    h.get_by_role_and_label(Role::Tab, "View").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Uncertainty").click();
+    h.run_steps(2);
+    assert!(h.state().uncertainty_shown());
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
     // Nothing given: no map, nothing to clear.
     assert!(h.get_by_role_and_label(Role::Button, "Uncertainty\nmap").accesskit_node().is_disabled());
     assert!(h.get_by_role_and_label(Role::Button, "No uncertainties").accesskit_node().is_disabled());
@@ -2985,4 +2998,28 @@ fn a_project_is_named_in_the_header_and_its_files_fill_the_strip() {
     assert!(h.query_by_label_contains("survey ›").is_none());
     assert_eq!(h.state().session().folder().len(), 3);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_uncertainty_tools_are_off_until_turned_on_or_asked_for() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    assert!(!h.state().uncertainty_shown(), "off by default");
+    h.state_mut().command("ui.uncertainty", &json!({ "on": true })).unwrap();
+    assert!(h.state().uncertainty_shown());
+    h.state_mut().command("ui.uncertainty", &json!({ "on": false })).unwrap();
+    assert!(!h.state().uncertainty_shown());
+    // Asked for: shown, and kept on.
+    h.state_mut().command("ui.uncertainties", &json!(null)).unwrap();
+    h.run_steps(2);
+    assert!(h.state().uncertainty_shown());
+    assert!(h.query_by_label("Uncertainty of the emissivity").is_some(), "the ± column");
+    // Off again, but uncertainties given: still shown, so they can be changed or cleared, and asking for them
+    // leaves the setting off.
+    h.state_mut().command("ui.uncertainty", &json!({ "on": false })).unwrap();
+    h.state_mut().command("params.uncertainty", &json!({ "emissivity": 0.02 })).unwrap();
+    assert!(h.state().uncertainty_shown());
+    h.state_mut().command("ui.uncertainties", &json!(null)).unwrap();
+    h.state_mut().command("params.uncertaintyClear", &json!(null)).unwrap();
+    assert!(!h.state().uncertainty_shown());
 }
