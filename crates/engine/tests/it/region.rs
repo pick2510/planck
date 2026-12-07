@@ -254,6 +254,17 @@ fn own_parameters_that_give_no_temperature_are_taken_and_said() {
     assert!(msg.contains("(no temperatures: "), "{msg}");
     assert!(s.readings()[0].0.is_none());
     assert!(s.readings()[2].0.is_some(), "the others still read");
+    // Said as well when added or pasted with them.
+    let item = json!({ "items": [{ "shape": [1, 1], "name": "Far", "parameters": { "emissivity": 0.01, "distance": 1e7 } }] });
+    let msg = s.run("measure.add", &item).unwrap();
+    assert!(msg.contains("Far is read with local") && msg.contains("(no temperatures: "), "{msg}");
+    assert!(s.readings().last().unwrap().0.is_none(), "Far reads nothing");
+    let fine = json!({ "items": [{ "shape": [3, 1], "name": "Near", "parameters": { "emissivity": 0.8 } }] });
+    let msg = s.run("measure.add", &fine).unwrap();
+    assert!(!msg.contains("read with local"), "nothing to warn of: {msg}");
+    let item = json!({ "cmd": "measure.add", "params": { "items": [{ "shape": [2, 1], "name": "Farther", "parameters": { "emissivity": 0.01, "distance": 1e7 } }] } });
+    let msg = s.paste_text(&item.to_string()).unwrap();
+    assert!(msg.contains("(no temperatures: "), "{msg}");
 }
 
 #[test]

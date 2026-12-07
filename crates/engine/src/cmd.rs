@@ -644,13 +644,25 @@ static COMMANDS: &[CommandSpec] = &[
             if n == before + added.len() {
                 for (k, change) in own.iter().enumerate() {
                     let Some(change) = change else { continue };
-                    if let Err(e) = s.set_region_params(before + k, change) {
-                        let name = s
-                            .doc()
-                            .and_then(|d| d.measurements.get(before + k))
-                            .map(planck_thermogram::Measurement::display_label)
-                            .unwrap_or_default();
-                        msg += &format!("; {name} is read with the image's parameters ({e})");
+                    match s.set_region_params(before + k, change) {
+                        // Taken, but they leave it no temperatures: said as when set alone.
+                        Ok(set) => {
+                            let unusable = s.doc().is_some_and(|d| {
+                                let p = d.measurements.get(before + k).and_then(|m| m.parameters);
+                                matches!((p, d.t.metadata.radiometry), (Some(p), Some(r)) if p.applied_to(r).problem().is_some())
+                            });
+                            if unusable {
+                                msg += &format!("; {set}");
+                            }
+                        }
+                        Err(e) => {
+                            let name = s
+                                .doc()
+                                .and_then(|d| d.measurements.get(before + k))
+                                .map(planck_thermogram::Measurement::display_label)
+                                .unwrap_or_default();
+                            msg += &format!("; {name} is read with the image's parameters ({e})");
+                        }
                     }
                 }
             }
