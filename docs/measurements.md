@@ -124,16 +124,17 @@ a diagonal only clips may get none, and a pixel may be sampled more than once, w
 steep segment. All the statistics are taken over the samples, so such a pixel counts once for each
 sample. A profile has at most 100 000 samples.
 
-## A measurement's own parameters
+## Local parameters
 
-A measurement can be read with its own emissivity, reflected temperature and distance instead of the image's, for an
-object unlike the rest of the scene: a shiny pipe on a painted wall, say (`measure.setParameters`, or Own
+A measurement can be read with a local emissivity, reflected temperature and distance instead of the image's, for an
+object unlike the rest of the scene: a shiny pipe on a painted wall, say (`measure.setParameters`, or Local
 parameters in the Parameters card). Its pixels' temperatures are then recomputed from the raw values with the
 image's parameters, but with each one it gives in their place; those it leaves out follow the image's, also when
 they change later. Everything about the measurement uses them: its reading and percentiles, its histogram, a line's
-profile, the uncertainties propagated, its differences, and the statistics saved. The image, the colour scale and
-the temperature under the pointer stay the image's. Only radiometric files can do this; a distance needs a file with
-an atmosphere model. `measure.clearParameters`, or `null` for one of them, goes back to the image's.
+profile, the uncertainties propagated, its differences, the formulas that name it, its copied readings, and the
+statistics saved. The image, the colour scale and the temperature under the pointer stay the image's. Only
+radiometric files can do this; a distance needs a file with an atmosphere model. `measure.clearParameters`, or
+`null` for one of them, goes back to the image's.
 
 ## Placing
 
@@ -179,7 +180,8 @@ What a formula reads:
   - a measurement without `.STAT` is its `max` (a spot's every temperature statistic is its one temperature).
 - **a parameter of the file**: `emissivity`, `distance` (m), `reflected`, `air` and `windowTemperature`
   (temperatures, as above), `humidity` (%), `window` (the window's transmission, 0 to 1). A file of temperatures
-  has none.
+  has none. These are the image's, also in a formula about a measurement with local parameters (its readings are
+  read with those).
 - **a formula above it**, by its name or `f[i]` (from 0). A formula can't use itself or one below it, so there are
   no cycles.
 - **functions**: `abs(x)`, `sqrt(x)`, `pow(x, y)`, and `min`, `max` and `avg` of 1 to 100 values.

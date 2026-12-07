@@ -584,7 +584,7 @@ static COMMANDS: &[CommandSpec] = &[
         "measure.add",
         "Add measurements",
         "Measure › Add",
-        "items: [{shape: \"X,Y\" | \"X,Y,W,H\" | \"X,Y;X,Y\" (line) | \"X,Y;X,Y;X,Y…\" (polyline) | [x, y] | [x, y, w, h] | [[x, y], …] | {ellipse: [x1, y1, x2, y2]} | {polygon: [[x, y], …]}, name?: string, parameters?: {emissivity?, reflected?, distance?} (its own, as measure.setParameters)}]",
+        "items: [{shape: \"X,Y\" | \"X,Y,W,H\" | \"X,Y;X,Y\" (line) | \"X,Y;X,Y;X,Y…\" (polyline) | [x, y] | [x, y, w, h] | [[x, y], …] | {ellipse: [x1, y1, x2, y2]} | {polygon: [[x, y], …]}, name?: string, parameters?: {emissivity?, reflected?, distance?} (local ones, as measure.setParameters)}]",
         &["items"],
         need_file,
         |s, p| {
@@ -600,7 +600,7 @@ static COMMANDS: &[CommandSpec] = &[
                         None | Some(Value::Null) => None,
                         Some(Value::Object(p)) => {
                             if let Some(k) = p.keys().find(|k| !matches!(k.as_str(), "emissivity" | "reflected" | "distance")) {
-                                return Err(format!("unknown parameter {k:?} (a measurement's own are emissivity, reflected and distance)"));
+                                return Err(format!("unknown parameter {k:?} (local parameters are emissivity, reflected and distance)"));
                             }
                             let change = RegionChange {
                                 emissivity: number(p, "emissivity")?.map(Some),
@@ -739,7 +739,7 @@ static COMMANDS: &[CommandSpec] = &[
     }),
     spec(
         "measure.setParameters",
-        "Own parameters",
+        "Local parameters",
         "Inspector › Parameters",
         "index?: number | name?: string, emissivity?, reflected? (°C), distance? (m): numbers, each null to follow the \
          image's again (what is left out stays)",

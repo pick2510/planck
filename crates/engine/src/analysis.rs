@@ -816,7 +816,7 @@ impl Session {
                     let p = object(v, "a measurement's parameters")?;
                     only(p, "a measurement's parameters", keys::MEASUREMENT_PARAMETERS)?;
                     let Some(r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) else {
-                        return Err(format!("{} has parameters of its own, but this file holds finished temperatures", short(name)));
+                        return Err(format!("{} has local parameters, but this file holds finished temperatures", short(name)));
                     };
                     let number = |key: &str| match p.get(key) {
                         None | Some(Value::Null) => Ok(None),

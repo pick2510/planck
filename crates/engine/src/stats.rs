@@ -276,7 +276,7 @@ fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool) -> String {
     // A measurement's own parameters, when any has some: empty where it follows the image's.
     let own = rows.iter().any(|r| r.m.parameters.is_some());
     if own {
-        header.extend(["own_emissivity", "own_reflected_celsius", "own_distance_m"]);
+        header.extend(["local_emissivity", "local_reflected_celsius", "local_distance_m"]);
     }
     let f64_exact = |v: Option<f64>| v.map(|v| decimal(format!("{v}"))).unwrap_or_default();
     let mut out = header.join(&s.to_string());

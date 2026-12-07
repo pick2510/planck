@@ -1758,7 +1758,7 @@ impl Session {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let m = doc.measurements.get(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?;
         let Some(r) = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric()) else {
-            return Err("a measurement's own parameters need a radiometric file (this one holds temperatures already)".to_owned());
+            return Err("local parameters need a radiometric file (this one holds temperatures already)".to_owned());
         };
         let mut p = m.parameters.unwrap_or_default();
         if let Some(v) = change.emissivity {
@@ -1781,7 +1781,7 @@ impl Session {
         if p.is_empty() {
             return Ok(format!("{name} is read with the image's parameters"));
         }
-        let mut msg = format!("{name} is read with its own {}", region_params_text(&p));
+        let mut msg = format!("{name} is read with local {}", region_params_text(&p));
         if let Some(problem) = p.applied_to(r).problem() {
             msg += &format!(" (no temperatures: {problem})");
         }

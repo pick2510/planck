@@ -1419,7 +1419,7 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
         };
         lines.push(format!("measurement {}: {v}", meas.display_label()));
         if let Some(p) = &meas.parameters {
-            lines.push(format!("  read with its own {}", planck_engine::region_params_text(p)));
+            lines.push(format!("  read with local {}", planck_engine::region_params_text(p)));
         }
         // Where the mean's uncertainty comes from (the shares of the minimum and maximum are in --json).
         if let (Some(u), Some(_)) = (&u, r) {

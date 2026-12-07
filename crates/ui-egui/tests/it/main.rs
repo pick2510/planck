@@ -2997,7 +2997,7 @@ fn a_measurements_own_parameters_are_ticked_and_typed_in_the_parameters_card() {
     h.get_by_role_and_label(Role::Tab, "Measure").click();
     h.run_steps(2);
     // Nothing selected: nothing to give its own.
-    assert!(h.query_by_label_contains("Select a measurement to give it parameters of its own").is_some());
+    assert!(h.query_by_label_contains("Select a measurement to give it local parameters").is_some());
     h.get_by_label("Pipe").click();
     h.run_steps(2);
     h.key_press(Key::Escape);
@@ -3005,10 +3005,13 @@ fn a_measurements_own_parameters_are_ticked_and_typed_in_the_parameters_card() {
     assert_eq!(h.state().selected(), Some(0));
     h.get_by_role_and_label(Role::Button, "Parameters").click();
     h.run_steps(6);
-    assert!(h.query_by_label("Own parameters of Pipe").is_some());
+    // One line while it has none: opened, its values.
+    assert!(h.query_by_label("Give Pipe a local emissivity").is_none(), "closed while unused");
+    h.get_by_label("Local parameters for Pipe").click();
+    h.run_steps(3);
     let image = h.state().session().readings()[0].0.unwrap();
     // Ticked: its own, the image's value to start with, so nothing is read otherwise yet.
-    h.get_by_label("Give Pipe its own emissivity").click();
+    h.get_by_label("Give Pipe a local emissivity").click();
     h.run_steps(3);
     let own = h.state().session().doc().unwrap().measurements[0].parameters.unwrap();
     let file_e = h.state().session().doc().unwrap().t.metadata.radiometry.unwrap().emissivity;
@@ -3016,17 +3019,37 @@ fn a_measurements_own_parameters_are_ticked_and_typed_in_the_parameters_card() {
     assert_eq!(own.reflected_c, None);
     assert_eq!(h.state().session().readings()[0].0.unwrap().mean.to_bits(), image.mean.to_bits());
     // Typed: read with it.
-    h.get_by_label("Own emissivity of Pipe").click();
+    h.get_by_label("Local emissivity of Pipe").click();
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
-    h.get_by_label("Own emissivity of Pipe").type_text("0.3");
+    h.get_by_label("Local emissivity of Pipe").type_text("0.3");
     h.key_press(Key::Enter);
     h.run_steps(3);
     assert_eq!(h.state().session().doc().unwrap().measurements[0].parameters.unwrap().emissivity, Some(0.3));
     assert!(h.state().session().readings()[0].0.unwrap().mean > image.mean, "a lower emissivity, a warmer reading");
-    // Unticked: the image's again.
-    h.get_by_label("Give Pipe its own emissivity").click();
+    // Unticked: the image's again (and the line stays open while in use).
+    h.get_by_label("Give Pipe a local emissivity").click();
     h.run_steps(3);
     assert!(h.state().session().doc().unwrap().measurements[0].parameters.is_none());
+    // Given some by a command: open by itself.
+    h.state_mut().command("ui.card", &json!({ "card": "image", "on": false })).unwrap();
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [40, 20, 10, 10], "name": "Duct" }] })).unwrap();
+    h.state_mut().command("measure.setParameters", &json!({ "name": "Duct", "emissivity": 0.4 })).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Duct").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label("Duct").click();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert!(h.query_by_label("Give Duct a local emissivity").is_some(), "open where it has some");
+    // Its last one unticked: the image's again, and the section stays open under the hand.
+    h.get_by_label("Give Duct a local emissivity").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label("Give Duct a local emissivity").click();
+    h.run_steps(3);
+    let ms = &h.state().session().doc().unwrap().measurements;
+    assert!(ms[1].parameters.is_none(), "{:?} {}", ms[1], h.state().session().status);
+    assert!(h.query_by_label("Give Duct a local emissivity").is_some(), "still open");
     assert_eq!(h.state().session().readings()[0].0.unwrap().mean.to_bits(), image.mean.to_bits());
 }

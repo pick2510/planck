@@ -37,6 +37,8 @@ impl App {
         let unit = view.unit;
         let can_add = self.session.disabled_reason("measure.addSpot").is_none();
         let selected = self.selected;
+        // Which measurements these are: a selection on another file's, or after an analysis replaced them, is new.
+        let measurements_generation = self.session.measurements_generation();
         let focus_params = std::mem::take(&mut self.focus_params);
         let hidden = self.hidden_cards.clone();
         let hidden = hidden.as_slice();
@@ -512,72 +514,93 @@ impl App {
                 ui.separator();
                 match selected.and_then(|i| doc.measurements.get(i).map(|m| (i, m))) {
                     Some((i, m)) => {
-                        ui.label(egui::RichText::new(format!("Own parameters of {}", m.display_label())).strong()).on_hover_text(
-                            "Read this measurement with its own emissivity, reflected temperature or distance, for an object \
-                             unlike the rest of the scene. Those not ticked follow the image's.",
-                        );
                         let own = m.parameters.unwrap_or_default();
                         let mut change = serde_json::Map::new();
-                        egui::Grid::new("own params").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                            let mut row = |ui: &mut egui::Ui,
-                                           key: &str,
-                                           label: &str,
-                                           given: Option<f64>,
-                                           image: f64,
-                                           image_shown: String,
-                                           field: &dyn Fn(&mut egui::Ui, &mut f64) -> egui::Response| {
-                                let mut on = given.is_some();
-                                let check = ui.checkbox(&mut on, label).on_hover_text(format!("Off: the image's, {image_shown}"));
-                                let what = format!("Give {} its own {}", m.display_label(), label.to_lowercase());
-                                check.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::CheckBox, true, on, &what));
-                                if check.changed() {
-                                    change.insert(key.to_owned(), if on { json!(image) } else { Value::Null });
-                                }
-                                let mut v = given.unwrap_or(image);
-                                ui.add_enabled_ui(given.is_some(), |ui| {
-                                    let r = field(ui, &mut v);
-                                    let name = format!("Own {} of {}", label.to_lowercase(), m.display_label());
-                                    r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::SpinButton, given.is_some(), &name));
-                                    if r.changed() && given.is_some() {
-                                        change.insert(key.to_owned(), json!(v));
+                        // One line while unused, open for a measurement that has some: decided as it is selected, then
+                        // left to the user (ticking or unticking in it doesn't open or close it).
+                        let has = m.parameters.is_some();
+                        let seen = egui::Id::unique("local parameters selected");
+                        let now = Some((measurements_generation, i));
+                        let newly = ui.data(|d| d.get_temp::<Option<(u64, usize)>>(seen)) != Some(now);
+                        ui.data_mut(|d| d.insert_temp(seen, now));
+                        egui::CollapsingHeader::new(format!("Local parameters for {}", m.display_label()))
+                            .id_salt("local parameters")
+                            .default_open(has)
+                            .open(newly.then_some(has))
+                            .show(ui, |ui| {
+                                egui::Grid::new("own params").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                                    let mut row =
+                                        |ui: &mut egui::Ui,
+                                         key: &str,
+                                         label: &str,
+                                         given: Option<f64>,
+                                         image: f64,
+                                         image_shown: String,
+                                         field: &dyn Fn(&mut egui::Ui, &mut f64) -> egui::Response| {
+                                            let mut on = given.is_some();
+                                            let check = ui.checkbox(&mut on, label).on_hover_text(format!("Off: the image's, {image_shown}"));
+                                            let what = format!("Give {} a local {}", m.display_label(), label.to_lowercase());
+                                            check.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::CheckBox, true, on, &what));
+                                            if check.changed() {
+                                                change.insert(key.to_owned(), if on { json!(image) } else { Value::Null });
+                                            }
+                                            let mut v = given.unwrap_or(image);
+                                            ui.add_enabled_ui(given.is_some(), |ui| {
+                                                let r = field(ui, &mut v);
+                                                let name = format!("Local {} of {}", label.to_lowercase(), m.display_label());
+                                                r.widget_info(|| {
+                                                    egui::WidgetInfo::labeled(egui::accesskit::Role::SpinButton, given.is_some(), &name)
+                                                });
+                                                if r.changed() && given.is_some() {
+                                                    change.insert(key.to_owned(), json!(v));
+                                                }
+                                            });
+                                            ui.end_row();
+                                        };
+                                    row(ui, "emissivity", "Emissivity", own.emissivity, r.emissivity, format!("{:.3}", r.emissivity), &|ui, v| {
+                                        ui.add(
+                                            egui::DragValue::new(v).speed(0.005).range(0.01..=1.0).clamp_existing_to_range(false).fixed_decimals(3),
+                                        )
+                                    });
+                                    if r.models_atmosphere() {
+                                        row(ui, "distance", "Distance", own.distance_m, r.distance_m, format!("{:.2} m", r.distance_m), &|ui, v| {
+                                            ui.add(
+                                                egui::DragValue::new(v)
+                                                    .speed(0.05)
+                                                    .range(0.0..=10_000.0)
+                                                    .clamp_existing_to_range(false)
+                                                    .fixed_decimals(2)
+                                                    .suffix(" m"),
+                                            )
+                                        });
                                     }
+                                    #[allow(clippy::cast_possible_truncation)] // shown as a temperature is
+                                    let reflected_shown = unit.format(Some(r.reflected_c as f32));
+                                    row(ui, "reflected", "Reflected temperature", own.reflected_c, r.reflected_c, reflected_shown, &|ui, v| {
+                                        // In f64 both ways, so what is typed is saved without f32's noise.
+                                        let mut shown = unit.from_celsius_f64(*v);
+                                        let r = ui
+                                            .add(egui::DragValue::new(&mut shown).speed(0.1).fixed_decimals(1).suffix(format!(" {}", unit.symbol())));
+                                        if r.changed() {
+                                            *v = unit.to_celsius_f64(shown);
+                                        }
+                                        r
+                                    });
                                 });
-                                ui.end_row();
-                            };
-                            row(ui, "emissivity", "Emissivity", own.emissivity, r.emissivity, format!("{:.3}", r.emissivity), &|ui, v| {
-                                ui.add(egui::DragValue::new(v).speed(0.005).range(0.01..=1.0).clamp_existing_to_range(false).fixed_decimals(3))
-                            });
-                            if r.models_atmosphere() {
-                                row(ui, "distance", "Distance", own.distance_m, r.distance_m, format!("{:.2} m", r.distance_m), &|ui, v| {
-                                    ui.add(
-                                        egui::DragValue::new(v)
-                                            .speed(0.05)
-                                            .range(0.0..=10_000.0)
-                                            .clamp_existing_to_range(false)
-                                            .fixed_decimals(2)
-                                            .suffix(" m"),
-                                    )
-                                });
-                            }
-                            #[allow(clippy::cast_possible_truncation)] // shown as a temperature is
-                            let reflected_shown = unit.format(Some(r.reflected_c as f32));
-                            row(ui, "reflected", "Reflected temperature", own.reflected_c, r.reflected_c, reflected_shown, &|ui, v| {
-                                // In f64 both ways, so what is typed is saved without f32's noise.
-                                let mut shown = unit.from_celsius_f64(*v);
-                                let r = ui.add(egui::DragValue::new(&mut shown).speed(0.1).fixed_decimals(1).suffix(format!(" {}", unit.symbol())));
-                                if r.changed() {
-                                    *v = unit.to_celsius_f64(shown);
-                                }
-                                r
-                            });
-                        });
+                            })
+                            .header_response
+                            .on_hover_text(
+                                "Read this measurement with a local emissivity, reflected temperature or distance, for an object \
+                                 unlike the rest of the scene. Those not ticked follow the image's.",
+                            );
                         if !change.is_empty() {
                             change.insert("index".to_owned(), json!(i));
                             own_edit = Some(Value::Object(change));
                         }
                     }
                     None => {
-                        ui.label(egui::RichText::new("Select a measurement to give it parameters of its own").color(tk.muted).size(11.0));
+                        ui.data_mut(|d| d.insert_temp(egui::Id::unique("local parameters selected"), None::<(u64, usize)>));
+                        ui.label(egui::RichText::new("Select a measurement to give it local parameters").color(tk.muted).size(11.0));
                     }
                 }
                 // Compared number for number: a NaN in a field the file doesn't use is no edit.

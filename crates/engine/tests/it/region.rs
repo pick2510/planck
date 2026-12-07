@@ -43,7 +43,7 @@ fn a_measurement_with_its_own_parameters_reads_what_the_image_would_with_them() 
     let mut s = measured(&path);
     let b_before = bits(&s, 2);
     let msg = s.run("measure.setParameters", &json!({ "name": "A", "emissivity": 0.6, "reflected": 5, "distance": 3 })).unwrap();
-    assert_eq!(msg, "A is read with its own emissivity 0.6, reflected 5 °C, distance 3 m");
+    assert_eq!(msg, "A is read with local emissivity 0.6, reflected 5 °C, distance 3 m");
     let own = (bits(&s, 0), s.histogram(Some(0), 16).unwrap());
     let l_image = s.profile(1).unwrap();
     // The others still read with the image's.
@@ -172,11 +172,11 @@ fn the_statistics_saved_tell_a_measurements_own_parameters() {
     let dir = temp_dir("region-stats");
     let mut s = measured(&file(&dir, "wall.jpg", true));
     let plain_csv = String::from_utf8(s.measurements_bytes(StatsFormat::Csv(planck_thermogram::plain::CsvSeparator::Comma)).unwrap()).unwrap();
-    assert!(!plain_csv.contains("own_"), "no columns while none has any");
+    assert!(!plain_csv.contains("local_"), "no columns while none has any");
     s.run("measure.setParameters", &json!({ "name": "A", "emissivity": 0.6 })).unwrap();
     let csv = String::from_utf8(s.measurements_bytes(StatsFormat::Csv(planck_thermogram::plain::CsvSeparator::Comma)).unwrap()).unwrap();
     let rows: Vec<&str> = csv.lines().collect();
-    assert!(rows[0].ends_with(",own_emissivity,own_reflected_celsius,own_distance_m"), "{}", rows[0]);
+    assert!(rows[0].ends_with(",local_emissivity,local_reflected_celsius,local_distance_m"), "{}", rows[0]);
     assert!(rows[1].starts_with("A,") && rows[1].ends_with(",0.6,,"), "{}", rows[1]);
     assert!(rows[3].ends_with(",,,"), "{}", rows[3]);
     let json: Value = serde_json::from_slice(&s.measurements_bytes(StatsFormat::Json).unwrap()).unwrap();
@@ -226,7 +226,7 @@ fn copies_pastes_differences_and_the_unsaved_state_follow_a_measurements_own_par
     tiff(&tif, 40, 30, 20.0);
     let mut plain = opened(&tif);
     let msg = plain.paste_text(&measurements).unwrap();
-    assert!(msg.contains("A is read with the image's parameters (a measurement's own parameters need a radiometric file"), "{msg}");
+    assert!(msg.contains("A is read with the image's parameters (local parameters need a radiometric file"), "{msg}");
     assert!(plain.doc().unwrap().measurements[0].parameters.is_none());
     // A distance onto a file without an atmosphere model: likewise.
     let flat = file(&dir, "flat.jpg", false);
