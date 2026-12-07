@@ -1538,6 +1538,28 @@ fn an_addition_that_would_make_the_analysis_too_large_to_save_is_refused() {
     let e = s.drag_shape(k, longer).unwrap_err();
     assert!(e.contains("too large to save"), "{e}");
     s.analysis_text().unwrap();
+    // Formulas count too: long ones are added until one is refused, and what was taken can still be saved. An edit
+    // that makes one shorter is taken however full the analysis is; one that makes it longer again is not.
+    let long = vec!["m[0]"; 500].join(" + ");
+    let mut formulas = 0;
+    let refusal = loop {
+        match s.run("measure.addFormula", &json!({ "formula": long })) {
+            Ok(_) => formulas += 1,
+            Err(e) => break e,
+        }
+        assert!(formulas < 500, "never refused");
+    };
+    assert!(refusal.contains("too large to save") && formulas > 1, "{refusal}");
+    s.analysis_text().unwrap();
+    // Two shortened make room for another long one (one alone may not: a new formula takes its name and keys too);
+    // with that taken, the two can't both grow back (less room is left than the long one refused took).
+    s.run("measure.setFormula", &json!({ "index": 0, "formula": "1" })).unwrap();
+    s.run("measure.setFormula", &json!({ "index": 1, "formula": "1" })).unwrap();
+    s.run("measure.addFormula", &json!({ "formula": long })).unwrap();
+    let grown: Vec<_> = (0..2).map(|i| s.run("measure.setFormula", &json!({ "index": i, "formula": long }))).collect();
+    let e = grown.into_iter().find_map(Result::err).expect("one refused");
+    assert!(e.contains("too large to save"), "{e}");
+    s.analysis_text().unwrap();
 }
 
 #[test]
@@ -1675,6 +1697,88 @@ fn differences_take_what_they_are_given_and_go_with_their_measurements() {
     // Without differences, the export has none, nor their unit.
     let export: Value = serde_json::from_slice(&s.measurements_bytes(planck_engine::stats::StatsFormat::Json).unwrap()).unwrap();
     assert!(export.get("differences").is_none() && export["unit"].get("difference").is_none());
+}
+
+#[test]
+fn formulas_take_names_work_in_the_unit_shown_and_go_with_what_they_use() {
+    // 8 × 6, each pixel 20 °C + its column.
+    let dir = temp_dir("formulas");
+    let _cleanup = Cleanup(dir.clone());
+    let file = dir.join("a.tiff");
+    tiff(&file, 8, 6, 20.0);
+    let mut s = opened(&file);
+    // Without measurements, a formula can still be a number.
+    assert_eq!(s.run("measure.addFormula", &json!({ "formula": "1 + 1" })).unwrap(), "Added the formula F1");
+    s.run("measure.add", &json!({ "items": [{ "shape": [1, 1, 3, 2], "name": "Box" }, { "shape": [6.5, 2.5], "name": "Hot" }] })).unwrap();
+    let read = |s: &Session, i: usize| s.doc().unwrap().measurements[i].read(&s.doc().unwrap().t).unwrap();
+    let (bx, hot) = (read(&s, 0), read(&s, 1));
+    s.run("measure.addFormula", &json!({ "name": "Spread", "formula": "box.max - BOX.min" })).unwrap();
+    s.run("measure.addFormula", &json!({ "name": "Ratio", "formula": "Hot / Spread + f[0]" })).unwrap();
+    let values = |s: &Session| s.formulas().iter().map(|f| f.value).collect::<Vec<_>>();
+    let spread = f64::from(bx.max) - f64::from(bx.min);
+    assert_eq!(values(&s), [Some(2.0), Some(spread), Some(f64::from(hot.max) / spread + 2.0)]);
+    let texts: Vec<String> = s.formulas().iter().map(|f| f.text.clone()).collect();
+    assert_eq!(texts, ["1 + 1", "Box.max - Box.min", "Hot / Spread + F1"], "shown with the names as they are");
+    // In °F: temperatures as temperatures, the spread as a span.
+    s.run("view.unit", &json!({ "unit": "f" })).unwrap();
+    let f = s.formulas();
+    assert!((f[1].value.unwrap() - spread * 1.8).abs() < 1e-9);
+    assert!((f[2].value.unwrap() - ((f64::from(hot.max) * 1.8 + 32.0) / (spread * 1.8) + 2.0)).abs() < 1e-9);
+    s.run("view.unit", &json!({ "unit": "c" })).unwrap();
+    // A file of temperatures has no parameters: no value, not an error.
+    s.run("measure.addFormula", &json!({ "formula": "Hot - reflected" })).unwrap();
+    assert_eq!(s.formulas()[3].value, None);
+    s.run("measure.removeFormula", &json!({ "index": 3 })).unwrap();
+    // Renamed: the formulas follow.
+    s.run("measure.rename", &json!({ "name": "Hot", "to": "Pipe" })).unwrap();
+    assert_eq!(s.formulas()[2].text, "Pipe / Spread + F1");
+    // A measurement may take a formula's name (added or renamed later): both are then shown by place.
+    s.run("measure.rename", &json!({ "name": "Pipe", "to": "spread" })).unwrap();
+    assert_eq!(s.formulas()[2].text, "m[1] / f[1] + F1");
+    assert!(s.run("measure.addFormula", &json!({ "formula": "Spread" })).unwrap_err().contains("write m[i] or f[i]"));
+    s.run("measure.rename", &json!({ "name": "spread", "to": "Pipe" })).unwrap();
+    // Changed: only what is given; a formula reads only those above it.
+    s.run("measure.setFormula", &json!({ "index": 1, "name": "Range" })).unwrap();
+    assert_eq!(s.formulas()[2].text, "Pipe / Range + F1");
+    s.run("measure.setFormula", &json!({ "index": 1, "formula": "Box.max - Box.mean" })).unwrap();
+    assert_eq!(s.formulas()[1].value, Some(f64::from(bx.max) - f64::from(bx.mean)));
+    let before = s.formulas();
+    for (id, p) in [
+        ("measure.addFormula", json!({})),
+        ("measure.addFormula", json!({ "formula": "Nobody" })),
+        ("measure.addFormula", json!({ "formula": "1", "name": "box" })),
+        ("measure.addFormula", json!({ "formula": "1", "name": "range" })),
+        ("measure.addFormula", json!({ "formula": "1", "name": "Air" })),
+        ("measure.addFormula", json!({ "formula": 1 })),
+        ("measure.setFormula", json!({ "index": 1, "formula": "Ratio" })),
+        ("measure.setFormula", json!({ "index": 0, "formula": "f[0]" })),
+        ("measure.setFormula", json!({ "index": 3, "name": "X" })),
+        ("measure.setFormula", json!({ "index": 1, "name": "F1" })),
+        ("measure.removeFormula", json!({ "index": 3 })),
+        ("measure.removeFormula", json!({ "index": -1 })),
+    ] {
+        assert!(s.run(id, &p).is_err(), "{id} {p}");
+    }
+    assert_eq!(s.formulas(), before);
+    // The JSON export: each by name, with its text and value, and the unit temperatures counted in.
+    s.run("view.unit", &json!({ "unit": "k" })).unwrap();
+    let export: Value = serde_json::from_slice(&s.measurements_bytes(planck_engine::stats::StatsFormat::Json).unwrap()).unwrap();
+    assert_eq!(export["unit"]["formula"], "kelvin");
+    assert_eq!(export["formulas"][2]["name"], "Ratio");
+    assert_eq!(export["formulas"][2]["formula"], "Pipe / Range + F1");
+    assert_eq!(export["formulas"][2]["value"].as_f64(), s.formulas()[2].value);
+    // Removing a formula removes those that use it; removing a measurement, those that use it.
+    assert_eq!(s.run("measure.removeFormula", &json!({ "index": 0 })).unwrap(), "Removed the formula F1 and the formula that uses it");
+    assert_eq!(s.formulas().iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Range"]);
+    s.run("measure.addFormula", &json!({ "formula": "Pipe" })).unwrap();
+    s.run("measure.addFormula", &json!({ "formula": "Range * 2" })).unwrap();
+    s.run("measure.addDifference", &json!({ "a": "Box", "b": "Pipe" })).unwrap();
+    assert_eq!(s.run("measure.remove", &json!({ "name": "Box" })).unwrap(), "Removed Box and its difference, and the 2 formulas that use it");
+    assert_eq!(s.formulas().iter().map(|f| (f.name.as_str(), f.text.as_str())).collect::<Vec<_>>(), [("F1", "Pipe")]);
+    s.run("measure.removeFormula", &json!({ "index": 0 })).unwrap();
+    assert_eq!(s.disabled_reason("measure.removeFormula"), Some("There are no formulas"));
+    let export: Value = serde_json::from_slice(&s.measurements_bytes(planck_engine::stats::StatsFormat::Json).unwrap()).unwrap();
+    assert!(export.get("formulas").is_none() && export["unit"].get("formula").is_none());
 }
 
 #[test]

@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use planck_thermogram::difference::Difference;
+use planck_thermogram::formula::Formula;
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::palette::Isotherm;
 use planck_thermogram::{Palette, Radiometry, RegionParameters};
@@ -66,6 +67,7 @@ pub(crate) struct Snapshot {
     measurements: Vec<Measurement>,
     radiometry: Option<Radiometry>,
     differences: Vec<Difference>,
+    formulas: Vec<Formula>,
 }
 
 /// A number as JSON, as short as the f32 it is (0.1, not 0.10000000149011612); it reads back as the same f32.
@@ -312,9 +314,11 @@ pub mod keys {
         ("alignment", ALIGNMENT),
         ("isotherm", ISOTHERM),
         ("difference", DIFFERENCE),
+        ("formula", FORMULA),
     ];
     /// The analysis itself.
-    pub const ANALYSIS: &[&str] = &["planck", "version", "savedBy", "file", "measurements", "parameters", "scale", "alignment", "differences"];
+    pub const ANALYSIS: &[&str] =
+        &["planck", "version", "savedBy", "file", "measurements", "parameters", "scale", "alignment", "differences", "formulas"];
     /// `file`: the thermogram it was made on.
     pub const FILE: &[&str] = &["name", "width", "height", "fingerprint"];
     /// Each of `measurements`.
@@ -331,6 +335,8 @@ pub mod keys {
     pub const ALIGNMENT: &[&str] = &["auto", "shift"];
     /// Each of `differences`.
     pub const DIFFERENCE: &[&str] = &["a", "ofA", "b", "ofB"];
+    /// Each of `formulas`.
+    pub const FORMULA: &[&str] = &["name", "formula"];
     /// `scale.isotherm`.
     pub const ISOTHERM: &[&str] = &["from", "to", "colour"];
 }
@@ -349,10 +355,11 @@ struct Parsed {
     isotherm: Option<Isotherm>,
     alignment: Option<(bool, (f32, f32))>,
     differences: Vec<Difference>,
+    formulas: Vec<Formula>,
 }
 
 impl Session {
-    /// The open file's analysis as saved, without the `file` part (what tells whether it has changed).
+    /// The open file's analysis as saved, without the `file` part.
     pub(crate) fn analysis_core(&self) -> Result<Map<String, Value>, String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let t = &doc.t;
@@ -377,17 +384,21 @@ impl Session {
         let mut core = Map::new();
         core.insert("measurements".to_owned(), Value::Array(measurements));
         core.extend(self.analysis_rest()?);
+        // Only when there are any: an analysis without stays as an older planck reads it.
+        if !doc.formulas.is_empty() {
+            core.insert("formulas".to_owned(), crate::formulas::to_json(&doc.formulas));
+        }
         Ok(core)
     }
 
-    /// What tells whether the analysis has changed, cheaply (asked every frame): the measurements as they are, and
-    /// the rest as saved.
+    /// What tells whether the analysis has changed, cheaply (asked every frame): the measurements and formulas as
+    /// they are, and the rest as saved.
     pub(crate) fn analysis_state(&self) -> Option<Seen> {
         let doc = self.doc.as_ref()?;
-        Some((doc.measurements.clone(), self.analysis_rest().ok()?))
+        Some((doc.measurements.clone(), doc.formulas.clone(), self.analysis_rest().ok()?))
     }
 
-    /// The analysis as saved, but for its measurements.
+    /// The analysis as saved, but for its measurements and formulas.
     fn analysis_rest(&self) -> Result<Map<String, Value>, String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let t = &doc.t;
@@ -456,7 +467,7 @@ impl Session {
             text = serde_json::to_string(&v).map_err(|e| e.to_string())?;
         }
         if text.len() as u64 >= MAX_LEN {
-            return Err(format!("the analysis is too large to save (over {} MiB): remove some measurements", MAX_LEN >> 20));
+            return Err(format!("the analysis is too large to save (over {} MiB): remove some measurements or formulas", MAX_LEN >> 20));
         }
         // Saved only as it would be read back: a value the reader refuses (a range end past its bounds, a shape off
         // the image) or parameters that give no temperatures would make the whole sidecar refused.
@@ -682,6 +693,7 @@ impl Session {
             measurements: doc.measurements.clone(),
             radiometry: doc.t.metadata.radiometry,
             differences: doc.differences.clone(),
+            formulas: doc.formulas.clone(),
         })
     }
 
@@ -713,6 +725,7 @@ impl Session {
         if let Some(doc) = self.doc.as_mut() {
             doc.measurements = s.measurements;
             doc.differences = s.differences;
+            doc.formulas = s.formulas;
         }
         if recompute && let Some(r) = s.radiometry {
             let auto = self.view.auto_range;
@@ -901,7 +914,8 @@ impl Session {
             }
         };
         let differences = crate::differences::from_json(o.get("differences"), measurements.len())?;
-        Ok(Parsed { measurements, params, palette, range, colours, breaks, below, above, isotherm, alignment, differences })
+        let formulas = crate::formulas::from_json(o.get("formulas"), &measurements)?;
+        Ok(Parsed { measurements, params, palette, range, colours, breaks, below, above, isotherm, alignment, differences, formulas })
     }
 
     fn apply_parsed(&mut self, p: Parsed) -> Result<(), String> {
@@ -954,6 +968,7 @@ impl Session {
         if let Some(doc) = self.doc.as_mut() {
             doc.measurements = p.measurements;
             doc.differences = p.differences;
+            doc.formulas = p.formulas;
         }
         self.invalidate();
         Ok(())
@@ -1027,8 +1042,8 @@ impl Session {
 /// The image a sidecar was saved for: fingerprint (as written), width, height.
 type Image = (String, u64, u64);
 
-/// The analysis in a form that is cheap to compare: the measurements, and the rest as saved.
-pub(crate) type Seen = (Vec<Measurement>, Map<String, Value>);
+/// The analysis in a form that is cheap to compare: the measurements and formulas, and the rest as saved.
+pub(crate) type Seen = (Vec<Measurement>, Vec<Formula>, Map<String, Value>);
 
 /// Analyses given as bytes with thermograms (a browser's pick or drop): by name, and those whose name fits none
 /// of the files (a browser renames a download whose name is taken: `a.jpg.planck (1).json`) by the image they

@@ -3,6 +3,7 @@
 mod compare;
 mod difference;
 mod fixture;
+mod formula;
 mod histogram;
 mod radiometry;
 mod region;

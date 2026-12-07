@@ -89,8 +89,17 @@ impl App {
         let mut set_difference: Option<Value> = None;
         let mut remove_difference: Option<usize> = None;
         let differences = self.session.differences();
+        let mut add_formula = false;
+        // A formula's name or text typed and confirmed (as `measure.setFormula` takes it), or one to remove.
+        let mut set_formula: Option<Value> = None;
+        let mut remove_formula: Option<(usize, String)> = None;
+        // What was typed belongs to the formula it was typed into: gone with it, or when another took its place.
+        if self.formula_edit.as_ref().is_some_and(|e| doc.formulas.get(e.index).is_none_or(|f| f.name != e.of)) {
+            self.formula_edit = None;
+        }
+        let formula_edit = &mut self.formula_edit;
         let renaming = &mut self.renaming;
-        let typing = renaming.is_some();
+        let typing = renaming.is_some() || formula_edit.is_some();
         let shown = card(ui, "Measurements", hidden, typing, |ui| {
             // One row per measurement at the pane's width: long values are cut (whole on hover) rather than
             // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
@@ -319,6 +328,37 @@ impl App {
                     });
                 }
             }
+            // Formulas: the name and value, then the formula to type into.
+            // Worked out only when the card is open.
+            let formulas = self.session.formulas();
+            for (k, f) in formulas.iter().enumerate() {
+                let value = f.value.map_or_else(|| "–".to_owned(), planck_thermogram::formula::format_value);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if named(ui.small_button("✕"), &format!("Remove the formula {}", f.name))
+                            .on_hover_text("Remove (and the formulas below that use it)")
+                            .clicked()
+                        {
+                            remove_formula = Some((k, f.name.clone()));
+                        }
+                        ui.label(egui::RichText::new(&value).strong()).on_hover_text(format!("{} = {}: {value}", f.name, f.text));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new("ƒ").strong().italics().color(tk.accent));
+                            let width = ui.available_width().min(120.0);
+                            if let Some(name) = formula_field(ui, formula_edit, k, &f.name, FormulaField::Name, &f.name, width, tk.error) {
+                                set_formula = Some(json!({ "index": k, "of": f.name, "name": name }));
+                            }
+                        });
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    let width = ui.available_width();
+                    if let Some(text) = formula_field(ui, formula_edit, k, &f.name, FormulaField::Text, &f.text, width, tk.error) {
+                        set_formula = Some(json!({ "index": k, "of": f.name, "formula": text }));
+                    }
+                });
+            }
             ui.horizontal_wrapped(|ui| {
                 let off = planck_engine::NOT_ON_THERMAL;
                 add_spot = ui
@@ -343,6 +383,11 @@ impl App {
                 add_difference = ui
                     .add_enabled(!doc.measurements.is_empty(), egui::Button::new("+ Difference"))
                     .on_hover_text("Add the temperature difference between two measurements (from the selected one), then pick what each side takes")
+                    .on_disabled_hover_text("Add a measurement first")
+                    .clicked();
+                add_formula = ui
+                    .add_enabled(!doc.measurements.is_empty(), egui::Button::new("+ Formula"))
+                    .on_hover_text("Add a formula (of the selected measurement to start with), then type it: as (Sp1 - reflected) / (Bx1.max - reflected)")
                     .on_disabled_hover_text("Add a measurement first")
                     .clicked();
             });
@@ -675,6 +720,25 @@ impl App {
         if let Some(start) = start_rename {
             self.renaming = Some(start);
         }
+        // A formula removed in the frame its field lost focus goes as it is: what was typed into it is dropped.
+        if let Some((k, _)) = &remove_formula
+            && set_formula.as_ref().and_then(|p| p.get("index")).and_then(Value::as_u64) == Some(*k as u64)
+        {
+            set_formula = None;
+        }
+        // Edits first, by the places they were made at: a removal in the same frame may drop or move the differences
+        // and formulas after it.
+        if let Some(p) = set_difference {
+            self.run("measure.setDifference", &p);
+        }
+        if let Some(p) = set_formula {
+            // Applied: what was typed goes. Refused: it stays, marked, and the status says why.
+            if self.run("measure.setFormula", &p) {
+                self.formula_edit = None;
+            } else if let Some(e) = self.formula_edit.as_mut() {
+                e.bad = true;
+            }
+        }
         if let Some(i) = remove {
             self.remove_measurement(i);
         }
@@ -682,11 +746,15 @@ impl App {
             let from = selected.map_or(Value::Null, |i| json!({ "a": i }));
             self.run("measure.addDifference", &from);
         }
-        if let Some(p) = set_difference {
-            self.run("measure.setDifference", &p);
-        }
         if let Some(k) = remove_difference {
             self.run("measure.removeDifference", &json!({ "index": k }));
+        }
+        if add_formula {
+            self.run("measure.addFormula", &json!({ "formula": format!("m[{}]", selected.unwrap_or(0)) }));
+        }
+        if let Some((k, of)) = remove_formula {
+            self.formula_edit = None;
+            self.run("measure.removeFormula", &json!({ "index": k, "of": of }));
         }
         if add_spot {
             self.run("measure.addSpot", &Value::Null);
@@ -795,6 +863,66 @@ fn histogram_chart(ui: &mut egui::Ui, h: &Histogram, unit: planck_thermogram::Un
 /// "pixels" or "samples" as many as `n` are: without the "s" for one.
 fn one_or_more(n: usize, plural: &str) -> &str {
     if n == 1 { plural.strip_suffix('s').unwrap_or(plural) } else { plural }
+}
+
+/// Which of a formula's fields is being typed into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FormulaField {
+    Name,
+    Text,
+}
+
+/// A formula's name or text as typed so far; `bad` once refused. `of` is the formula's name when typing started:
+/// should the formula at `index` be another by now (one above removed, by command or the ribbon), it is dropped.
+#[derive(Debug, Clone)]
+pub(crate) struct FormulaEdit {
+    index: usize,
+    of: String,
+    field: FormulaField,
+    text: String,
+    bad: bool,
+}
+
+/// A formula's name or text as a field: typed into freely, applied on Enter or a click elsewhere (returned then),
+/// put back with Esc. What was typed and refused stays, in `error`'s colour, until changed or put back.
+#[allow(clippy::too_many_arguments)]
+fn formula_field(
+    ui: &mut egui::Ui,
+    edit: &mut Option<FormulaEdit>,
+    index: usize,
+    of: &str,
+    field: FormulaField,
+    current: &str,
+    width: f32,
+    error: egui::Color32,
+) -> Option<String> {
+    let mine = edit.as_ref().filter(|e| e.index == index && e.field == field);
+    let bad = mine.is_some_and(|e| e.bad);
+    let mut text = mine.map_or_else(|| current.to_owned(), |e| e.text.clone());
+    let mut te = egui::TextEdit::singleline(&mut text).desired_width(width).id_salt(("formula", index, field == FormulaField::Name));
+    if field == FormulaField::Text {
+        te = te.font(egui::TextStyle::Monospace);
+    }
+    if bad {
+        te = te.text_color(error);
+    }
+    let what = if field == FormulaField::Name { "name" } else { "formula" };
+    let r = named(ui.add(te), &format!("The {what} of formula {}", index + 1));
+    let r = if bad { r.on_hover_text("Refused: see the status bar; Esc puts it back") } else { r.on_hover_text(current) };
+    if r.changed() {
+        *edit = Some(FormulaEdit { index, of: of.to_owned(), field, text: text.clone(), bad: false });
+    }
+    if r.lost_focus() {
+        let mine = edit.as_ref().is_some_and(|e| e.index == index && e.field == field);
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) || (mine && text == current) {
+            if mine {
+                *edit = None;
+            }
+        } else if mine && edit.as_ref().is_some_and(|e| !e.bad) {
+            return Some(text);
+        }
+    }
+    None
 }
 
 /// A temperature difference as shown, with its sign: `"+3.2 °C"` (a span in the unit, so kelvin and °C alike), `"–"`

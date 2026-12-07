@@ -69,6 +69,14 @@ enum Command {
         /// added or renamed measurements can be named; repeatable.
         #[arg(long = "difference", value_name = "\"A [STAT] - B [STAT]\"", value_parser = parse_difference, allow_hyphen_values = true)]
         differences: Vec<String>,
+        /// Also work out the formula EXPR, named NAME if given (else F1, F2, …), as "Index=(Sp1 - reflected) /
+        /// (Bx1.max - reflected)": measurements' statistics, the parameters, functions and the formulas before it
+        /// (docs/measurements.md, Formulas); after --rename and --difference; repeatable.
+        #[arg(long = "formula", value_name = "[NAME=]EXPR", allow_hyphen_values = true)]
+        formulas: Vec<String>,
+        /// The unit temperatures count in within formulas: c, f or k. Nothing else changes with it.
+        #[arg(long, default_value = "c", value_parser = parse_unit)]
+        unit: Unit,
         /// Also give the histogram of the image's temperatures and of each measurement's: counts in BINS equal bins
         /// (default 32, at most 1000) from the lowest to the highest temperature.
         #[arg(long, value_name = "BINS", num_args = 0..=1, require_equals = true, default_missing_value = "32", value_parser = clap::value_parser!(u16).range(1..=histogram::MAX_BINS as i64))]
@@ -349,6 +357,20 @@ fn parse_path(s: &str) -> Result<Shape, String> {
         path @ (Shape::Line { .. } | Shape::Polyline { .. }) => Ok(path),
         _ => Err("use X,Y;X,Y (a line) or three or more points (a polyline)".to_owned()),
     }
+}
+
+/// `NAME=EXPR` or `EXPR`: the name before the first "=" outside double quotes, when there is one (a formula has no
+/// "=" but in a quoted name, as `"x=y" * 2`).
+fn formula_parts(given: &str) -> (Option<&str>, &str) {
+    let mut quoted = false;
+    for (i, c) in given.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '=' if !quoted => return (Some(&given[..i]), &given[i + 1..]),
+            _ => {}
+        }
+    }
+    (None, given)
 }
 
 /// `A - B` as given: checked for its " - " here, split once the measurements are known ([`difference_sides`]).
@@ -848,6 +870,12 @@ struct Inspect<'a> {
     /// The temperature differences (with --difference, or from the file's saved analysis).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     differences: Vec<DifferenceReport>,
+    /// The formulas (with --formula, or from the file's saved analysis).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    formulas: Vec<FormulaReport>,
+    /// The unit their temperatures count in (with --unit): "celsius", "fahrenheit" or "kelvin".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    formula_unit: Option<&'static str>,
     /// The standard uncertainties assumed for the parameters, with --u-….
     #[serde(skip_serializing_if = "Option::is_none")]
     uncertainties: Option<Uncertainties>,
@@ -861,6 +889,14 @@ struct DifferenceReport {
     b: String,
     of_b: Stat,
     kelvin: Option<f32>,
+}
+
+/// A formula: its name, its text with the measurements' names, and its value (`null` where it has none).
+#[derive(Serialize)]
+struct FormulaReport {
+    name: String,
+    formula: String,
+    value: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -882,7 +918,23 @@ struct MeasurementReport {
 
 fn run(command: Command) -> Result<String, String> {
     match command {
-        Command::Inspect { file, params, u, spots, boxes, lines, polylines, ellipses, polygons, renames, differences, histogram, json: as_json } => {
+        Command::Inspect {
+            file,
+            params,
+            u,
+            spots,
+            boxes,
+            lines,
+            polylines,
+            ellipses,
+            polygons,
+            renames,
+            differences,
+            formulas,
+            unit,
+            histogram,
+            json: as_json,
+        } => {
             let bins = histogram.map(usize::from);
             let mut s = load(&file, &params)?;
             u.apply(&mut s)?;
@@ -899,6 +951,11 @@ fn run(command: Command) -> Result<String, String> {
                 difference_sides(&s, &given)
                     .and_then(|(a, b)| s.add_difference(a, b))
                     .map_err(|e| format!("can't take the difference {given:?}: {e}"))?;
+            }
+            s.set_unit(unit);
+            for given in formulas {
+                let (name, text) = formula_parts(&given);
+                s.add_formula(name, text).map_err(|e| format!("can't work out the formula {given:?}: {e}"))?;
             }
             // Only what is printed is worked out (histograms read every pixel).
             if !as_json {
@@ -940,6 +997,8 @@ fn run(command: Command) -> Result<String, String> {
                         DifferenceReport { a: name(diff.a.index), of_a: diff.a.stat, b: name(diff.b.index), of_b: diff.b.stat, kelvin: v }
                     })
                     .collect(),
+                formulas: s.formulas().into_iter().map(|f| FormulaReport { name: f.name, formula: f.text, value: f.value }).collect(),
+                formula_unit: s.doc().is_some_and(|d| !d.formulas.is_empty()).then(|| planck_engine::stats::unit_name(unit)),
                 uncertainties: u.uncertainties(),
             };
             json(&report)
@@ -1376,6 +1435,14 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
     for (diff, v) in s.differences() {
         let v = v.map_or_else(|| "no temperature".to_owned(), |v| format!("{v:+.2} K"));
         lines.push(format!("difference {}: {v}", diff.label(measurements)));
+    }
+    let formulas = s.formulas();
+    if !formulas.is_empty() {
+        lines.push(format!("formulas: temperatures in {}", s.view().unit.symbol()));
+    }
+    for f in formulas {
+        let v = f.value.map_or_else(|| "no value".to_owned(), planck_thermogram::formula::format_value);
+        lines.push(format!("formula {} = {}: {v}", f.name, f.text));
     }
     for n in &m.notes {
         lines.push(format!("note: {n}"));

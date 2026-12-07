@@ -255,3 +255,17 @@ fn own_parameters_that_give_no_temperature_are_taken_and_said() {
     assert!(s.readings()[0].0.is_none());
     assert!(s.readings()[2].0.is_some(), "the others still read");
 }
+
+#[test]
+fn a_formula_reads_a_measurements_own_parameters() {
+    let dir = temp_dir("region-formula");
+    let mut s = measured(&file(&dir, "wall.jpg", true));
+    s.run("measure.addFormula", &json!({ "name": "Spread", "formula": "A - B" })).unwrap();
+    let image = s.formulas()[0].value.unwrap();
+    s.run("measure.setParameters", &json!({ "name": "A", "emissivity": 0.5 })).unwrap();
+    let own = s.formulas()[0].value.unwrap();
+    // A plain name is its maximum: A's with its own less B's with the image's.
+    let (a, b) = (s.readings()[0].0.unwrap(), s.readings()[2].0.unwrap());
+    assert!((own - (f64::from(a.max) - f64::from(b.max))).abs() < 1e-4, "{own} from {} and {}", a.max, b.max);
+    assert!(own > image, "a lower emissivity: a warmer A");
+}
