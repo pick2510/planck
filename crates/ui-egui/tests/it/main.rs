@@ -452,12 +452,37 @@ fn formulas_are_added_typed_into_and_removed_in_the_measurements_card() {
     h.key_press(Key::Enter);
     h.run_steps(2);
     assert_eq!(h.get_by_label(second).accesskit_node().value().as_deref(), Some("Nobody"));
+    // Another formula edited meanwhile: what Other holds as typed stays.
+    h.get_by_label(name).click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label(name).type_text("Span");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(formulas(&h)[0].name, "Span");
+    assert_eq!(h.get_by_label(second).accesskit_node().value().as_deref(), Some("Nobody"), "kept while Gap was renamed");
+    // Other itself renamed: its text as typed follows it.
+    let second_name = "The name of formula 2";
+    h.get_by_label(second_name).click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label(second_name).type_text("Again");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(formulas(&h)[1].name, "Again");
+    assert_eq!(h.get_by_label(second).accesskit_node().value().as_deref(), Some("Nobody"), "kept when renamed");
+    // Renamed by command, only its case changed: still the same formula's.
+    h.state_mut().command("measure.setFormula", &json!({ "index": 1, "of": "Again", "name": "again" })).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label(second).accesskit_node().value().as_deref(), Some("Nobody"), "kept, names ignoring case");
+    // The one above removed by command: it follows Other to its new place; Other itself removed, it goes.
     h.state_mut().command("measure.removeFormula", &json!({ "index": 0 })).unwrap();
     h.run_steps(2);
-    assert_eq!(h.get_by_label(field).accesskit_node().value().as_deref(), Some("Hot"), "Other's own text");
+    assert_eq!(h.get_by_label(field).accesskit_node().value().as_deref(), Some("Nobody"), "Other's, moved up");
     h.state_mut().command("measure.addFormula", &json!({ "name": "Gap", "formula": "Hot - Box.min" })).unwrap();
     h.state_mut().command("measure.removeFormula", &json!({ "index": 0 })).unwrap();
     h.run_steps(2);
+    assert_eq!(h.get_by_label(field).accesskit_node().value().as_deref(), Some("Hot - Box.min"), "Gap's own text");
     // Removed with its ✕.
     h.get_by_label("Remove the formula Gap").click();
     h.run_steps(2);

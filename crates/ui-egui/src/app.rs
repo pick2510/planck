@@ -137,7 +137,7 @@ pub struct App {
     /// The measurement whose name is being edited in the side panel, and the text typed so far.
     renaming: Option<(usize, String)>,
     /// A formula's name or text being typed in the Measurements card.
-    formula_edit: Option<inspector::FormulaEdit>,
+    formula_edit: Vec<inspector::FormulaEdit>,
     texture: Option<TextureHandle>,
     /// Width of the last picture shown, to keep the zoom when the resolution changes.
     previous_width: Option<usize>,
@@ -557,7 +557,7 @@ impl App {
             pan: Vec2::ZERO,
             gesture: Gesture::None,
             renaming: None,
-            formula_edit: None,
+            formula_edit: Vec::new(),
             texture: None,
             previous_width: None,
             screenshot: start.screenshot.map(|p| (p, 0)),
@@ -958,8 +958,7 @@ impl App {
         self.selected = self.selected.and_then(shift);
         self.profile = self.profile.and_then(|w| shift(w.index).map(|index| profile::ProfileWindow { index, ..w }));
         self.renaming = self.renaming.take().and_then(|(r, text)| shift(r).map(|r| (r, text)));
-        // Formulas that used it went with it: what was typed into one is dropped.
-        self.formula_edit = None;
+        // Formulas that used it went with it: what was typed into one goes when the inspector next finds it gone.
         // A drag on another measurement goes on; one on the removed measurement ends.
         self.gesture = match self.gesture {
             Gesture::Edit(e, handle) => shift(e).map_or(Gesture::Stale, |e| Gesture::Edit(e, handle)),
@@ -1502,7 +1501,7 @@ impl App {
         if self.session.measurements_generation() != self.measurements {
             self.measurements = self.session.measurements_generation();
             self.renaming = None;
-            self.formula_edit = None;
+            self.formula_edit.clear();
             self.selected = None;
             self.drawing = None;
             self.gesture = match self.gesture {
@@ -1513,7 +1512,7 @@ impl App {
         if self.session.generation() != self.generation {
             self.generation = self.session.generation();
             self.renaming = None;
-            self.formula_edit = None;
+            self.formula_edit.clear();
             self.selected = None;
             self.drawing = None;
             self.wand = false;

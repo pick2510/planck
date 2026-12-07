@@ -94,12 +94,17 @@ impl App {
         let mut set_formula: Option<Value> = None;
         let mut remove_formula: Option<(usize, String)> = None;
         // What was typed belongs to the formula it was typed into: gone with it, or when another took its place.
-        if self.formula_edit.as_ref().is_some_and(|e| doc.formulas.get(e.index).is_none_or(|f| f.name != e.of)) {
-            self.formula_edit = None;
-        }
+        // What was typed follows its formula by name (names are unique among formulas) when those above it go.
+        self.formula_edit.retain_mut(|e| match doc.formulas.iter().position(|f| f.name.to_lowercase() == e.of.to_lowercase()) {
+            Some(i) => {
+                e.index = i;
+                true
+            }
+            None => false,
+        });
         let formula_edit = &mut self.formula_edit;
         let renaming = &mut self.renaming;
-        let typing = renaming.is_some() || formula_edit.is_some();
+        let typing = renaming.is_some() || !formula_edit.is_empty();
         let shown = card(ui, "Measurements", hidden, typing, |ui| {
             // One row per measurement at the pane's width: long values are cut (whole on hover) rather than
             // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
@@ -659,10 +664,22 @@ impl App {
             self.run("measure.setDifference", &p);
         }
         if let Some(p) = set_formula {
-            // Applied: what was typed goes. Refused: it stays, marked, and the status says why.
-            if self.run("measure.setFormula", &p) {
-                self.formula_edit = None;
-            } else if let Some(e) = self.formula_edit.as_mut() {
+            // Applied: what was typed goes. Refused: it stays, marked, and the status says why. Either way, only that
+            // field's: what other formulas hold as typed stays as it is.
+            let index = p.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+            let field = if p.get("name").is_some() { FormulaField::Name } else { FormulaField::Text };
+            let applied = self.run("measure.setFormula", &p);
+            let mine = |e: &FormulaEdit| Some(e.index) == index && e.field == field;
+            if applied {
+                self.formula_edit.retain(|e| !mine(e));
+                // Renamed: what its other field holds as typed follows it under the new name.
+                let renamed = index.and_then(|i| self.session.doc()?.formulas.get(i)).map(|f| f.name.clone());
+                if let (FormulaField::Name, Some(new)) = (field, renamed) {
+                    for e in self.formula_edit.iter_mut().filter(|e| Some(e.index) == index) {
+                        e.of.clone_from(&new);
+                    }
+                }
+            } else if let Some(e) = self.formula_edit.iter_mut().find(|e| mine(e)) {
                 e.bad = true;
             }
         }
@@ -680,7 +697,7 @@ impl App {
             self.run("measure.addFormula", &json!({ "formula": format!("m[{}]", selected.unwrap_or(0)) }));
         }
         if let Some((k, of)) = remove_formula {
-            self.formula_edit = None;
+            self.formula_edit.retain(|e| e.index != k);
             self.run("measure.removeFormula", &json!({ "index": k, "of": of }));
         }
         if add_spot {
@@ -796,8 +813,8 @@ pub(crate) enum FormulaField {
     Text,
 }
 
-/// A formula's name or text as typed so far; `bad` once refused. `of` is the formula's name when typing started:
-/// should the formula at `index` be another by now (one above removed, by command or the ribbon), it is dropped.
+/// A formula's name or text as typed so far (one for each field typed into); `bad` once refused. `of` is the
+/// formula's name: `index` follows it when formulas above go, and the edit goes with its formula.
 #[derive(Debug, Clone)]
 pub(crate) struct FormulaEdit {
     index: usize,
@@ -812,7 +829,7 @@ pub(crate) struct FormulaEdit {
 #[allow(clippy::too_many_arguments)]
 fn formula_field(
     ui: &mut egui::Ui,
-    edit: &mut Option<FormulaEdit>,
+    edits: &mut Vec<FormulaEdit>,
     index: usize,
     of: &str,
     field: FormulaField,
@@ -820,7 +837,8 @@ fn formula_field(
     width: f32,
     error: egui::Color32,
 ) -> Option<String> {
-    let mine = edit.as_ref().filter(|e| e.index == index && e.field == field);
+    let at = edits.iter().position(|e| e.index == index && e.field == field);
+    let mine = at.and_then(|i| edits.get(i));
     let bad = mine.is_some_and(|e| e.bad);
     let mut text = mine.map_or_else(|| current.to_owned(), |e| e.text.clone());
     let mut te = egui::TextEdit::singleline(&mut text).desired_width(width).id_salt(("formula", index, field == FormulaField::Name));
@@ -833,16 +851,26 @@ fn formula_field(
     let what = if field == FormulaField::Name { "name" } else { "formula" };
     let r = named(ui.add(te), &format!("The {what} of formula {}", index + 1));
     let r = if bad { r.on_hover_text("Refused: see the status bar; Esc puts it back") } else { r.on_hover_text(current) };
-    if r.changed() {
-        *edit = Some(FormulaEdit { index, of: of.to_owned(), field, text: text.clone(), bad: false });
-    }
-    if r.lost_focus() {
-        let mine = edit.as_ref().is_some_and(|e| e.index == index && e.field == field);
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) || (mine && text == current) {
-            if mine {
-                *edit = None;
+    let typed = FormulaEdit { index, of: of.to_owned(), field, text: text.clone(), bad: false };
+    let at = match (r.changed(), at) {
+        (true, Some(i)) => {
+            if let Some(e) = edits.get_mut(i) {
+                *e = typed;
             }
-        } else if mine && edit.as_ref().is_some_and(|e| !e.bad) {
+            Some(i)
+        }
+        (true, None) => {
+            edits.push(typed);
+            Some(edits.len() - 1)
+        }
+        (false, at) => at,
+    };
+    if r.lost_focus()
+        && let Some(i) = at
+    {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) || text == current {
+            edits.remove(i);
+        } else if edits.get(i).is_some_and(|e| !e.bad) {
             return Some(text);
         }
     }
