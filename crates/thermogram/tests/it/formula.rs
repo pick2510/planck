@@ -17,7 +17,7 @@ fn names(ns: &[&str]) -> Vec<String> {
 /// The value of `text` over two measurements, `Bx1` (10 to 30 °C, mean 20) and `Sp1` (25 °C), in `unit`.
 fn eval_in(text: &str, unit: Unit) -> Result<Option<f64>, String> {
     let ms = names(&["Bx1", "Sp1"]);
-    let scope = Scope { measurements: &ms, formulas: &[] };
+    let scope = Scope { measurements: &ms, formulas: &[], names: None };
     let e = Expr::parse(text, &scope)?;
     let readings = [Some(reading(10.0, 30.0, 20.0)), Some(reading(25.0, 25.0, 25.0))];
     let r = Builder::gradient(2, 2, 0.0, 1.0).radiometry();
@@ -90,7 +90,7 @@ fn a_value_is_missing_where_an_input_or_the_arithmetic_has_none() {
     assert_eq!(eval_in("sqrt(-1)", Unit::Celsius), Ok(None));
     assert_eq!(eval_in("10 ^ 400", Unit::Celsius), Ok(None), "overflow");
     let ms = names(&["Bx1"]);
-    let scope = Scope { measurements: &ms, formulas: &[] };
+    let scope = Scope { measurements: &ms, formulas: &[], names: None };
     let e = Expr::parse("Bx1 + 1", &scope).unwrap();
     assert_eq!(e.value(&Inputs { readings: &[None], parameters: None, unit: Unit::Celsius }, &[]), None, "no temperature");
     let e = Expr::parse("emissivity", &scope).unwrap();
@@ -101,7 +101,7 @@ fn a_value_is_missing_where_an_input_or_the_arithmetic_has_none() {
 fn formulas_use_those_above_them() {
     let ms = names(&["Bx1"]);
     let fs = names(&["Spread", "Half"]);
-    let parse = |text: &str, above: usize| Expr::parse(text, &Scope { measurements: &ms, formulas: &fs[..above] });
+    let parse = |text: &str, above: usize| Expr::parse(text, &Scope { measurements: &ms, formulas: &fs[..above], names: None });
     let list = vec![
         Formula { name: fs[0].clone(), expr: parse("Bx1.max - Bx1.min", 0).unwrap() },
         Formula { name: fs[1].clone(), expr: parse("spread / 2", 1).unwrap() },
@@ -122,7 +122,7 @@ fn formulas_use_those_above_them() {
 fn names_are_resolved_or_refused_with_a_reason() {
     let ms = names(&["Bx1", "Box 1", "air", "Twin", "say \"hi\"", "max"]);
     let fs = names(&["Twin"]);
-    let scope = Scope { measurements: &ms, formulas: &fs };
+    let scope = Scope { measurements: &ms, formulas: &fs, names: None };
     let parse = |t: &str| Expr::parse(t, &scope);
     assert_eq!(parse("\"Box 1\".mean"), Ok(Expr::Measurement { index: 1, stat: Some(formula::Quantity::Mean) }));
     assert_eq!(parse("\"say \"\"hi\"\"\""), Ok(Expr::Measurement { index: 4, stat: None }), "a doubled quote is one");
@@ -163,7 +163,7 @@ fn names_are_resolved_or_refused_with_a_reason() {
 fn shown_and_saved_text_reads_back_as_the_same_formula() {
     let ms = names(&["Bx1", "Box 1", "air", "Twin", "say \"hi\"", "max"]);
     let fs = names(&["Twin", "F2"]);
-    let scope = Scope { measurements: &ms, formulas: &fs };
+    let scope = Scope { measurements: &ms, formulas: &fs, names: None };
     for text in [
         "1 + 2 * 3",
         "(1 + 2) * 3",
@@ -197,22 +197,22 @@ fn shown_and_saved_text_reads_back_as_the_same_formula() {
     assert_eq!(e.text(&scope), "Bx1.max - \"Box 1\" + m[3]", "Twin is a measurement and a formula, so by place");
     // Renamed: the formula shows the new name.
     let renamed = names(&["Hot", "Box 1", "air", "Twin", "say \"hi\"", "max"]);
-    assert_eq!(e.text(&Scope { measurements: &renamed, formulas: &fs }), "Hot.max - \"Box 1\" + m[3]");
+    assert_eq!(e.text(&Scope { measurements: &renamed, formulas: &fs, names: None }), "Hot.max - \"Box 1\" + m[3]");
     // A formula as long as it may be, over names as long as they may be: shown and saved, it reads back.
     let long = names(&[&format!("{}{}", "Q\"x y".repeat(12), "Q\"x ")]);
     assert_eq!(long[0].chars().count(), MAX_LABEL);
-    let scope = Scope { measurements: &long, formulas: &[] };
+    let scope = Scope { measurements: &long, formulas: &[], names: None };
     let text = vec!["m[0]"; MAX_TOKENS / 2].join("+");
     let e = Expr::parse(&text, &scope).unwrap();
     let shown = e.text(&scope);
     assert!(shown.chars().count() > 30_000, "{}", shown.chars().count());
     assert_eq!(Expr::parse(&shown, &scope).as_ref(), Ok(&e));
     assert_eq!(Expr::parse(&e.stored(), &scope).as_ref(), Ok(&e));
-    let scope = Scope { measurements: &ms, formulas: &fs };
+    let scope = Scope { measurements: &ms, formulas: &fs, names: None };
     let e = Expr::parse("Bx1.max - \"Box 1\" + m[3]", &scope).unwrap();
     // Renamed to a parameter's name: in quotes. To another's name: by place.
     let clash = names(&["Emissivity", "Bx1", "air", "Twin", "say \"hi\"", "Bx1"]);
-    assert_eq!(e.text(&Scope { measurements: &clash, formulas: &fs }), "\"Emissivity\".max - m[1] + m[3]");
+    assert_eq!(e.text(&Scope { measurements: &clash, formulas: &fs, names: None }), "\"Emissivity\".max - m[1] + m[3]");
 }
 
 /// A label longer than a typed name may be (one read from a file) is shown by place, so the shown text of a formula
@@ -222,7 +222,7 @@ fn long_labels_go_by_place_and_formulas_shown_together_read_as_alone() {
     let label = "L".repeat(MAX_LABEL + 200);
     let ms = names(&[&label, "Bx1", "Box 1", "Twin", "emissivity", "Dup", "dup"]);
     let fs = names(&["Twin", "F2", "Late"]);
-    let scope = Scope { measurements: &ms, formulas: &fs };
+    let scope = Scope { measurements: &ms, formulas: &fs, names: None };
     let text = vec!["m[0]"; MAX_TOKENS / 2].join("+");
     let e = Expr::parse(&text, &scope).unwrap();
     let shown = e.text(&scope);
@@ -237,9 +237,21 @@ fn long_labels_go_by_place_and_formulas_shown_together_read_as_alone() {
         (2, "F2 + f[0] + \"Box 1\".min"),
         (3, "Late + F2"),
     ] {
-        let above = Scope { measurements: &ms, formulas: &fs[..index.min(fs.len())] };
+        let above = Scope { measurements: &ms, formulas: &fs[..index.min(fs.len())], names: None };
         let e = Expr::parse(text, &above).unwrap_or_else(|err| panic!("{text}: {err}"));
         assert_eq!(e.text_in(&all, index), e.text(&above), "{text}");
+    }
+    // Read with the names indexed, formulas joining one by one, a formula means and is refused as without.
+    let mut grown = formula::Names::new(&ms, &[]);
+    for index in 0..=fs.len() {
+        let plain = Scope { measurements: &ms, formulas: &fs[..index], names: None };
+        let indexed = Scope { names: Some(&grown), ..plain };
+        for text in ["Bx1 + \"Box 1\".min", "Twin", "twin", "dup", "Dup", "DUP", "f2", "Late", "emissivity", "\"emissivity\"", "nope", "F2 + late"] {
+            assert_eq!(Expr::parse(text, &indexed), Expr::parse(text, &plain), "{text} above {index}");
+        }
+        if let Some(f) = fs.get(index) {
+            grown.push_formula(f);
+        }
     }
 }
 
@@ -247,7 +259,7 @@ fn long_labels_go_by_place_and_formulas_shown_together_read_as_alone() {
 fn removing_a_measurement_or_formula_drops_or_moves_the_references() {
     let ms = names(&["A", "B", "C"]);
     let fs = names(&["F1", "F2"]);
-    let scope = Scope { measurements: &ms, formulas: &fs };
+    let scope = Scope { measurements: &ms, formulas: &fs, names: None };
     let e = Expr::parse("A + C.min * f[1]", &scope).unwrap();
     assert_eq!(e.after_removal(Some(1), None).map(|e| e.stored()), Some("m[0] + m[1].min * f[1]".to_owned()));
     assert_eq!(e.after_removal(Some(0), None), None);

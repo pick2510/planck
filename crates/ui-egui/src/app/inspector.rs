@@ -93,9 +93,8 @@ impl App {
         // A formula's name or text typed and confirmed (as `measure.setFormula` takes it), or one to remove.
         let mut set_formula: Option<Value> = None;
         let mut remove_formula: Option<usize> = None;
-        let formulas = self.session.formulas();
         // What was typed belongs to the formula it was typed into: gone with it, or when another took its place.
-        if self.formula_edit.as_ref().is_some_and(|e| formulas.get(e.index).is_none_or(|f| f.name != e.of)) {
+        if self.formula_edit.as_ref().is_some_and(|e| doc.formulas.get(e.index).is_none_or(|f| f.name != e.of)) {
             self.formula_edit = None;
         }
         let formula_edit = &mut self.formula_edit;
@@ -330,6 +329,8 @@ impl App {
                 }
             }
             // Formulas: the name and value, then the formula to type into.
+            // Worked out only when the card is open.
+            let formulas = self.session.formulas();
             for (k, f) in formulas.iter().enumerate() {
                 let value = f.value.map_or_else(|| "–".to_owned(), planck_thermogram::formula::format_value);
                 ui.horizontal(|ui| {

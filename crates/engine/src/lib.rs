@@ -1432,12 +1432,12 @@ impl Session {
     /// not by [`Session::add_measurements`], which reading alone (`planck-cli inspect`) uses.
     /// Counted from the points, stopping once over: no more work than the size allows.
     pub(crate) fn check_room(&self, added: &[&Shape], replaced: Option<usize>) -> Result<(), String> {
-        let formulas = self.doc.as_ref().map_or(0, |d| formulas::saved_len(&d.formulas));
-        self.check_room_with(added, replaced, formulas)
+        self.check_room_with(added, replaced, None)
     }
 
-    /// [`Session::check_room`] with the formulas taking `formulas` bytes when saved (as they would after an edit).
-    pub(crate) fn check_room_with(&self, added: &[&Shape], replaced: Option<usize>, formulas: u64) -> Result<(), String> {
+    /// [`Session::check_room`] with the formulas taking `formulas` bytes when saved (as they would after an edit),
+    /// or as many as they take now.
+    pub(crate) fn check_room_with(&self, added: &[&Shape], replaced: Option<usize>, formulas: Option<u64>) -> Result<(), String> {
         let Some(doc) = self.doc.as_ref() else { return Ok(()) };
         // A shape replaced by one no larger when saved is always taken (a drag, or one made smaller to make room).
         if let Some(old) = replaced.and_then(|i| doc.measurements.get(i)) {
@@ -1450,6 +1450,8 @@ impl Session {
                 return Ok(());
             }
         }
+        // Counted only past the shortcut above, which a drag mostly takes.
+        let formulas = formulas.unwrap_or_else(|| formulas::saved_len(&doc.formulas));
         let kept = doc.measurements.iter().enumerate().filter(|&(i, _)| Some(i) != replaced).map(|(_, m)| (m.label.len(), &m.shape));
         let shapes: Vec<(usize, &Shape)> = kept.chain(added.iter().map(|&s| (measure::MAX_LABEL * 4, s))).collect();
         let points: usize = shapes.iter().map(|(_, s)| analysis::points_in(s)).sum();

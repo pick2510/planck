@@ -98,10 +98,10 @@ impl Session {
             Some(n) => formula::check_formula_name(n, fs.len(), &fs, &ms)?,
             None => formula::next_name(&fs, &ms),
         };
-        let expr = Expr::parse(text, &Scope { measurements: &ms, formulas: &fs })?;
+        let expr = Expr::parse(text, &Scope { measurements: &ms, formulas: &fs, names: None })?;
         let added = Formula { name: name.clone(), expr };
         let after = saved_len(&doc.formulas).saturating_add(saved_len(std::slice::from_ref(&added)));
-        self.check_room_with(&[], None, after)?;
+        self.check_room_with(&[], None, Some(after))?;
         self.doc_mut()?.formulas.push(added);
         Ok(format!("Added the formula {name}"))
     }
@@ -114,7 +114,8 @@ impl Session {
             return Err(format!("no formula {}", index.saturating_add(1)));
         }
         let name = name.map(|n| formula::check_formula_name(n, index, &fs, &ms)).transpose()?;
-        let expr = text.map(|t| Expr::parse(t, &Scope { measurements: &ms, formulas: fs.get(..index).unwrap_or_default() })).transpose()?;
+        let expr =
+            text.map(|t| Expr::parse(t, &Scope { measurements: &ms, formulas: fs.get(..index).unwrap_or_default(), names: None })).transpose()?;
         let mut changed = doc.formulas.clone();
         let f = changed.get_mut(index).ok_or_else(|| format!("no formula {}", index.saturating_add(1)))?;
         if let Some(n) = name {
@@ -126,7 +127,7 @@ impl Session {
         // An edit that makes the saved analysis no larger is always taken (one that makes room among them).
         let (before, after) = (saved_len(&doc.formulas), saved_len(&changed));
         if after > before {
-            self.check_room_with(&[], None, after)?;
+            self.check_room_with(&[], None, Some(after))?;
         }
         self.doc_mut()?.formulas = changed;
         Ok(String::new())
@@ -169,6 +170,8 @@ pub(crate) fn from_json(v: Option<&Value>, measurements: &[Measurement]) -> Resu
         return Err(format!("at most {MAX_FORMULAS} formulas"));
     }
     let ms = labels(measurements);
+    // The names indexed once, each formula's joining as it is read: a sidecar written by hand may use names.
+    let mut index = formula::Names::new(&ms, &[]);
     let mut out: Vec<Formula> = Vec::with_capacity(items.len());
     for item in items {
         let o = item.as_object().ok_or_else(|| format!("formulas: objects, not {}", short(item)))?;
@@ -181,8 +184,9 @@ pub(crate) fn from_json(v: Option<&Value>, measurements: &[Measurement]) -> Resu
         let name = formula::check_formula_name(name, fs.len(), &fs, &[]).map_err(|e| format!("formulas: {e}"))?;
         let text = o.get("formula").and_then(Value::as_str).ok_or_else(|| format!("formulas: {name} has no formula"))?;
         // Saved by places (`m[i]`, `f[i]`), which outlast renames; names are read too, for an analysis written by hand.
-        let places = Scope { measurements: &ms, formulas: &fs };
+        let places = Scope { measurements: &ms, formulas: &fs, names: Some(&index) };
         let expr = Expr::parse(text, &places).map_err(|e| format!("formulas: {name}: {e}"))?;
+        index.push_formula(&name);
         out.push(Formula { name, expr });
     }
     Ok(out)

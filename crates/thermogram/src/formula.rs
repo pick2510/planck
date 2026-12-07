@@ -232,6 +232,9 @@ enum Ref {
 pub struct Scope<'a> {
     pub measurements: &'a [String],
     pub formulas: &'a [String],
+    /// The same names indexed ([`Names`], its first formulas those above), to look each name up at once rather
+    /// than through every one: for reading many formulas.
+    pub names: Option<&'a Names>,
 }
 
 impl Scope<'_> {
@@ -242,8 +245,16 @@ impl Scope<'_> {
             return Ok(Ref::Param(p));
         }
         let key = name.to_lowercase();
-        let ms: Vec<usize> = self.measurements.iter().enumerate().filter(|(_, m)| m.to_lowercase() == key).map(|(i, _)| i).collect();
-        let fs: Vec<usize> = self.formulas.iter().enumerate().filter(|(_, f)| f.to_lowercase() == key).map(|(i, _)| i).collect();
+        let (ms, fs): (Vec<usize>, Vec<usize>) = match self.names {
+            Some(n) => n
+                .by_key
+                .get(&key)
+                .map_or_else(Default::default, |(ms, fs)| (ms.clone(), fs.iter().copied().filter(|&f| f < self.formulas.len()).collect())),
+            None => (
+                self.measurements.iter().enumerate().filter(|(_, m)| m.to_lowercase() == key).map(|(i, _)| i).collect(),
+                self.formulas.iter().enumerate().filter(|(_, f)| f.to_lowercase() == key).map(|(i, _)| i).collect(),
+            ),
+        };
         match (ms.as_slice(), fs.as_slice()) {
             ([i], []) => Ok(Ref::Measurement(*i)),
             ([], [i]) => Ok(Ref::Formula(*i)),
@@ -299,6 +310,12 @@ impl Names {
             by_key.entry(f.to_lowercase()).or_default().1.push(i);
         }
         Self { measurements: measurements.to_vec(), formulas: formulas.to_vec(), by_key }
+    }
+
+    /// Adds a formula's name after the others (as each formula read joins those above the next).
+    pub fn push_formula(&mut self, name: &str) {
+        self.by_key.entry(name.to_lowercase()).or_default().1.push(self.formulas.len());
+        self.formulas.push(name.to_owned());
     }
 
     /// [`Scope::name_of`] for formula `index` (the formulas above it in scope).
