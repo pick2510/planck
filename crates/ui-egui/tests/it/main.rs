@@ -2952,3 +2952,37 @@ fn the_inspector_sets_an_isotherm_band_and_shows_it_on_the_bar() {
     assert!(near_in(i.from, lo, hi, 0.6) && near_in(i.to, lo, hi, 0.8) && i.colour == planck_thermogram::palette::Isotherm::COLOUR, "{i:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_project_is_named_in_the_header_and_its_files_fill_the_strip() {
+    let dir = temp_dir("project-ui");
+    let images = dir.join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    let (a, b) = (images.join("a.png"), images.join("b.png"));
+    png16(&a, 20.0);
+    png16(&b, 30.0);
+    // A file of the folder the project leaves out.
+    png16(&images.join("c.png"), 40.0);
+    let mut h = harness(Start { file: Some(a.clone()), prefs: Some(dir.join("prefs.json")), ..Start::default() });
+    settle(&mut h);
+    assert!(h.query_by_label_contains("survey ›").is_none());
+    let project = dir.join("survey.planck-project.json");
+    h.state_mut().command("project.new", &json!({"path": project, "files": [a, b]})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session().folder().len(), 2, "the project's files, not the folder's three");
+    h.get_by_label("survey ›");
+    h.get_by_label("1 / 2");
+    // Changes, then the project opened again: the viewer asks first, and Don't save keeps the project as saved.
+    h.state_mut().command("measure.add", &json!({"items": [{"shape": [1, 1], "name": "Spot"}]})).unwrap();
+    h.run_steps(2);
+    h.state_mut().command("project.open", &json!({"path": project})).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Don't save").click();
+    settle(&mut h);
+    assert!(h.state().session().doc().unwrap().measurements.is_empty());
+    h.state_mut().command("project.close", &json!({})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("survey ›").is_none());
+    assert_eq!(h.state().session().folder().len(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}

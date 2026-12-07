@@ -73,7 +73,8 @@ file back as the camera wrote it.
   `analysis.save` with `"replace": true`, replaces it.
 - **Never a thermogram.** planck refuses to save an analysis to the open file, to any name with a thermogram's
   extension, or over any file that begins as a thermogram or an image does, whatever its name (also with
-  `"replace": true`). The temporary file it writes first has a new name of its own, so no file already there is
+  `"replace": true`). Nor over a planck project, or a file over 16 MiB (larger than any analysis, so planck can't
+  tell what it is: a damaged one that large is deleted by hand). The temporary file it writes first has a new name of its own, so no file already there is
   touched.
 - **Only what reads back.** An analysis the reader would refuse (a range end past 10⁶ °C, a shape outside the
   image, parameters that give no temperatures) is not saved; the status bar says
@@ -82,6 +83,79 @@ file back as the camera wrote it.
   another file) and it wasn't applied since, or one was written beside it since, a plain save keeps it; *Save
   analysis as…* to its name, or `"replace": true`, writes over it. *File's own* asks first too when there are
   changes not saved.
+
+## Analysis projects (`NAME.planck-project.json`)
+
+A project keeps several thermograms' analyses in one file, for an inspection that spans many images. Each file's
+analysis is held exactly as its sidecar would hold it, so everything below about sidecars (what is saved, which image
+it belongs to, what is refused) holds for it.
+
+- **Making one.** *New project…* (File menu; command `project.new` with `path`, and `files` to name them, else the
+  open file's folder as listed (also while a project is open), without ordinary images that have a thermogram's extension) writes the project at once: the open file with its analysis as it is now (it counts
+  as saved, and stays shown), each other file with the analysis the project open holds for it, else its sidecar if
+  it has one that is a saved analysis (marked `"planck": "analysis"`, and not nested deeper than a project can
+  hold), else none. The files must include the open one, and their names must be
+  text (UTF-8, without NUL), with any `..` in them through folders planck can follow (not a link to nothing). The name must end in `.planck-project.json`. A file already there is replaced only when it is a
+  planck project that planck reads as one and the command says `"replace": true` (the viewer's save dialog asks first), and never when it is
+  the project open.
+- **While it is open**, the header names it, the folder strip and ←/→ go through its files in its order (each is
+  tried, also one the folder's search would pass over as a photo), a file
+  opens with the project's analysis instead of its sidecar, and *Save analysis* (Ctrl+S, `analysis.save` without a
+  path) writes the analysis into the project, rewriting the project file (under a temporary name first, as a
+  sidecar). *Save analysis as…* still writes a sidecar where asked; to the project's own name it saves into the
+  project. An analysis is never saved over a project (also one named as a sidecar, also with `"replace": true`),
+  nor over a file larger than any analysis (16 MiB), which planck can't tell from one. The thermograms and their
+  sidecars are never written. A project opened through a link to it is saved to the file the link led to when it was opened (pointing the link
+  elsewhere later doesn't move it); if a link in its path is pointed elsewhere
+  after it was opened, a save writes nothing and says so (open it again; where planck can resolve links, so not in a
+  WebAssembly build).
+- **Kept, not written over.** An analysis the project holds that this file refuses (another image's, a newer
+  planck's) is reported as a refused sidecar is, and the file opens as it is. A plain save keeps it; *Save analysis
+  as…* to the project's name, or `analysis.save` with `"replace": true`, replaces it; saving or applying a sidecar
+  meanwhile doesn't. A project changed since this
+  planck read or wrote it (by another window, `planck-cli`, a sync or a restore: its bytes are compared, not its
+  time) is not written over: the save, *Add* or `remove`
+  fails and says so, and the changes stay on screen, unsaved. Opening the project again reads what the other wrote
+  (the viewer asks first, and the changes are let go of); to keep them, *Save analysis as…* to a file of their own,
+  open the project again, and apply it with *Apply analysis…*. (Two planck windows saving the same project within
+  the same moment can still both pass this check; one of their writes then wins.)
+- *Open project…* (`project.open`) shows its first file that opens (after as many files there that don't open as
+  ←/→ would read, 20, it gives up and says so); the viewer asks first about changes not saved.
+  *Add files to the project…* (`project.add` with `paths`; a file listed already is left as it is) and
+  `project.remove` (`path`; not the open file) change it and save it at once. *Close the project*
+  (`project.close`) keeps the open file, lists its folder again, and makes saving write the sidecar (one already
+  there is kept unless replaced, as for a file opened without its sidecar). Opening a file the project doesn't list
+  (File › Open, a drop) closes it too.
+- `planck-cli`: `--project PATH` takes the named file's analysis from the project instead of its sidecar (an error
+  when the project doesn't list the file); `run … --cmd analysis.save` saves into it. Not with `--analysis` or
+  `--no-analysis`.
+- **In a browser** there are no folders to name, so there are no projects. Nor over MCP, or wherever reading is
+  limited to a folder: a project lists files past it.
+
+```json
+{
+  "planck": "project",
+  "version": 1,
+  "savedBy": "planck 0.2.0",
+  "files": [
+    { "path": "images/IR_0001.jpg", "analysis": { "planck": "analysis", "version": 1, "…": "as a sidecar" } },
+    { "path": "images/IR_0002.jpg", "analysis": null }
+  ]
+}
+```
+
+- `files`: in order, at most 10 000, each `path` named once. A `path` is relative to the project's folder, with `/`
+  between its parts, when the two share a folder below the root; else it is absolute (as is one on another drive),
+  also with `/` on Windows. A path that climbs (`..`) is written absolute where read back it wouldn't name the same
+  file (a folder reached through a link, or a file missing, which can't be checked). A folder is not an entry.
+  Either form is read. A `..` in a file's name, or the project's own, is resolved as the folders are on disk
+  (`link/..` is where the link points; past a folder not there yet, by name), so a file is one entry however it is
+  named. A path through a dangling link is kept as given; in a WebAssembly build, which can't follow links,
+  `..` is taken by name. `analysis` is a saved analysis
+  (checked when its file opens) or `null`: the file as it is.
+- Refused: another `planck` value, a version this planck doesn't know, any other key, a path given twice, an
+  analysis that isn't an object or `null`, a project over 256 MiB or one that is no plain file; one whose files
+  none open.
 
 ## Which image a sidecar belongs to
 

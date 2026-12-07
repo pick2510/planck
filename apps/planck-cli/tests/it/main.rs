@@ -1007,6 +1007,54 @@ fn a_thumbnail_never_writes_over_a_camera_thermogram() {
 }
 
 #[test]
+fn a_project_gives_its_files_their_analyses_and_run_saves_into_it() {
+    struct Gone(PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let own = dir().join("project");
+    let _gone = Gone(own.clone());
+    let _ = std::fs::remove_dir_all(&own);
+    std::fs::create_dir_all(&own).unwrap();
+    let file = own.join("a.png");
+    std::fs::rename(thermal_png(), &file).unwrap();
+    let other = own.join("b.png");
+    std::fs::rename(thermal_png(), &other).unwrap();
+    let (file_s, project) = (file.to_str().unwrap(), own.join("p.planck-project.json"));
+    let project_s = project.to_str().unwrap();
+    let ok = |o: &Output| {
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let new = format!(r#"project.new={{"path":{project_s:?},"files":[{file_s:?}]}}"#);
+    ok(&cli(&["run", file_s, "--cmd", r#"measure.add={"items":[{"shape":"5,1","name":"Warm"}]}"#, "--cmd", &new]));
+    assert!(!own.join("a.png.planck.json").exists(), "the analysis went into the project");
+    assert!(ok(&cli(&["inspect", file_s, "--project", project_s])).contains("measurement Warm: 30.0 °C"));
+    assert!(!ok(&cli(&["inspect", file_s])).contains("Warm"), "no sidecar");
+    // run saves into the project.
+    let out = ok(&cli(&["run", file_s, "--project", project_s, "--cmd", r#"measure.rename={"name":"Warm","to":"Hot"}"#, "--cmd", "analysis.save"]));
+    assert!(out.contains("Saved the analysis to the project p.planck-project.json"), "{out}");
+    assert!(ok(&cli(&["inspect", file_s, "--project", project_s])).contains("measurement Hot"));
+    // A file it doesn't list, a project that isn't one, and with --no-analysis or --analysis.
+    let o = cli(&["inspect", other.to_str().unwrap(), "--project", project_s]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("b.png is not in p.planck-project.json"));
+    assert_eq!(cli(&["inspect", file_s, "--project", file_s]).status.code(), Some(1));
+    assert_eq!(cli(&["inspect", file_s, "--project", project_s, "--no-analysis"]).status.code(), Some(2));
+    assert_eq!(cli(&["inspect", file_s, "--project", project_s, "--analysis", "x.json"]).status.code(), Some(2));
+    // An analysis in it this file refuses: the hint says how to retry (not --no-analysis beside --project).
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
+    v["files"][0]["analysis"] = serde_json::json!({"planck": "analysis", "version": 99});
+    std::fs::write(&project, v.to_string()).unwrap();
+    let o = cli(&["inspect", file_s, "--project", project_s]);
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("--no-analysis instead of --project"), "{err}");
+}
+
+#[test]
 fn mcp_needs_both_roots_and_speaks_only_the_protocol_on_stdout() {
     // Without the folders it may use: a usage error, before anything is read.
     let o = cli(&["mcp"]);

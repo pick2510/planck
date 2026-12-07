@@ -13,6 +13,7 @@ pub mod differences;
 pub mod folder;
 pub mod formulas;
 pub mod prefs;
+pub mod project;
 pub mod stats;
 pub mod thumbs;
 
@@ -286,6 +287,11 @@ pub struct Session {
     thumbs: thumbs::Thumbs,
     /// Apply a sidecar (`<file>.planck.json`) when a file opens.
     read_sidecars: bool,
+    /// The analysis project open (its files listed as the folder; their analyses its own, not their sidecars).
+    project: Option<project::Project>,
+    /// The open file's analysis in the project couldn't be applied (why): a plain save keeps it. Apart from the
+    /// sidecar's state, so applying or saving a sidecar doesn't clear it.
+    project_refused: Option<(PathBuf, String)>,
     /// Which files on disk may be read ([`Session::set_read_guard`]).
     read_guard: folder::ReadGuard,
     /// Files being read by [`Session::open_at`]'s workers (one at most is started; a worker can't be stopped
@@ -326,6 +332,8 @@ impl Session {
             thumbs: thumbs::Thumbs::new(view.palette),
             opening: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             read_sidecars: true,
+            project: None,
+            project_refused: None,
             read_guard: None,
             next_open: None,
             #[cfg(test)]
@@ -347,12 +355,20 @@ impl Session {
     /// Limits which files on disk this session reads (see [`folder::ReadGuard`]); applies to files opened from now
     /// on, their folders and the analyses beside them. A folder already open keeps its list and the guard it was read
     /// with (a later file.openAt or browse in it too) until a file is opened anew ([`Session::open`],
-    /// [`Session::open_files`]): set it before the first open.
+    /// [`Session::open_files`]): set it before the first open. Analysis projects are refused under a guard, and
+    /// one open is closed ([`Session::close_project`]: its file then saves to its sidecar only as one opened without
+    /// it, and its folder is listed again, as the guard lets it).
     pub fn set_read_guard(&mut self, guard: folder::ReadGuard) {
+        let guarded = guard.is_some();
         self.read_guard = guard;
+        // A project open lists and reads its files past the guard.
+        if guarded && self.project.is_some() {
+            let _ = self.close_project();
+        }
     }
 
-    /// Whether a file's sidecar is applied when it opens (default: yes). Off, files open as the camera wrote them.
+    /// Whether a file's sidecar is applied when it opens (default: yes). Off, a file opens without its sidecar; a
+    /// file of the open project still gets the project's analysis (closing the project leaves that out too).
     pub fn set_read_sidecars(&mut self, on: bool) {
         self.read_sidecars = on;
     }
@@ -627,6 +643,16 @@ impl Session {
 
     /// Shows a loaded thermogram; `folder` is its folder's listing for browsing.
     fn install(&mut self, path: PathBuf, t: Thermogram, folder: Vec<PathBuf>) -> String {
+        // In a project its files are the folder; a file opened from elsewhere closes it.
+        let (path, folder) = match &self.project {
+            // As the project names it (`.` and `..` left out), so it is found among the files listed.
+            Some(p) if let Some(e) = p.entry(&path) => (e.path.clone(), p.paths()),
+            Some(_) => {
+                self.project = None;
+                (path, folder)
+            }
+            None => (path, folder),
+        };
         if let Some(old) = self.doc.as_mut() {
             old.cancel_fit();
         }
@@ -696,8 +722,10 @@ impl Session {
         let flag = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
         let files = self.files.clone();
+        // In a project: its files, in its order.
+        let listed = self.project.as_ref().map(project::Project::paths);
         background("browse", move || {
-            let found = catch_unwind(AssertUnwindSafe(|| folder::search(&files, &current, resume.as_deref(), delta, &flag)))
+            let found = catch_unwind(AssertUnwindSafe(|| folder::search(&files, listed, &current, resume.as_deref(), delta, &flag)))
                 .unwrap_or_else(|_| folder::Found::Failed("the folder search stopped unexpectedly".to_owned()));
             let _ = tx.send(found);
         })

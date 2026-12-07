@@ -489,6 +489,14 @@ impl SettingsStore for PathBuf {
     }
 }
 
+/// What the File menu's project dialog is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Project {
+    New,
+    Open,
+    Add,
+}
+
 /// What leaves the file shown, held until its unsaved analysis is saved or let go.
 pub(crate) enum Leave {
     /// An engine command that opens another file.
@@ -968,7 +976,7 @@ impl App {
             ("file.openAt", Some((i, _))) => params.get("index").and_then(Value::as_u64) == Some(i as u64),
             _ => false,
         };
-        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open" | "analysis.apply" | "analysis.revert")
+        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open" | "analysis.apply" | "analysis.revert" | "project.open")
             && !at_end
             && self.hold(Leave::Run(id.to_owned(), params.clone()))
         {
@@ -1316,6 +1324,61 @@ impl App {
         self.session.status = format!("Downloading {name}; counted as saved (cancelled in the browser? save again)");
         self.downloads.push(Download { name, bytes });
         Ok(())
+    }
+
+    /// Asks which project file to make or open, or which thermograms to add to the open one, and runs the command.
+    pub(super) fn project_dialog(&mut self, what: Project) {
+        // A path is passed to the engine as text: one that isn't (UTF-8) is said, not sent.
+        #[cfg(not(target_arch = "wasm32"))]
+        let text = |this: &mut Self, p: &Path| -> Option<String> {
+            let t = p.to_str().map(str::to_owned);
+            if t.is_none() {
+                this.session.status = format!("error: {} has a name that isn't text (UTF-8); a project can't name it", p.display());
+            }
+            t
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dir = self.session.project().or_else(|| self.session.doc().map(|d| d.path.as_path())).and_then(Path::parent).map(Path::to_path_buf);
+            let projects = |d: rfd::FileDialog| d.add_filter("planck project", &["json", "JSON"]);
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(dir) = dir {
+                dialog = dialog.set_directory(dir);
+            }
+            match what {
+                Project::New => {
+                    let folder = self
+                        .session
+                        .doc()
+                        .and_then(|d| d.path.parent())
+                        .and_then(|p| p.file_name())
+                        .map_or("analysis".into(), |n| n.to_string_lossy().into_owned());
+                    if let Some(path) = projects(dialog).set_file_name(format!("{folder}{}", planck_engine::project::SUFFIX)).save_file()
+                        && let Some(path) = text(self, &path)
+                    {
+                        // The dialog has asked before replacing a file.
+                        self.run("project.new", &serde_json::json!({ "path": path, "replace": true }));
+                    }
+                }
+                Project::Open => {
+                    if let Some(path) = projects(dialog).pick_file()
+                        && let Some(path) = text(self, &path)
+                    {
+                        self.run("project.open", &serde_json::json!({ "path": path }));
+                    }
+                }
+                Project::Add => {
+                    if let Some(paths) = dialog.add_filter("Thermograms", &thermogram_extensions()).pick_files() {
+                        let paths: Option<Vec<String>> = paths.iter().map(|p| text(self, p)).collect();
+                        if let Some(paths) = paths {
+                            self.run("project.add", &serde_json::json!({ "paths": paths }));
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = what;
     }
 
     /// Asks for an analysis saved for this image and applies it: a file dialog, or in a browser the page's picker
@@ -1727,18 +1790,7 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn open_dialog_native(&mut self) {
-        use planck_thermogram::EXTENSIONS;
-        // File-chooser filters can be case-sensitive (the Linux portal is): offer `jpg` and `JPG` alike.
-        let extensions: Vec<String> = EXTENSIONS
-            .iter()
-            .flat_map(|e| {
-                let mut cap = e.to_string();
-                if let Some(first) = cap.get_mut(..1) {
-                    first.make_ascii_uppercase();
-                }
-                [e.to_string(), e.to_ascii_uppercase(), cap]
-            })
-            .collect();
+        let extensions = thermogram_extensions();
         let mut dialog = rfd::FileDialog::new().add_filter("Thermograms", &extensions);
         // macOS merges all filters into one list, where a catch-all would disable the thermogram filter.
         if !cfg!(target_os = "macos") {
@@ -2775,6 +2827,22 @@ fn write_screenshot(path: &Path, image: &egui::ColorImage) -> Result<(), String>
     let data: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
     let img = image::RgbaImage::from_raw(w, h, data).ok_or("screenshot size mismatch")?;
     img.save_with_format(path, image::ImageFormat::Png).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The thermogram extensions for a file chooser's filter. Filters can be case-sensitive (the Linux portal is):
+/// `jpg`, `JPG` and `Jpg` alike.
+#[cfg(not(target_arch = "wasm32"))]
+fn thermogram_extensions() -> Vec<String> {
+    planck_thermogram::EXTENSIONS
+        .iter()
+        .flat_map(|e| {
+            let mut cap = e.to_string();
+            if let Some(first) = cap.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            [e.to_string(), e.to_ascii_uppercase(), cap]
+        })
+        .collect()
 }
 
 #[cfg(test)]

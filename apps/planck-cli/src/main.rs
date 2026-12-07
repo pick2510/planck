@@ -458,8 +458,12 @@ struct Params {
 #[derive(Args, Default)]
 struct Saved {
     /// Apply this saved analysis (a .planck.json saved for the same image) instead of the one next to the file.
-    #[arg(long, value_name = "PATH", conflicts_with = "no_analysis")]
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["no_analysis", "project"])]
     analysis: Option<PathBuf>,
+    /// Apply the file's analysis from this project (a .planck-project.json listing the file) instead of the one
+    /// next to the file; `run` saves into it.
+    #[arg(long, value_name = "PATH", conflicts_with = "no_analysis")]
+    project: Option<PathBuf>,
     /// Ignore the analysis saved next to the file (<file>.planck.json): measurements and settings as the file has
     /// them.
     #[arg(long)]
@@ -809,11 +813,22 @@ fn load(path: &Path, params: &Params) -> Result<Session, String> {
 fn load_with(path: &Path, params: &Params, strict: bool) -> Result<Session, String> {
     let mut s = Session::default();
     s.set_read_sidecars(!params.saved.no_analysis && params.saved.analysis.is_none());
+    if let Some(p) = &params.saved.project {
+        s.use_project(p)?;
+    }
     s.open(path, false).map_err(|e| e.to_string())?;
+    if let Some(p) = &params.saved.project
+        && s.project().is_none()
+    {
+        return Err(format!("{} is not in {}", planck_engine::file_name(path), planck_engine::file_name(p)));
+    }
     if let planck_engine::analysis::SidecarState::Refused(why) = s.sidecar_state() {
-        let side = planck_engine::file_name(&planck_engine::analysis::sidecar_path(path));
+        let (side, retry) = match s.project() {
+            Some(p) => (format!("the analysis in {}", planck_engine::file_name(p)), "--no-analysis instead of --project opens the file without it"),
+            None => (planck_engine::file_name(&planck_engine::analysis::sidecar_path(path)), "--no-analysis opens the file without it"),
+        };
         if strict {
-            return Err(format!("{side} not applied: {why} (--no-analysis opens the file without it)"));
+            return Err(format!("{side} not applied: {why} ({retry})"));
         }
         eprintln!("warning: {side} not applied: {why}");
     }
@@ -1014,7 +1029,7 @@ fn run(command: Command) -> Result<String, String> {
         }
         Command::Thumbnail { file, output, palette: pal } => {
             // As the folder strip shows it: the file as read, without a saved analysis.
-            let s = load(&file, &Params { saved: Saved { no_analysis: true, analysis: None }, ..Params::default() })?;
+            let s = load(&file, &Params { saved: Saved { no_analysis: true, analysis: None, project: None }, ..Params::default() })?;
             let (w, h, rgba) = planck_engine::thumbs::render(&doc(&s)?.t, pal).ok_or("the file has no temperatures to show")?;
             // As every export: never over a saved analysis or a camera's thermogram, whatever its name.
             s.refuse_input(&output)?;

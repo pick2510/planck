@@ -16,7 +16,9 @@ rules that fit a small, single-purpose viewer. planck is not a Craft app.
 3. **Never touch the user's files.** planck only reads thermograms. Edits (spots, parameters) stay in memory
    until the user saves the analysis; planck then writes only its sidecar `<file>.planck.json` (or the name the
    user chose with *Save analysis as…*, never one with a thermogram's extension, through a temporary file of a
-   new name), never the thermogram, and never without an explicit save ([`docs/analysis.md`](docs/analysis.md)).
+   new name), or, while an analysis project is open, its `NAME.planck-project.json` (never over a file that isn't
+   a planck project, nor one changed by another program since planck read it); never the thermogram, and never
+   without an explicit save ([`docs/analysis.md`](docs/analysis.md)).
    Unsupported or partial behaviour is reported as such (status bar, `notes`, CLI errors), never as success.
 4. **CLI conventions:** `planck-cli` with subcommands; exit 0 success / 1 failure / 2 usage; results on stdout,
    `error: …` on stderr; `--json` means JSON alone on stdout. `planck-cli mcp` is the one exception: its stdout
@@ -91,6 +93,8 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   - *Commands with a path* (`file.open`, `export.*`, `measure.saveProfile`, `measure.compare`, `analysis.apply`,
     `analysis.save` with a path, as `planck-cli run` uses them) refuse in a browser, saying where files come from
     and go instead; the ribbon's Open and Export don't use a path there.
+  - *Analysis projects* (`project.*`) name files in folders, which a browser doesn't have: the File menu's project
+    section is not shown there, and the commands refuse (`project.close` has no project to close).
   - *The saved analysis* (`docs/analysis.md`): Save analysis and Save analysis as… download the sidecar (the page
     can't see a cancelled browser dialog, so a download counts as saved and the status bar says so); the question
     before leaving a file offers Download, not Save as…. A `.json` picked or dropped alone applies to the file

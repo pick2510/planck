@@ -228,7 +228,9 @@ fn list_commands(s: &Session, args: &Map<String, Value>) -> Result<Vec<Value>, S
         .iter()
         .filter(|c| filter.as_ref().is_none_or(|f| [c.id, c.label, c.location].iter().any(|t| t.to_lowercase().contains(f.as_str()))))
         .map(|c| {
-            let why = (c.enabled)(s);
+            let offered = crate::access::files(c.id) != Some(crate::access::Files::NotOffered)
+                && (crate::access::files(c.id).is_some() || !c.keys.iter().any(|k| crate::access::FILE_KEYS.contains(k)));
+            let why = if offered { (c.enabled)(s) } else { Some("not available over MCP") };
             json!({
                 "id": c.id,
                 "label": c.label,
@@ -296,7 +298,8 @@ fn admit(server: &Server, id: &str, mut params: Map<String, Value>) -> Result<Ma
             }
             Kind::Write
         }
-        None if spec.keys.contains(&"path") => return Err(format!("{id} is not available over MCP")),
+        Some(Files::NotOffered) => return Err(format!("{id} is not available over MCP")),
+        None if spec.keys.iter().any(|k| crate::access::FILE_KEYS.contains(k)) => return Err(format!("{id} is not available over MCP")),
         None => return Ok(params),
     };
     // Anything but a non-empty string is left to the command, which refuses it ("path is required").

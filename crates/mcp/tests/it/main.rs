@@ -90,9 +90,34 @@ fn every_tool_listed_can_be_called_and_has_a_schema() {
 #[test]
 fn every_command_that_takes_a_path_is_checked() {
     for c in planck_engine::commands() {
-        if c.keys.contains(&"path") {
+        if c.keys.iter().any(|k| access::FILE_KEYS.contains(k)) {
             assert!(access::files(c.id).is_some(), "{} takes a path the MCP server doesn't check (crates/mcp/src/access.rs)", c.id);
         }
+    }
+}
+
+/// Analysis projects list files to read and write later, past the roots' checks: not offered, even inside the roots.
+#[test]
+fn analysis_projects_are_not_offered() {
+    let (d, mut s) = setup("projects");
+    let inside = d.0.join("p.planck-project.json");
+    for (id, params) in [
+        ("project.new", json!({ "path": inside })),
+        ("project.open", json!({ "path": inside })),
+        ("project.add", json!({ "paths": [d.0.join("t.png")] })),
+        ("project.remove", json!({ "path": d.0.join("t.png") })),
+    ] {
+        let e = run(&mut s, id, params).unwrap_err();
+        assert!(e.contains("not available over MCP"), "{id}: {e}");
+    }
+    assert!(!inside.exists());
+    // list_commands says so, not a reason that points to another project command.
+    let reply = s.call_tool("list_commands", &args(json!({ "filter": "project." }))).unwrap();
+    let listed: Vec<Value> = serde_json::from_str(reply[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(listed.len(), 5, "{listed:?}");
+    for c in &listed {
+        assert_eq!(c["available"], false, "{c}");
+        assert_eq!(c["reason"], "not available over MCP", "{c}");
     }
 }
 
