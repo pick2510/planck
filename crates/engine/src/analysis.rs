@@ -177,7 +177,7 @@ fn parse_shape(v: &Value) -> Result<Shape, String> {
             [x, y, w, h] => Ok(Shape::Area { x: coord(x)?, y: coord(y)?, w: coord(w)?, h: coord(h)? }),
             _ => Err(format!("{} is not a shape", short(v))),
         },
-        Value::Object(o) if o.len() == 1 => {
+        Value::Object(o) if o.len() == 1 && o.keys().all(|k| keys::SHAPE.contains(&k.as_str())) => {
             match (o.get("ellipse").and_then(Value::as_array).map(Vec::as_slice), o.get("polygon").and_then(Value::as_array)) {
                 (Some([x1, y1, x2, y2]), None) => Ok(Shape::Ellipse { x1: coord(x1)?, y1: coord(y1)?, x2: coord(x2)?, y2: coord(y2)? }),
                 (None, Some(a)) => {
@@ -281,6 +281,46 @@ fn bool_of(o: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
         Some(Value::Bool(b)) => Ok(Some(*b)),
         Some(v) => Err(format!("{key}: true or false, not {}", short(v))),
     }
+}
+
+/// The keys an analysis may hold, at each of its levels; the reader refuses any other. A key added here is a new kind
+/// of saved data, which agents must see too: the MCP server's tests fail until its `inspect` shows it (AGENTS.md,
+/// rule 5). A new level is added to [`keys::ALL`] as well.
+pub mod keys {
+    /// Every level, by name.
+    pub const ALL: &[(&str, &[&str])] = &[
+        ("analysis", ANALYSIS),
+        ("file", FILE),
+        ("measurement", MEASUREMENT),
+        ("shape", SHAPE),
+        ("parameters", PARAMETERS),
+        ("scale", SCALE),
+        ("alignment", ALIGNMENT),
+        ("isotherm", ISOTHERM),
+        ("difference", DIFFERENCE),
+        ("formula", FORMULA),
+    ];
+    /// The analysis itself.
+    pub const ANALYSIS: &[&str] =
+        &["planck", "version", "savedBy", "file", "measurements", "parameters", "scale", "alignment", "differences", "formulas"];
+    /// `file`: the thermogram it was made on.
+    pub const FILE: &[&str] = &["name", "width", "height", "fingerprint"];
+    /// Each of `measurements`.
+    pub const MEASUREMENT: &[&str] = &["name", "shape", "camera"];
+    /// A measurement's `shape` given as an object (one key: its kind); a spot, a box or a polyline is a list.
+    pub const SHAPE: &[&str] = &["ellipse", "polygon"];
+    /// `parameters`: the radiometry.
+    pub const PARAMETERS: &[&str] = &["emissivity", "distance", "reflected", "air", "humidity", "window"];
+    /// `scale`: the colour scale.
+    pub const SCALE: &[&str] = &["palette", "auto", "low", "high", "colours", "breaks", "below", "above", "isotherm"];
+    /// `alignment`: the visible photo's.
+    pub const ALIGNMENT: &[&str] = &["auto", "shift"];
+    /// Each of `differences`.
+    pub const DIFFERENCE: &[&str] = &["a", "ofA", "b", "ofB"];
+    /// Each of `formulas`.
+    pub const FORMULA: &[&str] = &["name", "formula"];
+    /// `scale.isotherm`.
+    pub const ISOTHERM: &[&str] = &["from", "to", "colour"];
 }
 
 /// An analysis read from a sidecar and checked against the open file, ready to apply.
@@ -689,14 +729,10 @@ impl Session {
         if version != VERSION {
             return Err(format!("analysis version {version}: this planck reads version {VERSION} (a newer planck saved it?)"));
         }
-        only(
-            o,
-            "analysis",
-            &["planck", "version", "savedBy", "file", "measurements", "parameters", "scale", "alignment", "differences", "formulas"],
-        )?;
+        only(o, "analysis", keys::ANALYSIS)?;
         // The image.
         let f = object(o.get("file").ok_or("the analysis names no file")?, "file")?;
-        only(f, "file", &["name", "width", "height", "fingerprint"])?;
+        only(f, "file", keys::FILE)?;
         // Kept only to be read by people, but of the type the format gives them.
         if [o.get("savedBy"), f.get("name")].into_iter().flatten().any(|v| !v.is_string()) {
             return Err("savedBy and file.name are text".to_owned());
@@ -721,7 +757,7 @@ impl Session {
         let alike = |lower: &str| t.measurements.iter().filter(|f| f.display_label().to_lowercase() == lower).count().max(1);
         for item in items {
             let it = object(item, "a measurement")?;
-            only(it, "a measurement", &["name", "shape", "camera"])?;
+            only(it, "a measurement", keys::MEASUREMENT)?;
             let name = it.get("name").and_then(Value::as_str).ok_or("each measurement needs a name")?;
             if bool_of(it, "camera")? == Some(false) {
                 return Err("camera: true, or left out".to_owned());
@@ -765,7 +801,7 @@ impl Session {
             None | Some(Value::Null) => None,
             Some(p) => {
                 let p = object(p, "parameters")?;
-                only(p, "parameters", &["emissivity", "distance", "reflected", "air", "humidity", "window"])?;
+                only(p, "parameters", keys::PARAMETERS)?;
                 if !t.is_radiometric() {
                     return Err("it sets measurement parameters, but this file holds finished temperatures".to_owned());
                 }
@@ -774,7 +810,7 @@ impl Session {
         };
         // Colour scale.
         let s = object(o.get("scale").ok_or("the analysis has no colour scale")?, "scale")?;
-        only(s, "scale", &["palette", "auto", "low", "high", "colours", "breaks", "below", "above", "isotherm"])?;
+        only(s, "scale", keys::SCALE)?;
         let palette = s.get("palette").and_then(Value::as_str).ok_or("scale: a palette is required")?;
         let palette = Palette::parse(palette).ok_or_else(|| format!("unknown palette {}", short(format!("{palette:?}"))))?;
         let auto = bool_of(s, "auto")?.ok_or("scale: auto (true or false) is required")?;
@@ -821,7 +857,7 @@ impl Session {
             None | Some(Value::Null) => None,
             Some(a) => {
                 let a = object(a, "alignment")?;
-                only(a, "alignment", &["auto", "shift"])?;
+                only(a, "alignment", keys::ALIGNMENT)?;
                 let auto = bool_of(a, "auto")?.ok_or("alignment: auto (true or false) is required")?;
                 let shift = match a.get("shift").and_then(Value::as_array).map(Vec::as_slice) {
                     Some([x, y]) => (coord(x)?, coord(y)?),
@@ -1103,7 +1139,7 @@ pub(crate) fn parse_isotherm(v: &Value) -> Result<Option<Isotherm>, String> {
         return Ok(None);
     }
     let o = object(v, "isotherm")?;
-    only(o, "isotherm", &["from", "to", "colour"])?;
+    only(o, "isotherm", keys::ISOTHERM)?;
     let colour = match o.get("colour") {
         None | Some(Value::Null) => Isotherm::COLOUR,
         Some(c) => c.as_str().and_then(parse_colour).ok_or_else(|| format!("isotherm: a colour as #rrggbb, not {}", short(c)))?,

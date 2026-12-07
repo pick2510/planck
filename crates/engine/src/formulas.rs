@@ -175,7 +175,7 @@ pub(crate) fn from_json(v: Option<&Value>, measurements: &[Measurement]) -> Resu
     let mut out: Vec<Formula> = Vec::with_capacity(items.len());
     for item in items {
         let o = item.as_object().ok_or_else(|| format!("formulas: objects, not {}", short(item)))?;
-        if let Some(k) = o.keys().find(|k| !["name", "formula"].contains(&k.as_str())) {
+        if let Some(k) = o.keys().find(|k| !crate::analysis::keys::FORMULA.contains(&k.as_str())) {
             return Err(format!("formulas: unknown key {}", short(format!("{k:?}"))));
         }
         let fs = names(&out);
