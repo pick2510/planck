@@ -182,10 +182,10 @@ pub(crate) fn from_json(v: Option<&Value>, measurements: &[Measurement]) -> Resu
         let name = o.get("name").and_then(Value::as_str).ok_or("formulas: each has a name")?;
         // A measurement added since may share the name: the formula is shown by place then, not refused.
         let name = formula::check_formula_name(name, fs.len(), &fs, &[]).map_err(|e| format!("formulas: {e}"))?;
-        let text = o.get("formula").and_then(Value::as_str).ok_or_else(|| format!("formulas: {name} has no formula"))?;
+        let text = o.get("formula").and_then(Value::as_str).ok_or_else(|| format!("formulas: {} has no formula", short(&name)))?;
         // Saved by places (`m[i]`, `f[i]`), which outlast renames; names are read too, for an analysis written by hand.
         let places = Scope { measurements: &ms, formulas: &fs, names: Some(&index) };
-        let expr = Expr::parse(text, &places).map_err(|e| format!("formulas: {name}: {e}"))?;
+        let expr = Expr::parse(text, &places).map_err(|e| format!("formulas: {}: {e}", short(&name)))?;
         index.push_formula(&name);
         out.push(Formula { name, expr });
     }

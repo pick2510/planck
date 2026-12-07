@@ -274,7 +274,7 @@ pub fn measurement_target(s: &Session, params: &Value) -> Result<usize, String> 
 
 fn target(s: &Session, p: &Map<String, Value>) -> Result<usize, String> {
     match (p.get("index"), text(p, "name")?) {
-        (Some(v), None) => whole_index(v).ok_or_else(|| format!("index: a whole number from 0, not {v}")),
+        (Some(v), None) => whole_index(v).ok_or_else(|| format!("index: a whole number from 0, not {}", crate::analysis::short(v))),
         (None, Some(name)) => s.find_measurement(name),
         _ => Err("give the measurement's index or its name".to_owned()),
     }
@@ -289,7 +289,7 @@ pub(crate) fn whole_index(v: &Value) -> Option<usize> {
 /// The difference or formula a command's `index` (from 0) picks.
 fn item_index(p: &Map<String, Value>) -> Result<usize, String> {
     let v = p.get("index").ok_or("index is required")?;
-    whole_index(v).ok_or_else(|| format!("index: a whole number from 0, not {v}"))
+    whole_index(v).ok_or_else(|| format!("index: a whole number from 0, not {}", crate::analysis::short(v)))
 }
 
 /// A formula's `index`, checked against `of` (its name, ignoring case) when given.
@@ -299,8 +299,8 @@ fn formula_index(s: &Session, p: &Map<String, Value>) -> Result<usize, String> {
         let at = s.doc().and_then(|d| d.formulas.get(i)).map(|f| f.name.as_str());
         if !at.is_some_and(|n| n.to_lowercase() == of.trim().to_lowercase()) {
             return Err(match at {
-                Some(n) => format!("the formula at index {i} is {n}, not {of}: the list has changed; look again"),
-                None => format!("there is no formula at index {i} (looking for {of}): the list has changed; look again"),
+                Some(n) => format!("the formula at index {i} is {n}, not {}: the list has changed; look again", crate::analysis::short(of)),
+                None => format!("there is no formula at index {i} (looking for {}): the list has changed; look again", crate::analysis::short(of)),
             });
         }
     }

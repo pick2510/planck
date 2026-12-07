@@ -9,5 +9,6 @@
   formulas count temperatures in (`formulas` and `formula_unit` in `--json`). The saved analysis keeps them
   (`formulas`, by place, written only when there are any; still version 1), the measurements export's JSON holds them
   with `unit.formula`, and the MCP server's `inspect` gives them with `formula_unit`. Formulas count toward the 16 MiB
-  a saved analysis may hold: one that would pass it is refused. New icon Formula. Changed defaults: the Measure tab's
-  Add group has one more button, so the groups after it move right; the Measurements card has one more add button.
+  a saved analysis may hold: one that would pass it is refused. A refusal quotes at most 40 characters of what was
+  typed or read. New icon Formula. Changed defaults: the Measure tab's Add group has one more button, so the groups
+  after it move right; the Measurements card has one more add button.

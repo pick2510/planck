@@ -272,6 +272,17 @@ fn removing_a_measurement_or_formula_drops_or_moves_the_references() {
 #[test]
 fn hostile_formulas_are_refused_without_harm() {
     let scope = Scope::default();
+    // What was typed is quoted short, however long.
+    let long = "x".repeat(10_000);
+    for text in [long.clone(), format!("\"{long}\""), format!("{long}(1)"), format!("m[0].{long}"), format!("1 {long}"), "9".repeat(400)] {
+        let ms = names(&["A"]);
+        let e = Expr::parse(&text, &Scope { measurements: &ms, formulas: &[], names: None }).unwrap_err();
+        assert!(e.chars().count() < 200, "{e}");
+    }
+    // A name as long as a name may be, refused as another's: quoted short too.
+    let name = "N".repeat(MAX_LABEL);
+    let e = formula::check_formula_name(&name, 1, std::slice::from_ref(&name), &[]).unwrap_err();
+    assert!(!e.contains(&name) && e.contains('…'), "{e}");
     let deep = format!("{}1{}", "(".repeat(MAX_DEPTH + 1), ")".repeat(MAX_DEPTH + 1));
     assert!(Expr::parse(&deep, &scope).unwrap_err().contains("nests at most"));
     let ok = format!("{}1{}", "(".repeat(MAX_DEPTH), ")".repeat(MAX_DEPTH));

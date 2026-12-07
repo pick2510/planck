@@ -92,6 +92,11 @@ impl App {
                 planck_thermogram::Radiometry::same_or_none(doc.file_radiometry.as_ref(), doc.t.metadata.radiometry.as_ref())
                     .then_some("The parameters are the file's")
             }),
+            // The engine takes a formula of numbers or parameters alone; the viewer's starts from a measurement.
+            "measure.addFormula" => self
+                .session
+                .disabled_reason(id)
+                .or_else(|| self.session.doc().is_some_and(|d| d.measurements.is_empty()).then_some("Add a measurement first")),
             "align.resetShift" => self.session.disabled_reason(id).or_else(|| (self.view().shift == (0.0, 0.0)).then_some("There is no shift")),
             _ if id.starts_with("ui.") => None,
             _ => self.session.disabled_reason(id),
@@ -537,8 +542,7 @@ impl App {
                 this.run("measure.addDifference", &from);
             }
             // Of the selected measurement (else the first), to be typed into in the Measurements card.
-            let none = this.session.doc().is_some_and(|d| d.measurements.is_empty()).then_some("Add a measurement first");
-            if this.control(ui, Size::Big, "measure.addFormula", Icon::Formula, "Formula", false, none) {
+            if this.button(ui, Size::Big, "measure.addFormula", Icon::Formula, "Formula") {
                 this.run("measure.addFormula", &json!({ "formula": format!("m[{}]", this.selected.unwrap_or(0)) }));
             }
         });

@@ -452,17 +452,104 @@ fn formulas_are_added_typed_into_and_removed_in_the_measurements_card() {
     h.key_press(Key::Enter);
     h.run_steps(2);
     assert_eq!(h.get_by_label(second).accesskit_node().value().as_deref(), Some("Nobody"));
+    // Another formula edited meanwhile: what Other holds as typed stays.
+    h.get_by_label(name).click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label(name).type_text("Span");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(formulas(&h)[0].name, "Span");
+    assert_eq!(h.get_by_label(second).accesskit_node().value().as_deref(), Some("Nobody"), "kept while Gap was renamed");
+    // Other itself renamed: its text as typed follows it.
+    let second_name = "The name of formula 2";
+    h.get_by_label(second_name).click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label(second_name).type_text("Again");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(formulas(&h)[1].name, "Again");
+    assert_eq!(h.get_by_label(second).accesskit_node().value().as_deref(), Some("Nobody"), "kept when renamed");
+    // Renamed by command, only its case changed: still the same formula's.
+    h.state_mut().command("measure.setFormula", &json!({ "index": 1, "of": "Again", "name": "again" })).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label(second).accesskit_node().value().as_deref(), Some("Nobody"), "kept, names ignoring case");
+    // The one above removed by command: a text goes then (what it named may be gone); Other itself removed later.
     h.state_mut().command("measure.removeFormula", &json!({ "index": 0 })).unwrap();
     h.run_steps(2);
-    assert_eq!(h.get_by_label(field).accesskit_node().value().as_deref(), Some("Hot"), "Other's own text");
+    assert_eq!(h.get_by_label(field).accesskit_node().value().as_deref(), Some("Hot"), "Other's own text: what was typed went");
     h.state_mut().command("measure.addFormula", &json!({ "name": "Gap", "formula": "Hot - Box.min" })).unwrap();
     h.state_mut().command("measure.removeFormula", &json!({ "index": 0 })).unwrap();
     h.run_steps(2);
+    assert_eq!(h.get_by_label(field).accesskit_node().value().as_deref(), Some("Hot - Box.min"), "Gap's own text");
     // Removed with its ✕.
     h.get_by_label("Remove the formula Gap").click();
     h.run_steps(2);
     assert!(formulas(&h).is_empty());
     assert!(h.query_by_label(field).is_none());
+}
+
+/// What is typed into a formula and refused never comes to mean something else: a text goes when a measurement or
+/// formula goes, and what was typed for a removed formula never passes to another given its name.
+#[test]
+fn formula_text_as_typed_never_changes_meaning() {
+    let dir = temp_dir("formula-drafts");
+    let t = planck_thermogram::Thermogram::new(16, 10, vec![20.0; 160], planck_thermogram::SourceFormat::Tiff).unwrap();
+    planck_thermogram::plain::write_tiff(&t, &dir.join("a.tiff")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.tiff")), ..Start::default() });
+    settle(&mut h);
+    for card in ["image", "histogram"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [2, 2], "name": "Spot" }] })).unwrap();
+    for (name, text) in [("A", "10"), ("B", "20"), ("C", "30"), ("D", "1")] {
+        h.state_mut().command("measure.addFormula", &json!({ "name": name, "formula": text })).unwrap();
+    }
+    h.run_steps(2);
+    // Formula k's name or formula field (counted from 1, as labelled): typed into, applied, refused and kept.
+    let label = |what: &str, k: usize| format!("The {what} of formula {k}");
+    let refuse = |h: &mut Harness<'_, App>, what: &str, k: usize, text: &str| {
+        h.get_by_label(&label(what, k)).click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.get_by_label(&label(what, k)).type_text(text);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.get_by_label(&label(what, k)).accesskit_node().value().as_deref(), Some(text), "kept, refused");
+    };
+    let shown = |h: &Harness<'_, App>, what: &str, k: usize| h.get_by_label(&label(what, k)).accesskit_node().value();
+    refuse(&mut h, "formula", 4, "f[1] + Nobody");
+    refuse(&mut h, "formula", 3, "A + Nobody");
+    refuse(&mut h, "name", 3, "D");
+    // One added comes last and moves nothing: all kept.
+    h.state_mut().command("measure.addFormula", &json!({ "name": "E", "formula": "2" })).unwrap();
+    h.run_steps(2);
+    assert_eq!(shown(&h, "formula", 4).as_deref(), Some("f[1] + Nobody"));
+    assert_eq!(shown(&h, "formula", 3).as_deref(), Some("A + Nobody"));
+    assert_eq!(shown(&h, "name", 3).as_deref(), Some("D"));
+    // A removed: what the texts named may be gone or another in its place (f[1] is C now, and A may be given
+    // anew), so both go; C's name as typed has nothing to name and moves up with it.
+    h.state_mut().command("measure.removeFormula", &json!({ "index": 0, "of": "A" })).unwrap();
+    h.run_steps(2);
+    assert_eq!(shown(&h, "formula", 3).as_deref(), Some("1"), "D's own text");
+    assert_eq!(shown(&h, "formula", 2).as_deref(), Some("30"), "C's own text");
+    assert_eq!(shown(&h, "name", 2).as_deref(), Some("D"), "C's name as typed, moved up with it");
+    // C removed, then B given C's name before a frame is drawn: C's name as typed doesn't pass to it.
+    h.state_mut().command("measure.removeFormula", &json!({ "index": 1, "of": "C" })).unwrap();
+    h.state_mut().command("measure.setFormula", &json!({ "index": 0, "of": "B", "name": "C" })).unwrap();
+    h.run_steps(2);
+    assert_eq!(shown(&h, "name", 1).as_deref(), Some("C"), "the renamed B's own name");
+    // Renames of others leave a text as typed: nothing it named went.
+    refuse(&mut h, "formula", 2, "f[0] + Nobody");
+    h.state_mut().command("measure.setFormula", &json!({ "index": 0, "of": "C", "name": "Cee" })).unwrap();
+    h.state_mut().command("measure.rename", &json!({ "index": 0, "to": "Hot" })).unwrap();
+    h.run_steps(2);
+    assert_eq!(shown(&h, "formula", 2).as_deref(), Some("f[0] + Nobody"), "kept through renames");
+    // A measurement removed: the text goes.
+    h.state_mut().command("measure.remove", &json!({ "index": 0 })).unwrap();
+    h.run_steps(2);
+    assert_eq!(shown(&h, "formula", 2).as_deref(), Some("1"), "D's own text: what was typed went with a measurement");
 }
 
 #[test]
