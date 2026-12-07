@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Isotherms (roadmap P1): *Isotherm* on the inspector's colour scale shows the temperatures in a band (*from* and
+  *to*, both included; one end off: all above or all below the other) in one colour, green unless another is
+  picked beside it. The band comes before the transparency thresholds (shown even past one), is
+  drawn on the colour bar, and shows in both views and in saved pictures. Command `scale.isotherm` (`on`, `from`,
+  `to`, `colour`); `planck-cli render --isotherm FROM,TO --isotherm-colour '#rrggbb'`. The saved analysis keeps it
+  (`scale.isotherm`, written only when on, so files without one stay as before), and copying the colour scale
+  carries it. Changed defaults: `scale.set` (and pasting a colour scale) switches an isotherm off when it gives
+  none, as it does the transparency thresholds; a saved analysis with an isotherm, and a colour scale copied with
+  one, are refused by earlier versions of planck (an unknown key); the colour scale has one row more (two while an isotherm is on), so the
+  Measurements card starts lower.
 - Region statistics (roadmap P1): every measurement but a spot also gives its median, 5th and 95th percentile
   (interpolated linearly, as a spreadsheet's `PERCENTILE.INC`), standard deviation and variance (over all its pixels,
   divided by n), written down in `docs/measurements.md`. The inspector shows the median and standard deviation on a

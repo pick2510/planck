@@ -177,7 +177,9 @@ fn buttons_and_keys_drive_the_viewer() {
     h.key_press(Key::I);
     h.run_steps(2);
     assert!(h.state().session().view().interpolate);
-    // + Spot adds a measurement in the middle.
+    // + Spot adds a measurement in the middle (the Image card folded, so the button is in view).
+    h.get_by_label("Image").click();
+    h.run_steps(2);
     h.get_by_label("+ Spot").click();
     h.run_steps(2);
     assert_eq!(h.state().session().doc().unwrap().measurements.len(), 1);
@@ -2629,4 +2631,63 @@ fn the_wand_stays_off_when_the_visible_photo_is_shown_during_a_folder_search() {
     settle(&mut h);
     assert!(h.state().session().doc().is_some_and(|d| d.path.ends_with("a.jpg")));
     assert!(!h.state().wand_on(), "the wand stopped by the photo stays off");
+}
+
+#[test]
+fn the_inspector_sets_an_isotherm_band_and_shows_it_on_the_bar() {
+    let dir = temp_dir("isotherm-ui");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), prefs: Some(dir.join("prefs.json")), ..Start::default() });
+    settle(&mut h);
+    h.run_steps(10);
+    let iso = |h: &Harness<'_, App>| h.state().session().view().isotherm;
+    assert_eq!(iso(&h), None);
+    assert!(h.query_by_label("Isotherm from").is_none(), "off: one row, without the band's ends");
+    // Switched on: from 60 % to 80 % of the range, green.
+    let (lo, hi) = h.state().session().view().range;
+    let (lo, hi) = (lo.min(hi), lo.max(hi));
+    h.get_by_label("Isotherm").click();
+    h.run_steps(3);
+    let i = iso(&h).unwrap();
+    let near = |v: Option<f32>, share: f32| v.is_some_and(|v| (v - (lo + (hi - lo) * share)).abs() < 0.01);
+    assert!(near(i.from, 0.6) && near(i.to, 0.8), "{i:?} in {lo}…{hi}");
+    assert_eq!(i.colour, planck_thermogram::palette::Isotherm::COLOUR);
+    // To off: all from 60 % up.
+    h.get_by_label("Isotherm to").click();
+    h.run_steps(3);
+    assert!(iso(&h).unwrap().to.is_none() && h.get_by_label("Isotherm to temperature").accesskit_node().is_disabled());
+    // On again, then typed below from: it stops at from (about a band of one temperature).
+    h.get_by_label("Isotherm to").click();
+    h.run_steps(3);
+    h.get_by_label("Isotherm to temperature").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Isotherm to temperature").type_text(&format!("{lo:.1}"));
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let i = iso(&h).unwrap();
+    // (At the field's one decimal.)
+    let (f, t) = (i.from.unwrap(), i.to.unwrap());
+    assert!(t >= f && t - f < 0.06, "{i:?}");
+    // Both ends off: no isotherm.
+    h.get_by_label("Isotherm from").click();
+    h.run_steps(3);
+    h.get_by_label("Isotherm to").click();
+    h.run_steps(3);
+    assert_eq!(iso(&h), None);
+    // Off and on again: back as it was.
+    h.get_by_label("Isotherm").click();
+    h.run_steps(3);
+    h.state_mut().command("scale.isotherm", &json!({"from": 1, "to": 2})).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Isotherm").click();
+    h.run_steps(3);
+    assert_eq!(iso(&h), None);
+    h.get_by_label("Isotherm").click();
+    h.run_steps(3);
+    assert_eq!(iso(&h).map(|i| (i.from, i.to)), Some((Some(1.0), Some(2.0))));
+    // A command sets it as the controls do.
+    h.state_mut().command("scale.isotherm", &json!({"from": null, "to": hi, "colour": "#0000ff"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(iso(&h).map(|i| (i.from, i.to, i.colour)), Some((None, Some(hi), [0, 0, 255])));
+    let _ = std::fs::remove_dir_all(&dir);
 }

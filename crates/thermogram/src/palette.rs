@@ -272,6 +272,36 @@ pub struct Scale<'a> {
     /// Temperatures below `below` or above `above` (°C) get no colour: what lies behind shows through.
     below: Option<f32>,
     above: Option<f32>,
+    isotherm: Option<Isotherm>,
+}
+
+/// An isotherm: the temperatures in a band, `from` to `to` °C (both included; `None`: open on that side), shown in
+/// one colour instead of the palette's. It comes before the transparency thresholds: a temperature in the band is
+/// shown even past one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Isotherm {
+    pub from: Option<f32>,
+    pub to: Option<f32>,
+    pub colour: [u8; 3],
+}
+
+impl Isotherm {
+    /// The colour an isotherm gets unless another is chosen: a pure green, which the iron, grey and hot palettes
+    /// don't have.
+    pub const COLOUR: [u8; 3] = [0, 255, 0];
+
+    /// Whether temperature `c` lies in the band (a missing one never does).
+    pub fn contains(&self, c: f32) -> bool {
+        c.is_finite() && self.from.is_none_or(|f| c >= f) && self.to.is_none_or(|t| c <= t)
+    }
+
+    /// Whether the band makes sense: at least one bound, each finite, `from` not above `to`.
+    pub fn is_valid(&self) -> bool {
+        (self.from.is_some() || self.to.is_some())
+            && self.from.is_none_or(f32::is_finite)
+            && self.to.is_none_or(f32::is_finite)
+            && !matches!((self.from, self.to), (Some(f), Some(t)) if f > t)
+    }
 }
 
 impl<'a> Scale<'a> {
@@ -294,7 +324,7 @@ impl<'a> Scale<'a> {
                 .map(|w| color_of(lut, middle(w.first().copied().unwrap_or(a), w.get(1).copied().unwrap_or(b)), lo, hi).unwrap_or([0, 0, 0]))
                 .collect()
         };
-        Scale { lut, lo, hi, breaks, bands, below: None, above: None }
+        Scale { lut, lo, hi, breaks, bands, below: None, above: None, isotherm: None }
     }
 
     /// The same scale with temperatures below `below` or above `above` °C transparent (each `None`: off; not
@@ -306,13 +336,25 @@ impl<'a> Scale<'a> {
         self
     }
 
+    /// The same scale with temperatures in `isotherm`'s band shown in its colour (`None`, or a band that doesn't
+    /// make sense: none).
+    #[must_use]
+    pub fn with_isotherm(mut self, isotherm: Option<Isotherm>) -> Self {
+        self.isotherm = isotherm.filter(Isotherm::is_valid);
+        self
+    }
+
     /// Whether temperature `c` is past a transparency threshold (a temperature on one is not).
     pub fn transparent(&self, c: f32) -> bool {
         self.below.is_some_and(|b| c < b) || self.above.is_some_and(|a| c > a)
     }
 
-    /// The colour of temperature `c`; `None` for a missing temperature, or one past a transparency threshold.
+    /// The colour of temperature `c`: the isotherm's in its band, else `None` for a missing temperature or one past
+    /// a transparency threshold, else the palette's.
     pub fn color(&self, c: f32) -> Option<[u8; 3]> {
+        if let Some(i) = self.isotherm.filter(|i| i.contains(c)) {
+            return Some(i.colour);
+        }
         if self.transparent(c) {
             return None;
         }

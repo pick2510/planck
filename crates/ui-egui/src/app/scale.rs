@@ -10,12 +10,15 @@
 //! Last, transparency: temperatures below or above a threshold get no colour, so the photo shows through in
 //! Overlay and the background in Thermal view (`scale.transparent`). The bar shows those parts as a checkerboard.
 //!
+//! Then the isotherm: temperatures from one threshold to another (or all above one, or all below) shown in one
+//! colour, which comes before transparency (`scale.isotherm`). The bar shows the band in that colour.
+//!
 //! A range may be reversed (low above high, which reverses the palette): the bar's left end is still the low
 //! bound, and dragging keeps the order.
 
 use eframe::egui::{self, Color32, CursorIcon, Rect, Sense, Stroke, pos2, vec2};
 use planck_thermogram::Unit;
-use planck_thermogram::palette::{Lut, MAX_COLOURS, Scale};
+use planck_thermogram::palette::{Isotherm, Lut, MAX_COLOURS, Scale};
 
 use super::named;
 use crate::theme;
@@ -35,6 +38,8 @@ pub(super) enum Change {
     Even,
     /// Transparent below and above, °C (`None`: off), and whether a field is being dragged: `scale.transparent`.
     Transparent(Option<f32>, Option<f32>, bool),
+    /// The isotherm (`None`: off), and whether a field is being dragged: `scale.isotherm`.
+    Isotherm(Option<Isotherm>, bool),
 }
 
 /// What the colour scale shows.
@@ -52,6 +57,7 @@ pub(super) struct Look {
     /// Transparent below and above, °C.
     pub below: Option<f32>,
     pub above: Option<f32>,
+    pub isotherm: Option<Isotherm>,
 }
 
 /// The colours a stepped palette gets when switched on.
@@ -129,6 +135,9 @@ pub(super) fn show(ui: &mut egui::Ui, lut: &Lut, look: &Look, unit: Unit, genera
     if let Some(c) = transparent(ui, look, unit) {
         change = Some(c);
     }
+    if let Some(c) = isotherm(ui, look, unit) {
+        change = Some(c);
+    }
     change
 }
 
@@ -184,6 +193,98 @@ fn transparent(ui: &mut egui::Ui, look: &Look, unit: Unit) -> Option<Change> {
     let keep = (look.below.or(last_below), look.above.or(last_above));
     if keep != (last_below, last_above) {
         ui.data_mut(|d| d.insert_temp(key, keep));
+    }
+    change
+}
+
+/// The isotherm: a band from one temperature to another in one colour. Off, it takes one row: its switch and colour.
+/// On, a second row has the band's ends, each switched on and off (one off: open on that side; both off: no
+/// isotherm). Switched on again, it comes back where it was; the first time, from 60 % to 80 % of the range.
+fn isotherm(ui: &mut egui::Ui, look: &Look, unit: Unit) -> Option<Change> {
+    let mut change = None;
+    let (lo, hi) = (look.range.0.min(look.range.1), look.range.0.max(look.range.1));
+    let key = egui::Id::unique("planck isotherm last");
+    let span = hi - lo;
+    let first = (lo + span * 0.6, lo + span * 0.8);
+    let (last_from, last_to, last_colour) =
+        ui.data(|d| d.get_temp::<(Option<f32>, Option<f32>, [u8; 3])>(key)).unwrap_or((Some(first.0), Some(first.1), Isotherm::COLOUR));
+    let colour = look.isotherm.map_or(last_colour, |i| i.colour);
+    let (from, to) = (look.isotherm.and_then(|i| i.from), look.isotherm.and_then(|i| i.to));
+    // The band as it would be, or none when neither end is on.
+    let band = |from: Option<f32>, to: Option<f32>| (from.is_some() || to.is_some()).then_some(Isotherm { from, to, colour });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(INSET_LEFT);
+        let mut on = look.isotherm.is_some();
+        // Left in a slot as wide as the transparency switches', so the colour lines up with their fields.
+        let slot = ui.allocate_ui_with_layout(vec2(128.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.checkbox(&mut on, "Isotherm").on_hover_text("Show the temperatures in a band in one colour, even where they would be transparent")
+        });
+        ui.add_space((128.0 - slot.response.rect.width()).max(0.0));
+        let r = slot.inner;
+        if named(r, "Isotherm").changed() {
+            // Where it was (as one temperature band at least), else from 60 % to 80 % of the range.
+            let (f, t) = if last_from.is_none() && last_to.is_none() { (Some(first.0), Some(first.1)) } else { (last_from, last_to) };
+            change = Some(Change::Isotherm(if on { band(f, t) } else { None }, false));
+        }
+        let mut c = colour;
+        let r = named(egui::widgets::color_picker::color_edit_button_srgb(ui, &mut c), "Isotherm colour");
+        if r.changed() && c != colour {
+            match look.isotherm {
+                Some(i) => change = Some(Change::Isotherm(Some(Isotherm { colour: c, ..i }), false)),
+                // Off: kept for when it is switched on.
+                None => {
+                    ui.data_mut(|d| d.insert_temp(key, (last_from, last_to, c)));
+                }
+            }
+        }
+    });
+    if look.isotherm.is_some() {
+        // Each end: its switch and field, kept on its side of the other (equal is a band of one temperature).
+        let end = |ui: &mut egui::Ui, is_from: bool, value: Option<f32>, last: Option<f32>, other: Option<f32>| {
+            let name = if is_from { "from" } else { "to" };
+            let first = if is_from { first.0 } else { first.1 };
+            let keep = |v: f32| match other {
+                Some(o) if is_from => v.min(o),
+                Some(o) => v.max(o),
+                None => v,
+            };
+            let mut out = None;
+            let mut on = value.is_some();
+            let hover = if is_from {
+                "The band's lowest temperature (off: all below the other end)"
+            } else {
+                "The band's highest temperature (off: all above the other end)"
+            };
+            let r = ui.checkbox(&mut on, name).on_hover_text(hover);
+            if named(r, &format!("Isotherm {name}")).changed() {
+                out = Some((on.then(|| keep(last.unwrap_or(first))), false));
+            }
+            let mut v = unit.from_celsius(value.or(last).unwrap_or(first));
+            let field = egui::DragValue::new(&mut v).speed(0.1).fixed_decimals(1).suffix(format!(" {}", unit.symbol()));
+            let r = named(ui.add_enabled(value.is_some(), field), &format!("Isotherm {name} temperature"));
+            if r.changed() {
+                out = Some((Some(keep(unit.to_celsius(v))), r.dragged()));
+            }
+            out
+        };
+        ui.horizontal(|ui| {
+            ui.add_space(INSET_LEFT + 18.0);
+            if let Some((f, dragged)) = end(ui, true, from, last_from, to) {
+                change = Some(Change::Isotherm(band(f, to), dragged));
+            }
+            ui.add_space(6.0);
+            if let Some((t, dragged)) = end(ui, false, to, last_to, from) {
+                change = Some(Change::Isotherm(band(from, t), dragged));
+            }
+        });
+    }
+    // What was on, for switching it on again.
+    if let Some(i) = look.isotherm {
+        let keep = (i.from, i.to, i.colour);
+        if keep != (last_from, last_to, last_colour) {
+            ui.data_mut(|d| d.insert_temp(key, keep));
+        }
     }
     change
 }
@@ -332,6 +433,20 @@ fn bar(ui: &mut egui::Ui, lut: &Lut, look: &Look, generation: u64) -> Option<Cha
     }
     if let Some(a) = look.above {
         clear(a, false);
+    }
+    // The isotherm's band in its colour, over the transparency (it comes first).
+    if let Some(i) = look.isotherm.filter(Isotherm::is_valid) {
+        let (a, b) = (lo.min(hi), lo.max(hi));
+        let (from, to) = (i.from.unwrap_or(a).max(a), i.to.unwrap_or(b).min(b));
+        if from <= to {
+            let (x0, x1) = (x_of(from), x_of(to));
+            let (x0, x1) = (x0.min(x1).clamp(rect.left(), rect.right()), x0.max(x1).clamp(rect.left(), rect.right()));
+            // At least a line, for a band of one temperature.
+            let x0 = x0.min(rect.right() - 2.0);
+            let band = Rect::from_min_max(pos2(x0, rect.top()), pos2(x1.max(x0 + 2.0), rect.bottom()));
+            let [r, g, b] = i.colour;
+            ui.painter().rect_filled(band, 0.0, Color32::from_rgb(r, g, b));
+        }
     }
     // An outline, so a palette's pale end stays visible on a light panel; the ends as handles.
     ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, t.border), egui::StrokeKind::Outside);

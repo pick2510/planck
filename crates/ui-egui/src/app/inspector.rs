@@ -65,6 +65,7 @@ impl App {
                 placed: self.session.breaks_placed(),
                 below: view.below,
                 above: view.above,
+                isotherm: view.isotherm,
             };
             match self.session.uncertainty_map_range().filter(|_| view.uncertainty_map) {
                 Some((_, hi)) => uncertainty_legend(ui, &view.palette.lut_for(t), hi, unit),
@@ -477,6 +478,16 @@ impl App {
                 self.threshold_drag = dragged;
                 self.run("scale.transparent", &json!({ "below": below, "above": above }));
                 self.threshold_drag = false;
+            }
+            // (Not a preference: nothing is saved while a field is dragged, so whether it is doesn't matter.)
+            Some(scale::Change::Isotherm(isotherm, _)) => {
+                match isotherm {
+                    Some(i) => {
+                        let [r, g, b] = i.colour;
+                        self.run("scale.isotherm", &json!({ "from": i.from, "to": i.to, "colour": format!("#{r:02x}{g:02x}{b:02x}") }))
+                    }
+                    None => self.run("scale.isotherm", &json!({ "on": false })),
+                };
             }
             Some(scale::Change::Colours(n)) => {
                 self.run("scale.steps", &json!({ "n": n }));
