@@ -794,3 +794,15 @@ fn measurement_statistics_are_exported_from_the_saved_analysis() {
         assert_eq!(o.status.code(), Some(2), "{bad:?}: {}", String::from_utf8_lossy(&o.stderr));
     }
 }
+
+#[test]
+fn a_thumbnail_never_writes_over_a_camera_thermogram() {
+    let samples = format!("{}/../../testfiles", env!("CARGO_MANIFEST_DIR"));
+    let other = dir().join("thumb-target-flir.jpg");
+    std::fs::copy(format!("{samples}/flir_c2.jpg"), &other).unwrap();
+    let before = std::fs::read(&other).unwrap();
+    let o = cli(&["thumbnail", &thermal_png(), "-o", other.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("camera's thermogram"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+}

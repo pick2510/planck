@@ -359,6 +359,30 @@ pub fn probe(path: &Path) -> bool {
     probe_reader(f, meta.len(), is_bmt_name(path))
 }
 
+/// Whether an open file of `len` bytes, by its content alone (whatever its name), is a camera's thermogram that
+/// planck reads: an FFF container, an InfraTec IRB, or a JPEG holding FLIR thermal data or a Testo container
+/// anywhere in it, recognised as [`Thermogram::from_bytes`] recognises them. These are formats planck reads but
+/// never writes, so no export of planck's is one (a plain TIFF or 16-bit PNG may be). A JPEG is read whole (as
+/// its reader does, up to [`MAX_FILE_LEN`]; a larger one planck doesn't open); other files only their first bytes.
+/// An error if the file can't be read to tell.
+pub fn is_camera_file<R: std::io::Read + std::io::Seek>(mut f: R, len: u64) -> std::io::Result<bool> {
+    use std::io::{Read, SeekFrom};
+    let mut head = Vec::with_capacity(8);
+    (&mut f).take(8).read_to_end(&mut head)?;
+    if head.starts_with(b"FFF\0") || head.starts_with(infratec::MAGIC) {
+        return Ok(true);
+    }
+    if !head.starts_with(&[0xFF, 0xD8]) || len > MAX_FILE_LEN {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::Start(0))?;
+    let mut data = Vec::new();
+    f.take(MAX_FILE_LEN).read_to_end(&mut data)?;
+    // FLIR segments found as its reader walks them (not joined), or a Testo container whose header reads and whose
+    // parts fit in the file, as its reader needs: not merely the marker text somewhere.
+    Ok(flir::has_fff(&data) || testo::container_fits(&data, data.len() as u64))
+}
+
 /// [`probe`] for a file already in memory (the browser's picked or dropped files); `name` is its file name.
 pub fn probe_bytes(name: &str, data: &[u8]) -> bool {
     probe_reader(std::io::Cursor::new(data), data.len() as u64, is_bmt_name(Path::new(name)))
