@@ -86,6 +86,47 @@ fn shape_json(shape: &Shape) -> Value {
     }
 }
 
+/// The points a shape is saved with.
+pub(crate) fn points_in(shape: &Shape) -> usize {
+    match shape {
+        Shape::Polygon { points } | Shape::Polyline { points } => points.len(),
+        Shape::Spot { .. } => 1,
+        _ => 2,
+    }
+}
+
+/// At least as many bytes as [`shape_json`] takes written without spaces, counted only up to a little past `limit`.
+pub(crate) fn saved_len(shape: &Shape, limit: u64) -> u64 {
+    // Each number as `num` writes it (its shortest form, which serde_json writes no longer), and ".0" more where it
+    // is whole; then "[x,y]," around a pair.
+    struct Count(u64);
+    impl std::fmt::Write for Count {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0 += s.len() as u64;
+            Ok(())
+        }
+    }
+    let pair = |x: f32, y: f32| {
+        let mut c = Count(0);
+        let _ = std::fmt::Write::write_fmt(&mut c, format_args!("{x}{y}"));
+        let whole = |v: f32| if v.fract() == 0.0 { 2 } else { 0 };
+        c.0 + 4 + whole(x) + whole(y)
+    };
+    match shape {
+        Shape::Polygon { points } | Shape::Polyline { points } => {
+            let mut n = 16;
+            for &(x, y) in points {
+                n += pair(x, y);
+                if n > limit {
+                    break;
+                }
+            }
+            n
+        }
+        _ => 160,
+    }
+}
+
 /// Part of a sidecar quoted in a message: at most 40 characters (a hostile sidecar may hold megabytes in one).
 pub(crate) fn short(v: impl std::fmt::Display) -> String {
     let text = v.to_string();

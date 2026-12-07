@@ -1456,3 +1456,67 @@ fn the_wand_and_spots_add_polygons_that_read_their_regions() {
     let back = opened(&file);
     assert_eq!(back.doc().unwrap().measurements, s.doc().unwrap().measurements);
 }
+
+#[test]
+fn an_addition_that_would_make_the_analysis_too_large_to_save_is_refused() {
+    let dir = temp_dir("too-large");
+    let file = dir.join("big.tiff");
+    plain::write_tiff(&Thermogram::new(20, 20, vec![20.0; 20 * 20], SourceFormat::Tiff).unwrap(), &file).unwrap();
+    let mut s = opened(&file);
+    // Polygons of 20 000 corners each, about 22 bytes a corner when saved: a few dozen pass the 16 MiB a sidecar may
+    // have, well below the 500 measurements allowed.
+    let polygon = |k: usize| {
+        let points: Vec<Value> = (0..20_000)
+            .map(|i| {
+                let a = i as f64 / 20_000.0 * std::f64::consts::TAU;
+                let r = 8.0 + k as f64 * 0.001;
+                json!([10.123 + r * a.cos(), 10.456 + r * a.sin()])
+            })
+            .collect();
+        json!({"shape": {"polygon": points}})
+    };
+    // Ten at a time (each is checked for its place on the image, which takes a while here), then one at a time.
+    let mut added = 0;
+    for batch in [10, 1] {
+        let refusal = loop {
+            let items: Vec<Value> = (added..added + batch).map(polygon).collect();
+            match s.run("measure.add", &json!({ "items": items })) {
+                Ok(_) => added += batch,
+                Err(e) => break e,
+            }
+            assert!(added < 200, "never refused");
+        };
+        assert!(refusal.contains("too large to save"), "{refusal}");
+    }
+    // Nothing of the refused ones is kept, and what was added can still be saved: refused near the limit, not early.
+    assert_eq!(s.doc().unwrap().measurements.len(), added);
+    let text = s.analysis_text().unwrap();
+    eprintln!("saved {} bytes", text.len());
+    assert!(text.len() > (16 << 20) - (1 << 20), "{}", text.len());
+    // Reshaping counts too: a small polygon made one of 20 000 corners is refused, one of those made small is taken.
+    let small = json!({"polygon": [[2, 2], [6, 2], [6, 6]]});
+    s.run("measure.add", &json!({"items": [{"shape": small, "name": "Small"}]})).unwrap();
+    let e = s.run("measure.setShape", &json!({"name": "Small", "shape": polygon(999)["shape"]})).unwrap_err();
+    assert!(e.contains("too large to save"), "{e}");
+    s.run("measure.setShape", &json!({"index": 0, "shape": small})).unwrap();
+    s.run("measure.setShape", &json!({"name": "Small", "shape": polygon(999)["shape"]})).unwrap();
+    s.analysis_text().unwrap();
+    // A drag on the picture likewise: whole corners made fractional take more room.
+    let circle = |off: f32| {
+        let points = (0..20_000)
+            .map(|i| {
+                let a = i as f32 / 20_000.0 * std::f32::consts::TAU;
+                ((10.0 + 8.0 * a.cos()).round() + off, (10.0 + 8.0 * a.sin()).round() + off)
+            })
+            .collect();
+        Shape::Polygon { points }
+    };
+    let (whole, longer) = (circle(0.0), circle(0.123_457));
+    s.run("measure.setShape", &json!({"index": 0, "shape": small})).unwrap();
+    let k = s.doc().unwrap().measurements.len() - 1;
+    s.drag_shape(k, whole).unwrap();
+    s.drag_shape(0, longer.clone()).unwrap();
+    let e = s.drag_shape(k, longer).unwrap_err();
+    assert!(e.contains("too large to save"), "{e}");
+    s.analysis_text().unwrap();
+}

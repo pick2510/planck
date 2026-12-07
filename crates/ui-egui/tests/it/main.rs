@@ -2587,3 +2587,23 @@ fn the_wand_comes_back_when_a_folder_search_opens_no_other_file() {
     settle(&mut h);
     assert!(!wand_adds(&mut h));
 }
+
+#[test]
+fn the_wand_stays_off_when_the_visible_photo_is_shown_during_a_folder_search() {
+    // A thermogram with a photo, and after it in the folder a file that only looks like one.
+    let dir = temp_dir("wand-search-visible");
+    std::fs::copy(testfile("flir_c2.jpg"), dir.join("a.jpg")).unwrap();
+    std::fs::write(dir.join("b.jpg"), b"not a thermogram").unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("ui.wand", &json!({ "on": true })).unwrap();
+    // While the folder is searched (commands one after another, before a frame looks at the search): the photo, then
+    // the thermal image again.
+    h.state_mut().command("file.next", &json!(null)).unwrap();
+    assert!(h.state().session().searching().is_some());
+    h.state_mut().command("view.mode", &json!({ "mode": "visible" })).unwrap();
+    h.state_mut().command("view.mode", &json!({ "mode": "thermal" })).unwrap();
+    settle(&mut h);
+    assert!(h.state().session().doc().is_some_and(|d| d.path.ends_with("a.jpg")));
+    assert!(!h.state().wand_on(), "the wand stopped by the photo stays off");
+}

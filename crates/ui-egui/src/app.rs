@@ -1086,6 +1086,11 @@ impl App {
         self.show_shortcuts
     }
 
+    /// The magic wand is on: a click on the image adds a region.
+    pub fn wand_on(&self) -> bool {
+        self.wand
+    }
+
     /// Shows and saves a theme choice.
     fn set_theme(&mut self, choice: ThemePreference) -> Result<String, String> {
         self.theme = choice;
@@ -1382,8 +1387,10 @@ impl App {
     /// Screen state that belonged to the previous file is dropped when another one opens.
     fn follow_session(&mut self) {
         // The magic wand stops when it can't add regions (the visible photo is shown, say), as its button is off then.
-        if self.wand && self.reason("ui.wand").is_some() {
+        // A return pending after a folder search is cancelled too, as the stop was meant to last.
+        if self.reason("ui.wand").is_some() {
             self.wand = false;
+            self.wand_resume = false;
         }
         // A folder search over without another file: the wand stopped for it is on again.
         if self.wand_resume && self.session.searching().is_none() {

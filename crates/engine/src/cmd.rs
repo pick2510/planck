@@ -473,6 +473,7 @@ static COMMANDS: &[CommandSpec] = &[
                     Ok((name, shape))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
+            s.check_room(&added.iter().map(|(_, s)| s).collect::<Vec<_>>(), None)?;
             s.add_measurements(&added)
         },
     ),
@@ -529,7 +530,8 @@ static COMMANDS: &[CommandSpec] = &[
         need_measurement,
         |s, p| {
             let i = target(s, p)?;
-            s.set_shape(i, shape(p.get("shape").ok_or("shape is required")?)?)
+            let shape = shape(p.get("shape").ok_or("shape is required")?)?;
+            s.set_shape(i, shape)
         },
     ),
     spec(

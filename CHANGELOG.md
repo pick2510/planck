@@ -10,7 +10,7 @@
   `name`), `measure.spots` (`kind`, `threshold`, `count`, `min`) and `ui.wand`.
   Dragging a corner of a polygon moves every corner at that place with it (a traced region passes some twice).
   Changed defaults: a polygon given by a command or a saved analysis may have up to 20 000 corners (it was 1000;
-  one drawn by clicking still stops at 1000).
+  one drawn by clicking still stops at 1000). Adding measurements, or making one larger (a drag, `measure.setShape`), is refused when the analysis would then be too large to save (over 16 MiB).
 - Ellipses and polygons (roadmap P1): draw your own ellipses and polygon regions. Measure › Ellipse adds an ellipse
   in the middle of the view, or Ctrl+Shift+drag (Cmd+Shift+drag on a Mac) draws one; drag its outline to move it, a
   corner of its box to resize it. Measure › Polygon: click the corners; clicking the first again, a double-click or

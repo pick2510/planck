@@ -1314,6 +1314,46 @@ impl Session {
         Ok(if names.is_empty() { String::new() } else { format!("Added {}", names.join(", ")) })
     }
 
+    /// Refused when the analysis, with `added` after its measurements and the one at `replaced` taken out, could
+    /// no longer be saved (over [`analysis::MAX_LEN`]): a region's outline may have up to 20 000 corners, so a few
+    /// hundred can pass that size, and what was added would be kept but not saved. Checked by the commands that add
+    /// measurements and by every reshape (a drag of a traced outline makes its whole corners fractional, longer),
+    /// not by [`Session::add_measurements`], which reading alone (`planck-cli inspect`) uses.
+    /// Counted from the points, stopping once over: no more work than the size allows.
+    pub(crate) fn check_room(&self, added: &[&Shape], replaced: Option<usize>) -> Result<(), String> {
+        let Some(doc) = self.doc.as_ref() else { return Ok(()) };
+        // A shape replaced by one no larger is always taken (a drag, or one made smaller to make room).
+        if let Some(old) = replaced.and_then(|i| doc.measurements.get(i)) {
+            let before = analysis::saved_len(&old.shape, u64::MAX);
+            let mut after = 0u64;
+            for s in added {
+                after = after.saturating_add(analysis::saved_len(s, before.saturating_add(1)));
+            }
+            if after <= before {
+                return Ok(());
+            }
+        }
+        let kept = doc.measurements.iter().enumerate().filter(|&(i, _)| Some(i) != replaced).map(|(_, m)| (m.label.len(), &m.shape));
+        let shapes: Vec<(usize, &Shape)> = kept.chain(added.iter().map(|&s| (measure::MAX_LABEL * 4, s))).collect();
+        let points: usize = shapes.iter().map(|(_, s)| analysis::points_in(s)).sum();
+        if points < ROOMY_POINTS {
+            return Ok(());
+        }
+        // What isn't measurements (parameters, view, notes) is given room too.
+        let limit = analysis::MAX_LEN.saturating_sub(ROOM_FOR_THE_REST);
+        let mut bytes = 0u64;
+        for (label, shape) in shapes {
+            bytes = bytes.saturating_add(analysis::saved_len(shape, limit.saturating_sub(bytes))).saturating_add(label as u64 * 2 + 96);
+            if bytes >= limit {
+                return Err(format!(
+                    "the analysis would be too large to save (over {} MiB): remove some measurements first",
+                    analysis::MAX_LEN >> 20
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The shown thermal area, composing the picture first if the settings changed.
     fn current_shown_area(&mut self) -> Result<[f32; 4], String> {
         self.update_picture()?;
@@ -1359,6 +1399,7 @@ impl Session {
         let n = mask.count();
         let shape = region::outline(&mask)
             .ok_or_else(|| format!("this region's outline has more than {} corners: try another tolerance or pixel", measure::MAX_CORNERS))?;
+        self.check_room(&[&shape], None)?;
         let done = self.add_measurements(&[(name, shape)])?;
         // Rounded: a tolerance typed in a field (f32) reaches here with float noise.
         let shown = (tolerance * 1000.0).round() / 1000.0;
@@ -1400,6 +1441,7 @@ impl Session {
         if added.is_empty() {
             return Err(format!("the {what} spots' outlines have more than {} corners", measure::MAX_CORNERS));
         }
+        self.check_room(&added.iter().map(|(_, s)| s).collect::<Vec<_>>(), None)?;
         let done = self.add_measurements(&added)?;
         let skipped = match too_jagged {
             0 => String::new(),
@@ -1435,6 +1477,7 @@ impl Session {
         if !shape.is_finite() {
             return Err("a shape needs finite numbers".to_owned());
         }
+        self.check_room(&[&shape], Some(index))?;
         let doc = self.doc_mut()?;
         let m = doc.measurements.get_mut(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?;
         if std::mem::discriminant(&m.shape) != std::mem::discriminant(&shape) {
@@ -1721,6 +1764,14 @@ pub(crate) fn background(name: &str, job: impl FnOnce() + Send + 'static) -> std
 
 /// Most measurements an image holds (each is drawn and read every frame; naming them scans the others).
 pub const MAX_MEASUREMENTS: usize = 500;
+
+/// Below this many points in all measurements together, an analysis is far smaller than a sidecar may be (each point
+/// takes a few dozen bytes at most), so [`Session::check_room`] doesn't count them.
+const ROOMY_POINTS: usize = 100_000;
+
+/// Room in a sidecar kept for what isn't measurements, when checking that measurements fit
+/// ([`Session::check_room`]).
+const ROOM_FOR_THE_REST: u64 = 256 << 10;
 
 /// How temperatures are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
