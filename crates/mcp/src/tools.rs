@@ -51,7 +51,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "run_command",
             "title": "Run a planck command",
-            "description": "Runs one command by id with its parameters (a JSON object with only the keys list_commands gives; file.openAt also takes `name`, the name inspect listed for that index, to have the index checked), and waits for the background work it starts. Paths are checked against the server's read and write roots.",
+            "description": "Runs one command by id with its parameters (a JSON object with only the keys list_commands gives; file.openAt also takes `name`, the name inspect listed for that index, to have the index checked; a name with the replacement character � can't check it, give the index alone), and waits for the background work it starts. Paths are checked against the server's read and write roots.",
             "inputSchema": { "type": "object", "required": ["id"], "properties": {
                 "id": { "type": "string", "description": "The command's id, e.g. file.open or view.mode." },
                 "params": { "type": "object", "description": "Its parameters, e.g. {\"path\": \"IR_0001.jpg\"}." }
@@ -254,6 +254,13 @@ fn admit(server: &Server, id: &str, mut params: Map<String, Value>) -> Result<Ma
     {
         let name = name.as_str().ok_or("name: the name inspect gave in `folder`")?;
         let index = count(&params, "index")?.ok_or("index is required")?;
+        // A name listed with a replacement character (one that isn't UTF-8, or that holds one) doesn't tell its file
+        // from another listed alike, then or since: it can't check the index.
+        if name.contains('\u{FFFD}') {
+            return Err(format!(
+                "file.openAt: {name} can't check number {index} (one that isn't UTF-8, or that holds one, lists alike with others); give the index alone"
+            ));
+        }
         let root = server.access.read_root();
         let now = server.session.folder().get(index).map(|p| listed(p, root));
         if now.as_deref() != Some(name) {
@@ -261,10 +268,6 @@ fn admit(server: &Server, id: &str, mut params: Map<String, Value>) -> Result<Ma
                 Some(now) => format!("file.openAt: number {index} is {now}, not {name}; inspect again"),
                 None => format!("file.openAt: the folder holds {} files, so none is number {index}; inspect again", server.session.folder().len()),
             });
-        }
-        // Names that aren't UTF-8 may list alike: such a name can't tell its file from another.
-        if server.session.folder().iter().filter(|p| listed(p, root) == name).count() > 1 {
-            return Err(format!("file.openAt: more than one file lists as {name}, so the name can't check number {index}; give the index alone"));
         }
     }
     let kind = match crate::access::files(id) {

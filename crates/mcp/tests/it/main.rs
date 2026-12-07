@@ -686,9 +686,12 @@ fn a_name_that_is_not_utf8_is_listed() {
     run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
     let report = tool_json(&mut s, "inspect", json!({}));
     assert_eq!(report["folder_count"], 2, "{report}");
-    // Listed as text, and its number and listed name open it.
+    // Listed as text; that text can't check its number (another name may list alike), the number alone opens it.
     let folder: Vec<&str> = report["folder"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
     let i = folder.iter().position(|f| f.contains('\u{FFFD}')).unwrap();
-    run(&mut s, "file.openAt", json!({ "index": i, "name": folder[i] })).unwrap();
+    let e = run(&mut s, "file.openAt", json!({ "index": i, "name": folder[i] })).unwrap_err();
+    assert!(e.contains("give the index alone"), "{e}");
+    assert!(s.session().doc().unwrap().path.ends_with("t.png"), "nothing opened");
+    run(&mut s, "file.openAt", json!({ "index": i })).unwrap();
     assert!(s.session().doc().unwrap().path.file_name().unwrap().as_bytes().starts_with(b"bad-"));
 }
