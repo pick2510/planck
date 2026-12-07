@@ -214,8 +214,13 @@ fn formulas_are_set_by_command_and_read_by_inspect_in_the_unit_shown() {
     run(&mut s, "measure.setFormula", json!({ "index": 2, "formula": "Left.min / 0" })).unwrap();
     assert!(value(&mut s, 2).is_null());
     // Removing Hot takes Twice, which uses it; removing Left takes Cold.
-    let msg = run(&mut s, "measure.removeFormula", json!({ "index": 0 })).unwrap();
+    let msg = run(&mut s, "measure.removeFormula", json!({ "index": 0, "of": "Hot" })).unwrap();
     assert!(msg.contains("formula that uses it"), "{msg}");
+    // The same call again (a reply lost, say) reaches no other formula: Cold is now at 0.
+    let e = run(&mut s, "measure.removeFormula", json!({ "index": 0, "of": "Hot" })).unwrap_err();
+    assert!(e.contains("Cold") && e.contains("changed"), "{e}");
+    let e = run(&mut s, "measure.setFormula", json!({ "index": 0, "of": "Twice", "formula": "1" })).unwrap_err();
+    assert!(e.contains("changed"), "{e}");
     let report = tool_json(&mut s, "inspect", json!({}));
     let names: Vec<_> = report["formulas"].as_array().unwrap().iter().map(|f| f["name"].clone()).collect();
     assert_eq!(names, vec![json!("Cold")]);

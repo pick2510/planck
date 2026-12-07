@@ -8,7 +8,8 @@
   temperatures in the unit shown. The grammar and rules are in `docs/measurements.md` ("Formulas"). **+ Formula** in
   the inspector's Measurements card (or Measure › Formula) adds one; its name and text are typed into, its ✕ removes
   it, and renaming a measurement renames it in every formula. Removing a measurement or formula removes the formulas
-  that use it. Commands `measure.addFormula`, `measure.setFormula`, `measure.removeFormula`; `planck-cli inspect
+  that use it. Commands `measure.addFormula`, `measure.setFormula`, `measure.removeFormula` (the last two
+  check the formula's name when given it as `of`); `planck-cli inspect
   --formula "[NAME=]EXPR"` and `--unit c|f|k`, the unit formulas count temperatures in (`formulas` and
   `formula_unit` in `--json`). The saved analysis keeps them (`formulas`, by place, written only when there are
   any; still version 1), the measurements export's JSON holds them with `unit.formula`, and the MCP server's

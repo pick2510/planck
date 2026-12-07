@@ -279,6 +279,21 @@ fn item_index(p: &Map<String, Value>) -> Result<usize, String> {
     whole_index(v).ok_or_else(|| format!("index: a whole number from 0, not {v}"))
 }
 
+/// A formula's `index`, checked against `of` (its name, ignoring case) when given.
+fn formula_index(s: &Session, p: &Map<String, Value>) -> Result<usize, String> {
+    let i = item_index(p)?;
+    if let Some(of) = formulas::given(p, "of")? {
+        let at = s.doc().and_then(|d| d.formulas.get(i)).map(|f| f.name.as_str());
+        if !at.is_some_and(|n| n.to_lowercase() == of.trim().to_lowercase()) {
+            return Err(match at {
+                Some(n) => format!("the formula at index {i} is {n}, not {of}: the list has changed; look again"),
+                None => format!("there is no formula at index {i} (looking for {of}): the list has changed; look again"),
+            });
+        }
+    }
+    Ok(i)
+}
+
 fn toggle(p: &Map<String, Value>, current: bool) -> Result<bool, String> {
     Ok(flag(p, "on")?.unwrap_or(!current))
 }
@@ -675,11 +690,12 @@ static COMMANDS: &[CommandSpec] = &[
         "measure.setFormula",
         "Change formula",
         "Inspector › Measurements",
-        "index: number (from 0), name?: string, formula?: string (what is left out stays)",
-        &["index", "name", "formula"],
+        "index: number (from 0), of?: string (its name now, ignoring case: refused unless formula index has it, so a call repeated \
+         after the list changed can't reach another), name?: string, formula?: string (what is left out stays)",
+        &["index", "of", "name", "formula"],
         need_formula,
         |s, p| {
-            let i = item_index(p)?;
+            let i = formula_index(s, p)?;
             s.set_formula(i, formulas::given(p, "name")?, formulas::given(p, "formula")?)
         },
     ),
@@ -687,11 +703,12 @@ static COMMANDS: &[CommandSpec] = &[
         "measure.removeFormula",
         "Remove formula",
         "Inspector › Measurements",
-        "index: number (from 0); the formulas below that use it go too",
-        &["index"],
+        "index: number (from 0), of?: string (its name now, ignoring case: refused unless formula index has it, so a call repeated \
+         after the list changed can't reach another); the formulas below that use it go too",
+        &["index", "of"],
         need_formula,
         |s, p| {
-            let i = item_index(p)?;
+            let i = formula_index(s, p)?;
             s.remove_formula(i)
         },
     ),

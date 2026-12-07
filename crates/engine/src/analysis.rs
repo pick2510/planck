@@ -301,7 +301,7 @@ struct Parsed {
 }
 
 impl Session {
-    /// The open file's analysis as saved, without the `file` part (what tells whether it has changed).
+    /// The open file's analysis as saved, without the `file` part.
     pub(crate) fn analysis_core(&self) -> Result<Map<String, Value>, String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let t = &doc.t;
@@ -322,17 +322,21 @@ impl Session {
         let mut core = Map::new();
         core.insert("measurements".to_owned(), Value::Array(measurements));
         core.extend(self.analysis_rest()?);
+        // Only when there are any: an analysis without stays as an older planck reads it.
+        if !doc.formulas.is_empty() {
+            core.insert("formulas".to_owned(), crate::formulas::to_json(&doc.formulas));
+        }
         Ok(core)
     }
 
-    /// What tells whether the analysis has changed, cheaply (asked every frame): the measurements as they are, and
-    /// the rest as saved.
+    /// What tells whether the analysis has changed, cheaply (asked every frame): the measurements and formulas as
+    /// they are, and the rest as saved.
     pub(crate) fn analysis_state(&self) -> Option<Seen> {
         let doc = self.doc.as_ref()?;
-        Some((doc.measurements.clone(), self.analysis_rest().ok()?))
+        Some((doc.measurements.clone(), doc.formulas.clone(), self.analysis_rest().ok()?))
     }
 
-    /// The analysis as saved, but for its measurements.
+    /// The analysis as saved, but for its measurements and formulas.
     fn analysis_rest(&self) -> Result<Map<String, Value>, String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let t = &doc.t;
@@ -364,9 +368,6 @@ impl Session {
         // Only when there are any: an analysis without stays as an older planck reads it.
         if !doc.differences.is_empty() {
             core.insert("differences".to_owned(), crate::differences::to_json(&doc.differences));
-        }
-        if !doc.formulas.is_empty() {
-            core.insert("formulas".to_owned(), crate::formulas::to_json(&doc.formulas));
         }
         core.insert(
             "alignment".to_owned(),
@@ -925,8 +926,8 @@ impl Session {
 /// The image a sidecar was saved for: fingerprint (as written), width, height.
 type Image = (String, u64, u64);
 
-/// The analysis in a form that is cheap to compare: the measurements, and the rest as saved.
-pub(crate) type Seen = (Vec<Measurement>, Map<String, Value>);
+/// The analysis in a form that is cheap to compare: the measurements and formulas, and the rest as saved.
+pub(crate) type Seen = (Vec<Measurement>, Vec<Formula>, Map<String, Value>);
 
 /// Analyses given as bytes with thermograms (a browser's pick or drop): by name, and those whose name fits none
 /// of the files (a browser renames a download whose name is taken: `a.jpg.planck (1).json`) by the image they

@@ -234,7 +234,9 @@ In the viewer: **+ Formula** in the Measurements card (or Measure › **Formula*
 measurement (else the first). Below its name and value is its text: type into either, and Enter or a click
 elsewhere applies it. Esc puts it back. A formula that is refused stays as typed, in red, and the status bar
 says why. Its ✕ removes it. Commands `measure.addFormula` (`formula`, `name`), `measure.setFormula` (`index`,
-`name`, `formula`) and `measure.removeFormula` (`index`); `planck-cli inspect --formula "[NAME=]EXPR"`
+`of`, `name`, `formula`) and `measure.removeFormula` (`index`, `of`). `of`, the formula's name now, is optional: given,
+the call is refused unless the formula at `index` has that name (ignoring case and spaces around it), so one repeated after the list changed (a removal
+moves those below up) can't reach another; the viewer always gives it. `planck-cli inspect --formula "[NAME=]EXPR"`
 (repeatable; the name is what comes before the first `=` outside double quotes; `--unit` for the unit), whose text
 output says the unit in a `formulas: temperatures in …` line and whose `--json` has `formulas` (`name`, `formula`, `value`) and
 `formula_unit` (`crates/thermogram/src/formula.rs`).

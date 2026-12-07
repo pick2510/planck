@@ -92,7 +92,7 @@ impl App {
         let mut add_formula = false;
         // A formula's name or text typed and confirmed (as `measure.setFormula` takes it), or one to remove.
         let mut set_formula: Option<Value> = None;
-        let mut remove_formula: Option<usize> = None;
+        let mut remove_formula: Option<(usize, String)> = None;
         // What was typed belongs to the formula it was typed into: gone with it, or when another took its place.
         if self.formula_edit.as_ref().is_some_and(|e| doc.formulas.get(e.index).is_none_or(|f| f.name != e.of)) {
             self.formula_edit = None;
@@ -339,14 +339,14 @@ impl App {
                             .on_hover_text("Remove (and the formulas below that use it)")
                             .clicked()
                         {
-                            remove_formula = Some(k);
+                            remove_formula = Some((k, f.name.clone()));
                         }
                         ui.label(egui::RichText::new(&value).strong()).on_hover_text(format!("{} = {}: {value}", f.name, f.text));
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.label(egui::RichText::new("ƒ").strong().italics().color(tk.accent));
                             let width = ui.available_width().min(120.0);
                             if let Some(name) = formula_field(ui, formula_edit, k, &f.name, FormulaField::Name, &f.name, width, tk.error) {
-                                set_formula = Some(json!({ "index": k, "name": name }));
+                                set_formula = Some(json!({ "index": k, "of": f.name, "name": name }));
                             }
                         });
                     });
@@ -355,7 +355,7 @@ impl App {
                     ui.add_space(8.0);
                     let width = ui.available_width();
                     if let Some(text) = formula_field(ui, formula_edit, k, &f.name, FormulaField::Text, &f.text, width, tk.error) {
-                        set_formula = Some(json!({ "index": k, "formula": text }));
+                        set_formula = Some(json!({ "index": k, "of": f.name, "formula": text }));
                     }
                 });
             }
@@ -647,6 +647,12 @@ impl App {
         if let Some(start) = start_rename {
             self.renaming = Some(start);
         }
+        // A formula removed in the frame its field lost focus goes as it is: what was typed into it is dropped.
+        if let Some((k, _)) = &remove_formula
+            && set_formula.as_ref().and_then(|p| p.get("index")).and_then(Value::as_u64) == Some(*k as u64)
+        {
+            set_formula = None;
+        }
         // Edits first, by the places they were made at: a removal in the same frame may drop or move the differences
         // and formulas after it.
         if let Some(p) = set_difference {
@@ -673,9 +679,9 @@ impl App {
         if add_formula {
             self.run("measure.addFormula", &json!({ "formula": format!("m[{}]", selected.unwrap_or(0)) }));
         }
-        if let Some(k) = remove_formula {
+        if let Some((k, of)) = remove_formula {
             self.formula_edit = None;
-            self.run("measure.removeFormula", &json!({ "index": k }));
+            self.run("measure.removeFormula", &json!({ "index": k, "of": of }));
         }
         if add_spot {
             self.run("measure.addSpot", &Value::Null);
