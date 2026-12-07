@@ -36,6 +36,7 @@ pub enum Icon {
     Line,
     Polyline,
     Difference,
+    Formula,
     Wand,
     HotSpots,
     ColdSpots,
@@ -74,7 +75,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 55] = [
+    pub const ALL: [Icon; 56] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -96,6 +97,7 @@ impl Icon {
         Icon::Line,
         Icon::Polyline,
         Icon::Difference,
+        Icon::Formula,
         Icon::Wand,
         Icon::HotSpots,
         Icon::ColdSpots,
@@ -709,6 +711,13 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             }
             g.line(&[(4.0, 7.3), (4.0, 13.0), (9.7, 13.0)], ACTION, c.line);
             g.line(&[(7.5, 11.2), (9.7, 13.0), (7.5, 14.8)], ACTION, c.line);
+            g.badge_plus();
+        }
+        Icon::Formula => {
+            // An italic ƒ with its crossbar, a warm dot (a value worked out), and "+".
+            g.line(&[(13.4, 3.6), (11.6, 2.4), (9.8, 3.2), (8.8, 7.0), (7.4, 14.4), (6.2, 16.4), (4.2, 16.0)], ACTION, c.line);
+            g.line(&[(5.6, 7.6), (11.8, 7.6)], ACTION, c.line);
+            g.disc(15.6, 6.4, 1.8, g.hot(), false);
             g.badge_plus();
         }
         Icon::Wand => {

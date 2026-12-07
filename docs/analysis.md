@@ -115,7 +115,8 @@ image.
   "scale": { "palette": "inferno", "auto": false, "low": 5.5, "high": 33.25, "breaks": [10.0, 15.5, 30.0],
              "below": 6.0, "above": null, "isotherm": { "colour": "#ff00ff", "from": 25.5, "to": null } },
   "alignment": { "auto": false, "shift": [2.5, -1.0] },
-  "differences": [{ "a": 1, "ofA": "max", "b": 0, "ofB": "max" }]
+  "differences": [{ "a": 1, "ofA": "max", "b": 0, "ofB": "max" }],
+  "formulas": [{ "name": "Index", "formula": "(m[0] - reflected) / (m[1].max - reflected)" }]
 }
 ```
 
@@ -162,6 +163,11 @@ pixel.
   analysis without them is as before, and an older planck reads it; one with them, an older planck refuses as a key
   it doesn't know). Each is measurement `a`'s `ofA` less `b`'s `ofB`: `a` and `b` a measurement's place in
   `measurements`, from 0; `ofA` and `ofB` one of `max`, `min`, `mean`, `median`. At most 500.
+- **`formulas`**: the custom formulas, in order, written only when there are any (as `differences`). Each has its
+  `name` and its `formula`, as `docs/measurements.md` ("Formulas") describes, written with measurements as `m[i]`
+  (their place in `measurements`) and formulas as `f[i]` (one above it), so renames change nothing here. Read
+  back, a name is checked as one typed in the viewer (but may be a measurement's); a formula that doesn't read, or
+  uses a measurement or formula that isn't there, is refused. At most 500.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that isn't finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that

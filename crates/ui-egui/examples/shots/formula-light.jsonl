@@ -1,0 +1,13 @@
+# Custom formulas on the FLIR sample, light theme: a thermal index of the panel against the socket over the reflected
+# temperature, and the socket's spread in °F, in the Measurements card.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "light"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "ui.strip", "params": {"on": false}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [10, 35, 25, 15], "name": "Socket"}, {"shape": {"ellipse": [44, 8, 74, 40]}, "name": "Panel"}, {"shape": [60, 50], "name": "Wall"}]}}
+{"cmd": "measure.addFormula", "params": {"name": "Index", "formula": "(Panel.max - reflected) / (Socket.max - reflected)"}}
+{"cmd": "measure.addFormula", "params": {"name": "Spread", "formula": "Socket.max - Socket.min"}}
+{"cmd": "measure.addFormula", "params": {"formula": "avg(Wall, Panel.median) * emissivity"}}
+{"click": "Measure", "role": "tab"}
+{"click": "Image"}
+{"hover": [700, 760]}
+{"shot": "formula-light.png"}

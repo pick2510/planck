@@ -375,6 +375,97 @@ fn differences_are_added_picked_and_removed_in_the_measurements_card() {
 }
 
 #[test]
+fn formulas_are_added_typed_into_and_removed_in_the_measurements_card() {
+    // 16 × 10, each pixel 20 °C + its column.
+    let dir = temp_dir("formulas");
+    #[allow(clippy::cast_precision_loss)]
+    let celsius: Vec<f32> = (0..160).map(|i| 20.0 + (i % 16) as f32).collect();
+    let t = planck_thermogram::Thermogram::new(16, 10, celsius, planck_thermogram::SourceFormat::Tiff).unwrap();
+    planck_thermogram::plain::write_tiff(&t, &dir.join("a.tiff")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.tiff")), ..Start::default() });
+    settle(&mut h);
+    for card in ["image", "histogram"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    assert!(h.get_by_label("+ Formula").accesskit_node().is_disabled(), "nothing to work out a formula of");
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Formula").accesskit_node().is_disabled(), "on the ribbon too");
+    h.state_mut()
+        .command("measure.add", &json!({ "items": [{ "shape": [2, 2, 3, 2], "name": "Box" }, { "shape": [12.5, 4.5], "name": "Hot" }] }))
+        .unwrap();
+    h.run_steps(2);
+    // Of the selected measurement.
+    h.get_by_label("Hot").click();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    h.get_by_label("+ Formula").click();
+    h.run_steps(2);
+    let formulas = |h: &Harness<'_, App>| h.state().session().formulas();
+    assert_eq!(formulas(&h).iter().map(|f| (f.name.as_str(), f.text.as_str())).collect::<Vec<_>>(), [("F1", "Hot")]);
+    assert_eq!(formulas(&h)[0].value, Some(32.0), "the spot's pixel, column 12");
+    assert!(h.query_by_label("32").is_some(), "its value shown");
+    // Typed: applied on Enter, with the names.
+    let field = "The formula of formula 1";
+    h.get_by_label(field).click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label(field).type_text("Hot - box.min");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(formulas(&h)[0].text, "Hot - Box.min");
+    let value = formulas(&h)[0].value.unwrap();
+    assert!(h.query_by_label(&planck_thermogram::formula::format_value(value)).is_some());
+    // Refused: kept as typed, the formula as it was, the status saying why; Esc puts it back.
+    h.get_by_label(field).click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label(field).type_text("Hot - Nobody");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(formulas(&h)[0].text, "Hot - Box.min");
+    assert!(h.state().session().status.contains("no measurement, formula above or parameter named \"Nobody\""), "{}", h.state().session().status);
+    assert_eq!(h.get_by_label(field).accesskit_node().value().as_deref(), Some("Hot - Nobody"));
+    h.get_by_label(field).click();
+    h.run_steps(1);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.get_by_label(field).accesskit_node().value().as_deref(), Some("Hot - Box.min"));
+    // Renamed.
+    let name = "The name of formula 1";
+    h.get_by_label(name).click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label(name).type_text("Gap");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(formulas(&h)[0].name, "Gap");
+    // What was typed and refused belongs to its formula: removed above it by command, it goes.
+    h.state_mut().command("measure.addFormula", &json!({ "name": "Other", "formula": "Hot" })).unwrap();
+    h.run_steps(2);
+    let second = "The formula of formula 2";
+    h.get_by_label(second).click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label(second).type_text("Nobody");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.get_by_label(second).accesskit_node().value().as_deref(), Some("Nobody"));
+    h.state_mut().command("measure.removeFormula", &json!({ "index": 0 })).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label(field).accesskit_node().value().as_deref(), Some("Hot"), "Other's own text");
+    h.state_mut().command("measure.addFormula", &json!({ "name": "Gap", "formula": "Hot - Box.min" })).unwrap();
+    h.state_mut().command("measure.removeFormula", &json!({ "index": 0 })).unwrap();
+    h.run_steps(2);
+    // Removed with its ✕.
+    h.get_by_label("Remove the formula Gap").click();
+    h.run_steps(2);
+    assert!(formulas(&h).is_empty());
+    assert!(h.query_by_label(field).is_none());
+}
+
+#[test]
 fn the_histogram_card_shows_the_selected_measurement_or_the_image() {
     // 16 × 10, each pixel 20 °C + its column.
     let dir = temp_dir("histogram");
@@ -2195,6 +2286,17 @@ fn uncertainties_are_typed_in_the_parameters_card_and_shown_as_a_map() {
     assert!(h.get_by_role_and_label(Role::Button, "Uncertainty\nmap").accesskit_node().is_disabled());
     assert!(h.get_by_role_and_label(Role::Button, "No uncertainties").accesskit_node().is_disabled());
     // Typed into the emissivity's ± field.
+    // The Measure tab is wider than this window: its end scrolled into view first.
+    h.hover_at(egui::pos2(600.0, 100.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(-400.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::Button, "Uncertainties…").rect().center().x < 1200.0, "scrolled into view");
     h.get_by_role_and_label(Role::Button, "Uncertainties…").click();
     // The card scrolls into view over a few frames.
     h.run_steps(6);

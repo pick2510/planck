@@ -13,7 +13,7 @@ use planck_thermogram::{Palette, Unit};
 use serde_json::{Map, Value};
 
 use crate::clip::CopyWhat;
-use crate::{NOT_ON_THERMAL, ParamsChange, Session, Steps, TemperatureFormat, differences};
+use crate::{NOT_ON_THERMAL, ParamsChange, Session, Steps, TemperatureFormat, differences, formulas};
 
 /// A command: what it is called, where the viewer offers it, and what it does.
 pub struct CommandSpec {
@@ -81,6 +81,10 @@ fn need_measurement(s: &Session) -> Option<&'static str> {
 
 fn need_difference(s: &Session) -> Option<&'static str> {
     need_file(s).or_else(|| s.doc().is_some_and(|d| d.differences.is_empty()).then_some("There are no differences"))
+}
+
+fn need_formula(s: &Session) -> Option<&'static str> {
+    need_file(s).or_else(|| s.doc().is_some_and(|d| d.formulas.is_empty()).then_some("There are no formulas"))
 }
 
 fn need_radiometric(s: &Session) -> Option<&'static str> {
@@ -269,8 +273,8 @@ pub(crate) fn whole_index(v: &Value) -> Option<usize> {
     v.as_u64().or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && (0.0..1e15).contains(f)).map(|f| f as u64)).and_then(|i| usize::try_from(i).ok())
 }
 
-/// The difference a command's `index` (from 0) picks.
-fn difference_index(p: &Map<String, Value>) -> Result<usize, String> {
+/// The difference or formula a command's `index` (from 0) picks.
+fn item_index(p: &Map<String, Value>) -> Result<usize, String> {
     let v = p.get("index").ok_or("index is required")?;
     whole_index(v).ok_or_else(|| format!("index: a whole number from 0, not {v}"))
 }
@@ -632,7 +636,7 @@ static COMMANDS: &[CommandSpec] = &[
         &["index", "a", "ofA", "b", "ofB"],
         need_difference,
         |s, p| {
-            let i = difference_index(p)?;
+            let i = item_index(p)?;
             let a = differences::term_change(s, p, "a", "ofA")?;
             let b = differences::term_change(s, p, "b", "ofB")?;
             s.set_difference(i, a, b)
@@ -646,8 +650,46 @@ static COMMANDS: &[CommandSpec] = &[
         &["index"],
         need_difference,
         |s, p| {
-            let i = difference_index(p)?;
+            let i = item_index(p)?;
             s.remove_difference(i)
+        },
+    ),
+    spec(
+        "measure.addFormula",
+        "Formula",
+        "Measure › Add",
+        "formula: string (e.g. \"(Sp1 - reflected) / (Bx1.max - reflected)\"; docs/measurements.md, Formulas), \
+         name?: string (default F1, F2, …)",
+        &["name", "formula"],
+        need_file,
+        |s, p| {
+            let text = formulas::given(p, "formula")?.ok_or("formula is required, as \"(Sp1 - reflected) / (Bx1.max - reflected)\"")?;
+            let name = formulas::given(p, "name")?;
+            s.add_formula(name, text)
+        },
+    ),
+    spec(
+        "measure.setFormula",
+        "Change formula",
+        "Inspector › Measurements",
+        "index: number (from 0), name?: string, formula?: string (what is left out stays)",
+        &["index", "name", "formula"],
+        need_formula,
+        |s, p| {
+            let i = item_index(p)?;
+            s.set_formula(i, formulas::given(p, "name")?, formulas::given(p, "formula")?)
+        },
+    ),
+    spec(
+        "measure.removeFormula",
+        "Remove formula",
+        "Inspector › Measurements",
+        "index: number (from 0); the formulas below that use it go too",
+        &["index"],
+        need_formula,
+        |s, p| {
+            let i = item_index(p)?;
+            s.remove_formula(i)
         },
     ),
     spec(

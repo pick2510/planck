@@ -11,6 +11,7 @@ pub mod clip;
 pub mod cmd;
 pub mod differences;
 pub mod folder;
+pub mod formulas;
 pub mod prefs;
 pub mod stats;
 pub mod thumbs;
@@ -129,6 +130,8 @@ pub struct Doc {
     pub measurements: Vec<Measurement>,
     /// Temperature differences between the measurements (none to start with).
     pub differences: Vec<planck_thermogram::difference::Difference>,
+    /// Custom formulas over the measurements (none to start with).
+    pub formulas: Vec<planck_thermogram::formula::Formula>,
     pub stored_geometry: Option<Geometry>,
     /// The temperatures' uncertainties from the session's [`Uncertainties`], if any are given.
     pub propagation: Option<Propagation>,
@@ -167,6 +170,7 @@ impl Doc {
             extremes: None,
             measurements,
             differences: Vec::new(),
+            formulas: Vec::new(),
             stored_geometry,
             propagation: None,
             uncertainty_problem: None,
@@ -1643,6 +1647,9 @@ impl Session {
             1 => " and its difference".to_owned(),
             n => format!(" and its {n} differences"),
         };
+        // And the formulas that use it, or use one that does.
+        let formulas = formulas::with(formulas::after_removal(&mut doc.formulas, Some(index), None));
+        let gone = if !gone.is_empty() && !formulas.is_empty() { format!("{gone},{formulas}") } else { format!("{gone}{formulas}") };
         Ok(format!("Removed {}{gone}", m.display_label()))
     }
 

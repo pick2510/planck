@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Custom formulas (roadmap P1): a named number worked out from the measurements' statistics (`Bx1.max`, `Sp1`,
+  `m[0].p95`, …, also `std`, `var` and `pixels`), the file's parameters (`emissivity`, `reflected`, `air`, …),
+  the formulas above it, numbers, `+ - * / ^`, brackets and `abs`, `sqrt`, `pow`, `min`, `max`, `avg`, with
+  temperatures in the unit shown. The grammar and rules are in `docs/measurements.md` ("Formulas"). **+ Formula** in
+  the inspector's Measurements card (or Measure › Formula) adds one; its name and text are typed into, its ✕ removes
+  it, and renaming a measurement renames it in every formula. Removing a measurement or formula removes the formulas
+  that use it. Commands `measure.addFormula`, `measure.setFormula`, `measure.removeFormula`; `planck-cli inspect
+  --formula "[NAME=]EXPR"` and `--unit c|f|k`, the unit formulas count temperatures in (`formulas` and
+  `formula_unit` in `--json`). The saved analysis keeps them (`formulas`, by place, written only when there are
+  any; still version 1) and the measurements export's JSON holds them with `unit.formula`. New icon Formula. Changed defaults: the Measure tab's Add group has one more button,
+  so the groups after it move right; the Measurements card has one more add button.
 - Temperature differences (roadmap P1): one measurement's maximum, minimum, mean or median less another's (or less
   another of its own), in kelvin. **+ Difference** in the inspector's Measurements card (or Measure › Difference)
   adds one from the selected measurement; each side is picked below it, its ✕ removes it, and removing a measurement

@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use planck_thermogram::difference::Difference;
+use planck_thermogram::formula::Formula;
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::palette::Isotherm;
 use planck_thermogram::{Palette, Radiometry};
@@ -66,6 +67,7 @@ pub(crate) struct Snapshot {
     measurements: Vec<Measurement>,
     radiometry: Option<Radiometry>,
     differences: Vec<Difference>,
+    formulas: Vec<Formula>,
 }
 
 /// A number as JSON, as short as the f32 it is (0.1, not 0.10000000149011612); it reads back as the same f32.
@@ -295,6 +297,7 @@ struct Parsed {
     isotherm: Option<Isotherm>,
     alignment: Option<(bool, (f32, f32))>,
     differences: Vec<Difference>,
+    formulas: Vec<Formula>,
 }
 
 impl Session {
@@ -361,6 +364,9 @@ impl Session {
         // Only when there are any: an analysis without stays as an older planck reads it.
         if !doc.differences.is_empty() {
             core.insert("differences".to_owned(), crate::differences::to_json(&doc.differences));
+        }
+        if !doc.formulas.is_empty() {
+            core.insert("formulas".to_owned(), crate::formulas::to_json(&doc.formulas));
         }
         core.insert(
             "alignment".to_owned(),
@@ -606,6 +612,7 @@ impl Session {
             measurements: doc.measurements.clone(),
             radiometry: doc.t.metadata.radiometry,
             differences: doc.differences.clone(),
+            formulas: doc.formulas.clone(),
         })
     }
 
@@ -637,6 +644,7 @@ impl Session {
         if let Some(doc) = self.doc.as_mut() {
             doc.measurements = s.measurements;
             doc.differences = s.differences;
+            doc.formulas = s.formulas;
         }
         if recompute && let Some(r) = s.radiometry {
             let auto = self.view.auto_range;
@@ -662,7 +670,11 @@ impl Session {
         if version != VERSION {
             return Err(format!("analysis version {version}: this planck reads version {VERSION} (a newer planck saved it?)"));
         }
-        only(o, "analysis", &["planck", "version", "savedBy", "file", "measurements", "parameters", "scale", "alignment", "differences"])?;
+        only(
+            o,
+            "analysis",
+            &["planck", "version", "savedBy", "file", "measurements", "parameters", "scale", "alignment", "differences", "formulas"],
+        )?;
         // The image.
         let f = object(o.get("file").ok_or("the analysis names no file")?, "file")?;
         only(f, "file", &["name", "width", "height", "fingerprint"])?;
@@ -803,7 +815,8 @@ impl Session {
             }
         };
         let differences = crate::differences::from_json(o.get("differences"), measurements.len())?;
-        Ok(Parsed { measurements, params, palette, range, colours, breaks, below, above, isotherm, alignment, differences })
+        let formulas = crate::formulas::from_json(o.get("formulas"), &measurements)?;
+        Ok(Parsed { measurements, params, palette, range, colours, breaks, below, above, isotherm, alignment, differences, formulas })
     }
 
     fn apply_parsed(&mut self, p: Parsed) -> Result<(), String> {
@@ -856,6 +869,7 @@ impl Session {
         if let Some(doc) = self.doc.as_mut() {
             doc.measurements = p.measurements;
             doc.differences = p.differences;
+            doc.formulas = p.formulas;
         }
         self.invalidate();
         Ok(())

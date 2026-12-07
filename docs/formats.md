@@ -287,7 +287,9 @@ are written only when the parameters' uncertainties are given.
   `docs/measurements.md` describes; `null` where there is none) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`). When
   there are temperature differences, `differences` too, each with `a` and `b` (the measurements' names), `ofA` and
   `ofB` (`max`, `min`, `mean` or `median`) and `difference` (kelvin, `null` where there is none; `unit` then has
-  `difference` too). Indented, or
+  `difference` too). When there are formulas, `formulas` too, each with `name`, `formula` (its text with the
+  measurements' names) and `value` (`null` where there is none), worked out with temperatures in the viewer's unit,
+  which `unit.formula` names (`celsius`, `fahrenheit` or `kelvin`). Indented, or
   without spaces when that would be 16 MiB or more (traced regions with thousands of corners).
 
 A JSON export never writes over a saved analysis: not the open file's, nor any `….planck.json`, nor through a link
