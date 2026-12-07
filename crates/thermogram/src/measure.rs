@@ -189,6 +189,15 @@ pub struct Reading {
     /// How many temperatures were read: the pixels inside an area with one, a line's or polyline's samples along
     /// it (a pixel may be sampled more than once), 1 for a spot.
     pub pixels: usize,
+    /// The median, and the 5th and 95th percentiles, °C: interpolated linearly between the sorted temperatures
+    /// (the value at rank (n − 1)·p, counted from 0), as a spreadsheet's `PERCENTILE.INC` does.
+    pub median: f32,
+    pub p5: f32,
+    pub p95: f32,
+    /// The standard deviation of the temperatures read, kelvin, and its square, the variance (K²): of all of them
+    /// (divided by n, not n − 1), since a region's pixels are all there are, not a sample of them.
+    pub std_dev: f32,
+    pub variance: f32,
 }
 
 impl Measurement {
@@ -342,31 +351,54 @@ fn exactly_zero(terms: &[f64]) -> bool {
     parts.iter().all(|&p| p == 0.0)
 }
 
+/// The temperatures a measurement reads, gathered for its statistics.
 #[derive(Default)]
 struct Acc {
-    min: f32,
-    max: f32,
-    sum: f64,
-    n: usize,
+    values: Vec<f32>,
 }
 
 impl Acc {
     fn add(&mut self, t: Option<f32>) {
-        let Some(t) = t else { return };
-        if self.n == 0 {
-            self.min = t;
-            self.max = t;
+        if let Some(t) = t {
+            self.values.push(t);
         }
-        self.min = self.min.min(t);
-        self.max = self.max.max(t);
-        self.sum += f64::from(t);
-        self.n += 1;
     }
 
-    fn finish(self) -> Option<Reading> {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-        (self.n > 0).then(|| Reading { min: self.min, max: self.max, mean: (self.sum / self.n as f64) as f32, pixels: self.n })
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn finish(mut self) -> Option<Reading> {
+        let v = &mut self.values;
+        let n = v.len();
+        if n == 0 {
+            return None;
+        }
+        let (mut min, mut max, mut sum) = (f32::INFINITY, f32::NEG_INFINITY, 0.0f64);
+        for &t in v.iter() {
+            min = min.min(t);
+            max = max.max(t);
+            sum += f64::from(t);
+        }
+        let mean = sum / n as f64;
+        // Two passes: the squared deviations from the mean, not the mean square less the squared mean, which
+        // loses everything to cancellation at temperatures far from zero.
+        let variance = v.iter().map(|&t| (f64::from(t) - mean).powi(2)).sum::<f64>() / n as f64;
+        let (median, p5, p95) = (percentile(v, 0.5), percentile(v, 0.05), percentile(v, 0.95));
+        Some(Reading { min, max, mean: mean as f32, pixels: n, median, p5, p95, std_dev: variance.sqrt() as f32, variance: variance as f32 })
     }
+}
+
+/// The `p`-th quantile (0 ≤ p ≤ 1) of `values` (not empty), interpolated linearly between the two values around
+/// rank (n − 1)·p of the sorted values; reorders `values`, in linear time rather than by sorting them all.
+fn percentile(values: &mut [f32], p: f64) -> f32 {
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (lo, frac) = {
+        let rank = (values.len() - 1) as f64 * p;
+        (rank.floor() as usize, rank - rank.floor())
+    };
+    let (_, &mut at, above) = values.select_nth_unstable_by(lo, f32::total_cmp);
+    let next = above.iter().copied().min_by(f32::total_cmp).unwrap_or(at);
+    #[allow(clippy::cast_possible_truncation)]
+    let v = (f64::from(at) + frac * (f64::from(next) - f64::from(at))) as f32;
+    v
 }
 
 /// A label as a file stores it, as planck shows it: bare numbers with the tool's prefix ("1" → "Sp1", also with

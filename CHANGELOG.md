@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Region statistics (roadmap P1): every measurement but a spot also gives its median, 5th and 95th percentile
+  (interpolated linearly, as a spreadsheet's `PERCENTILE.INC`), standard deviation and variance (over all its pixels,
+  divided by n), written down in `docs/measurements.md`. The inspector shows the median and standard deviation on a
+  second line under each region's minimum, maximum and mean, the rest on hover; `planck-cli inspect` prints them
+  below each region. Changed defaults: the measurements export has five more columns
+  (`median_celsius,p5_celsius,p95_celsius,std_dev_k,variance_k2`, before the uncertainties) and fields (`median`,
+  `p5`, `p95`, `stdDev`, `variance`; still version 1); copied readings have two more columns (`Median`, `Std dev`);
+  `inspect --json` and `profile --json` readings carry `median`, `p5`, `p95`, `std_dev` and `variance`.
 - Magic wand and hot and cold spots (roadmap P1): Measure › Magic wand, then a click on the image adds the pixels
   connected to it within a tolerance (±2 K unless set beside the button) as a polygon; each click adds one (a double-click's second click adds none), Esc or
   the button again stops. Measure › Hot spots and Cold spots add up to three regions of 4 pixels or more at or

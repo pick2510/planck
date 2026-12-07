@@ -252,3 +252,24 @@ fn fractional_corners_on_one_line_read_nothing_in_any_order() {
         }
     }
 }
+
+#[test]
+fn a_reading_gives_the_median_percentiles_and_spread_of_its_temperatures() {
+    // A 4 × 1 box over 10, 20, 30 and 40 °C (given out of order).
+    let t = Thermogram::new(4, 1, vec![30.0, 10.0, 40.0, 20.0], SourceFormat::Tiff).unwrap();
+    let r = Measurement { label: String::new(), shape: Shape::Area { x: 0.0, y: 0.0, w: 4.0, h: 1.0 } }.read(&t).unwrap();
+    assert_eq!((r.min, r.max, r.mean, r.pixels), (10.0, 40.0, 25.0, 4));
+    // Linear between ranks: (n − 1)·p = 1.5, 0.15 and 2.85, as PERCENTILE.INC gives.
+    assert_eq!(r.median, 25.0);
+    assert!((r.p5 - 11.5).abs() < 1e-4 && (r.p95 - 38.5).abs() < 1e-4, "{r:?}");
+    // Over all four (n, not n − 1): mean square deviation 125.
+    assert_eq!(r.variance, 125.0);
+    assert!((r.std_dev - 125f32.sqrt()).abs() < 1e-5);
+    // Far from zero, no cancellation: 1000.1 and 1000.3 spread by 0.1.
+    let t = Thermogram::new(2, 1, vec![1000.1, 1000.3], SourceFormat::Tiff).unwrap();
+    let r = Measurement { label: String::new(), shape: Shape::Area { x: 0.0, y: 0.0, w: 2.0, h: 1.0 } }.read(&t).unwrap();
+    assert!((r.std_dev - 0.1).abs() < 1e-3, "{r:?}");
+    // One temperature: no spread; its median and percentiles are it.
+    let r = Measurement { label: String::new(), shape: Shape::Spot { x: 0.5, y: 0.5 } }.read(&t).unwrap();
+    assert_eq!((r.median, r.p5, r.p95, r.std_dev, r.variance), (r.mean, r.mean, r.mean, 0.0, 0.0));
+}

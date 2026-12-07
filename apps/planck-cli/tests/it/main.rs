@@ -730,6 +730,9 @@ fn uncertainties_given_come_back_with_the_temperatures() {
         lines.next().is_some_and(|l| l.starts_with("  mean's standard uncertainty (k = 1), propagated from the assumed: emissivity ±0.02 → ± ")),
         "{text}"
     );
+    // Then the box's median, percentiles and spread.
+    assert!(lines.next().is_some_and(|l| l.starts_with("  median ") && l.contains("5th–95th percentile") && l.ends_with(" K")), "{text}");
+    assert!(m["celsius"]["median"].is_number() && m["celsius"]["std_dev"].as_f64().unwrap() >= 0.0, "{m}");
     // The map as a TIFF; asked for without uncertainties, refused.
     let out = dir().join("u.tiff");
     let out = out.to_string_lossy();
@@ -769,7 +772,8 @@ fn measurement_statistics_are_exported_from_the_saved_analysis() {
     ok(&cli(&["export", &file, "--measurements", "-o", csv.to_str().unwrap(), "--separator", "semicolon"]));
     assert_eq!(
         std::fs::read_to_string(&csv).unwrap(),
-        "name;kind;camera;pixels;min_celsius;max_celsius;mean_celsius\r\nEdge;box;false;8;20;30;25\r\n"
+        "name;kind;camera;pixels;min_celsius;max_celsius;mean_celsius;median_celsius;p5_celsius;p95_celsius;std_dev_k;variance_k2\r\n\
+         Edge;box;false;8;20;30;25;25;20;30;5;25\r\n"
     );
     let json = csv.with_extension("json");
     ok(&cli(&["export", &file, "--measurements", "-o", json.to_str().unwrap()]));

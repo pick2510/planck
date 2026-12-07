@@ -1018,11 +1018,11 @@ fn values_are_copied_as_text_and_pasted_back() {
 
     // Readings and a temperature: text for a spreadsheet, in the unit shown.
     let r = s.run("edit.copy", &json!({"what": "readings", "name": "Pipe"})).unwrap();
-    assert_eq!(r, "Name\tKind\tMin (°C)\tMax (°C)\tMean (°C)\nPipe\tspot\t23.0\t23.0\t23.0\n");
+    assert_eq!(r, "Name\tKind\tMin (°C)\tMax (°C)\tMean (°C)\tMedian (°C)\tStd dev (°C)\nPipe\tspot\t23.0\t23.0\t23.0\t23.0\t0.00\n");
     s.run("view.unit", &json!({"unit": "f"})).unwrap();
     let all = s.run("edit.copy", &json!({"what": "readings"})).unwrap();
     assert_eq!(all.lines().count(), 1 + labels(&s).len());
-    assert!(all.starts_with("Name\tKind\tMin (°F)") && all.contains("\nPipe\tspot\t73.4\t73.4\t73.4\n"), "{all}");
+    assert!(all.starts_with("Name\tKind\tMin (°F)") && all.contains("\nPipe\tspot\t73.4\t73.4\t73.4\t73.4\t0.00\n"), "{all}");
     assert_eq!(s.run("edit.copy", &json!({"what": "temperature", "x": 3.5, "y": 4})).unwrap(), "73.4 °F");
     assert!(s.run("edit.copy", &json!({"what": "temperature", "x": 40, "y": 4})).is_err(), "off the image");
     assert!(s.run("edit.copy", &json!({"what": "temperature", "x": 3})).is_err(), "y missing");
@@ -1351,7 +1351,13 @@ fn uncertainties_are_propagated_kept_while_browsing_and_shown_as_a_map() {
     assert!(after > r.mean.combined_k, "lower emissivity, less certain: {after} vs {}", r.mean.combined_k);
     // The statistics export carries each reading's uncertainty, and the parameters it was read under.
     let csv = String::from_utf8(s.measurements_bytes(planck_engine::stats::StatsFormat::Csv(Default::default())).unwrap()).unwrap();
-    assert!(csv.starts_with("name,kind,camera,pixels,min_celsius,max_celsius,mean_celsius,u_min_k,u_max_k,u_mean_k\r\n"), "{csv}");
+    assert!(
+        csv.starts_with(
+            "name,kind,camera,pixels,min_celsius,max_celsius,mean_celsius,median_celsius,p5_celsius,p95_celsius,std_dev_k,variance_k2,\
+             u_min_k,u_max_k,u_mean_k\r\n"
+        ),
+        "{csv}"
+    );
     let row = csv.lines().last().unwrap().to_owned();
     #[allow(clippy::cast_possible_truncation)]
     let short = after as f32;
@@ -1622,10 +1628,12 @@ fn measurement_statistics_are_exported_as_csv_and_json() {
     s.run("export.measurements", &json!({ "path": csv })).unwrap();
     let text = std::fs::read_to_string(&csv).unwrap();
     let lines: Vec<&str> = text.split("\r\n").collect();
-    assert_eq!(lines[0], "name,kind,camera,pixels,min_celsius,max_celsius,mean_celsius");
-    assert_eq!(lines[1], "Box,box,false,6,21,23,22");
+    assert_eq!(lines[0], "name,kind,camera,pixels,min_celsius,max_celsius,mean_celsius,median_celsius,p5_celsius,p95_celsius,std_dev_k,variance_k2");
+    // Sorted 21, 21, 22, 22, 23, 23: the median between ranks 2 and 3, the 5th percentile at rank 0.25, the 95th at
+    // 4.75; deviations of −1, 0 and 1 twice: variance 4/6.
+    assert_eq!(lines[1], "Box,box,false,6,21,23,22,22,21,23,0.8164966,0.6666667");
     // A name like a formula is taken as text, and one with the separator or quotes is quoted.
-    assert_eq!(lines[2], "\"'=1+1, \"\"x\"\"\",spot,false,1,25,25,25");
+    assert_eq!(lines[2], "\"'=1+1, \"\"x\"\"\",spot,false,1,25,25,25,25,25,25,0,0");
     assert!(lines[3].starts_with("Edge,line,false,"), "{}", lines[3]);
     assert_eq!(lines.len(), 5, "a header, three rows and an empty end: {text:?}");
     // The same bytes as for a download.
@@ -1636,9 +1644,13 @@ fn measurement_statistics_are_exported_as_csv_and_json() {
     let mut s = opened(&file);
     s.run("measure.add", &json!({ "items": items })).unwrap();
     s.run("export.measurements", &json!({ "path": csv, "separator": "semicolon" })).unwrap();
-    assert!(std::fs::read_to_string(&csv).unwrap().contains("\r\nBox;box;false;6;21,5;23,5;22,5\r\n"));
+    assert!(std::fs::read_to_string(&csv).unwrap().contains("\r\nBox;box;false;6;21,5;23,5;22,5;22,5;21,5;23,5;0,8164966;0,6666667\r\n"));
     s.run("export.measurements", &json!({ "path": dir.join("m.txt"), "format": "csv", "separator": "tab" })).unwrap();
-    assert!(std::fs::read_to_string(dir.join("m.txt")).unwrap().contains("\r\nBox\tbox\tfalse\t6\t21.5\t23.5\t22.5\r\n"));
+    assert!(
+        std::fs::read_to_string(dir.join("m.txt"))
+            .unwrap()
+            .contains("\r\nBox\tbox\tfalse\t6\t21.5\t23.5\t22.5\t22.5\t21.5\t23.5\t0.8164966\t0.6666667\r\n")
+    );
     // JSON, by its name.
     let out = dir.join("m.json");
     s.run("export.measurements", &json!({ "path": out })).unwrap();
@@ -1648,8 +1660,12 @@ fn measurement_statistics_are_exported_as_csv_and_json() {
     assert_eq!(v["parameters"], Value::Null, "a TIFF holds temperatures, not raw values");
     assert_eq!(
         v["measurements"][0],
-        json!({"name": "Box", "kind": "box", "camera": false, "shape": [1.0, 1.0, 3.0, 2.0], "pixels": 6, "min": 21.5, "max": 23.5, "mean": 22.5})
+        json!({
+            "name": "Box", "kind": "box", "camera": false, "shape": [1.0, 1.0, 3.0, 2.0], "pixels": 6,
+            "min": 21.5, "max": 23.5, "mean": 22.5, "median": 22.5, "p5": 21.5, "p95": 23.5, "stdDev": 0.8164966, "variance": 0.6666667
+        })
     );
+    assert_eq!(v["unit"]["stdDev"], "kelvin");
     assert_eq!(v["measurements"][1]["name"], "=1+1, \"x\"", "JSON keeps the name as it is");
     assert!(v["measurements"][0].get("uncertainty").is_none(), "none given");
     // A polygon drawn by hand: its kind, its shape as a saved analysis holds it, and the pixels it reads.

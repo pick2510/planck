@@ -170,9 +170,9 @@ software.
 
 - [ ] Global temperature histograms
 - [ ] Regional temperature histograms
-- [ ] Median temperature
-- [ ] Temperature percentiles
-- [ ] Standard deviation and variance
+- [x] Median temperature
+- [x] Temperature percentiles
+- [x] Standard deviation and variance
 - [ ] Temperature distribution visualisation
 - [ ] Isotherms
 - [ ] Configurable temperature thresholds

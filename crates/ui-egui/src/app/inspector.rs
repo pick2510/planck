@@ -106,6 +106,8 @@ impl App {
                         .collect();
                     format!("\nStandard uncertainty (k = 1) propagated from the assumed\n{}", parts.join("\n"))
                 });
+                // A region's median and standard deviation, on a line below its other statistics.
+                let mut spreads = String::new();
                 let (short, full) = match (&m.shape, reading) {
                     (_, None) => ("–".to_owned(), "no temperature".to_owned()),
                     (Shape::Spot { .. }, Some(r)) => {
@@ -121,6 +123,10 @@ impl App {
                             format!(" ±{v:.d$}")
                         });
                         let mean_pm = mean_pm.or_else(|| unknown.then(|| " ± unknown".to_owned()));
+                        let spread = |k: f32| {
+                            let v = unit.span_from_celsius(k);
+                            format!("{v:.2}")
+                        };
                         let short = format!(
                             "max {}  min {}  mean {}{} {}",
                             bare(r.max),
@@ -129,6 +135,7 @@ impl App {
                             mean_pm.unwrap_or_default(),
                             unit.symbol()
                         );
+                        spreads = format!("median {}  σ {} {}", bare(r.median), spread(r.std_dev), unit.symbol());
                         let full = format!(
                             "max {}{}  min {}{}  mean {}{}{}",
                             unit.format(Some(r.max)),
@@ -138,6 +145,17 @@ impl App {
                             unit.format(Some(r.mean)),
                             pm(budget.as_ref().map(|b| &b.mean)),
                             sources.clone().unwrap_or_default()
+                        );
+                        let symbol = unit.symbol();
+                        let full = format!(
+                            "{full}\nmedian {}  5th–95th percentile {} – {}\nstandard deviation {} {symbol}  variance {:.3} {symbol}²\n{} {}",
+                            unit.format(Some(r.median)),
+                            unit.format(Some(r.p5)),
+                            unit.format(Some(r.p95)),
+                            spread(r.std_dev),
+                            unit.span_from_celsius(r.std_dev).powi(2),
+                            r.pixels,
+                            if profile::is_path(shape) { "samples" } else { "pixels" }
                         );
                         let full = match shape {
                             Shape::Area { w, h, .. } => format!("{full}\n{} × {} px", w.abs(), h.abs()),
@@ -209,15 +227,23 @@ impl App {
                             }
                         });
                     });
-                    // Statistics get the pane's whole width on a line of their own.
+                    // Statistics get the pane's whole width on lines of their own; a line's or polyline's open its
+                    // profile when clicked (as its name does).
+                    let path = profile::is_path(&m.shape);
                     if !one_value {
                         ui.horizontal(|ui| {
                             ui.add_space(8.0);
-                            // A line's or polyline's statistics open its profile when clicked (as its name does).
-                            let path = profile::is_path(&m.shape);
                             let stats = egui::Label::new(egui::RichText::new(&short).size(13.0)).truncate();
                             let stats = ui.add(if path { stats.sense(Sense::click()) } else { stats }).on_hover_text(&full);
                             if path && stats.clicked() {
+                                select = Some(i);
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            let line = egui::Label::new(egui::RichText::new(&spreads).size(13.0)).truncate();
+                            let line = ui.add(if path { line.sense(Sense::click()) } else { line }).on_hover_text(&full);
+                            if path && line.clicked() {
                                 select = Some(i);
                             }
                         });

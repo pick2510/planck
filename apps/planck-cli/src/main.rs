@@ -1102,6 +1102,9 @@ fn inspect_text(s: &Session) -> String {
         if let (Some(u), Some(_)) = (&u, r) {
             lines.push(format!("  mean's {}", budget_text(&u.mean, Unit::Celsius)));
         }
+        if let (false, Some(r)) = (matches!(meas.shape, planck_thermogram::Shape::Spot { .. }), r) {
+            lines.push(format!("  median {}, 5th–95th percentile {} – {}, standard deviation {:.2} K", c(r.median), c(r.p5), c(r.p95), r.std_dev));
+        }
     }
     for n in &m.notes {
         lines.push(format!("note: {n}"));
