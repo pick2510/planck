@@ -60,11 +60,15 @@ and the server refuses such a command meanwhile.
 |---|---|
 | `list_commands` | Every command by id: what it does, where the viewer offers it, its parameters, and whether it can run now (and why not). `filter` narrows the list. |
 | `run_command` | Runs one command (`id`, `params`), and waits up to 10 seconds for the background work it starts (the parallax fit, a folder search). Work still running goes on between calls, and the reply says so. An error from work started earlier is reported as such, not as this command's failure. |
-| `inspect` | The open file: format, size, temperature statistics, camera information, the view's settings, and each measurement with its shape and reading. |
+| `inspect` | The open file: format, size, temperature statistics, camera information, every view setting as the engine keeps it (mode, palette, range, colours and breaks, transparency, isotherm, edges, alignment, …), and each measurement with its shape and reading. |
 | `temperature_at` | One thermal pixel's temperature (°C), its raw value where the file has one, and its uncertainty when one was set. |
 | `profile` | The temperatures along a line or polyline (`index` or `name`). |
 | `histogram` | The temperatures of a measurement, or of the whole image, counted in equal bins. |
 | `view` | The picture as the viewer composes it, as a PNG (or JPEG) image. |
+
+New features reach agents without a change here when they are engine commands, settings of the view, or statistics
+of a reading. A feature that produces another kind of data gets a field in `inspect` or a tool of its own (AGENTS.md,
+rule 5).
 
 The commands are the ones `planck-cli commands` lists and `planck-cli run --cmd` runs, by the same stable ids.
 The viewer's own `ui.*` commands (ribbon, cards, theme) aren't part of the engine, so they aren't offered here.

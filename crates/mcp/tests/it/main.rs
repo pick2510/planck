@@ -267,3 +267,17 @@ fn an_empty_path_or_a_folder_is_refused_as_such() {
     let e = run(&mut s, "export.render", json!({ "path": "." })).unwrap_err();
     assert!(e.contains("folder"), "{e}");
 }
+
+/// What a command changes about the view, the agent can read back.
+#[test]
+fn inspect_shows_view_settings_set_by_command() {
+    let (_d, mut s) = setup("view-state");
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    let before = tool_json(&mut s, "inspect", json!({}))["view"].clone();
+    assert!(before["isotherm"].is_null(), "{before}");
+    run(&mut s, "scale.isotherm", json!({ "on": true, "from": 22.0, "to": 28.0 })).unwrap();
+    run(&mut s, "scale.transparent", json!({ "below": 21.0 })).unwrap();
+    let after = tool_json(&mut s, "inspect", json!({}))["view"].clone();
+    assert_eq!(after["isotherm"]["from"], 22.0, "{after}");
+    assert_eq!(after["below"], 21.0, "{after}");
+}

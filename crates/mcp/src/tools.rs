@@ -272,13 +272,10 @@ fn inspect(s: &Session) -> Result<Vec<Value>, String> {
         "stats_celsius": t.stats(),
         "visible_photo": t.visible.as_ref().map(|p| (p.width(), p.height())),
         "metadata": t.metadata,
-        "view": {
-            "mode": v.mode.label(),
-            "palette": v.palette.label(),
-            "unit": v.unit,
-            "range_celsius": v.range,
-            "auto_range": v.auto_range,
-        },
+        // The whole view, as the engine keeps it, so a setting added there shows here without a change; the breaks
+        // between flat colours are kept apart from it.
+        "view": v,
+        "breaks_celsius": s.breaks(),
         "measurements": measurements,
         "status": s.status,
     }))

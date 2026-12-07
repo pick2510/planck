@@ -34,8 +34,9 @@ use planck_thermogram::{Palette, Radiometry, Stats, Thermogram, Unit, palette, p
 pub use cmd::{CommandSpec, commands};
 
 /// How the open thermogram is shown. Changed through commands; kept when another file opens (except the
-/// alignment shift, which belongs to one file).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// alignment shift, which belongs to one file). Serialised whole for agents (the MCP server's `inspect`), so a
+/// setting added here shows there too.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct View {
     pub palette: Palette,
     pub unit: Unit,

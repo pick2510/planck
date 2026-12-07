@@ -23,7 +23,10 @@ rules that fit a small, single-purpose viewer. planck is not a Craft app.
    carries only the protocol's messages, and everything else goes to stderr.
 5. **Everything without the GUI:** what the viewer shows can also be produced by `planck-cli` (render modes, edges,
    alignment, parameters). Every action is an engine command (see Architecture), so `planck-cli run --cmd` reaches
-   all of them.
+   all of them, and so does an agent through `planck-cli mcp`, which lists the commands as they are, without a change
+   there. A feature that produces new data (a reading, a result, not only a picture) also shows it to agents, in the
+   MCP server's `inspect` or a tool of its own (`crates/mcp/src/tools.rs`), as it does in `planck-cli`. The view's
+   settings need nothing: `inspect` gives the whole `View`.
 6. **Clean room.** Format knowledge comes from public documentation and from our own files, never from another
    implementation's source. Do not read Blackbody's or libblackbody's code (EUPL-1.2), or any GPL/LGPL/AGPL
    code. Record where every fact comes from in [`docs/formats.md`](docs/formats.md). Exception, decided by the
