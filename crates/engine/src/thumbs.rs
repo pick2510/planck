@@ -115,7 +115,8 @@ impl Thumbs {
         let dir = folder.first().and_then(|p| p.parent()).map(Path::to_path_buf);
         self.listed = folder.iter().cloned().collect();
         let same = match (&self.files, files) {
-            (Some(Files::Disk), Files::Disk) => self.dir == dir,
+            // The same folder read under the same guard (another guard may admit other files: start afresh).
+            (Some(Files::Disk(a)), Files::Disk(b)) => self.dir == dir && crate::folder::same_guard(a, b),
             (Some(Files::Memory(a, _)), Files::Memory(b, _)) => Arc::ptr_eq(a, b),
             _ => false,
         };

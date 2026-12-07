@@ -884,7 +884,16 @@ impl Session {
             Ok(None)
         } else {
             match &self.files {
-                crate::folder::Files::Disk => read_capped(&side),
+                // Refused by the guard: never read, and refused whenever the name is there, a link to a target outside
+                // whether or not that exists (following it would tell).
+                crate::folder::Files::Disk(guard) if !crate::folder::admitted(guard, &side) => {
+                    if std::fs::symlink_metadata(&side).is_ok() {
+                        Err(crate::folder::refused(&side))
+                    } else {
+                        Ok(None)
+                    }
+                }
+                crate::folder::Files::Disk(_) => read_capped(&side),
                 crate::folder::Files::Memory(_, given) => {
                     let image = self.doc.as_ref().map(|d| (d.fingerprint, d.t.width(), d.t.height()));
                     match image.and_then(|image| given.find(&side, image)) {

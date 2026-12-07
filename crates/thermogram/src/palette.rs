@@ -278,7 +278,7 @@ pub struct Scale<'a> {
 /// An isotherm: the temperatures in a band, `from` to `to` °C (both included; `None`: open on that side), shown in
 /// one colour instead of the palette's. It comes before the transparency thresholds: a temperature in the band is
 /// shown even past one.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Isotherm {
     pub from: Option<f32>,
     pub to: Option<f32>,

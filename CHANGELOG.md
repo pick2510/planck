@@ -11,8 +11,14 @@
   that use it. Commands `measure.addFormula`, `measure.setFormula`, `measure.removeFormula`; `planck-cli inspect
   --formula "[NAME=]EXPR"` and `--unit c|f|k`, the unit formulas count temperatures in (`formulas` and
   `formula_unit` in `--json`). The saved analysis keeps them (`formulas`, by place, written only when there are
-  any; still version 1) and the measurements export's JSON holds them with `unit.formula`. New icon Formula. Changed defaults: the Measure tab's Add group has one more button,
-  so the groups after it move right; the Measurements card has one more add button.
+  any; still version 1), the measurements export's JSON holds them with `unit.formula`, and the MCP server's
+  `inspect` gives them with `formula_unit`. New icon Formula. Changed defaults: the Measure tab's Add group has one
+  more button, so the groups after it move right; the Measurements card has one more add button.
+- MCP server for AI agents: `planck-cli mcp --read-root DIR --write-root DIR [--open FILE]` serves planck over the
+  Model Context Protocol on stdio. Its tools list and run the engine's commands by id, inspect the open file, read a
+  pixel, a profile or a histogram, and return the picture as an image. Files are read only from the read root and
+  written only to the write root; the server refuses to start without both (docs/mcp.md). It lives in the new crate
+  `crates/mcp` (L2). Changed: the viewer's crate `ui-egui` moves from L2 to L3 in `cargo xtask layers`.
 - Temperature differences (roadmap P1): one measurement's maximum, minimum, mean or median less another's (or less
   another of its own), in kelvin. **+ Difference** in the inspector's Measurements card (or Measure › Difference)
   adds one from the selected measurement; each side is picked below it, its ✕ removes it, and removing a measurement
