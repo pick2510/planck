@@ -755,3 +755,42 @@ fn uncertainties_given_come_back_with_the_temperatures() {
     assert_eq!(cli(&["at", &file, "1", "1", "--u-humidity", "90"]).status.code(), Some(1));
     assert_eq!(cli(&["at", &thermal_png(), "1", "1", "--u-emissivity", "0.02"]).status.code(), Some(1));
 }
+
+#[test]
+fn measurement_statistics_are_exported_from_the_saved_analysis() {
+    let file = thermal_png();
+    let ok = |o: &Output| {
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    // A box over both halves (20 °C and 30 °C, four pixels each), saved beside the file.
+    ok(&cli(&["run", &file, "--cmd", r#"measure.add={"items":[{"shape":[2,0,4,2],"name":"Edge"}]}"#, "--cmd", "analysis.save"]));
+    let csv = dir().join(format!("{}-stats.csv", std::path::Path::new(&file).file_stem().unwrap().to_string_lossy()));
+    ok(&cli(&["export", &file, "--measurements", "-o", csv.to_str().unwrap(), "--separator", "semicolon"]));
+    assert_eq!(
+        std::fs::read_to_string(&csv).unwrap(),
+        "name;kind;camera;pixels;min_celsius;max_celsius;mean_celsius\r\nEdge;box;false;8;20;30;25\r\n"
+    );
+    let json = csv.with_extension("json");
+    ok(&cli(&["export", &file, "--measurements", "-o", json.to_str().unwrap()]));
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    assert_eq!((v["measurements"][0]["name"].as_str(), v["measurements"][0]["mean"].as_f64()), (Some("Edge"), Some(25.0)), "{v}");
+    // The same as the command writes.
+    let again = dir().join(format!("{}-again.json", std::path::Path::new(&file).file_stem().unwrap().to_string_lossy()));
+    let cmd = format!(r#"export.measurements={{"path":{}}}"#, serde_json::to_string(again.to_str().unwrap()).unwrap());
+    ok(&cli(&["run", &file, "--cmd", &cmd]));
+    assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&json).unwrap());
+    // Without them: an error. Usage errors before the file is read.
+    let o = cli(&["export", &file, "--measurements", "--no-analysis", "-o", csv.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no measurements"));
+    for bad in [
+        &["--measurements", "-o", "x.png"][..],
+        &["--measurements", "--uncertainty", "-o", "x.csv"],
+        &["--measurements", "-o", "x.json", "--separator", "tab"],
+        &["-o", "x.json"],
+    ] {
+        let o = cli(&[&["export", "missing.png"], bad].concat());
+        assert_eq!(o.status.code(), Some(2), "{bad:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+}

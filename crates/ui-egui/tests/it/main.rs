@@ -1000,6 +1000,29 @@ fn in_a_browser_files_come_as_bytes_and_leave_as_downloads() {
         assert_eq!(downloads[0].bytes, std::fs::read(dir.join("s.csv")).unwrap());
         assert!(!downloads[0].bytes.contains(&b'.'));
     }
+    // The measurements' statistics: refused without any, then as CSV (with the separator kept from before) or JSON.
+    assert!(h.get_by_role_and_label(Role::Button, "Measure-\nments…").accesskit_node().is_disabled(), "no measurements yet");
+    for s in [&mut h, &mut desktop] {
+        s.state_mut().command("measure.add", &json!({ "items": [{ "shape": [10, 10, 20, 15], "name": "Panel" }] })).unwrap();
+        s.run_steps(2);
+    }
+    for (label, name, params) in [
+        ("CSV, °C (text, for spreadsheets)", "r-measurements.csv", json!({ "separator": "semicolon" })),
+        ("JSON, °C", "r-measurements.json", json!({})),
+    ] {
+        h.get_by_role_and_label(Role::Button, "Measure-\nments…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::RadioButton, label).click();
+        h.run_steps(1);
+        h.get_by_role_and_label(Role::Button, "Download").click();
+        h.run_steps(2);
+        let downloads = h.state_mut().take_downloads();
+        assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), [name]);
+        let mut params = params;
+        params["path"] = json!(dir.join(name));
+        desktop.state_mut().command("export.measurements", &params).unwrap();
+        assert_eq!(downloads[0].bytes, std::fs::read(dir.join(name)).unwrap(), "{name}");
+    }
     // The uncertainty map: a chooser of one entry, then the bytes the desktop's command writes.
     for s in [&mut h, &mut desktop] {
         s.state_mut().command("params.uncertainty", &json!({ "emissivity": 0.02 })).unwrap();

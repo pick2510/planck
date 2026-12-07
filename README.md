@@ -181,6 +181,7 @@ planck-cli inspect IR_0001.jpg --no-analysis      # ignore IR_0001.jpg.planck.js
 planck-cli compare IR_0001.jpg exported.csv       # pixel by pixel against other software's temperatures
 planck-cli at IR_0001.jpg 240 320 --u-emissivity 0.02 --u-reflected 2   # with the uncertainty propagated
 planck-cli export IR_0001.jpg -o u.tiff --uncertainty --u-emissivity 0.02   # the uncertainty map (kelvin)
+planck-cli export IR_0001.jpg --measurements -o stats.csv   # each measurement's pixels, min, max, mean (.json too)
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
 ```

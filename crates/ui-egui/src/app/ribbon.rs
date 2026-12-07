@@ -12,7 +12,6 @@ use super::{App, Card, Export, ExportFormat, MAX_SHIFT, Tab, UI_COMMANDS, named}
 use crate::icons::{self, Icon, IconColors};
 use crate::theme;
 use crate::widgets::{self, Look};
-use planck_engine::TemperatureFormat;
 
 /// The size of a ribbon control.
 #[derive(Clone, Copy)]
@@ -294,6 +293,10 @@ impl App {
         if self.button(ui, Size::Small, "export.temperatures", Icon::ExportTemperatures, "Export temperatures…") {
             ui.close();
             self.export_dialog(Export::Temperatures);
+        }
+        if self.button(ui, Size::Small, "export.measurements", Icon::ExportMeasurements, "Export measurements…") {
+            ui.close();
+            self.export_dialog(Export::Measurements);
         }
         ui.separator();
         if self.button(ui, Size::Small, "ui.quit", Icon::Quit, "Quit") {
@@ -676,6 +679,11 @@ impl App {
                 this.export_dialog(Export::Uncertainty);
             }
         });
+        self.group(ui, "Measurements", |this, ui| {
+            if this.button(ui, Size::Big, "export.measurements", Icon::ExportMeasurements, "Measure-\nments…") {
+                this.export_dialog(Export::Measurements);
+            }
+        });
     }
 
     fn view_tab(&mut self, ui: &mut egui::Ui) {
@@ -751,8 +759,9 @@ impl App {
             Export::Picture => ("Save the picture", self.picture_format),
             Export::Temperatures => ("Save the temperatures", self.temperature_format),
             Export::Uncertainty => ("Save the uncertainty map", ExportFormat::Uncertainty),
+            Export::Measurements => ("Save the measurements' statistics", self.measurements_format),
         };
-        let csv = |f: ExportFormat| matches!(f, ExportFormat::Temperatures(TemperatureFormat::Csv(_)));
+        let csv = ExportFormat::is_csv;
         let mut save = false;
         let mut cancel = false;
         let modal = egui::Modal::new(egui::Id::unique(("export format", title))).show(ctx, |ui| {
@@ -800,10 +809,11 @@ impl App {
         match what {
             Export::Picture => self.picture_format = picked,
             Export::Temperatures => self.temperature_format = picked,
+            Export::Measurements => self.measurements_format = picked,
             Export::Uncertainty => {}
         }
         if save {
-            let format = if csv(picked) { ExportFormat::Temperatures(TemperatureFormat::Csv(self.csv_separator)) } else { picked };
+            let format = picked.separated(self.csv_separator);
             // The chooser goes with the next frame; the desktop's save dialog blocks until answered, with this
             // frame's chooser still drawn behind it.
             self.export_choice = None;

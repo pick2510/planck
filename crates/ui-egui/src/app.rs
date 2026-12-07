@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, ThemePreference, Vec2, pos2, vec2};
 use planck_engine::cmd::mode_id;
+use planck_engine::stats::StatsFormat;
 use planck_engine::{FitStatus, Prefs, Session, TemperatureFormat, View};
 use planck_thermogram::compose::{Composite, Mode};
 use planck_thermogram::measure::{self, Measurement, Shape};
@@ -86,6 +87,8 @@ enum Export {
     Temperatures,
     /// Each pixel's propagated uncertainty (TIFF in kelvin).
     Uncertainty,
+    /// The measurements' statistics (CSV or JSON).
+    Measurements,
 }
 
 /// A zoom asked for from the ribbon, done by the canvas (which knows the window's size).
@@ -155,6 +158,7 @@ pub struct App {
     /// The formats last picked for the picture and the temperatures, and the separator of a CSV, in this window.
     picture_format: ExportFormat,
     temperature_format: ExportFormat,
+    measurements_format: ExportFormat,
     csv_separator: CsvSeparator,
     /// Leaving a file whose analysis has changes not saved: what was asked, held while the window asks what to do.
     leave: Option<Leave>,
@@ -255,6 +259,7 @@ enum ExportFormat {
     Render(RenderFormat),
     Temperatures(TemperatureFormat),
     Uncertainty,
+    Measurements(StatsFormat),
 }
 
 impl ExportFormat {
@@ -267,6 +272,8 @@ impl ExportFormat {
             ExportFormat::Temperatures(TemperatureFormat::Png16) => (format!("{stem}.png"), &["png"]),
             ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => (format!("{stem}.csv"), &["csv"]),
             ExportFormat::Uncertainty => (format!("{stem}-uncertainty.tiff"), &["tiff", "tif"]),
+            ExportFormat::Measurements(StatsFormat::Csv(_)) => (format!("{stem}-measurements.csv"), &["csv"]),
+            ExportFormat::Measurements(StatsFormat::Json) => (format!("{stem}-measurements.json"), &["json"]),
         }
     }
 
@@ -279,6 +286,8 @@ impl ExportFormat {
             ExportFormat::Temperatures(TemperatureFormat::Png16) => "0.01 K steps, up to 382 °C; small files",
             ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => "Exact; one image row per line, no header",
             ExportFormat::Uncertainty => "Each pixel's standard uncertainty (k = 1); never opened as temperatures",
+            ExportFormat::Measurements(StatsFormat::Csv(_)) => "One row per measurement: pixels, min, max, mean",
+            ExportFormat::Measurements(StatsFormat::Json) => "The same, with shapes and parameters; for programs",
         }
     }
 
@@ -306,6 +315,22 @@ impl ExportFormat {
             ExportFormat::Temperatures(TemperatureFormat::Png16) => "PNG, centikelvin (16-bit)",
             ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => "CSV, °C (text, for spreadsheets)",
             ExportFormat::Uncertainty => "TIFF, kelvin (32-bit float)",
+            ExportFormat::Measurements(StatsFormat::Csv(_)) => "CSV, °C (text, for spreadsheets)",
+            ExportFormat::Measurements(StatsFormat::Json) => "JSON, °C",
+        }
+    }
+
+    /// A CSV format, whose separator is chosen under it.
+    fn is_csv(self) -> bool {
+        matches!(self, ExportFormat::Temperatures(TemperatureFormat::Csv(_)) | ExportFormat::Measurements(StatsFormat::Csv(_)))
+    }
+
+    /// The format with this separator, if it is CSV.
+    fn separated(self, sep: CsvSeparator) -> Self {
+        match self {
+            ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => ExportFormat::Temperatures(TemperatureFormat::Csv(sep)),
+            ExportFormat::Measurements(StatsFormat::Csv(_)) => ExportFormat::Measurements(StatsFormat::Csv(sep)),
+            f => f,
         }
     }
 }
@@ -327,6 +352,7 @@ fn export_formats(what: Export) -> &'static [ExportFormat] {
             ExportFormat::Temperatures(TemperatureFormat::Csv(CsvSeparator::Comma)),
         ],
         Export::Uncertainty => &[ExportFormat::Uncertainty],
+        Export::Measurements => &[ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)), ExportFormat::Measurements(StatsFormat::Json)],
     }
 }
 
@@ -532,6 +558,7 @@ impl App {
             export_choice: None,
             picture_format: ExportFormat::Render(RenderFormat::Png),
             temperature_format: ExportFormat::Temperatures(TemperatureFormat::Tiff),
+            measurements_format: ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)),
             csv_separator: CsvSeparator::default(),
             leave: None,
             leaving: false,
@@ -1380,6 +1407,7 @@ impl App {
             ExportFormat::Render(_) => self.session.export_render(path),
             ExportFormat::Temperatures(f) => self.session.export_temperatures(path, Some(f)),
             ExportFormat::Uncertainty => self.session.export_uncertainty(path),
+            ExportFormat::Measurements(f) => self.session.export_measurements(path, Some(f)),
         };
         self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
     }
@@ -1749,6 +1777,7 @@ impl App {
             ExportFormat::Render(f) => self.session.render_bytes(f),
             ExportFormat::Temperatures(f) => self.session.temperatures_bytes(f),
             ExportFormat::Uncertainty => self.session.uncertainty_bytes(),
+            ExportFormat::Measurements(f) => self.session.measurements_bytes(f),
         };
         match bytes {
             Ok(bytes) => {
@@ -2754,6 +2783,15 @@ mod tests {
         for (f, bad) in [(csv, "IR_0002.bmt"), (csv, "notes.txt"), (csv, "site.json"), (tiff, "t.png"), (jpeg, "r"), (tiff, "a.irb")] {
             assert!(f.check_name(Path::new(bad)).is_err(), "{bad}");
         }
+        // The measurements as JSON: a .json name (the engine then refuses a saved analysis), nothing else.
+        let json = ExportFormat::Measurements(StatsFormat::Json);
+        assert!(json.check_name(Path::new("stats.JSON")).is_ok());
+        assert!(json.check_name(Path::new("stats.csv")).is_err());
+        // The CSV's separator, chosen beside it, goes to whichever CSV is picked, and to no other format.
+        let stats_csv = ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma));
+        assert_eq!(stats_csv.separated(CsvSeparator::Tab), ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Tab)));
+        assert_eq!(json.separated(CsvSeparator::Tab), json);
+        assert!(csv.is_csv() && stats_csv.is_csv() && !json.is_csv() && !tiff.is_csv());
         let e = tiff.check_name(Path::new("x.bmt")).unwrap_err();
         assert!(tiff.name("").1.iter().all(|x| e.contains(&format!(".{x}"))), "names what fits: {e}");
     }

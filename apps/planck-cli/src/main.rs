@@ -184,10 +184,11 @@ enum Command {
         json: bool,
     },
     /// Write the temperatures: .tif/.tiff as 32-bit float °C, .png as 16-bit centikelvin, .csv as text in °C (one
-    /// image row per line, exact; NaN where a pixel has none).
+    /// image row per line, exact; NaN where a pixel has none). With --measurements, the measurements' statistics
+    /// instead (the file's, or its saved analysis's): .csv or .json.
     Export {
         file: PathBuf,
-        /// Output file: .tif, .tiff, .png or .csv.
+        /// Output file: .tif, .tiff, .png or .csv (with --measurements: .csv or .json).
         #[arg(short, long, value_parser = parse_export_output)]
         output: PathBuf,
         /// A CSV's separator: comma (decimal point), semicolon (decimal comma, as Excel in German or French
@@ -197,6 +198,10 @@ enum Command {
         /// Write each pixel's propagated standard uncertainty instead (32-bit float TIFF, kelvin); needs --u-….
         #[arg(long)]
         uncertainty: bool,
+        /// Write the measurements' statistics instead: one row per measurement with its kind, pixel count, minimum,
+        /// maximum and mean (°C), and with --u-… their standard uncertainties (kelvin).
+        #[arg(long, conflicts_with = "uncertainty")]
+        measurements: bool,
         #[command(flatten)]
         params: Params,
         #[command(flatten)]
@@ -487,8 +492,8 @@ fn parse_render_output(s: &str) -> Result<PathBuf, String> {
 fn parse_export_output(s: &str) -> Result<PathBuf, String> {
     let p = PathBuf::from(s);
     match p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("tif" | "tiff" | "png" | "csv") => Ok(p),
-        _ => Err("temperatures are exported as .tif, .tiff, .png or .csv".to_owned()),
+        Some("tif" | "tiff" | "png" | "csv" | "json") => Ok(p),
+        _ => Err("exported as .tif, .tiff, .png or .csv (measurements: .csv or .json)".to_owned()),
     }
 }
 
@@ -533,9 +538,18 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    if let Command::Export { output, uncertainty, u, separator, .. } = &cli.command {
-        if separator.is_some() && (*uncertainty || !output.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csv"))) {
-            eprintln!("error: --separator is for a .csv output of the temperatures (not with --uncertainty)");
+    if let Command::Export { output, uncertainty, measurements, u, separator, .. } = &cli.command {
+        let ext = |want: &str| output.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(want));
+        if separator.is_some() && (*uncertainty || !ext("csv")) {
+            eprintln!("error: --separator is for a .csv output (not with --uncertainty)");
+            return ExitCode::from(2);
+        }
+        if *measurements && !ext("csv") && !ext("json") {
+            eprintln!("error: --measurements writes .csv or .json");
+            return ExitCode::from(2);
+        }
+        if !*measurements && ext("json") {
+            eprintln!("error: a .json output is for --measurements (temperatures: .tif, .tiff, .png or .csv)");
             return ExitCode::from(2);
         }
         if *uncertainty && u.uncertainties().is_none() {
@@ -893,10 +907,16 @@ fn run(command: Command) -> Result<String, String> {
             }
             Ok(out)
         }
-        Command::Export { file, output, separator, uncertainty, params, u } => {
+        Command::Export { file, output, separator, uncertainty, measurements, params, u } => {
             let mut s = load(&file, &params)?;
             u.apply(&mut s)?;
-            if uncertainty {
+            if measurements {
+                let format = planck_engine::stats::StatsFormat::by_name(&output).map(|f| match (f, separator) {
+                    (planck_engine::stats::StatsFormat::Csv(_), Some(sep)) => planck_engine::stats::StatsFormat::Csv(sep),
+                    (f, _) => f,
+                });
+                s.export_measurements(&output, format)?;
+            } else if uncertainty {
                 s.export_uncertainty(&output)?;
             } else {
                 s.export_temperatures(&output, separator.map(planck_engine::TemperatureFormat::Csv))?;
