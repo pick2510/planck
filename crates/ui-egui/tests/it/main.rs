@@ -304,6 +304,52 @@ fn the_ribbon_minimises_and_its_choice_is_kept() {
 }
 
 #[test]
+fn the_histogram_card_shows_the_selected_measurement_or_the_image() {
+    // 16 × 10, each pixel 20 °C + its column.
+    let dir = temp_dir("histogram");
+    #[allow(clippy::cast_precision_loss)]
+    let celsius: Vec<f32> = (0..160).map(|i| 20.0 + (i % 16) as f32).collect();
+    let t = planck_thermogram::Thermogram::new(16, 10, celsius, planck_thermogram::SourceFormat::Tiff).unwrap();
+    planck_thermogram::plain::write_tiff(&t, &dir.join("a.tiff")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.tiff")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("ui.card", &json!({ "card": "image", "on": false })).unwrap();
+    h.state_mut()
+        .command("measure.add", &json!({ "items": [{ "shape": [2, 2, 3, 2], "name": "Box" }, { "shape": [8.5, 4.5], "name": "Dot" }] }))
+        .unwrap();
+    h.run_steps(2);
+    // Nothing selected: the whole image's, every pixel.
+    assert!(h.query_by_label("Histogram of Image").is_some());
+    assert!(h.query_by_label_contains(&format!("Image · {} pixels", t.width() * t.height())).is_some());
+    // The box selected: its six pixels.
+    h.get_by_label("Box").click();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().selected(), Some(0));
+    assert!(h.query_by_label("Histogram of Box").is_some());
+    let d = h.state().session().doc().unwrap();
+    let read = d.measurements[0].read(&d.t).unwrap().pixels;
+    assert!(h.query_by_label_contains(&format!("Box · {read} pixels")).is_some());
+    // Its bars: hovering the middle one shows its range and count (23 °C twice: column 3 of two rows).
+    // Inside the middle bar (the 17th of 32), clear of its edges.
+    let chart = h.get_by_label("Histogram of Box").rect();
+    h.hover_at(egui::pos2(chart.left() + chart.width() * 16.5 / 32.0, chart.top() + 20.0));
+    h.run_steps(8);
+    assert!(h.query_by_label_contains("2 pixels").is_some(), "the middle bar's count on hover");
+    // A spot's is one temperature: the image's is shown.
+    h.get_by_label("Dot").click();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.query_by_label("Histogram of Image").is_some());
+    // Hidden from the View tab, it isn't there.
+    h.state_mut().command("ui.card", &json!({ "card": "histogram", "on": false })).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Histogram of").is_none());
+}
+
+#[test]
 fn a_clicked_measurement_is_selected_for_the_ribbon() {
     let dir = temp_dir("select");
     png16(&dir.join("a.png"), 20.0);
@@ -1482,7 +1528,9 @@ fn the_right_click_menu_copies_values_and_pastes_them_back() {
     assert_eq!(h.state().session().doc().unwrap().t.metadata.radiometry.unwrap(), before);
     assert_eq!(h.state().session().status, "Pasted parameters");
 
-    // On the inspector's Parameters card too.
+    // On the inspector's Parameters card too (the Histogram card above it hidden, so it is in the window).
+    h.state_mut().command("ui.card", &json!({ "card": "histogram", "on": false })).unwrap();
+    h.run_steps(2);
     let field = h.get_by_label("Emissivity").rect().center();
     right_click_at(&mut h, field);
     assert!(h.query_by_label("Copy parameters").is_some() && h.query_by_label("Copy range").is_none(), "the card's own menu");

@@ -172,12 +172,12 @@ software.
 
 ### Statistical analysis
 
-- [ ] Global temperature histograms
-- [ ] Regional temperature histograms
+- [x] Global temperature histograms
+- [x] Regional temperature histograms (`docs/measurements.md`)
 - [x] Median temperature
 - [x] Temperature percentiles
 - [x] Standard deviation and variance
-- [ ] Temperature distribution visualisation
+- [x] Temperature distribution visualisation (the inspector's Histogram card)
 - [ ] Isotherms
 - [ ] Configurable temperature thresholds
 

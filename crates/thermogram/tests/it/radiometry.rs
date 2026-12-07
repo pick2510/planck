@@ -559,3 +559,17 @@ fn the_sensitivity_table_in_the_docs_is_what_planck_computes() {
     let want = sensitivity_table();
     assert!(docs[start..stop] == want, "docs/radiometry.md's sensitivity table is out of date; it should read:\n{want}");
 }
+
+#[test]
+fn parameters_are_their_own_key_even_with_a_number_that_is_none() {
+    let t = Thermogram::from_bytes(&Irb::ramp(40, 2).bytes()).unwrap();
+    let r = t.metadata.radiometry.unwrap();
+    // An unused field without a number: never equal as numbers, the same as a key.
+    let odd = Radiometry { atmosphere_c: f64::NAN, ..r };
+    assert_ne!(odd, odd);
+    assert_eq!(odd.key(), odd.key());
+    // Any number changed, however little: another key.
+    assert_ne!(r.key(), Radiometry { emissivity: r.emissivity + f64::EPSILON, ..r }.key());
+    assert_ne!(r.key(), odd.key());
+    assert_eq!(r.key(), Radiometry { ..r }.key());
+}

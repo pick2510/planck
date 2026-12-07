@@ -1609,6 +1609,32 @@ fn a_large_json_export_is_written_without_spaces_and_can_be_written_over() {
 }
 
 #[test]
+fn a_histogram_follows_what_it_counts() {
+    // 8 × 6, each pixel 20 °C + its column.
+    let dir = temp_dir("histogram");
+    let _cleanup = Cleanup(dir.clone());
+    let file = dir.join("a.tiff");
+    tiff(&file, 8, 6, 20.0);
+    let mut s = opened(&file);
+    let image = s.histogram(None, 8).unwrap();
+    assert_eq!((image.lo, image.hi, image.counts.clone()), (20.0, 27.0, vec![6; 8]));
+    assert!(std::sync::Arc::ptr_eq(&image, &s.histogram(None, 8).unwrap()), "asked again: the same");
+    s.run("measure.add", &json!({ "items": [{ "shape": [1, 1, 3, 2], "name": "Box" }] })).unwrap();
+    let h = s.histogram(Some(0), 3).unwrap();
+    assert_eq!((h.lo, h.hi, h.counts.clone()), (21.0, 23.0, vec![2, 2, 2]));
+    // Other bins, the box moved, another file: counted again.
+    assert_eq!(s.histogram(Some(0), 1).unwrap().counts, vec![6]);
+    s.run("measure.setShape", &json!({ "index": 0, "shape": [4, 1, 2, 2] })).unwrap();
+    assert_eq!(s.histogram(Some(0), 3).unwrap().lo, 24.0);
+    // The file changed and opened again in the same session: its new temperatures, not those kept from before.
+    assert_eq!(s.histogram(None, 8).unwrap().lo, 20.0);
+    tiff(&file, 8, 6, 30.0);
+    s.open(&file, true).unwrap();
+    assert_eq!(s.histogram(None, 8).unwrap().lo, 30.0);
+    assert!(s.histogram(Some(5), 8).is_none(), "no such measurement");
+}
+
+#[test]
 fn measurement_statistics_are_exported_as_csv_and_json() {
     let dir = temp_dir("stats");
     let _cleanup = Cleanup(dir.clone());
@@ -1658,13 +1684,19 @@ fn measurement_statistics_are_exported_as_csv_and_json() {
     assert_eq!(v["planck"], "measurements");
     assert_eq!(v["file"], json!({"name": "a.tiff", "width": 8, "height": 6}));
     assert_eq!(v["parameters"], Value::Null, "a TIFF holds temperatures, not raw values");
+    // Its histogram: 21.5, 22.5 and 23.5 °C twice each, in the first, middle and last of 32 bins.
+    let mut counts = [0; 32];
+    (counts[0], counts[16], counts[31]) = (2, 2, 2);
     assert_eq!(
         v["measurements"][0],
         json!({
             "name": "Box", "kind": "box", "camera": false, "shape": [1.0, 1.0, 3.0, 2.0], "pixels": 6,
-            "min": 21.5, "max": 23.5, "mean": 22.5, "median": 22.5, "p5": 21.5, "p95": 23.5, "stdDev": 0.8164966, "variance": 0.6666667
+            "min": 21.5, "max": 23.5, "mean": 22.5, "median": 22.5, "p5": 21.5, "p95": 23.5, "stdDev": 0.8164966, "variance": 0.6666667,
+            "histogram": {"lo": 21.5, "hi": 23.5, "counts": counts}
         })
     );
+    // A spot's one temperature: one bin.
+    assert_eq!(v["measurements"][1]["histogram"], json!({"lo": 25.5, "hi": 25.5, "counts": [1]}));
     assert_eq!(v["unit"]["stdDev"], "kelvin");
     assert_eq!(v["measurements"][1]["name"], "=1+1, \"x\"", "JSON keeps the name as it is");
     assert!(v["measurements"][0].get("uncertainty").is_none(), "none given");

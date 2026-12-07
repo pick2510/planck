@@ -361,18 +361,20 @@ fn export_formats(what: Export) -> &'static [ExportFormat] {
 enum Card {
     Image,
     Measurements,
+    Histogram,
     Parameters,
     Camera,
     Notes,
 }
 
 impl Card {
-    const ALL: [Card; 5] = [Card::Image, Card::Measurements, Card::Parameters, Card::Camera, Card::Notes];
+    const ALL: [Card; 6] = [Card::Image, Card::Measurements, Card::Histogram, Card::Parameters, Card::Camera, Card::Notes];
 
     fn label(self) -> &'static str {
         match self {
             Card::Image => "Image",
             Card::Measurements => "Measurements",
+            Card::Histogram => "Histogram",
             Card::Parameters => "Parameters",
             Card::Camera => "Camera",
             Card::Notes => "Notes",
@@ -415,7 +417,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         "ui.card",
         "Show a card of the inspector",
         None,
-        "card: \"image\" | \"measurements\" | \"parameters\" | \"camera\" | \"notes\", on?: bool (default: toggle; saved)",
+        "card: \"image\" | \"measurements\" | \"histogram\" | \"parameters\" | \"camera\" | \"notes\", on?: bool (default: toggle; saved)",
     ),
     ui_cmd("ui.fit", "Fit the picture to the window", Some("F"), ""),
     ui_cmd("ui.zoomIn", "Zoom in", Some("Plus"), ""),
@@ -687,8 +689,9 @@ impl App {
                 self.save_pref(Pref::Strip)
             }
             "ui.card" => {
-                let name = p.get("card").and_then(Value::as_str).ok_or("card: image, measurements, parameters, camera or notes")?;
-                let card = Card::parse(name).ok_or_else(|| format!("unknown card {name:?} (image, measurements, parameters, camera or notes)"))?;
+                let name = p.get("card").and_then(Value::as_str).ok_or("card: image, measurements, histogram, parameters, camera or notes")?;
+                let card = Card::parse(name)
+                    .ok_or_else(|| format!("unknown card {name:?} (image, measurements, histogram, parameters, camera or notes)"))?;
                 let on = on(!self.hidden_cards.contains(&card))?;
                 self.set_card(card, on)
             }
