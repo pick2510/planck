@@ -97,9 +97,10 @@ as plain text.
   token) before the body is read (a client that asks for `100 Continue` gets it then); then 30 seconds for the
   body and 30 to read the answer. A client too slow gets
   `408`. Up to 16 connections are kept: when all are taken, a new one closes the oldest that hasn't shown the token,
-  so clients without it that hold connections open can't keep one with it out. When all have shown it, or while 32
-  connections' threads still run (those just closed end at once), the new one gets `503` (or, while 16 others
-  are being told so, is closed unanswered). A program that opens
+  so clients without it that hold connections open can't keep one with it out. While 32 connections' threads still
+  run (those just closed, ending), the new one waits up to a second for one to end. When all have shown the token,
+  or the threads haven't ended by then, it gets `503` (or, while 16 others are being told so, is closed
+  unanswered). A program that opens
   connections without end, faster than a client sends its head, can still crowd that client out: no number of
   places withstands a flood. On this machine such a program can as well use up the processor or memory; from
   elsewhere, keep the server behind a tunnel or proxy that limits connections.

@@ -975,14 +975,28 @@ struct Connections {
 /// A connection's place among [`Connections`], given back however its thread ends.
 struct Slot {
     id: u64,
-    all: std::sync::Arc<std::sync::Mutex<Connections>>,
+    all: std::sync::Arc<Shared>,
+}
+
+/// [`Connections`], and word of a thread ending (for a newcomer waiting while every thread is taken).
+#[derive(Default)]
+struct Shared {
+    connections: std::sync::Mutex<Connections>,
+    ended: std::sync::Condvar,
+}
+
+impl Shared {
+    /// Nothing under the lock can panic; were it poisoned, the counts in it are still whole.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Connections> {
+        self.connections.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl Slot {
     /// The connection showed the token: no newcomer closes it any more. `false` when one already has (it was
     /// still among those that hadn't), so the request isn't run with no one to answer.
     fn proven(&self) -> bool {
-        let mut c = self.all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut c = self.all.lock();
         let before = c.unproven.len();
         c.unproven.retain(|(id, _)| *id != self.id);
         c.unproven.len() < before
@@ -991,17 +1005,19 @@ impl Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        let mut c = self.all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut c = self.all.lock();
         c.threads = c.threads.saturating_sub(1);
         c.live.remove(&self.id);
         c.unproven.retain(|(id, _)| *id != self.id);
+        drop(c);
+        self.all.ended.notify_all();
     }
 }
 
 /// `mcp --listen`'s connections, each on a thread of its own ([`connection`]), at most [`MAX_CONNECTIONS`].
 fn accept(listener: &std::net::TcpListener, gate: &planck_mcp::http::Gate, requests: &std::sync::mpsc::Sender<Job>) {
     use std::time::{Duration, Instant};
-    let all = std::sync::Arc::new(std::sync::Mutex::new(Connections::default()));
+    let all = std::sync::Arc::new(Shared::default());
     // The threads telling newcomers the server is busy, at most MAX_CONNECTIONS (more are closed unanswered).
     let refusing = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut next = 0u64;
@@ -1017,10 +1033,17 @@ fn accept(listener: &std::net::TcpListener, gate: &planck_mcp::http::Gate, reque
         };
         next = next.wrapping_add(1);
         let admitted = {
-            // Nothing under the lock can panic; were it poisoned, the counts in it are still whole.
-            let mut c = all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut c = all.lock();
+            // Every thread taken, most by connections closed just now (a burst of them) whose threads end at once:
+            // waited for a moment, so a client isn't refused for a pause the burst caused.
+            if c.threads >= MAX_CONNECTIONS.saturating_mul(2) {
+                c = all
+                    .ended
+                    .wait_timeout_while(c, Duration::from_secs(1), |c| c.threads >= MAX_CONNECTIONS.saturating_mul(2))
+                    .map_or_else(|e| e.into_inner().0, |(c, _)| c);
+            }
             let room = if c.threads >= MAX_CONNECTIONS.saturating_mul(2) {
-                // Connections closed just now whose threads haven't ended yet: wait for them.
+                // Still all taken (by clients with the token, or threads that didn't end): refused.
                 false
             } else if c.live.len() < MAX_CONNECTIONS {
                 true
