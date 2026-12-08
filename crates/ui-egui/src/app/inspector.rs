@@ -569,6 +569,8 @@ impl App {
         let show_u = self.uncertainty_shown();
         let mut reset = false;
         let mut own_edit: Option<Value> = None;
+        // A command for the emissivity mask: its id and parameters.
+        let mut mask_edit: Option<(&str, Value)> = None;
         if let Some(r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) {
             let shown = card(ui, "Parameters", hidden, focus_params, |ui| {
                 let mut e = r;
@@ -754,6 +756,71 @@ impl App {
                         ui.label(egui::RichText::new("Select a measurement to give it local parameters").color(tk.muted).size(11.0));
                     }
                 }
+                // The emissivity mask: regions read with their own parameters, giving no readings; open while it has any.
+                ui.separator();
+                let regions = doc.mask.len();
+                egui::CollapsingHeader::new(if regions == 0 { "Emissivity mask".to_owned() } else { format!("Emissivity mask ({regions})") })
+                    // Opens as the first region is added (and closes as the last goes), then is left to the user.
+                    .id_salt(("emissivity mask", regions > 0))
+                    .default_open(regions > 0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("mask").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
+                            for (k, m) in doc.mask.iter().enumerate() {
+                                let p = m.parameters.unwrap_or_default();
+                                ui.label(&m.label);
+                                let mut e = p.emissivity.unwrap_or(r.emissivity);
+                                let field = ui
+                                    .add(egui::DragValue::new(&mut e).speed(0.005).range(0.01..=1.0).clamp_existing_to_range(false).fixed_decimals(3))
+                                    .on_hover_text(match p.reflected_c {
+                                        #[allow(clippy::cast_possible_truncation)] // shown as a temperature is
+                                        Some(c) => format!("Emissivity; reflected temperature {}", unit.format(Some(c as f32))),
+                                        None => "Emissivity".to_owned(),
+                                    });
+                                let name = format!("Emissivity of the mask's {}", m.label);
+                                field.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::SpinButton, true, &name));
+                                if field.changed() {
+                                    mask_edit = Some(("mask.set", json!({ "index": k, "emissivity": e })));
+                                }
+                                let gone = ui.small_button("✕").on_hover_text(format!("Remove {} from the mask", m.label));
+                                let what = format!("Remove {} from the mask", m.label);
+                                gone.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &what));
+                                if gone.clicked() {
+                                    mask_edit = Some(("mask.remove", json!({ "index": k })));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                        // From the selected measurement: a box, ellipse or polygon (a magic wand's outline is one).
+                        let region = selected
+                            .and_then(|i| doc.measurements.get(i).map(|m| (i, m)))
+                            .filter(|(_, m)| matches!(m.shape, Shape::Area { .. } | Shape::Ellipse { .. } | Shape::Polygon { .. }));
+                        match region {
+                            Some((i, m)) => {
+                                if ui
+                                    .button(format!("Make {} a mask region", m.display_label()))
+                                    .on_hover_text(
+                                        "The measurement becomes a region of the mask: read with its own emissivity, under the \
+                                         measurements' local parameters, with no readings of its own",
+                                    )
+                                    .clicked()
+                                {
+                                    mask_edit = Some(("mask.fromMeasurement", json!({ "index": i })));
+                                }
+                            }
+                            None => {
+                                ui.label(
+                                    egui::RichText::new("Select a box, ellipse or polygon (a magic wand's region too) to make it a mask region")
+                                        .color(tk.muted)
+                                        .size(11.0),
+                                );
+                            }
+                        }
+                    })
+                    .header_response
+                    .on_hover_text(
+                        "Regions of the image read with their own emissivity: the picture, its scale and every measurement \
+                         without local parameters read them. A measurement's own local parameters win over the mask.",
+                    );
                 // Compared number for number: a NaN in a field the file doesn't use is no edit.
                 if !e.same(&r) {
                     edited = Some(e);
@@ -948,6 +1015,9 @@ impl App {
         // A local parameter typed for the measurement at its index before a removal moves those after it.
         if let Some(change) = own_edit {
             self.run("measure.setParameters", &change);
+        }
+        if let Some((id, p)) = mask_edit {
+            self.run(id, &p);
         }
         if let Some(i) = remove {
             self.remove_measurement(i);

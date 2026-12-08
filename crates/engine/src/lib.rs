@@ -12,6 +12,7 @@ pub mod cmd;
 pub mod differences;
 pub mod folder;
 pub mod formulas;
+pub mod masks;
 pub mod prefs;
 pub mod project;
 pub mod provenance;
@@ -138,6 +139,9 @@ pub struct Doc {
     pub formulas: Vec<planck_thermogram::formula::Formula>,
     /// Alarm thresholds checked against the measurements (none to start with).
     pub thresholds: Vec<planck_thermogram::threshold::Threshold>,
+    /// The emissivity mask ([`masks`]): regions read with their own parameters, under the measurements' local ones,
+    /// giving no readings of their own (none to start with). Each is held as a measurement with parameters.
+    pub mask: Vec<Measurement>,
     pub stored_geometry: Option<Geometry>,
     /// The temperatures' uncertainties from the session's [`Uncertainties`], if any are given.
     pub propagation: Option<Propagation>,
@@ -178,6 +182,7 @@ impl Doc {
             differences: Vec::new(),
             formulas: Vec::new(),
             thresholds: Vec::new(),
+            mask: Vec::new(),
             stored_geometry,
             propagation: None,
             uncertainty_problem: None,
@@ -230,7 +235,10 @@ struct Search {
 
 /// What a measurement's reading depends on: the file opened, its parameters, the measurements, the uncertainties
 /// propagated for the image, and those given (propagated for a measurement's own parameters).
-pub(crate) type ReadingsKey = (u64, Option<String>, Vec<Measurement>, Option<Vec<(uncertainty::Input, f64)>>, Vec<(uncertainty::Input, f64)>);
+/// What the readings depend on: the file, its parameters, the measurements and the mask (which the picture they
+/// read is made with), and the uncertainties.
+pub(crate) type ReadingsKey =
+    (u64, Option<String>, (Vec<Measurement>, Vec<Measurement>), Option<Vec<(uncertainty::Input, f64)>>, Vec<(uncertainty::Input, f64)>);
 
 /// Where each measurement's parameters come from, for [`Session::provenances`].
 pub type Provenances = Arc<[Option<provenance::Provenance>]>;
@@ -260,11 +268,11 @@ pub struct Own {
 /// under the pointer, the image's statistics and the measurements without local parameters read it.
 pub struct Picture {
     pub t: Thermogram,
-    /// Per pixel, row by row: 0 for the image's parameters, `k` for the `k`-th measurement in `owners` whose local
-    /// parameters it is read with. One buffer serves both the uncertainties and where the parameters come from.
+    /// Per pixel, row by row: 0 for the image's parameters, `k` for the `k`-th entry in `owners` whose parameters
+    /// it is read with. One buffer serves both the uncertainties and where the parameters come from.
     owner: Vec<u16>,
-    /// Per measurement taking pixels, in turn: its position in the list and its set of parameters in `layers`.
-    owners: Vec<(usize, usize)>,
+    /// Per mask region or measurement taking pixels, in turn: which it is and its set of parameters in `layers`.
+    owners: Vec<(Layer, usize)>,
     /// Per distinct set of local parameters, the uncertainties propagated with it (where they are given): all a
     /// pixel read with them needs besides its temperature, which the picture holds, and its raw value, the image's.
     layers: Vec<Option<Arc<Propagation>>>,
@@ -284,7 +292,7 @@ impl Picture {
     }
 
     /// The measurement (its position and set of parameters) whose local parameters pixel (`x`, `y`) is read with.
-    pub(crate) fn owner_at(&self, x: usize, y: usize) -> Option<&(usize, usize)> {
+    pub(crate) fn owner_at(&self, x: usize, y: usize) -> Option<&(Layer, usize)> {
         // Past the right edge, the index would land in the next row.
         if x >= self.t.width() || y >= self.t.height() {
             return None;
@@ -318,11 +326,19 @@ type OwnKey = (u64, Option<String>, String, Vec<(uncertainty::Input, f64)>);
 
 /// What the [`Picture`] depends on: the file opened, its parameters, the measurements whose local parameters act
 /// (with their places in the list, in order), and the uncertainties given.
-type PictureKey = (u64, Option<String>, Vec<(usize, Measurement)>, Vec<(uncertainty::Input, f64)>);
+type PictureKey = (u64, Option<String>, Vec<(Layer, Measurement)>, Vec<(uncertainty::Input, f64)>);
+
+/// What reads a pixel of the picture with its own parameters: a region of the emissivity mask or a measurement with
+/// local parameters, by its place in its list. Masks go first, so a measurement's local parameters win over them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Layer {
+    Mask(usize),
+    Measurement(usize),
+}
 
 /// Local parameters `p` change what a file with parameters `r` reads: an emissivity or reflected temperature, or a
 /// distance where the file has an atmosphere model (without one, a distance changes nothing).
-fn acts(p: &RegionParameters, r: &Radiometry) -> bool {
+pub(crate) fn acts(p: &RegionParameters, r: &Radiometry) -> bool {
     p.emissivity.is_some() || p.reflected_c.is_some() || (p.distance_m.is_some() && r.models_atmosphere())
 }
 
@@ -1487,13 +1503,11 @@ impl Session {
 
     fn picture_key(&self, doc: &Doc) -> PictureKey {
         let r = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric());
-        let local: Vec<(usize, Measurement)> = doc
-            .measurements
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.parameters.zip(r).is_some_and(|(p, r)| acts(&p, &r)))
-            .map(|(i, m)| (i, m.clone()))
-            .collect();
+        let acting = |m: &&Measurement| m.parameters.zip(r).is_some_and(|(p, r)| acts(&p, &r));
+        // The mask under the measurements: in turn, so a measurement's local parameters win where both cover a pixel.
+        let masked = doc.mask.iter().enumerate().filter(|(_, m)| acting(m)).map(|(i, m)| (Layer::Mask(i), m.clone()));
+        let local = doc.measurements.iter().enumerate().filter(|(_, m)| acting(m)).map(|(i, m)| (Layer::Measurement(i), m.clone()));
+        let local: Vec<(Layer, Measurement)> = masked.chain(local).collect();
         (self.generation, radiometry_key(doc.t.metadata.radiometry), local, self.uncertainties.given())
     }
 
@@ -1513,13 +1527,14 @@ impl Session {
         // one per distinct set: the recomputed images are let go of once their pixels are taken.
         let mut t = doc.t.clone();
         let mut owner = vec![0u16; doc.t.celsius().len()];
-        let mut owners: Vec<(usize, usize)> = Vec::new();
+        let mut owners: Vec<(Layer, usize)> = Vec::new();
         let mut sets: Vec<String> = Vec::new();
         let mut layers: Vec<Option<Arc<Propagation>>> = Vec::new();
         let w = doc.t.width();
         let h = doc.t.height();
         // Taken from the key: positions in the list, so a measurement added or removed ahead makes another picture.
         for &(i, ref m) in &key.2 {
+            // `i`: the mask region or measurement, as the key holds it.
             let Some(o) = self.own_for(m) else { continue };
             let Ok(by) = u16::try_from(owners.len() + 1) else { break };
             let set = m.parameters.map(|p| format!("{p:?}")).unwrap_or_default();
@@ -1561,14 +1576,15 @@ impl Session {
         (
             self.generation,
             radiometry_key(doc.t.metadata.radiometry),
-            doc.measurements.clone(),
+            (doc.measurements.clone(), doc.mask.clone()),
             doc.propagation.as_ref().map(|p| p.inputs().to_vec()),
             self.uncertainties.given(),
         )
     }
 
-    /// The measurements (by index, ascending) whose local parameters the picture reads some of `m`'s pixels with.
-    pub(crate) fn local_owners(&self, m: &Measurement) -> Vec<usize> {
+    /// The mask regions and measurements (masks first, each by index, ascending) whose parameters the picture reads
+    /// some of `m`'s pixels with.
+    pub(crate) fn local_owners(&self, m: &Measurement) -> Vec<Layer> {
         let Some(ReadBy::Picture(pic)) = self.picture() else { return Vec::new() };
         let (w, h) = (pic.t.width(), pic.t.height());
         let mut by = std::collections::BTreeSet::new();
@@ -1905,7 +1921,9 @@ impl Session {
         }
         // Counted only past the shortcut above, which a drag mostly takes.
         let formulas = formulas.unwrap_or_else(|| formulas::saved_len(&doc.formulas));
+        // The mask's regions are saved too.
         let kept = doc.measurements.iter().enumerate().filter(|&(i, _)| Some(i) != replaced).map(|(_, m)| (m.label.len(), &m.shape));
+        let kept = kept.chain(doc.mask.iter().map(|m| (m.label.len(), &m.shape)));
         let shapes: Vec<(usize, &Shape)> = kept.chain(added.iter().map(|&s| (measure::MAX_LABEL * 4, s))).collect();
         let points: usize = shapes.iter().map(|(_, s)| analysis::points_in(s)).sum();
         if points < ROOMY_POINTS && formulas < ROOMY_FORMULAS {
@@ -2466,7 +2484,7 @@ pub enum TemperatureFormat {
 /// A shape to place: inside the image (a line's, polyline's or polygon's every point; a box's, ellipse's or
 /// polygon's far edge may be the image's), a box covering at least one
 /// whole pixel, and an ellipse or polygon at least one pixel's centre.
-fn check_placed(t: &Thermogram, shape: &Shape) -> Result<(), String> {
+pub(crate) fn check_placed(t: &Thermogram, shape: &Shape) -> Result<(), String> {
     let (w, h) = (t.width() as f32, t.height() as f32);
     let on = |x: f32, y: f32| (0.0..w).contains(&x) && (0.0..h).contains(&y);
     let inside = match *shape {

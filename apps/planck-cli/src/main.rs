@@ -944,6 +944,9 @@ struct Inspect<'a> {
     /// limits in °C, and each measurement's verdict (`null` where the threshold does not check it).
     #[serde(skip_serializing_if = "Option::is_none")]
     thresholds: Option<serde_json::Value>,
+    /// The emissivity mask (from the file's saved analysis): each region's name, shape and parameters.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mask: Vec<MaskReport>,
     /// The standard uncertainties assumed for the parameters, with --u-….
     #[serde(skip_serializing_if = "Option::is_none")]
     uncertainties: Option<Uncertainties>,
@@ -965,6 +968,14 @@ struct FormulaReport {
     name: String,
     formula: String,
     value: Option<f64>,
+}
+
+/// A region of the emissivity mask, as `inspect --json` reports it.
+#[derive(Serialize)]
+struct MaskReport {
+    name: String,
+    shape: planck_thermogram::Shape,
+    parameters: Option<planck_thermogram::RegionParameters>,
 }
 
 #[derive(Serialize)]
@@ -1081,6 +1092,7 @@ fn run(command: Command) -> Result<String, String> {
                 formulas: s.formulas().into_iter().map(|f| FormulaReport { name: f.name, formula: f.text, value: f.value }).collect(),
                 formula_unit: s.doc().is_some_and(|d| !d.formulas.is_empty()).then(|| planck_engine::stats::unit_name(unit)),
                 thresholds: Some(s.alarms()).filter(|a| !a.is_empty()).map(|a| planck_engine::thresholds::export_json(&a)),
+                mask: d.mask.iter().map(|m| MaskReport { name: m.label.clone(), shape: m.shape.clone(), parameters: m.parameters }).collect(),
                 uncertainties: u.uncertainties(),
             };
             json(&report)
@@ -1116,18 +1128,22 @@ fn run(command: Command) -> Result<String, String> {
                     /// cover it); absent where the image's parameters read it.
                     #[serde(skip_serializing_if = "Option::is_none")]
                     local_parameters_of: Option<String>,
+                    /// The emissivity mask's region that reads this pixel; absent where none does.
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    mask: Option<String>,
                 }
-                let local_parameters_of = s.local_parameters_at(x, y);
-                json(&At { x, y, celsius: c, value: unit.from_celsius(c), unit, raw: t.raw_at(x, y), uncertainty: budget, local_parameters_of })
+                let (local_parameters_of, mask) = (s.local_parameters_at(x, y), s.mask_at(x, y));
+                json(&At { x, y, celsius: c, value: unit.from_celsius(c), unit, raw: t.raw_at(x, y), uncertainty: budget, local_parameters_of, mask })
             } else {
                 let text = match budget {
                     Some(Some(b)) => format!("{} {}\n{}", unit.format(Some(c)), plus_minus(b.combined_k, unit), budget_text(&b, unit)),
                     Some(None) => format!("{} ± unknown (a moved parameter leaves this pixel without a temperature)", unit.format(Some(c))),
                     None => unit.format(Some(c)),
                 };
-                Ok(match s.local_parameters_at(x, y) {
-                    Some(n) => format!("{text}\nread with the local parameters of {n}"),
-                    None => text,
+                Ok(match (s.local_parameters_at(x, y), s.mask_at(x, y)) {
+                    (Some(n), _) => format!("{text}\nread with the local parameters of {n}"),
+                    (None, Some(n)) => format!("{text}\nread with the mask's region {n}"),
+                    (None, None) => text,
                 })
             }
         }
@@ -1517,11 +1533,11 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
         };
         lines.push(format!("measurement {}: {v}", meas.display_label()));
         // Where its parameters come from, where any isn't the file's.
-        if let Some(p) = provenances
-            .get(i)
-            .and_then(Option::as_ref)
-            .filter(|p| !p.partly_local.is_empty() || p.parameters.iter().any(|q| q.source != planck_engine::provenance::Source::File))
-        {
+        if let Some(p) = provenances.get(i).and_then(Option::as_ref).filter(|p| {
+            !p.partly_local.is_empty()
+                || !p.partly_masked.is_empty()
+                || p.parameters.iter().any(|q| q.source != planck_engine::provenance::Source::File)
+        }) {
             lines.push(format!("  {}", planck_engine::provenance::text(p, Unit::Celsius)));
         }
         // Where the mean's uncertainty comes from (the shares of the minimum and maximum are in --json).
@@ -1546,6 +1562,10 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
     for f in formulas {
         let v = f.value.map_or_else(|| "no value".to_owned(), planck_thermogram::formula::format_value);
         lines.push(format!("formula {} = {}: {v}", f.name, f.text));
+    }
+    for m in &d.mask {
+        let p = m.parameters.map(|p| planck_engine::region_params_text(&p)).unwrap_or_default();
+        lines.push(format!("mask region {}: {p}", m.label));
     }
     for (t, verdicts) in s.alarms() {
         let each: Vec<String> =

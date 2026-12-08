@@ -70,6 +70,7 @@ pub(crate) struct Snapshot {
     differences: Vec<Difference>,
     formulas: Vec<Formula>,
     thresholds: Vec<Threshold>,
+    mask: Vec<Measurement>,
 }
 
 /// A number as JSON, as short as the f32 it is (0.1, not 0.10000000149011612); it reads back as the same f32.
@@ -159,7 +160,7 @@ fn coord(v: &Value) -> Result<f32, String> {
     v.as_f64().filter(|v| v.is_finite() && v.abs() < 1e9).map(|v| v as f32).ok_or_else(|| format!("{} is not a coordinate", short(v)))
 }
 
-fn parse_shape(v: &Value) -> Result<Shape, String> {
+pub(crate) fn parse_shape(v: &Value) -> Result<Shape, String> {
     match v {
         Value::Array(a) if a.first().is_some_and(Value::is_array) => {
             if a.len() > measure::MAX_POINTS {
@@ -318,10 +319,23 @@ pub mod keys {
         ("difference", DIFFERENCE),
         ("formula", FORMULA),
         ("threshold", THRESHOLD),
+        ("mask region", MASK),
     ];
     /// The analysis itself.
-    pub const ANALYSIS: &[&str] =
-        &["planck", "version", "savedBy", "file", "measurements", "parameters", "scale", "alignment", "differences", "formulas", "thresholds"];
+    pub const ANALYSIS: &[&str] = &[
+        "planck",
+        "version",
+        "savedBy",
+        "file",
+        "measurements",
+        "parameters",
+        "scale",
+        "alignment",
+        "differences",
+        "formulas",
+        "thresholds",
+        "mask",
+    ];
     /// `file`: the thermogram it was made on.
     pub const FILE: &[&str] = &["name", "width", "height", "fingerprint"];
     /// Each of `measurements`.
@@ -342,6 +356,8 @@ pub mod keys {
     pub const FORMULA: &[&str] = &["name", "formula"];
     /// Each of `thresholds`.
     pub const THRESHOLD: &[&str] = &["name", "above", "below", "of", "only"];
+    /// Each of `mask` (its `parameters` as a measurement's).
+    pub const MASK: &[&str] = &["name", "shape", "parameters"];
     /// `scale.isotherm`.
     pub const ISOTHERM: &[&str] = &["from", "to", "colour"];
 }
@@ -362,6 +378,7 @@ struct Parsed {
     differences: Vec<Difference>,
     formulas: Vec<Formula>,
     thresholds: Vec<Threshold>,
+    mask: Vec<Measurement>,
 }
 
 impl Session {
@@ -439,6 +456,9 @@ impl Session {
         }
         if !doc.thresholds.is_empty() {
             core.insert("thresholds".to_owned(), crate::thresholds::to_json(&doc.thresholds));
+        }
+        if !doc.mask.is_empty() {
+            core.insert("mask".to_owned(), crate::masks::to_json(&doc.mask));
         }
         core.insert(
             "alignment".to_owned(),
@@ -707,6 +727,7 @@ impl Session {
             differences: doc.differences.clone(),
             formulas: doc.formulas.clone(),
             thresholds: doc.thresholds.clone(),
+            mask: doc.mask.clone(),
         })
     }
 
@@ -740,6 +761,7 @@ impl Session {
             doc.differences = s.differences;
             doc.formulas = s.formulas;
             doc.thresholds = s.thresholds;
+            doc.mask = s.mask;
         }
         if recompute && let Some(r) = s.radiometry {
             let auto = self.view.auto_range;
@@ -930,7 +952,23 @@ impl Session {
         let differences = crate::differences::from_json(o.get("differences"), measurements.len())?;
         let formulas = crate::formulas::from_json(o.get("formulas"), &measurements)?;
         let thresholds = crate::thresholds::from_json(o.get("thresholds"), measurements.len())?;
-        Ok(Parsed { measurements, params, palette, range, colours, breaks, below, above, isotherm, alignment, differences, formulas, thresholds })
+        let mask = crate::masks::from_json(self, o.get("mask"))?;
+        Ok(Parsed {
+            measurements,
+            params,
+            palette,
+            range,
+            colours,
+            breaks,
+            below,
+            above,
+            isotherm,
+            alignment,
+            differences,
+            formulas,
+            thresholds,
+            mask,
+        })
     }
 
     fn apply_parsed(&mut self, p: Parsed) -> Result<(), String> {
@@ -985,6 +1023,7 @@ impl Session {
             doc.differences = p.differences;
             doc.formulas = p.formulas;
             doc.thresholds = p.thresholds;
+            doc.mask = p.mask;
         }
         self.invalidate();
         // Its measurements' local parameters make the picture: a range following the image follows that.

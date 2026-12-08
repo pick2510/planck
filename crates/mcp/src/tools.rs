@@ -62,14 +62,14 @@ pub(crate) fn list() -> Value {
         {
             "name": "inspect",
             "title": "Inspect the open thermogram",
-            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation) and where the parameters it is read with come from (read_with: the file's, changed or local, and the measurements whose local parameters part of it is read with), the differences between them, the formulas with their values (temperatures in formula_unit, the unit shown), the alarm thresholds (°C) with each measurement's verdict (crossed, clear, undecided, no reading), the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i (give its name too, as `name`, to have the index checked against the folder now); folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
+            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation) and where the parameters it is read with come from (read_with: the file's, changed or local, and the measurements whose local parameters, and the mask regions, part of it is read with), the differences between them, the formulas with their values (temperatures in formula_unit, the unit shown), the alarm thresholds (°C) with each measurement's verdict (crossed, clear, undecided, no reading), the emissivity mask (mask: regions with their shape and parameters), the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i (give its name too, as `name`, to have the index checked against the folder now); folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         },
         {
             "name": "temperature_at",
             "title": "Temperature of one pixel",
-            "description": "The temperature (°C) of one thermal pixel, its raw sensor value where the file has one, its uncertainty when params.uncertainty set any, and local_parameters_of: the measurement whose local parameters read it (the one listed last where several cover it), null where the image's parameters read it (the file's, or as params.set changed them).",
+            "description": "The temperature (°C) of one thermal pixel, its raw sensor value where the file has one, its uncertainty when params.uncertainty set any, and local_parameters_of: the measurement whose local parameters read it (the one listed last where several cover it), null where the image's parameters read it (the file's, or as params.set changed them), and mask: the emissivity mask's region that reads it, null for none (a measurement's local parameters win over the mask).",
             "inputSchema": { "type": "object", "required": ["x", "y"], "properties": {
                 "x": { "type": "integer", "minimum": 0, "description": "From the left, from 0." },
                 "y": { "type": "integer", "minimum": 0, "description": "From the top, from 0." }
@@ -560,6 +560,8 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
         "formulas": formulas,
         "formula_unit": planck_engine::stats::unit_name(v.unit),
         "thresholds": thresholds,
+        // The emissivity mask: each region's name, shape and parameters, as saved.
+        "mask": d.mask.iter().map(|m| json!({ "name": m.label, "shape": m.shape, "parameters": m.parameters })).collect::<Vec<_>>(),
     }))
 }
 
@@ -580,7 +582,7 @@ fn temperature_at(s: &Session, args: &Map<String, Value>) -> Result<Vec<Value>, 
         (None, false) => None,
     };
     pretty(&json!({ "x": x, "y": y, "celsius": c, "raw": t.raw_at(x, y), "uncertainty": budget,
-                    "local_parameters_of": s.local_parameters_at(x, y) }))
+                    "local_parameters_of": s.local_parameters_at(x, y), "mask": s.mask_at(x, y) }))
 }
 
 /// The measurement `index` or `name` picks; `None` for neither.

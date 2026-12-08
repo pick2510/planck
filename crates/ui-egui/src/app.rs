@@ -32,6 +32,8 @@ use crate::{hit, theme};
 const ON_IMAGE_TEXT: Color32 = Color32::from_rgb(0xec, 0xe7, 0xe1);
 const ON_IMAGE_MUTED: Color32 = Color32::from_rgb(0xa3, 0x9c, 0x93);
 const MARK: Color32 = Color32::from_rgb(0xff, 0x9a, 0x3c);
+/// The emissivity mask's outlines on the image.
+const MASK_OUTLINE: Color32 = Color32::from_rgb(120, 220, 255);
 const HOT: Color32 = Color32::from_rgb(0xff, 0x4d, 0x4d);
 const COLD: Color32 = Color32::from_rgb(0x4d, 0xa6, 0xff);
 
@@ -2346,6 +2348,10 @@ impl App {
 
         painter.image(tex_id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 
+        // The emissivity mask's regions, under the measurements: dashed, with their emissivity.
+        for m in &doc.mask {
+            draw_mask_region(painter, m, &to_screen, area);
+        }
         // Measurements.
         for (i, m) in doc.measurements.iter().enumerate() {
             let reading = readings.get(i).and_then(|r| r.0);
@@ -2435,7 +2441,11 @@ impl App {
                 };
                 tag(painter, pos + vec2(16.0, -12.0), &label, ON_IMAGE_TEXT, area);
                 // Where local parameters read this pixel, whose.
-                let local = self.session.local_parameters_at(px, py).map(|n| format!(" · local parameters of {n}")).unwrap_or_default();
+                let local = match (self.session.local_parameters_at(px, py), self.session.mask_at(px, py)) {
+                    (Some(n), _) => format!(" · local parameters of {n}"),
+                    (None, Some(n)) => format!(" · mask {n}"),
+                    (None, None) => String::new(),
+                };
                 self.cursor_reading = Some(format!("{label} at {px}, {py}{local}"));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
@@ -2597,6 +2607,46 @@ fn alarm_names(
 /// Measurement `i`'s label on the image.
 fn label_of(names: &[String], i: usize, m: &Measurement) -> String {
     names.get(i).cloned().unwrap_or_else(|| m.display_label())
+}
+
+/// A region of the emissivity mask: its outline dashed, and its name and emissivity beside it.
+fn draw_mask_region(painter: &egui::Painter, m: &Measurement, to_screen: &impl Fn(f32, f32) -> Option<Pos2>, clip: Rect) {
+    let outline: Vec<(f32, f32)> = match m.shape.normalized() {
+        Shape::Area { x, y, w, h } => vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
+        Shape::Ellipse { x1, y1, x2, y2 } => {
+            let (cx, cy, rx, ry) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0, (x2 - x1) / 2.0, (y2 - y1) / 2.0);
+            (0..48)
+                .map(|k| {
+                    #[allow(clippy::cast_precision_loss)] // k < 48
+                    let a = k as f32 / 48.0 * std::f32::consts::TAU;
+                    (cx + rx * a.cos(), cy + ry * a.sin())
+                })
+                .collect()
+        }
+        Shape::Polygon { ref points } => points.clone(),
+        _ => return,
+    };
+    let pts: Vec<Pos2> = outline.iter().filter_map(|&(x, y)| to_screen(x, y)).collect();
+    if pts.len() < 3 || pts.len() != outline.len() {
+        return;
+    }
+    let r = Rect::from_points(&pts);
+    if !r.intersects(clip) {
+        return;
+    }
+    // The sides as drawn: a traced region's lines out to its holes and back are left out.
+    let runs: Vec<Vec<usize>> = match &m.shape {
+        Shape::Polygon { points } => measure::drawn_sides(points),
+        _ => vec![(0..=pts.len()).map(|k| k % pts.len()).collect()],
+    };
+    for stroke in [Stroke::new(3.0, Color32::from_black_alpha(140)), Stroke::new(1.5, MASK_OUTLINE)] {
+        for run in &runs {
+            let line: Vec<Pos2> = run.iter().filter_map(|&k| pts.get(k).copied()).collect();
+            painter.extend(egui::Shape::dashed_line(&line, stroke, 6.0, 4.0));
+        }
+    }
+    let e = m.parameters.and_then(|p| p.emissivity).map(|e| format!("  ε {e:.2}")).unwrap_or_default();
+    tag(painter, r.left_bottom() + vec2(0.0, 2.0), &format!("{}{e}", m.label), ON_IMAGE_TEXT, clip);
 }
 
 #[allow(clippy::too_many_arguments)] // the view's mapping and clip, passed through from the canvas

@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use std::sync::Arc;
 
-use crate::Session;
+use crate::{Layer, Session};
 
 /// Where a parameter's value comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -43,6 +43,9 @@ pub struct Provenance {
     /// and covers pixels the picture reads with theirs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub partly_local: Vec<String>,
+    /// The regions of the emissivity mask (by name) part of this one is read with, as for `partly_local`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub partly_masked: Vec<String>,
 }
 
 /// The parameters that act on the file, by name, as `params.set` takes them (the atmosphere's only with an
@@ -85,11 +88,26 @@ impl Session {
     }
 
     /// The measurement whose local parameters pixel (`x`, `y`) is read with, by its name: `None` where it is read
-    /// with the file's (or the parameters given for the image).
+    /// with the image's parameters or the mask's ([`Session::mask_at`]).
     pub fn local_parameters_at(&self, x: usize, y: usize) -> Option<String> {
+        match self.layer_at(x, y)? {
+            Layer::Measurement(i) => self.doc()?.measurements.get(i).map(crate::Measurement::display_label),
+            Layer::Mask(_) => None,
+        }
+    }
+
+    /// The region of the emissivity mask pixel (`x`, `y`) is read with, by its name: `None` where it is read with
+    /// the image's parameters or a measurement's local ones.
+    pub fn mask_at(&self, x: usize, y: usize) -> Option<String> {
+        match self.layer_at(x, y)? {
+            Layer::Mask(i) => self.doc()?.mask.get(i).map(|m| m.label.clone()),
+            Layer::Measurement(_) => None,
+        }
+    }
+
+    fn layer_at(&self, x: usize, y: usize) -> Option<Layer> {
         let Some(crate::ReadBy::Picture(pic)) = self.picture() else { return None };
-        let &(i, _) = pic.owner_at(x, y)?;
-        self.doc()?.measurements.get(i).map(crate::Measurement::display_label)
+        pic.owner_at(x, y).map(|&(l, _)| l)
     }
 
     fn work_out(&self, index: usize) -> Option<Provenance> {
@@ -116,11 +134,22 @@ impl Session {
                 }
             })
             .collect();
-        let partly_local = match local {
-            Some(_) => Vec::new(),
-            None => self.local_owners(m).into_iter().filter_map(|i| doc.measurements.get(i)).map(|o| o.display_label()).collect(),
-        };
-        Some(Provenance { parameters, partly_local })
+        let owners = if local.is_some() { Vec::new() } else { self.local_owners(m) };
+        let partly_local = owners
+            .iter()
+            .filter_map(|l| match *l {
+                Layer::Measurement(i) => doc.measurements.get(i).map(crate::Measurement::display_label),
+                Layer::Mask(_) => None,
+            })
+            .collect();
+        let partly_masked = owners
+            .iter()
+            .filter_map(|l| match *l {
+                Layer::Mask(i) => doc.mask.get(i).map(|m| m.label.clone()),
+                Layer::Measurement(_) => None,
+            })
+            .collect();
+        Some(Provenance { parameters, partly_local, partly_masked })
     }
 }
 
@@ -168,9 +197,18 @@ pub fn text(p: &Provenance, unit: Unit) -> String {
         (false, true) => format!("Read with the file's parameters, except {}", parts.join(", ")),
         (false, false) => format!("Read with {}", parts.join(", ")),
     };
+    // "except" for the first exception, "and" after others.
+    let mut first = parts.is_empty() || !any_file;
+    let mut joint = || if std::mem::take(&mut first) { ", except" } else { ", and" };
     if !p.partly_local.is_empty() {
-        let joint = if parts.is_empty() || !any_file { ", except" } else { ", and" };
-        s.push_str(&format!("{joint} where the local parameters of {} cover it", p.partly_local.join(", ")));
+        s.push_str(&format!("{} where the local parameters of {} cover it", joint(), p.partly_local.join(", ")));
+    }
+    if !p.partly_masked.is_empty() {
+        let regions = match p.partly_masked.as_slice() {
+            [one] => format!("region {one} covers"),
+            more => format!("regions {} cover", more.join(", ")),
+        };
+        s.push_str(&format!("{} where the mask's {regions} it", joint()));
     }
     s
 }

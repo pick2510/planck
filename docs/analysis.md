@@ -193,7 +193,8 @@ image.
   "alignment": { "auto": false, "shift": [2.5, -1.0] },
   "differences": [{ "a": 1, "ofA": "max", "b": 0, "ofB": "max" }],
   "formulas": [{ "name": "Index", "formula": "(m[0] - reflected) / (m[1].max - reflected)" }],
-  "thresholds": [{ "name": "Hot", "above": 60.0, "of": "max", "only": [1] }, { "name": "T1", "below": 5.0, "of": "min" }]
+  "thresholds": [{ "name": "Hot", "above": 60.0, "of": "max", "only": [1] }, { "name": "T1", "below": 5.0, "of": "min" }],
+  "mask": [{ "name": "Glass", "shape": [40.0, 5.0, 12.0, 8.0], "parameters": { "emissivity": 0.85 } }]
 }
 ```
 
@@ -255,6 +256,11 @@ pixel.
   measurement), as `docs/measurements.md` ("Alarms") describes. Read back, a name is checked as one typed in the
   viewer; a limit that is not finite or reaches 10⁶ °C, a measurement that is not there, or an empty `only` is
   refused. At most 100.
+- **`mask`**: the emissivity mask's regions, in order, written only when there are any. Each has its `name`, `shape`
+  (as a measurement's: a box, an ellipse or a polygon) and `parameters` (as a measurement's local ones), as
+  `docs/measurements.md` ("Emissivity mask") describes. Read back, each is checked as `mask.add` checks it: a name
+  unique among the regions, a shape on the image holding a pixel's centre, and parameters in range of which one acts
+  on the file (a file of finished temperatures has no mask). At most 100.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that is not finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that
