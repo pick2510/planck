@@ -742,7 +742,7 @@ impl App {
         }
         if self.session.climate().is_some() {
             self.group(ui, "Surface humidity", |this, ui| {
-                if this.button(ui, Size::Big, "export.surfaceHumidity", Icon::ExportTemperatures, "Surface\nhumidity…") {
+                if this.button(ui, Size::Big, "export.surfaceHumidity", Icon::ExportHumidity, "Surface\nhumidity…") {
                     this.export_dialog(Export::Humidity);
                 }
             });
