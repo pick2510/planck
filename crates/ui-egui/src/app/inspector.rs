@@ -5,7 +5,9 @@ use eframe::egui::{self, Sense, vec2};
 use planck_thermogram::Radiometry;
 use planck_thermogram::histogram::{self, Histogram};
 use planck_thermogram::measure::{self, Measurement, Shape};
+use planck_thermogram::threshold::{Threshold, Verdict, When};
 use planck_thermogram::uncertainty::Uncertainties;
+use planck_thermogram::units::Unit;
 use serde_json::{Value, json};
 
 use super::scale;
@@ -71,6 +73,8 @@ impl App {
                 below: view.below,
                 above: view.above,
                 isotherm: view.isotherm,
+                #[allow(clippy::cast_possible_truncation)] // a limit is below 10⁶ °C
+                limits: doc.thresholds.iter().map(|a| (a.limit_c as f32, format!("Alarm {}: {} {} {}", a.name, a.of.id(), a.when.id(), unit.format(Some(a.limit_c as f32))))).collect(),
                 analysis: self.session.measurements_generation(),
             };
             match self.session.uncertainty_map_range().filter(|_| view.uncertainty_map) {
@@ -100,7 +104,15 @@ impl App {
         let scope = formula_scope(doc);
         let formula_edit = &mut self.formula_edit;
         let renaming = &mut self.renaming;
-        let typing = renaming.is_some() || !formula_edit.is_empty();
+        // The alarms, each with its verdict on every measurement; a name being typed for one.
+        let alarms = self.session.alarms();
+        let mut add_alarm = false;
+        let mut set_alarm: Option<Value> = None;
+        let mut remove_alarm: Option<(usize, String)> = None;
+        let mut start_alarm_edit: Option<(usize, String)> = None;
+        let mut end_alarm_edit = false;
+        let alarm_edit = &mut self.alarm_edit;
+        let typing = renaming.is_some() || !formula_edit.is_empty() || alarm_edit.is_some();
         let shown = card(ui, "Measurements", hidden, typing, |ui| {
             // One row per measurement at the pane's width: long values are cut (whole on hover) rather than
             // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
@@ -238,6 +250,9 @@ impl App {
                             if named(ui.small_button("✕"), &format!("Remove {name}")).on_hover_text("Remove").clicked() {
                                 remove = Some(i);
                             }
+                            if let Some((mark, colour, why)) = alarm_mark(&alarms, i, unit, &tk) {
+                                named(ui.label(egui::RichText::new(mark).strong().color(colour)), &format!("Alarms of {name}")).on_hover_text(why);
+                            }
                             if one_value {
                                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                     ui.add(egui::Label::new(&short).truncate()).on_hover_text(&full);
@@ -360,6 +375,123 @@ impl App {
                     }
                 });
             }
+            // Alarms: the name and how many measurements cross it, then what it checks, to change.
+            for (k, (t, verdicts)) in alarms.iter().enumerate() {
+                let count = |want: Verdict| verdicts.iter().filter(|v| **v == Some(want)).count();
+                let (crossed, undecided) = (count(Verdict::Crossed), count(Verdict::Undecided));
+                let read = verdicts.iter().any(|v| v.is_some_and(|v| v != Verdict::NoReading));
+                let summary = match (crossed, undecided) {
+                    (0, 0) if !read => "no reading".to_owned(),
+                    (0, 0) => "clear".to_owned(),
+                    (c, 0) => format!("{c} crossed"),
+                    (0, u) => format!("{u} undecided"),
+                    (c, u) => format!("{c} crossed, {u} undecided"),
+                };
+                let colour = if crossed > 0 {
+                    tk.error
+                } else if undecided > 0 {
+                    tk.warn
+                } else {
+                    tk.muted
+                };
+                let each: Vec<String> =
+                    verdicts.iter().zip(&doc.measurements).filter_map(|(v, m)| v.map(|v| format!("{}: {}", m.display_label(), v.id()))).collect();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if named(ui.small_button("✕"), &format!("Remove the alarm {}", t.name)).on_hover_text("Remove").clicked() {
+                            remove_alarm = Some((k, t.name.clone()));
+                        }
+                        ui.label(egui::RichText::new(&summary).color(colour)).on_hover_text(each.join("\n"));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new("⚠").color(tk.warn));
+                            match alarm_edit.as_mut().filter(|(i, ..)| *i == k) {
+                                Some((_, of, text)) => {
+                                    let field = ui.add(
+                                        egui::TextEdit::singleline(text)
+                                            .char_limit(measure::MAX_LABEL)
+                                            .desired_width(ui.available_width().min(120.0))
+                                            .id_salt(("alarm name", k)),
+                                    );
+                                    let field = named(field, &format!("The name of alarm {}", k + 1));
+                                    if !field.has_focus() && !field.lost_focus() {
+                                        field.request_focus();
+                                    }
+                                    if field.lost_focus() {
+                                        if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && *text != *of {
+                                            set_alarm = Some(json!({ "index": k, "alarm": of, "name": text }));
+                                        }
+                                        end_alarm_edit = true;
+                                    }
+                                }
+                                None => {
+                                    let label = ui
+                                        .add(egui::Label::new(egui::RichText::new(&t.name).strong()).truncate().sense(Sense::click()))
+                                        .on_hover_text(format!("{}\nClick to rename", t.name));
+                                    if label.clicked() {
+                                        start_alarm_edit = Some((k, t.name.clone()));
+                                    }
+                                }
+                            }
+                        });
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    let mut of = t.of;
+                    let r = egui::ComboBox::from_id_salt(("alarm", k, "of")).width(64.0).selected_text(of.id()).show_ui(ui, |ui| {
+                        for s in planck_thermogram::difference::Stat::ALL {
+                            ui.selectable_value(&mut of, s, s.id());
+                        }
+                    });
+                    named(r.response, &format!("What {} checks", t.name));
+                    if of != t.of {
+                        set_alarm = Some(json!({ "index": k, "alarm": t.name, "of": of.id() }));
+                    }
+                    let mut when = t.when;
+                    let r = egui::ComboBox::from_id_salt(("alarm", k, "when")).width(64.0).selected_text(when.id()).show_ui(ui, |ui| {
+                        for w in [When::Above, When::Below] {
+                            ui.selectable_value(&mut when, w, w.id());
+                        }
+                    });
+                    named(r.response, &format!("Which side of the limit raises {}", t.name));
+                    let mut limit = unit.from_celsius_f64(t.limit_c);
+                    let r = ui.add(egui::DragValue::new(&mut limit).speed(0.1).max_decimals(2).suffix(format!(" {}", unit.symbol())));
+                    let r = named(r, &format!("The limit of {}", t.name));
+                    if r.changed() {
+                        // Back in °C, to a billionth of a kelvin: no trace of the unit's conversion is kept.
+                        let c = (unit.to_celsius_f64(limit) * 1e9).round() / 1e9;
+                        set_alarm = Some(json!({ "index": k, "alarm": t.name, when.id(): c }));
+                    } else if when != t.when {
+                        // The side alone: the limit as it is.
+                        set_alarm = Some(json!({ "index": k, "alarm": t.name, when.id(): t.limit_c }));
+                    }
+                    let scope = match &t.only {
+                        None => "all".to_owned(),
+                        Some(o) if o.len() == 1 => {
+                            o.first().and_then(|&i| doc.measurements.get(i)).map(measure::Measurement::display_label).unwrap_or_default()
+                        }
+                        Some(o) => format!("{} measurements", o.len()),
+                    };
+                    let r = ui.menu_button(scope, |ui| {
+                        let mut all = t.only.is_none();
+                        if ui.checkbox(&mut all, "All measurements").changed() {
+                            let only = if all { Value::Null } else { json!((0..doc.measurements.len()).collect::<Vec<_>>()) };
+                            set_alarm = Some(json!({ "index": k, "alarm": t.name, "only": only }));
+                        }
+                        ui.separator();
+                        for (i, m) in doc.measurements.iter().enumerate() {
+                            let mut on = t.applies_to(i);
+                            let last = t.only.as_ref().is_some_and(|o| o.as_slice() == [i]);
+                            let check = ui.add_enabled(!last, egui::Checkbox::new(&mut on, m.display_label()));
+                            if check.on_disabled_hover_text("An alarm checks at least one measurement").changed() {
+                                let only: Vec<usize> = (0..doc.measurements.len()).filter(|&j| if j == i { on } else { t.applies_to(j) }).collect();
+                                set_alarm = Some(json!({ "index": k, "alarm": t.name, "only": only }));
+                            }
+                        }
+                    });
+                    named(r.response, &format!("The measurements {} checks", t.name));
+                });
+            }
             ui.horizontal_wrapped(|ui| {
                 let off = planck_engine::NOT_ON_THERMAL;
                 add_spot = ui
@@ -389,6 +521,11 @@ impl App {
                 add_formula = ui
                     .add_enabled(!doc.measurements.is_empty(), egui::Button::new("+ Formula"))
                     .on_hover_text("Add a formula (of the selected measurement to start with), then type it: as (Sp1 - reflected) / (Bx1.max - reflected)")
+                    .on_disabled_hover_text("Add a measurement first")
+                    .clicked();
+                add_alarm = ui
+                    .add_enabled(!doc.measurements.is_empty(), egui::Button::new("+ Alarm"))
+                    .on_hover_text("Add an alarm threshold: a limit that every measurement (or those chosen) is checked against")
                     .on_disabled_hover_text("Add a measurement first")
                     .clicked();
             });
@@ -749,6 +886,18 @@ impl App {
         if let Some(start) = start_rename {
             self.renaming = Some(start);
         }
+        if end_alarm_edit {
+            self.alarm_edit = None;
+        }
+        // An alarm removed in the frame its name field lost focus goes as it is: the name typed is dropped.
+        if let Some((k, _)) = &remove_alarm
+            && set_alarm.as_ref().and_then(|p| p.get("index")).and_then(Value::as_u64) == Some(*k as u64)
+        {
+            set_alarm = None;
+        }
+        if let Some((k, name)) = start_alarm_edit {
+            self.alarm_edit = Some((k, name.clone(), name));
+        }
         // A formula removed in the frame its field lost focus goes as it is: what was typed into it is dropped.
         if let Some((k, _)) = &remove_formula
             && set_formula.as_ref().and_then(|p| p.get("index")).and_then(Value::as_u64) == Some(*k as u64)
@@ -759,6 +908,9 @@ impl App {
         // and formulas after it.
         if let Some(p) = set_difference {
             self.run("measure.setDifference", &p);
+        }
+        if let Some(p) = set_alarm {
+            self.run("measure.setThreshold", &p);
         }
         if let Some(p) = set_formula {
             // Applied: what was typed goes. Refused: it stays, marked, and the status says why. Either way, only that
@@ -801,6 +953,15 @@ impl App {
         }
         if add_formula {
             self.run("measure.addFormula", &json!({ "formula": format!("m[{}]", selected.unwrap_or(0)) }));
+        }
+        if add_alarm {
+            self.add_alarm();
+        }
+        if let Some((k, name)) = remove_alarm {
+            if self.alarm_edit.as_ref().is_some_and(|(i, ..)| *i == k) {
+                self.alarm_edit = None;
+            }
+            self.run("measure.removeThreshold", &json!({ "index": k, "alarm": name }));
         }
         if let Some((k, of)) = remove_formula {
             self.formula_edit.retain(|e| e.index != k);
@@ -1030,5 +1191,41 @@ fn difference_text(v: Option<f32>, unit: planck_thermogram::Unit) -> String {
             if (v * 10.0).round() == 0.0 { format!("0.0 {}", unit.symbol()) } else { format!("{v:+.1} {}", unit.symbol()) }
         }
         None => "–".to_owned(),
+    }
+}
+
+/// Measurement `i`'s mark for the alarms it raises: ▲ for one crossed above, ▼ below (in the error colour), or ? for
+/// one undecided (in the warning colour); with what each alarm says of it, for the hover text.
+fn alarm_mark(alarms: &[(Threshold, Vec<Option<Verdict>>)], i: usize, unit: Unit, tk: &theme::Tokens) -> Option<(String, egui::Color32, String)> {
+    let mut mark = String::new();
+    let mut why = Vec::new();
+    let mut undecided = false;
+    for (t, verdicts) in alarms {
+        let Some(v) = verdicts.get(i).copied().flatten() else { continue };
+        #[allow(clippy::cast_possible_truncation)] // a limit is below 10⁶ °C
+        let limit = unit.format(Some(t.limit_c as f32));
+        why.push(format!("{}: {} {} {limit}: {}", t.name, t.of.id(), t.when.id(), v.id()));
+        match (v, t.when) {
+            (Verdict::Crossed, When::Above) if !mark.contains('▲') => mark.insert(0, '▲'),
+            (Verdict::Crossed, When::Below) if !mark.contains('▼') => mark.push('▼'),
+            (Verdict::Undecided, _) => undecided = true,
+            _ => {}
+        }
+    }
+    if !mark.is_empty() {
+        Some((mark, tk.error, why.join("\n")))
+    } else if undecided {
+        Some(("?".to_owned(), tk.warn, why.join("\n")))
+    } else {
+        None
+    }
+}
+
+impl App {
+    /// Adds an alarm checking every measurement, above the image's hottest temperature to start with (so the image's
+    /// own temperatures start clear), to be set in the Measurements card.
+    pub(super) fn add_alarm(&mut self) {
+        let limit = self.session.doc().and_then(|d| d.stats).map_or(100.0, |s| f64::from(s.max).ceil() + 1.0);
+        self.run("measure.addThreshold", &json!({ "above": limit }));
     }
 }

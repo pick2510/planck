@@ -15,6 +15,7 @@ pub mod formulas;
 pub mod prefs;
 pub mod project;
 pub mod stats;
+pub mod thresholds;
 pub mod thumbs;
 
 pub use prefs::Prefs;
@@ -134,6 +135,8 @@ pub struct Doc {
     pub differences: Vec<planck_thermogram::difference::Difference>,
     /// Custom formulas over the measurements (none to start with).
     pub formulas: Vec<planck_thermogram::formula::Formula>,
+    /// Alarm thresholds checked against the measurements (none to start with).
+    pub thresholds: Vec<planck_thermogram::threshold::Threshold>,
     pub stored_geometry: Option<Geometry>,
     /// The temperatures' uncertainties from the session's [`Uncertainties`], if any are given.
     pub propagation: Option<Propagation>,
@@ -173,6 +176,7 @@ impl Doc {
             measurements,
             differences: Vec::new(),
             formulas: Vec::new(),
+            thresholds: Vec::new(),
             stored_geometry,
             propagation: None,
             uncertainty_problem: None,
@@ -2112,6 +2116,9 @@ impl Session {
         // And the formulas that use it, or use one that does.
         let formulas = formulas::with(formulas::after_removal(&mut doc.formulas, Some(index), None));
         let gone = if !gone.is_empty() && !formulas.is_empty() { format!("{gone},{formulas}") } else { format!("{gone}{formulas}") };
+        // And the alarms that checked only it.
+        let alarms = thresholds::after_removal(&mut doc.thresholds, index);
+        let gone = if !gone.is_empty() && !alarms.is_empty() { format!("{gone},{alarms}") } else { format!("{gone}{alarms}") };
         Ok(format!("Removed {}{gone}", m.display_label()))
     }
 

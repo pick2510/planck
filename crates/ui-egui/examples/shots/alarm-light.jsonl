@@ -1,0 +1,18 @@
+# Alarm thresholds on the FLIR sample, light theme: an overheat limit two measurements cross, a cold limit on the panel
+# alone, and a limit on the socket's mean that its uncertainty leaves undecided; marked in the rows, on the labels and
+# on the colour bar.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "light"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "ui.strip", "params": {"on": false}}
+{"cmd": "ui.card", "params": {"card": "histogram", "on": false}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [10, 35, 25, 15], "name": "Socket"}, {"shape": {"ellipse": [44, 8, 74, 40]}, "name": "Panel"}, {"shape": [60, 50], "name": "Wall"}]}}
+{"cmd": "params.uncertainty", "params": {"emissivity": 0.02}}
+{"cmd": "measure.addThreshold", "params": {"name": "Overheat", "above": 40}}
+{"cmd": "measure.addThreshold", "params": {"name": "Cold spot", "below": 5, "only": ["Panel"]}}
+{"cmd": "measure.addThreshold", "params": {"name": "Socket mean", "above": 34.4, "of": "mean", "only": ["Socket"]}}
+{"click": "Measure", "role": "tab"}
+{"hover": [700, 760]}
+{"shot": "alarm-light.png"}
+{"click": "Image"}
+{"hover": [700, 760]}
+{"shot": "alarm-card-light.png"}

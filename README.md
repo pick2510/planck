@@ -51,7 +51,10 @@ file, and hovering it says why).*
   **Difference**) adds the temperature difference between two measurements, each side's maximum, minimum, mean or
   median picked below it. **+ Formula** (or Measure › **Formula**) adds a named formula over the measurements, the
   parameters and other formulas, such as `(Sp1 - reflected) / (Bx1.max - reflected)`, in the unit shown
-  ([grammar](docs/measurements.md#formulas)). Drag a spot, or a box's border or
+  ([grammar](docs/measurements.md#formulas)). **+ Alarm** (or Measure › **Alarm**) adds an alarm threshold: a limit
+  above or below which a measurement's maximum, minimum, mean or median raises it, marked on the measurement and the
+  colour bar, and undecided where the limit lies within the reading's uncertainty
+  ([alarms](docs/measurements.md#alarms)). Drag a spot, or a box's border or
   label, to move it; drag a box's corner to resize it. This works for the camera's boxes too, in the Thermal and
   Overlay views, for every file planck opens. Click a measurement on the image or its name in the inspector to select
   it (Measure tab: Rename, Remove); click its name in the inspector to rename it (Enter or clicking elsewhere applies

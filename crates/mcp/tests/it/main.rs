@@ -787,6 +787,8 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     run(&mut s, "measure.addDifference", json!({ "a": "A", "ofA": "max", "b": "B", "ofB": "max" })).unwrap();
     run(&mut s, "measure.setParameters", json!({ "name": "A", "emissivity": 0.9, "reflected": 25, "distance": 2 })).unwrap();
     run(&mut s, "measure.addFormula", json!({ "name": "Spread", "formula": "A - B" })).unwrap();
+    run(&mut s, "measure.addThreshold", json!({ "name": "Hot", "above": 60, "only": ["A"] })).unwrap();
+    run(&mut s, "measure.addThreshold", json!({ "name": "Cold", "below": 5, "of": "mean" })).unwrap();
     run(&mut s, "scale.isotherm", json!({ "from": 20, "to": 30 })).unwrap();
     run(&mut s, "scale.transparent", json!({ "below": 10, "above": 40 })).unwrap();
     run(&mut s, "scale.breaks", json!({ "breaks": [15, 25] })).unwrap();
@@ -814,6 +816,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("alignment", Ok("/alignment_stored")),
                 ("differences", Ok("/differences")),
                 ("formulas", Ok("/formulas")),
+                ("thresholds", Ok("/thresholds")),
             ],
         ),
         (
@@ -898,6 +901,17 @@ fn inspect_shows_everything_an_analysis_can_hold() {
             keys::FORMULA,
             // Saved by place (`m[0] - m[1]`), shown with the current names (`A - B`): the same formula.
             &[("name", Ok("/formulas/0/name")), ("formula", Ok("/formulas/0/formula"))],
+        ),
+        (
+            "threshold",
+            keys::THRESHOLD,
+            &[
+                ("name", Ok("/thresholds/0/name")),
+                ("above", Ok("/thresholds/0/above")),
+                ("below", Ok("/thresholds/1/below")),
+                ("of", Ok("/thresholds/1/of")),
+                ("only", Ok("/thresholds/0/only")),
+            ],
         ),
     ];
     // Each level the analysis has is here, and no other.

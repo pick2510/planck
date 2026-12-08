@@ -179,7 +179,7 @@ software.
 - [x] Standard deviation and variance
 - [x] Temperature distribution visualisation (the inspector's Histogram card)
 - [x] Isotherms
-- [ ] Configurable temperature thresholds
+- [x] Configurable temperature thresholds (alarm thresholds: `docs/measurements.md`, Alarms)
 
 ### Radiometric analysis
 
