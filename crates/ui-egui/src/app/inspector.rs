@@ -1222,10 +1222,11 @@ fn alarm_mark(alarms: &[(Threshold, Vec<Option<Verdict>>)], i: usize, unit: Unit
 }
 
 impl App {
-    /// Adds an alarm checking every measurement, above the image's hottest temperature to start with (so the image's
-    /// own temperatures start clear), to be set in the Measurements card.
+    /// Adds an alarm checking every measurement, above the picture's hottest temperature to start with (so the
+    /// temperatures shown start clear, local parameters included), to be set in the Measurements card.
     pub(super) fn add_alarm(&mut self) {
-        let limit = self.session.doc().and_then(|d| d.stats).map_or(100.0, |s| f64::from(s.max).ceil() + 1.0);
+        // Above the picture's hottest (local parameters where measurements have them), so it starts clear.
+        let limit = self.session.picture_stats().map_or(100.0, |s| f64::from(s.max).ceil() + 1.0);
         self.run("measure.addThreshold", &json!({ "above": limit }));
     }
 }

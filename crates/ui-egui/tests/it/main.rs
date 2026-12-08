@@ -3302,3 +3302,24 @@ fn the_uncertainty_tools_are_off_until_turned_on_or_asked_for() {
     h.state_mut().command("params.uncertaintyClear", &json!(null)).unwrap();
     assert!(!h.state().uncertainty_shown());
 }
+
+#[test]
+fn a_new_alarm_starts_above_the_pictures_hottest_with_local_parameters() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    // A low local emissivity: the pipe reads hotter than anything in the image read with the file's.
+    h.state_mut()
+        .command("measure.add", &json!({ "items": [{ "shape": [10, 35, 25, 15], "name": "Pipe", "parameters": { "emissivity": 0.3 } }] }))
+        .unwrap();
+    h.run_steps(2);
+    let image_max = h.state().session().doc().unwrap().stats.unwrap().max;
+    let picture_max = h.state().session().picture_stats().unwrap().max;
+    assert!(picture_max > image_max.ceil() + 1.0, "the premise: the picture is hotter");
+    h.state_mut().command("ui.card", &json!({ "card": "image", "on": false })).unwrap();
+    h.run_steps(2);
+    h.get_by_label("+ Alarm").click();
+    h.run_steps(2);
+    let alarms = h.state().session().alarms();
+    assert_eq!(alarms[0].0.limit_c, f64::from(picture_max).ceil() + 1.0);
+    assert_eq!(alarms[0].1[0], Some(planck_thermogram::threshold::Verdict::Clear), "the pipe starts clear");
+}
