@@ -247,7 +247,7 @@ pub fn csv_bytes(t: &Thermogram, separator: CsvSeparator) -> Result<Vec<u8>> {
     use std::fmt::Write;
     let w = t.width();
     let cap = usize::try_from(crate::MAX_FILE_LEN).unwrap_or(usize::MAX);
-    let too_large = || Error::Unsupported(format!("the temperatures as CSV would be larger than {} MiB", crate::MAX_FILE_LEN >> 20));
+    let too_large = || Error::Unsupported(format!("the values as CSV would be larger than {} MiB", crate::MAX_FILE_LEN >> 20));
     // About 11 bytes a value with its separator; more for unusual values (up to 49), found as it goes. Grown only
     // by fallible reservations, and checked at every value, so a hostile image (one row of millions of pixels, say)
     // ends in an error, not in memory running out.

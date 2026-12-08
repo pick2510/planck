@@ -148,6 +148,13 @@ pub enum Param {
 }
 
 impl Param {
+    /// One of the inside climate's (added in planck 0.3, so a formula saved before may carry its name).
+    pub fn is_climate(self) -> bool {
+        matches!(self, Param::InsideAir | Param::InsideHumidity | Param::DewPoint)
+    }
+}
+
+impl Param {
     pub const ALL: [Param; 10] = [
         Param::Emissivity,
         Param::Distance,
@@ -687,6 +694,24 @@ pub fn check_formula_name(name: &str, index: usize, formulas: &[String], measure
     if Param::parse(&name).is_some() {
         return Err(format!("{} is a parameter's name", cut(&name)));
     }
+    check_names_free(name, index, formulas, measurements)
+}
+
+/// [`check_formula_name`] for a formula read from a saved analysis: the name of a parameter added since planck 0.2
+/// ([`Param::is_climate`]: `insideAir`, `insideHumidity`, `dewPoint`) is kept, so an analysis saved before it was a
+/// parameter's still opens. Saved formulas refer to each other by place, so such a name reads back as itself; typed,
+/// it is the parameter's, and the formula is written `f[i]` or in quotes. Another parameter's name never was a
+/// formula's: refused as when typed.
+pub fn check_saved_formula_name(name: &str, index: usize, formulas: &[String], measurements: &[String]) -> Result<String, String> {
+    let name = check_name(name)?;
+    if Param::parse(&name).is_some_and(|p| !p.is_climate()) {
+        return Err(format!("{} is a parameter's name", cut(&name)));
+    }
+    check_names_free(name, index, formulas, measurements)
+}
+
+/// `name` unique among the formulas but `index`, and not a measurement's (ignoring case).
+fn check_names_free(name: String, index: usize, formulas: &[String], measurements: &[String]) -> Result<String, String> {
     let key = name.to_lowercase();
     if formulas.iter().enumerate().any(|(i, f)| i != index && f.to_lowercase() == key) {
         return Err(format!("{} is already a formula's name", cut(&name)));

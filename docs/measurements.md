@@ -277,7 +277,8 @@ What a formula reads:
     value without one (no field of view or distance) or for another shape (a spot has neither). A measurement with
     its own distance is sized at that distance. They need no temperature;
   - `surfaceRh`: the inside air's relative humidity (%) at the measurement's coldest pixel, the highest it reaches
-    there, with the inside climate ([building physics](building.md)); no value without one;
+    there, with the inside climate ([building physics](building.md)); no value without one, or where that pixel is
+    outside −40 to 50 °C (the formula's range);
   - a measurement without `.STAT` is its `max` (a spot's every temperature statistic is its one temperature).
 - **a parameter of the file**: `emissivity`, `distance` (m), `reflected`, `air` and `windowTemperature`
   (temperatures, as above), `humidity` (%), `window` (the window's transmission, 0 to 1). A file of temperatures
@@ -329,10 +330,12 @@ Rules that the grammar does not express:
   `air` is `"air"`. Any other name, bare or quoted, is the one measurement or formula above with that name; a name
   that two of them share is refused (write `m[i]` or `f[i]`), as is one that none has. A name that is not an
   identifier (`Box 1`, `Pipe - in`) is written in quotes.
-- The parameters' names are those above: the file's and the inside climate's. A saved formula refers to measurements,
-  formulas and parameters by place, so it reads back whatever they are named; a formula *named* as a parameter is
-  refused. So an analysis saved by planck 0.2 or earlier with a formula named `insideAir`, `insideHumidity` or
-  `dewPoint` is refused, saying so: rename that formula in the file.
+- The parameters' names are those above: the file's and the inside climate's. A new formula can't be named as a
+  parameter. A saved formula refers to measurements, formulas and parameters by place, so it reads back whatever they
+  are named. One saved with `insideAir`, `insideHumidity` or `dewPoint` as its name (by planck 0.2 or earlier, before
+  these were parameters) keeps it, and other formulas show it in quotes (`"dewPoint"`), as typed text must too;
+  saved with an older parameter's name (`air`), it is refused, as it always was.
+  A *measurement* so named is likewise written in quotes: bare, the name is the parameter.
 - At most 1000 tokens (numbers, names, operators, brackets, commas: a count that is the same however the formula is
   shown or saved), nested at most 64 deep (brackets, function calls, signs, powers), and at most 500 formulas.
 - A formula has **no value** where something it reads has none: a measurement without a temperature (or, for

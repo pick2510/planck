@@ -3556,12 +3556,13 @@ fn the_climate_card_gives_the_dew_point_and_the_surface_humidity_map_downloads()
     h.get_by_role_and_label(Role::Tab, "Export").click();
     h.run_steps(2);
     assert!(h.query_by_label("Surface\nhumidity…").is_none());
-    // Opened: it asks for the inside air; given, the dew point.
+    // Opened: it asks for the inside air.
     h.get_by_label("Climate").click();
     h.run_steps(2);
-    h.get_by_label("Give the inside air to see the dew point and each surface's humidity");
-    h.state_mut().command("climate.set", &json!({ "air": 20, "humidity": 50 })).unwrap();
+    // Set gives what the fields show: 20 °C and 50 %, without a field changed.
+    h.get_by_label("Set the inside climate").click();
     h.run_steps(3);
+    assert_eq!(h.state().session().climate(), planck_thermogram::humidity::Climate::new(20.0, 50.0).ok());
     h.get_by_label("Dew point 9.3 °C");
     // In °F, the fields and the dew point follow.
     h.state_mut().command("view.unit", &json!({ "unit": "f" })).unwrap();

@@ -47,10 +47,11 @@ impl Climate {
         self.humidity_pct / 100.0 * saturation_hpa(self.air_c)
     }
 
-    /// The dew point (°C): the temperature at which this air is saturated; `None` below [`LOWEST_C`].
+    /// The dew point (°C): the temperature at which this air is saturated, at most the air's own (rounding may
+    /// otherwise put saturated air's a hair above it); `None` below [`LOWEST_C`], the only way out of the range.
     pub fn dew_point_c(&self) -> Option<f64> {
         let g = (self.humidity_pct / 100.0).ln() + A * self.air_c / (B + self.air_c);
-        let t = B * g / (A - g);
+        let t = (B * g / (A - g)).min(self.air_c);
         (t.is_finite() && in_range(t)).then_some(t)
     }
 

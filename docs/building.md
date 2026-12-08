@@ -50,10 +50,12 @@ surface humidity. No uncertainty is propagated into these yet (roadmap P2).
 
 - **Under the pointer**: the status bar adds "· surface RH 78 %".
 - **Formulas** (`docs/measurements.md`, Formulas): `insideAir`, `insideHumidity` and `dewPoint`, and a measurement's
-  `.surfaceRh`, its coldest pixel's surface humidity (the highest it reaches in the measurement).
+  `.surfaceRh`, its coldest pixel's surface humidity (the highest it reaches in the measurement; none where that pixel
+  is outside −40 to 50 °C).
 - **The surface humidity map**: `export.surfaceHumidity` (Export › Surface humidity…), each pixel's surface humidity in
   per cent, `NaN` where there is none: a 32-bit float TIFF marked as planck's surface humidity map (never opened as
-  temperatures, `docs/formats.md`), or CSV text as the temperatures' (one image row per line, no header).
+  temperatures, `docs/formats.md`), or CSV text as the temperatures' (one image row per line, no header). The CSV is
+  plain numbers, unmarked: what reads a CSV of temperatures (`planck-cli compare`) would take it for one.
 - **MCP**: `inspect` gives `climate` (`air`, `humidity`, `dewPoint`); `temperature_at` gives `surface_humidity`.
 - **`planck-cli`**: `inspect` and `at` give them from the file's saved analysis; `planck-cli run FILE --cmd
   'climate.set={"air":20,"humidity":50}'` gives one.

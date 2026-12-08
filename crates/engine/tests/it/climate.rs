@@ -113,3 +113,24 @@ fn the_surface_humidity_map_is_exported_and_never_opened_as_temperatures() {
     let e = planck_engine::Session::default().open(&tif, false).unwrap_err().to_string();
     assert!(e.contains("surface humidity map"), "{e}");
 }
+
+#[test]
+fn a_formula_saved_with_a_name_that_became_a_parameter_s_still_opens() {
+    let dir = temp_dir("climate-old-names");
+    let path = wall(&dir);
+    let mut s = opened(&path);
+    s.run("measure.add", &json!({ "items": [{ "shape": [2, 2, 10, 10], "name": "Wall" }] })).unwrap();
+    let mut v = s.analysis_json().unwrap();
+    // As planck 0.2 saved them: formulas by place, one named as the dew point is now.
+    v["formulas"] = json!([{ "name": "DewPoint", "formula": "m[0].min - 5" }, { "name": "Gap", "formula": "m[0].min - f[0]" }]);
+    s.apply_analysis(&v.to_string()).unwrap();
+    let f = s.formulas();
+    assert_eq!(f.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["DewPoint", "Gap"]);
+    assert_eq!(f[1].text, "Wall.min - \"DewPoint\"", "shown in quotes: bare, it is the parameter");
+    assert!((f[1].value.unwrap() - 5.0).abs() < 1e-4);
+    // Its text reads back as the same formula.
+    s.run("measure.setFormula", &json!({ "index": 1, "formula": f[1].text })).unwrap();
+    assert!((s.formulas()[1].value.unwrap() - 5.0).abs() < 1e-4);
+    // A new one can't take such a name.
+    assert!(s.run("measure.addFormula", &json!({ "name": "insideair", "formula": "1" })).is_err());
+}

@@ -54,8 +54,15 @@ fn at_the_dew_point_the_surface_is_saturated() {
         assert!((c.surface_humidity_pct(d).unwrap() - 100.0).abs() < 1e-9, "{t} °C {rh} %: dew point {d}");
         assert!(c.surface_humidity_pct(d - 1.0).unwrap() > 100.0, "colder than the dew point: condenses");
     }
-    // Saturated air: its dew point is its temperature.
-    assert!((Climate::new(5.0, 100.0).unwrap().dew_point_c().unwrap() - 5.0).abs() < 1e-9);
+    // Saturated air: its dew point is its temperature, at the range's ends too (rounding put 50 °C's above it).
+    for t in [-40.0, 5.0, 50.0] {
+        assert!((Climate::new(t, 100.0).unwrap().dew_point_c().unwrap() - t).abs() < 1e-9, "{t}");
+    }
+    let mut t = LOWEST_C;
+    while t <= HIGHEST_C {
+        assert!(Climate::new(t, 100.0).unwrap().dew_point_c().is_some(), "{t}");
+        t += 0.01;
+    }
 }
 
 #[test]

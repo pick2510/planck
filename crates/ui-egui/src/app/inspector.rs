@@ -1,5 +1,5 @@
 //! The inspector: a pane of cards about the open file (image and colour bar, measurements, histogram, parameters,
-//! camera, notes). The ribbon holds the controls for the view; the inspector what belongs to the file.
+//! climate, camera, notes). The ribbon holds the controls for the view; the inspector what belongs to the file.
 
 use eframe::egui::{self, Sense, vec2};
 use planck_thermogram::Radiometry;
@@ -1488,7 +1488,7 @@ fn size_line(
 }
 
 /// The Climate card: the inside air's temperature (°C) and relative humidity (%), each a field, and the dew point.
-/// Given both at once: a field changed while none is given starts from 20 °C and 50 %.
+/// Given both at once. Without one, the fields start at 20 °C and 50 %: a field changed, or Set, gives what they show.
 fn climate_card(
     ui: &mut egui::Ui,
     climate: Option<planck_thermogram::humidity::Climate>,
@@ -1502,7 +1502,12 @@ fn climate_card(
     // In the unit shown; given in °C.
     let mut air = unit.from_celsius_f64(air_c);
     let range = unit.from_celsius_f64(LOWEST_C)..=unit.from_celsius_f64(HIGHEST_C);
-    egui::Grid::new("climate").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+    // What the fields show, in °C and %, if it is a climate.
+    let valid = |air: f64, rh: f64| {
+        ((LOWEST_C..=HIGHEST_C).contains(&air) && rh > 0.0 && rh <= 100.0)
+            .then(|| json!({ "air": (air * 1e6).round() / 1e6, "humidity": (rh * 1e6).round() / 1e6 }))
+    };
+    let shown = egui::Grid::new("climate").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
         ui.label("Inside air");
         let r = ui.add(
             egui::DragValue::new(&mut air)
@@ -1523,10 +1528,14 @@ fn climate_card(
         ui.label("Humidity");
         let r = ui.add(egui::DragValue::new(&mut rh).speed(0.5).range(1.0..=100.0).clamp_existing_to_range(false).max_decimals(1).suffix(" %"));
         let r = named(r, "Inside relative humidity").on_hover_text("The inside air's relative humidity, %");
-        if (changed_air || r.changed()) && (LOWEST_C..=HIGHEST_C).contains(&air) && rh > 0.0 && rh <= 100.0 {
-            *set = Some(json!({ "air": (air * 1e6).round() / 1e6, "humidity": (rh * 1e6).round() / 1e6 }));
+        let shown = valid(air, rh);
+        if (changed_air || r.changed())
+            && let Some(v) = &shown
+        {
+            *set = Some(v.clone());
         }
         ui.end_row();
+        shown
     });
     match climate {
         Some(c) => {
@@ -1548,7 +1557,14 @@ fn climate_card(
             );
         }
         None => {
-            ui.label(egui::RichText::new("Give the inside air to see the dew point and each surface's humidity").color(tk.muted).size(11.0));
+            ui.horizontal(|ui| {
+                let given =
+                    ui.add_enabled(shown.inner.is_some(), egui::Button::new("Set")).on_hover_text("Give the inside air as the fields show it");
+                if named(given, "Set the inside climate").clicked() {
+                    *set = shown.inner.clone();
+                }
+                ui.label(egui::RichText::new("the inside air, to see the dew point and each surface's humidity").color(tk.muted).size(11.0));
+            });
         }
     }
 }

@@ -1075,7 +1075,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "climate.set",
         "Inside climate",
-        "Inspector › Parameters › Inside climate",
+        "Inspector › Climate",
         "air: number (the inside air temperature, °C, from -40 to 50), humidity: number (its relative humidity, %, above 0 \
          and at most 100): given by hand for the dew point and each pixel's surface humidity",
         &["air", "humidity"],
@@ -1086,7 +1086,7 @@ static COMMANDS: &[CommandSpec] = &[
             s.set_climate(air, humidity)
         },
     ),
-    spec("climate.clear", "Remove inside climate", "Inspector › Parameters › Inside climate", "", &[], need_climate, |s, _| s.clear_climate()),
+    spec("climate.clear", "Remove inside climate", "Inspector › Climate", "", &[], need_climate, |s, _| s.clear_climate()),
     spec(
         "params.set",
         "Measurement parameters",

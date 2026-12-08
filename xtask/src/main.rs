@@ -411,7 +411,7 @@ fn web_parity() -> Result<(), String> {
     // How the first difference came about, to say so.
     let mut first_difference = None;
     for s in &samples {
-        let jobs: [(String, Vec<String>); 15] = [
+        let jobs: [(String, Vec<String>); 17] = [
             (format!("{s}.json"), vec!["inspect".into(), s.clone(), "--json".into()]),
             (format!("{s}-histogram.json"), vec!["inspect".into(), s.clone(), "--histogram=16".into(), "--json".into()]),
             (
@@ -453,6 +453,19 @@ fn web_parity() -> Result<(), String> {
             (format!("{s}-measurements.json"), vec!["export".into(), s.clone(), "--measurements".into(), "-o".into(), "OUT".into()]),
             // A polyline's samples, within the smallest sample image.
             (format!("{s}-profile.json"), vec!["profile".into(), s.clone(), "--path".into(), "1,1;30,20;50,5".into(), "--json".into()]),
+            // The surface humidity map with an inside climate (exp and ln, from the platform's maths library).
+            (
+                format!("{s}-surface-humidity.tiff"),
+                ["run", s.as_str(), "--cmd", r#"climate.set={"air":20,"humidity":55}"#, "--cmd", r#"export.surfaceHumidity={"path":"{OUT}"}"#]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+            (
+                format!("{s}-surface-humidity.csv"),
+                ["run", s.as_str(), "--cmd", r#"climate.set={"air":20,"humidity":55}"#, "--cmd", r#"export.surfaceHumidity={"path":"{OUT}"}"#]
+                    .map(String::from)
+                    .to_vec(),
+            ),
             // The folder strip's thumbnail.
             (format!("{s}-thumbnail.png"), vec!["thumbnail".into(), s.clone(), "-o".into(), "OUT".into()]),
         ];
@@ -461,7 +474,8 @@ fn web_parity() -> Result<(), String> {
             let mut errors = Vec::new();
             for side in ["native", "wasm"] {
                 let out = format!("{side}/{name}");
-                let args: Vec<String> = args.iter().map(|a| if a == "OUT" { out.clone() } else { a.clone() }).collect();
+                // `OUT` as an argument, or `{OUT}` within one (a command's JSON).
+                let args: Vec<String> = args.iter().map(|a| if a == "OUT" { out.clone() } else { a.replace("{OUT}", &out) }).collect();
                 let mut cmd = if side == "native" {
                     Command::new(&native)
                 } else {
@@ -472,7 +486,9 @@ fn web_parity() -> Result<(), String> {
                 let result = cmd.args(&args).current_dir(&work).output().map_err(|e| format!("{side} planck-cli: {e}"))?;
                 // `inspect` prints; the others write their file (or fail alike, as for an overlay without a photo).
                 let written = std::fs::read(work.join(&out)).ok();
-                outputs.push((result.status.code(), result.stdout, written));
+                // A message naming the file it wrote names it alike on both sides.
+                let printed = String::from_utf8_lossy(&result.stdout).replace(&out, "OUT").into_bytes();
+                outputs.push((result.status.code(), printed, written));
                 errors.push(String::from_utf8_lossy(&result.stderr).into_owned());
             }
             compared += 1;
