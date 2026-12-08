@@ -79,8 +79,10 @@ impl Session {
             return Vec::new();
         }
         let readings: Vec<_> = self.readings().iter().map(|(r, _)| *r).collect();
+        // Each measurement's size on the object, for `.length` and `.area` (metres, whatever the unit shown).
+        let sizes: Vec<_> = self.sizes().iter().map(|z| z.as_ref().ok().map(|z| (z.size, z.metres))).collect();
         let parameters = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric());
-        let x = Inputs { readings: &readings, parameters: parameters.as_ref(), unit: self.view.unit };
+        let x = Inputs { readings: &readings, sizes: &sizes, parameters: parameters.as_ref(), unit: self.view.unit };
         let values = formula::values(&doc.formulas, &x);
         let texts = texts(&doc.measurements, &doc.formulas);
         doc.formulas.iter().zip(texts).zip(values).map(|((f, text), value)| Shown { name: f.name.clone(), text, value }).collect()

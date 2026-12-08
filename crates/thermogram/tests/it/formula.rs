@@ -21,7 +21,7 @@ fn eval_in(text: &str, unit: Unit) -> Result<Option<f64>, String> {
     let e = Expr::parse(text, &scope)?;
     let readings = [Some(reading(10.0, 30.0, 20.0)), Some(reading(25.0, 25.0, 25.0))];
     let r = Builder::gradient(2, 2, 0.0, 1.0).radiometry();
-    Ok(e.value(&Inputs { readings: &readings, parameters: Some(&r), unit }, &[]))
+    Ok(e.value(&Inputs { readings: &readings, sizes: &[], parameters: Some(&r), unit }, &[]))
 }
 
 fn eval(text: &str) -> f64 {
@@ -92,9 +92,9 @@ fn a_value_is_missing_where_an_input_or_the_arithmetic_has_none() {
     let ms = names(&["Bx1"]);
     let scope = Scope { measurements: &ms, formulas: &[], names: None };
     let e = Expr::parse("Bx1 + 1", &scope).unwrap();
-    assert_eq!(e.value(&Inputs { readings: &[None], parameters: None, unit: Unit::Celsius }, &[]), None, "no temperature");
+    assert_eq!(e.value(&Inputs { readings: &[None], sizes: &[], parameters: None, unit: Unit::Celsius }, &[]), None, "no temperature");
     let e = Expr::parse("emissivity", &scope).unwrap();
-    assert_eq!(e.value(&Inputs { readings: &[None], parameters: None, unit: Unit::Celsius }, &[]), None, "no parameters");
+    assert_eq!(e.value(&Inputs { readings: &[None], sizes: &[], parameters: None, unit: Unit::Celsius }, &[]), None, "no parameters");
 }
 
 #[test]
@@ -108,13 +108,13 @@ fn formulas_use_those_above_them() {
         Formula { name: "Again".into(), expr: parse("f[1] + f[0]", 2).unwrap() },
     ];
     let readings = [Some(reading(10.0, 30.0, 20.0))];
-    let x = Inputs { readings: &readings, parameters: None, unit: Unit::Celsius };
+    let x = Inputs { readings: &readings, sizes: &[], parameters: None, unit: Unit::Celsius };
     assert_eq!(formula::values(&list, &x), vec![Some(20.0), Some(10.0), Some(30.0)]);
     // A formula can't use itself or one below it: no cycles.
     assert!(parse("Half", 1).unwrap_err().contains("no measurement, formula above or parameter named"));
     assert!(parse("f[1]", 1).unwrap_err().contains("no formula above"));
     // A missing value carries on down.
-    let x = Inputs { readings: &[None], parameters: None, unit: Unit::Celsius };
+    let x = Inputs { readings: &[None], sizes: &[], parameters: None, unit: Unit::Celsius };
     assert_eq!(formula::values(&list, &x), vec![None, None, None]);
 }
 
@@ -294,7 +294,8 @@ fn hostile_formulas_are_refused_without_harm() {
     assert!(Expr::parse(&format!("max({args})"), &scope).unwrap_err().contains("max takes 1 to 100 values, not more"));
     let args = vec!["1"; MAX_ARGS].join(",");
     assert_eq!(
-        Expr::parse(&format!("max({args})"), &scope).map(|e| e.value(&Inputs { readings: &[], parameters: None, unit: Unit::Celsius }, &[])),
+        Expr::parse(&format!("max({args})"), &scope)
+            .map(|e| e.value(&Inputs { readings: &[], sizes: &[], parameters: None, unit: Unit::Celsius }, &[])),
         Ok(Some(1.0))
     );
     let tokens = vec!["1"; MAX_TOKENS / 2 + 1].join("+");
@@ -303,7 +304,10 @@ fn hostile_formulas_are_refused_without_harm() {
     assert!(Expr::parse(&format!("abs({args})"), &scope).unwrap_err().contains("abs takes one value"));
     // A long flat sum is fine; every kind of junk is an error, never a panic.
     let sum = vec!["1"; 400].join("+");
-    assert_eq!(Expr::parse(&sum, &scope).map(|e| e.value(&Inputs { readings: &[], parameters: None, unit: Unit::Celsius }, &[])), Ok(Some(400.0)));
+    assert_eq!(
+        Expr::parse(&sum, &scope).map(|e| e.value(&Inputs { readings: &[], sizes: &[], parameters: None, unit: Unit::Celsius }, &[])),
+        Ok(Some(400.0))
+    );
     for junk in ["((((", "))))", ",,,", "...", "m[", "m[99999999999999999999999]", "f[0]", "\"", "^^", "e5", "1e", "max(", "max(,)", "\u{0}"] {
         let _ = Expr::parse(junk, &scope);
     }
@@ -321,4 +325,31 @@ fn formula_names_are_checked_and_numbered() {
     assert!(formula::check_formula_name(" ", 2, &fs, &ms).is_err());
     assert_eq!(formula::next_name(&fs, &ms), "F2");
     assert_eq!(formula::next_name(&names(&["F1", "F2"]), &ms), "F4", "F3 is a measurement");
+}
+
+#[test]
+fn a_measurements_length_and_area_are_its_size_on_the_object_in_metres() {
+    use planck_thermogram::size::Size;
+    let ms = names(&["Li1", "Bx1", "Sp1"]);
+    let scope = Scope { measurements: &ms, formulas: &[], names: None };
+    // A line 2.5 m long with no temperature, a box of 0.08 m², a spot.
+    let readings = [None, Some(reading(10.0, 30.0, 20.0)), Some(reading(25.0, 25.0, 25.0))];
+    let sizes = [Some((Size::Length(50.0), 2.5)), Some((Size::Area(50.0), 0.08)), Some((Size::Pixel, 0.04))];
+    let value = |text: &str, sizes: &[Option<(Size, f64)>], unit: Unit| {
+        Expr::parse(text, &scope).unwrap().value(&Inputs { readings: &readings, sizes, parameters: None, unit }, &[])
+    };
+    assert_eq!(value("Li1.length", &sizes, Unit::Celsius), Some(2.5), "a length needs no temperature");
+    assert_eq!(value("Bx1.AREA", &sizes, Unit::Celsius), Some(0.08));
+    // Metres whatever the unit temperatures count in.
+    assert_eq!(value("Bx1.area * 100", &sizes, Unit::Fahrenheit), Some(8.0));
+    // A shape without that size has none: a box's length, a line's area, a spot's either.
+    for text in ["Bx1.length", "Li1.area", "Sp1.length", "Sp1.area"] {
+        assert_eq!(value(text, &sizes, Unit::Celsius), None, "{text}");
+    }
+    // Without a size (no field of view or distance), none either; a line's temperature is still none.
+    assert_eq!(value("Bx1.area", &[None, None, None], Unit::Celsius), None);
+    assert_eq!(value("Li1.max", &sizes, Unit::Celsius), None);
+    // Shown as typed, and named in the refusal of an unknown statistic.
+    assert_eq!(Expr::parse("Li1.Length", &scope).unwrap().text_in(&formula::Names::new(&ms, &[]), 0), "Li1.length");
+    assert!(Expr::parse("Bx1.perimeter", &scope).unwrap_err().contains("pixels, length or area are"));
 }

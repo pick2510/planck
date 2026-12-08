@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 
 use crate::measure::{MAX_LABEL, Reading, check_name};
 use crate::radiometry::Radiometry;
+use crate::size::Size;
 use crate::units::Unit;
 
 /// The most tokens (numbers, names, operators, brackets, commas) a formula has. A token count, not a length: the
@@ -39,11 +40,26 @@ pub enum Quantity {
     Var,
     /// How many temperatures were read.
     Pixels,
+    /// A line's or polyline's length on the object, metres (none for another shape, or without a size).
+    Length,
+    /// A region's area on the object, square metres (none for a spot or a line, or without a size).
+    Area,
 }
 
 impl Quantity {
-    pub const ALL: [Quantity; 9] =
-        [Quantity::Max, Quantity::Min, Quantity::Mean, Quantity::Median, Quantity::P5, Quantity::P95, Quantity::Std, Quantity::Var, Quantity::Pixels];
+    pub const ALL: [Quantity; 11] = [
+        Quantity::Max,
+        Quantity::Min,
+        Quantity::Mean,
+        Quantity::Median,
+        Quantity::P5,
+        Quantity::P95,
+        Quantity::Std,
+        Quantity::Var,
+        Quantity::Pixels,
+        Quantity::Length,
+        Quantity::Area,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -56,6 +72,8 @@ impl Quantity {
             Quantity::Std => "std",
             Quantity::Var => "var",
             Quantity::Pixels => "pixels",
+            Quantity::Length => "length",
+            Quantity::Area => "area",
         }
     }
 
@@ -63,11 +81,18 @@ impl Quantity {
         Quantity::ALL.into_iter().find(|q| q.id().eq_ignore_ascii_case(id))
     }
 
-    /// Its value in a reading, in `unit`: a temperature as a temperature, the spread as a span (or its square), the
-    /// count as it is.
-    fn of(self, r: &Reading, unit: Unit) -> f64 {
-        let span = if unit == Unit::Fahrenheit { 1.8 } else { 1.0 };
-        match self {
+    /// Its value for measurement `index` in `x`: a temperature in the unit, the spread as a span (or its square), the
+    /// count as it is, a length or area in metres from the measurement's size (whether or not it has a temperature).
+    fn of(self, index: usize, x: &Inputs) -> Option<f64> {
+        let size = || x.sizes.get(index).copied().flatten();
+        match (self, size()) {
+            (Quantity::Length, Some((Size::Length(_), m))) | (Quantity::Area, Some((Size::Area(_), m))) => return Some(m),
+            (Quantity::Length | Quantity::Area, _) => return None,
+            _ => {}
+        }
+        let r = x.readings.get(index).copied().flatten()?;
+        let (unit, span) = (x.unit, if x.unit == Unit::Fahrenheit { 1.8 } else { 1.0 });
+        Some(match self {
             Quantity::Max => temperature(r.max.into(), unit),
             Quantity::Min => temperature(r.min.into(), unit),
             Quantity::Mean => temperature(r.mean.into(), unit),
@@ -77,7 +102,8 @@ impl Quantity {
             Quantity::Std => f64::from(r.std_dev) * span,
             Quantity::Var => f64::from(r.variance) * span * span,
             Quantity::Pixels => r.pixels as f64,
-        }
+            Quantity::Length | Quantity::Area => return None,
+        })
     }
 }
 
@@ -390,11 +416,13 @@ pub fn format_value(v: f64) -> String {
     if s == "-0" { "0".to_owned() } else { s.to_owned() }
 }
 
-/// What the evaluation reads: the measurements' readings (°C, by place), the file's parameters (none for a file
-/// without them) and the unit temperatures count in.
+/// What the evaluation reads: the measurements' readings (°C, by place), their sizes on the object (by place: the
+/// shape's size and it in metres, `None` without one), the file's parameters (none for a file without them) and the
+/// unit temperatures count in.
 #[derive(Debug, Clone, Copy)]
 pub struct Inputs<'a> {
     pub readings: &'a [Option<Reading>],
+    pub sizes: &'a [Option<(Size, f64)>],
     pub parameters: Option<&'a Radiometry>,
     pub unit: Unit,
 }
@@ -543,7 +571,7 @@ impl Expr {
                     Func::Avg => vs.iter().sum::<f64>() / vs.len() as f64,
                 }
             }
-            Expr::Measurement { index, stat } => stat.unwrap_or(Quantity::Max).of(x.readings.get(*index).copied().flatten().as_ref()?, x.unit),
+            Expr::Measurement { index, stat } => stat.unwrap_or(Quantity::Max).of(*index, x)?,
             Expr::Formula(index) => formulas.get(*index).copied().flatten()?,
             Expr::Param(p) => p.of(x.parameters?, x.unit),
         };
@@ -920,13 +948,13 @@ impl Parser<'_> {
             self.at += 1;
             let Some((Tok::Ident(id), id_at)) = self.peek().cloned() else {
                 return Err(format!(
-                    "at character {}: a statistic follows the \".\" (max, min, mean, median, p5, p95, std, var or pixels)",
+                    "at character {}: a statistic follows the \".\" (max, min, mean, median, p5, p95, std, var, pixels, length or area)",
                     self.here()
                 ));
             };
             self.at += 1;
             let q = Quantity::parse(&id).ok_or_else(|| {
-                format!("at character {id_at}: {} is no statistic (max, min, mean, median, p5, p95, std, var or pixels are)", cut(&id))
+                format!("at character {id_at}: {} is no statistic (max, min, mean, median, p5, p95, std, var, pixels, length or area are)", cut(&id))
             })?;
             Some(q)
         } else {

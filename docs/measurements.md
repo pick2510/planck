@@ -213,6 +213,10 @@ What a formula reads:
   - `max`, `min`, `mean`, `median`, `p5`, `p95`: temperatures, as above;
   - `std`: the standard deviation, a span (×1.8 in °F); `var`: the variance, a span squared (×3.24 in °F);
   - `pixels`: how many temperatures were read;
+  - `length`: a line's or polyline's length on the object, in metres; `area`: a region's area on the object (a box,
+    ellipse or polygon), in square metres. Both come from its [size](#size), whatever the unit shown, and have no
+    value without one (no field of view or distance) or for another shape (a spot has neither). A measurement with
+    its own distance is sized at that distance. They need no temperature;
   - a measurement without `.STAT` is its `max` (a spot's every temperature statistic is its one temperature).
 - **a parameter of the file**: `emissivity`, `distance` (m), `reflected`, `air` and `windowTemperature`
   (temperatures, as above), `humidity` (%), `window` (the window's transmission, 0 to 1). A file of temperatures
@@ -242,7 +246,7 @@ formulaRef  = ( "f" | "F" ) , "[" , index , "]" ;
 name        = identifier | quoted ;
 identifier  = ( letter | "_" ) , { letter | digit | "_" } ;    (* letter: any Unicode letter; digit: 0-9 *)
 quoted      = '"' , { character - '"' | '""' } , '"' ;          (* "" stands for one " *)
-statistic   = "max" | "min" | "mean" | "median" | "p5" | "p95" | "std" | "var" | "pixels" ;
+statistic   = "max" | "min" | "mean" | "median" | "p5" | "p95" | "std" | "var" | "pixels" | "length" | "area" ;
 function    = "abs" | "sqrt" | "pow" | "min" | "max" | "avg" ;
 number      = digits , [ "." , [ digits ] ] , [ exponent ]
             | "." , digits , [ exponent ] ;
@@ -263,7 +267,8 @@ Rules that the grammar does not express:
   identifier (`Box 1`, `Pipe - in`) is written in quotes.
 - At most 1000 tokens (numbers, names, operators, brackets, commas: a count that is the same however the formula is
   shown or saved), nested at most 64 deep (brackets, function calls, signs, powers), and at most 500 formulas.
-- A formula has **no value** where something it reads has none: a measurement without a temperature, a parameter
+- A formula has **no value** where something it reads has none: a measurement without a temperature (or, for
+  `length` and `area`, without a size of that kind), a parameter
   the file does not have, a formula above without a value, a division by zero, the root of a negative number, or a result
   too large for a number. It is computed in double precision.
 

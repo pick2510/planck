@@ -127,3 +127,22 @@ fn a_stored_distance_that_is_a_parameter_is_the_one_used_and_a_measurements_own_
         assert!(s.apply_analysis(&v.to_string()).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn formulas_read_a_measurements_length_and_area() {
+    let dir = temp_dir("size-formula");
+    let _cleanup = Cleanup(dir.clone());
+    let file = dir.join("a.tiff");
+    tiff(&file, 100, 50, 20.0);
+    let mut s = opened(&file);
+    s.run("measure.add", &json!({ "items": [{ "shape": [1, 1, 10, 5], "name": "Box" }, { "shape": [[0, 0], [30, 40]], "name": "Line" }] })).unwrap();
+    s.run("measure.addFormula", &json!({ "name": "Density", "formula": "Box.area / Line.length" })).unwrap();
+    let value = |s: &planck_engine::Session| s.formulas()[0].value;
+    assert_eq!(value(&s), None, "no size yet");
+    // 90° at 2 m over 100 pixels, 4 cm a pixel: a 10 × 5 px box of 0.08 m², a 50 px line of 2 m.
+    s.run("size.set", &json!({ "fov": 90, "distance": 2 })).unwrap();
+    assert!(close(value(&s).unwrap(), 0.04), "{:?}", value(&s));
+    // A field of view given otherwise changes it with the size.
+    s.run("size.set", &json!({ "fov": null })).unwrap();
+    assert_eq!(value(&s), None);
+}

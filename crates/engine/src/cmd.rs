@@ -848,7 +848,7 @@ static COMMANDS: &[CommandSpec] = &[
         "Measure › Add",
         "formula: string (e.g. \"(Sp1 - reflected) / (Bx1.max - reflected)\"; docs/measurements.md, Formulas: \
          numbers, + - * / ^, brackets; measurements by name, \"quoted name\" or m[i], with .max .min .mean .median .p5 \
-         .p95 .std .var .pixels (bare: .max); formulas above by name or f[i]; emissivity distance reflected air \
+         .p95 .std .var .pixels, .length (m) .area (m²) on the object (bare: .max); formulas above by name or f[i]; emissivity distance reflected air \
          humidity window windowTemperature; abs sqrt pow min max avg), \
          name?: string (default F1, F2, …)",
         &["name", "formula"],
