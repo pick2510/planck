@@ -24,17 +24,26 @@ that isn't available, or experimental validation.
   correction, fine-tuning by hand and the photo's edges blended in; the hottest and coldest pixels marked.
 - **Measurements:** spots, boxes, ellipses, polygons, lines and polylines added, moved and renamed; regions found by
   temperature (a magic wand, hot and cold spots); each region's statistics and histogram; temperature differences
-  between measurements; custom formulas over them; temperature profiles along lines and polylines, saved as CSV or PNG.
+  between measurements; custom formulas over them; alarm thresholds; each measurement's length or area on the object;
+  temperature profiles along lines and polylines, saved as CSV or PNG.
+- **Local parameters:** a measurement read with its own emissivity, reflected temperature and distance; regions
+  masked with their own parameters; an emissivity image, one emissivity per pixel; where each reading's parameters
+  come from.
+- **Building physics:** the inside climate given by hand, its dew point and each pixel's surface humidity.
 - **Saved analyses:** measurements, measurement parameters, colour scale and photo alignment kept in a sidecar
-  beside the thermogram, which itself is never written, and applied when it opens again.
+  beside the thermogram, which itself is never written, and applied when it opens again; or several thermograms'
+  analyses kept together in a project.
+- **Report pages:** a page of the thermal image, the photo or the overlay, the colour bar, the measurements, plots,
+  parameters, provenance and notes, laid out in the viewer on any paper (or fitted to its blocks), saved as PNG or
+  JPEG; layouts kept with the analysis and as templates.
 - **Folders:** a strip of the folder's thermograms as thumbnails, to browse them.
 - **Export:** the view as PNG or JPEG, the temperatures as single-band TIFF, 16-bit PNG or CSV, their uncertainty
   map as TIFF, and the measurements' statistics as CSV or JSON.
 - **Colour scale:** palettes, and the range set on the ribbon or by dragging the inspector's colour bar.
 - **Copy and paste:** measurements, measurement parameters and the range copied from one image to another; readings
   copied as text for a spreadsheet.
-- **Everywhere:** the same viewer on the desktop and in the browser, a command line for every action, settings kept
-  for the next start, and headless tests and screenshots.
+- **Everywhere:** the same viewer on the desktop and in the browser, a command line for every action, an MCP server
+  for AI agents (stdio or HTTP), settings kept for the next start, and headless tests and screenshots.
 
 ## Project vision
 

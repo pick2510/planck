@@ -2,6 +2,158 @@
 
 ## Unreleased
 
+## 0.3.0 (2026-12-08)
+
+Measurement uncertainty, differences, formulas, alarms and sizes on the object; local parameters, emissivity
+masks and images; analysis projects; report pages laid out in the viewer; an MCP server for AI agents; the dew point
+and surface humidity.
+
+- The copyright is held by Dominik Strebel and planck contributors (`LICENSE-MIT`), and the About window says so.
+  Changed defaults: none.
+- Report window (roadmap P6), Export › Report…: the report page as it will be saved, its blocks chosen, moved and
+  resized on it with the pointer (in 0.5 mm steps, kept on the page) or by number, added, brought to the front and
+  removed; beside it Save report… (PNG or JPEG), the paper, a title's or text's text, the measurement of a profile or
+  histogram, the notes, and templates (in a browser, the page's picker and downloads). Pages of any size: custom
+  paper (`{"width", "height"}` in mm, 10 to 1000), fitted to its blocks (`report.fitPage`, *Fit to blocks*: a page of
+  only the thermal image and the colour bar becomes a picture of just those), the resolution (`dpi`, 72 to 600,
+  `report.dpi`) and text sizes for the page and each block (`textScale`, `report.textScale`); `planck-cli report`
+  takes `--paper WxH`, `--dpi`, `--text-scale` and `--fit`. A new block, `overlay`: the photo with the thermal image
+  inset as the Overlay view shows it, the measurements outlined and named on it. The thermal and overlay
+  blocks now follow the view's edges and Smooth pixels too. A default layout for files
+  without one of their own: `report.setDefault`, kept in the viewer's settings (`reportTemplate`). The blocks now
+  draw through one interface in millimetres (pixels from `report::raster`), so a PDF can later give the same page as
+  vectors; the colour bar is one picture instead of hundreds of slivers. Changed defaults: the report's thermal
+  image follows the view's edges and Smooth pixels (before: always without edges, each pixel sharp).
+- Building physics, the dew point and surface humidity (roadmap P2, #67): the inside air's temperature and relative
+  humidity given by hand (`climate.set`, `climate.clear`; in the viewer, the inspector's Climate card), saved in the
+  analysis as `climate`. From them, the dew point (Magnus form, Alduchov and Eskridge 1996, −40 to 50 °C) and each
+  pixel's surface relative humidity, shown in the status bar under the pointer, read by formulas (`insideAir`,
+  `insideHumidity`, `dewPoint`, a measurement's `.surfaceRh`), and exported as a surface humidity map
+  (`export.surfaceHumidity`; Export › Surface humidity…; in per cent, a 32-bit float TIFF marked so that it is never
+  opened as temperatures, or plain CSV). MCP `inspect` gives `climate` and `temperature_at` `surface_humidity`; `planck-cli inspect` and
+  `at` give them from the saved analysis (`docs/building.md`). Changed: the inspector has a Climate card, closed
+  until a climate is given (hide it with `ui.card`); `insideAir`, `insideHumidity` and `dewPoint` are parameters'
+  names in formulas: typed bare, they are the parameter (a measurement or formula so named is written in quotes), and
+  a new formula can't be named so; a saved one so named still opens and keeps its name.
+- The MCP server over HTTP: `planck-cli mcp --listen ADDR:PORT` speaks MCP's Streamable HTTP on `/mcp`, for a
+  client that connects to a running server rather than starting one. It needs a token of at least 32 characters
+  (visible ASCII) in `PLANCK_MCP_TOKEN` (sent as `Authorization: Bearer …`), listens only on this machine unless `--allow-remote` is
+  given, refuses requests from web pages (`Origin`) and, on loopback, any `Host` that isn't this machine, and serves
+  one client at a time (`initialize` starts a new session with an `Mcp-Session-Id`). Without `--listen`, nothing
+  changes (docs/mcp.md).
+- Report page (roadmap P6): one picture of the open thermogram on A4 or US Letter paper (portrait or landscape) at
+  300 dpi, laid out from blocks placed freely: the title, the thermal image with its measurements outlined and
+  named, the photo, the colour bar (alarm limits marked), the measurements' table (± uncertainty, size, alarms),
+  differences, formulas, a profile, a histogram, the parameters and where they come from, the provenance (the file's
+  SHA-256, camera, date, planck's version) and notes. Drawn in software, so the viewer, `planck-cli report` and the
+  MCP server's `report` tool give the same pixels; a block never draws outside its rectangle, and what does not fit
+  says how much more there is. The layout and notes about the image are kept with the analysis (`report`, `notes`,
+  written only when set; still version 1), and layouts in template files (`….planck-report.json`). Commands
+  `notes.set`, `report.set`, `report.paper`, `report.loadTemplate`, `report.saveTemplate`, `export.report`;
+  `planck-cli report FILE -o page.png [--paper a4|letter] [--landscape] [--template T] [--notes TEXT]`; MCP
+  `inspect` gives `notes` and `report`. The viewer's page editor follows. Changed defaults: none.
+- Emissivity image (roadmap P1): one emissivity per pixel, from 0.01 to 1, imported from a single-band TIFF, a
+  grayscale PNG or a CSV file of the image's size (`mask.importEmissivity`; in the viewer, Import emissivity image… in
+  the Emissivity mask section, the page's picker in a browser), removed with `mask.removeEmissivity`. Each pixel it
+  gives one is read with that emissivity; it lies under the mask's regions and the measurements' local parameters,
+  which win where they cover a pixel. No uncertainties are propagated for its pixels. Saved whole in the analysis as
+  `emissivityImage` (compressed), so it reopens without the file it came from; shown by MCP `inspect` and
+  `temperature_at` (`emissivity_image`), `planck-cli inspect` and `at`, and the status bar; a reading's provenance
+  tells where it is read with it (`partlyEmissivityImage` in the measurements export's JSON,
+  `partly_emissivity_image` in MCP and the CLI). Changed defaults: none for files without an emissivity image.
+- Emissivity masks (roadmap P1): regions of the image read with their own emissivity (and reflected temperature or
+  distance where given), giving no readings of their own. They make the picture, so its colour scale, the pointer
+  and every measurement without local parameters read them; a measurement's own local parameters win over the mask,
+  and where regions overlap the one listed last wins. Commands `mask.add`, `mask.fromMeasurement` (a box, ellipse or
+  polygon measurement, a magic wand's region included, made a region), `mask.set` and `mask.remove`; in the viewer,
+  the Parameters card's Emissivity mask section, the regions' dashed outlines on the image, and the status bar naming
+  the region under the pointer. Saved in the analysis as `mask`; shown by MCP `inspect`, `temperature_at`
+  (`mask`), `planck-cli inspect` and `at`; a reading's provenance names the regions part of it is read with
+  (`partlyMasked` in the measurements export's JSON, `partly_masked` in MCP and the CLI). Changed defaults: none for
+  files without a mask.
+- Formulas read a measurement's size on the object: `Li1.length` (metres, a line or polyline) and `Bx1.area`
+  (square metres, a box, ellipse or polygon), from the field of view and object distance (a measurement's own distance where it has one),
+  in metres whatever the unit shown. They have no value without a size or for another shape (a spot has neither),
+  and need no temperature. Changed defaults: none; an existing formula reads as before (`length` and `area` were
+  refused as statistics).
+- A Claude Code review of a pull request runs on request only: comment `/claude-review` on it, or add the
+  `claude-review` label.
+- Physical size (roadmap P1, physical distance and area): a measurement's length or area on the object in metres,
+  and a spot's pixel width, from the lens's horizontal field of view and the object distance (pinhole camera, flat
+  object facing it). Each comes from the file (FLIR stores both, Testo the field of view, InfraTec a distance) or is
+  given by hand; the distance is the object distance in use, a measurement's own local distance where it has one,
+  and is set as a parameter where it is one (a distance by hand is then refused). Without them there is no size, and
+  the viewer says why. The inspector's Measurements card has a Size line (field of view, distance, `1 px = …`), and a
+  measurement's hover text gives its size. Command `size.set` (`fov`, `distance`; `null` for the file's);
+  `planck-cli inspect --size "fov=DEG,distance=M"` (`scale:` and `size` lines; `size` in `--json`). The saved
+  analysis keeps the values given by hand (`size`, written only when there are any; still version 1), the
+  measurements export's JSON has each measurement's `size` and the image's scale, its CSV `pixel_m`, `length_m`,
+  `area_m2` columns, and the MCP server's `inspect` gives them. Changed defaults: for a file with a field of view and
+  distance (FLIR's), the measurements export gains those columns and fields, `planck-cli inspect` a `scale:` line
+  and `size` lines, MCP `inspect` the `size` fields, and a measurement's hover text its size; the Measurements card
+  has a Size line when there are measurements.
+- Each measurement tells where the parameters of its reading come from (roadmap P1, parameter provenance): for each
+  one its value and whether it is the file's, changed (with the file's value) or local, and for a measurement
+  without local parameters the measurements whose local parameters part of it is read with. The viewer shows what
+  isn't the file's on hover over a reading in the Measurements card ("Read with the file's parameters, except …";
+  nothing added to the card itself), and with the pointer on the image the status bar names the measurement whose
+  local parameters the pixel under it is read with, as MCP `temperature_at` and `planck-cli at` do
+  (`local_parameters_of`); the measurements export's JSON has `readWith`, MCP `inspect` and `planck-cli inspect
+  --json` have `read_with`, and `planck-cli inspect` prints a line under a measurement where any parameter isn't the
+  file's or part of it is read with another's local parameters (it replaces the "read with local …" line). Changed
+  defaults: the measurements export's JSON has one more key per measurement of a radiometric file; the CSV is
+  unchanged.
+- The picture uses local parameters: each pixel inside a measurement with local parameters is read with those, and
+  where several cover a pixel the one listed last is taken (roadmap P1, overlapping regions). What is shown, the colour
+  scale's range while it follows the image, the temperature under the pointer and its uncertainty (also a copied
+  temperature, MCP `temperature_at` and `planck-cli at`), the Image card's statistics, the hottest and coldest pixel,
+  the whole image's histogram, hot and cold spots, the magic wand, the temperatures saved, a comparison and the
+  uncertainty map read them, and so does every measurement without local parameters. A measurement with local
+  parameters still reads with its own throughout its shape. Changed defaults: none while no measurement has local
+  parameters; with them, the picture, the range, the pointer's temperature, the saved temperatures and the readings of
+  measurements around them change as described.
+- Alarm thresholds (roadmap P1, configurable temperature thresholds): a named limit above or below which a
+  measurement's maximum, minimum, mean or median raises the alarm, for every measurement or the ones chosen. Each
+  measurement it checks is crossed, clear, or undecided where the limit lies within twice the reading's standard
+  uncertainty (k = 2; the median is checked as it is); a measurement with local parameters is checked as it is read.
+  **+ Alarm** in the inspector's Measurements card (or Measure › Alarm) adds one; its statistic, side, limit, the
+  measurements it checks and its name are set in the card, and its ✕ removes it. A measurement's row and its label
+  on the image show ▲, ▼ or ? for the alarms it raises; the colour bar marks each limit. Removing a measurement
+  removes the alarms that checked only it. Commands `measure.addThreshold`, `measure.setThreshold`,
+  `measure.removeThreshold`; `planck-cli inspect --alarm "[NAME=]above|below:TEMP[:STAT][@A,B,…]"` (`thresholds` in
+  `--json`). The saved analysis keeps them (`thresholds`, written only when there are any; still version 1), the
+  measurements export's JSON holds them with each measurement's verdict and its CSV an `alarms` column, and the MCP
+  server's `inspect` gives them. New icon Alarm. Changed defaults: the Measure tab's Add group has one more button,
+  so the groups after it move right; the Measurements card has one more add button.
+- A measurement can be read with local parameters, an emissivity, reflected temperature and distance of its own
+  instead of the image's, for an object unlike the rest of the scene (`measure.setParameters`,
+  `measure.clearParameters`, Local parameters in the Parameters card). Its reading, histogram, profile,
+  uncertainties, differences, formulas and copied readings use them; the saved analysis keeps them (`parameters` on
+  the measurement), copied measurements carry them (`measure.add` takes `parameters` per item), the statistics saved
+  tell them (`local_…` columns in CSV, `parameters` in JSON), and MCP's `inspect` shows them. Changed: nothing by
+  default; an analysis with them is refused by an older planck.
+- The uncertainty tools are optional: View › **Uncertainty** (`ui.uncertainty`, saved for the next start as
+  `uncertainty` in the settings) shows the Uncertainty groups on the Measure and Export tabs and the ± column of the
+  Parameters card. They show anyway while uncertainties are given, so those can be changed or cleared, and
+  **Uncertainties…** (`ui.uncertainties`) turns them on where they are hidden. Changed defaults: the uncertainty tools are hidden until
+  turned on, so the Measure and Export tabs are narrower and the Parameters card has no ± column.
+- Custom formulas (roadmap P1): a named number worked out from the measurements' statistics (`Bx1.max`, `Sp1`,
+  `m[0].p95`, …, also `std`, `var` and `pixels`), the file's parameters (`emissivity`, `reflected`, `air`, …), the
+  formulas above it, numbers, `+ - * / ^`, brackets and `abs`, `sqrt`, `pow`, `min`, `max`, `avg`, with temperatures
+  in the unit shown. The grammar and rules are in `docs/measurements.md` ("Formulas"). **+ Formula** in the
+  inspector's Measurements card (or Measure › Formula) adds one; its name and text are typed into, its ✕ removes it,
+  and renaming a measurement renames it in every formula. Removing a measurement or formula removes the formulas that
+  use it. Commands `measure.addFormula`, `measure.setFormula`, `measure.removeFormula` (the last two check the
+  formula's name when given it as `of`); `planck-cli inspect --formula "[NAME=]EXPR"` and `--unit c|f|k`, the unit
+  formulas count temperatures in (`formulas` and `formula_unit` in `--json`). The saved analysis keeps them
+  (`formulas`, by place, written only when there are any; still version 1), the measurements export's JSON holds them
+  with `unit.formula`, and the MCP server's `inspect` gives them with `formula_unit`. Formulas count toward the 16 MiB
+  a saved analysis may hold: one that would pass it is refused. A refusal quotes at most 40 characters of what was
+  typed or read. New icon Formula. Changed defaults: the Measure tab's Add group has one more button, so the groups
+  after it move right; the Measurements card has one more add button.
+- Changelog entries wait in `changelog.d/`, one file per change, so pull requests open side by side don't conflict
+  in `CHANGELOG.md`; `cargo xtask changelog` moves them into it when cutting a release, and `cargo xtask ci` checks
+  their form. Changed: a change no longer edits `CHANGELOG.md` directly (`changelog.d/README.md`).
 - MCP: `inspect` tells whether each measurement is the camera's own (`camera`), whether the breaks were placed by hand
   (`breaks_placed`) and whether the photo's alignment is kept with the analysis (`alignment_stored`), as a saved
   analysis does. A test now fails when a saved analysis can hold something `inspect` doesn't show: the analysis
