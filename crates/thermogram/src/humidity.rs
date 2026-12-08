@@ -60,8 +60,9 @@ impl Climate {
 
     /// The surface temperature (°C) at which this air reaches `humidity_pct` relative humidity (above 0, at most
     /// 100): a surface at or below it has at least that humidity. At 100 % it is the dew point. Above the air's own
-    /// temperature where the air is already more humid than that. `None` where it would lie outside the formula's
-    /// range, or for a humidity outside (0, 100].
+    /// temperature where the air is already more humid than that. Above the formula's range it is [`HIGHEST_C`]:
+    /// every surface temperature the formula covers has that humidity. `None` where it would lie below the range, or
+    /// for a humidity outside (0, 100].
     pub fn surface_at_humidity_c(&self, humidity_pct: f64) -> Option<f64> {
         if !(humidity_pct > 0.0 && humidity_pct <= 100.0) {
             return None;
@@ -69,7 +70,10 @@ impl Climate {
         // The saturation pressure there is the air's vapour pressure over the humidity: Magnus inverted.
         let g = (self.vapour_hpa() * 100.0 / humidity_pct / E0_HPA).ln();
         let t = B * g / (A - g);
-        (t.is_finite() && in_range(t)).then_some(t)
+        if !t.is_finite() || t < LOWEST_C {
+            return None;
+        }
+        Some(t.min(HIGHEST_C))
     }
 
     /// The relative humidity (%) this air has at a surface of `surface_c`: its vapour pressure over the surface

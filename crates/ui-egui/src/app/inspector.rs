@@ -1608,7 +1608,8 @@ fn climate_card(ui: &mut egui::Ui, building: Option<Building>, show: bool, unit:
                     );
                     let r = named(r, "Outside air temperature").on_hover_text("The outside air's temperature, at least 1 K below the inside air's");
                     let e = unit.to_celsius_f64(v);
-                    if r.changed() && c.air_c - e >= planck_thermogram::building::MIN_DIFFERENCE_K && e >= LOWEST_C {
+                    // One too warm for the inside air is refused by the command, saying why.
+                    if r.changed() {
                         *out.set = Some(json!({ "air": c.air_c, "humidity": c.humidity_pct, "outside": round(e) }));
                     }
                 }
@@ -1663,7 +1664,7 @@ fn climate_card(ui: &mut egui::Ui, building: Option<Building>, show: bool, unit:
     egui::Grid::new("risk").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
         ui.label("Humidity limit");
         let mut h = b.limits.humidity_pct;
-        let r = ui.add(egui::DragValue::new(&mut h).speed(0.5).range(50.0..=100.0).max_decimals(1).suffix(" %"));
+        let r = ui.add(egui::DragValue::new(&mut h).speed(0.5).range(50.0..=100.0).max_decimals(1).update_while_editing(false).suffix(" %"));
         if named(r, "Surface humidity limit")
             .on_hover_text(
                 "A surface where the inside air reaches this relative humidity is at risk: 80 % is EN ISO 13788's for mould, 100 % the dew point",
@@ -1685,7 +1686,10 @@ fn climate_card(ui: &mut egui::Ui, building: Option<Building>, show: bool, unit:
                 *out.risk = Some(json!({ "frsi": on.then_some(0.7) }));
             }
             if let Some(mut f) = b.limits.frsi {
-                let r = ui.add_enabled(outside_c.is_some(), egui::DragValue::new(&mut f).speed(0.005).range(0.01..=0.99).max_decimals(3));
+                let r = ui.add_enabled(
+                    outside_c.is_some(),
+                    egui::DragValue::new(&mut f).speed(0.005).range(0.01..=0.99).max_decimals(3).update_while_editing(false),
+                );
                 if named(r, "fRsi limit").changed() {
                     *out.risk = Some(json!({ "frsi": round(f) }));
                 }

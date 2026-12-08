@@ -86,7 +86,8 @@ A surface is at risk where its temperature is at or below the **critical surface
   (`risk.set`'s `humidity`). It is the surface humidity's formula solved for the surface temperature:
   `e_s(θ) = 100 · e / limit`, inverted as the dew point is. For 20 °C and 50 % at 80 % it is 12.6 °C. Where the inside
   air is more humid than the limit (90 % with an 80 % limit), it is above the air's temperature: surfaces somewhat
-  warmer than the air are at risk too.
+  warmer than the air are at risk too. Past the formula's top it is 50 °C: every surface temperature it covers is at
+  risk.
 - with an **fRsi limit** (`risk.set`'s `frsi`, above 0 and below 1; none by default) and the outside temperature, the
   temperature at which fRsi falls to it: `θe + fRsi · (θi − θe)`. Some national rules set such a fixed limit; give the
   one that applies.

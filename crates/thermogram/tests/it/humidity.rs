@@ -101,6 +101,8 @@ fn the_surface_at_a_humidity_inverts_the_surface_humidity() {
     assert_eq!(c.surface_at_humidity_c(0.0), None);
     assert_eq!(c.surface_at_humidity_c(101.0), None);
     assert_eq!(c.surface_at_humidity_c(f64::NAN), None);
+    // Above the range: its top, every surface the formula covers (40 °C saturated air reaches 50 % at about 54 °C).
+    assert_eq!(Climate::new(40.0, 100.0).unwrap().surface_at_humidity_c(50.0), Some(HIGHEST_C));
     // Below the range: none.
     assert_eq!(Climate::new(-35.0, 5.0).unwrap().surface_at_humidity_c(100.0), None);
 }
