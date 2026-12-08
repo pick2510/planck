@@ -133,7 +133,8 @@ file, and hovering it says why).*
   run)
 - **Export:** the current view as PNG or JPEG (exactly what is shown: view, palette, range, edges, alignment), and
   the temperatures as 32-bit float TIFF (°C), 16-bit PNG (centikelvin) or CSV text (°C, for spreadsheets)
-- **Report page:** one picture on A4, US Letter or paper of any size (or fitted to its blocks), at 72 to 600 dpi, with the thermal image and its measurements, the
+- **Report page:** one page on A4, US Letter or paper of any size (or fitted to its blocks), as a picture at 72 to 600 dpi or as a
+  PDF (text as text, pictures at their own resolution), with the thermal image and its measurements, the
   photo, the colour bar, the measurements' table, differences, formulas, a profile, a histogram, the parameters and
   where they come from, the file's provenance (with its SHA-256) and notes, each block placed freely; the layout and
   the notes are kept with the analysis, and layouts in template files (`planck-cli report`, commands `export.report`,

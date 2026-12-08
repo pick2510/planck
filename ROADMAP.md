@@ -34,8 +34,8 @@ that isn't available, or experimental validation.
   beside the thermogram, which itself is never written, and applied when it opens again; or several thermograms'
   analyses kept together in a project.
 - **Report pages:** a page of the thermal image, the photo or the overlay, the colour bar, the measurements, plots,
-  parameters, provenance and notes, laid out in the viewer on any paper (or fitted to its blocks), saved as PNG or
-  JPEG; layouts kept with the analysis and as templates.
+  parameters, provenance and notes, laid out in the viewer on any paper (or fitted to its blocks), saved as PNG,
+  JPEG or PDF; layouts kept with the analysis and as templates.
 - **Folders:** a strip of the folder's thermograms as thumbnails, to browse them.
 - **Export:** the view as PNG or JPEG, the temperatures as single-band TIFF, 16-bit PNG or CSV, their uncertainty
   map as TIFF, the surface humidity as TIFF or CSV, the measurements' statistics as CSV or JSON, and the report page
@@ -393,7 +393,7 @@ temperature datasets.
 
 - [x] Report pages laid out from the thermal image, the photo, the colour bar, the measurements' table, profiles and
   notes, exported as one picture (the engine, `planck-cli report`, MCP and the viewer's report window)
-- [ ] PDF reports (the blocks already draw through one interface in millimetres, for vectors)
+- [x] PDF reports (text as text in the embedded fonts, shapes as vectors, pictures at their own resolution)
 - [x] Custom report templates (template files, and a default layout kept in the viewer's settings)
 - [x] Automatic measurement tables
 - [x] Embedded temperature profiles

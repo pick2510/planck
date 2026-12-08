@@ -181,7 +181,10 @@ fn notes_and_the_layout_are_saved_with_the_analysis_and_in_templates() {
     let out = dir.join("page.png");
     s.run("export.report", &json!({ "path": out })).unwrap();
     assert_eq!(image::image_dimensions(&out).unwrap(), (2550, 3300));
-    assert!(s.run("export.report", &json!({ "path": dir.join("page.tif") })).unwrap_err().contains(".png, .jpg or .jpeg"));
+    assert!(s.run("export.report", &json!({ "path": dir.join("page.tif") })).unwrap_err().contains(".png, .jpg, .jpeg or .pdf"));
+    let out = dir.join("page.pdf");
+    s.run("export.report", &json!({ "path": out })).unwrap();
+    assert!(std::fs::read(&out).unwrap().starts_with(b"%PDF-"));
     // A layout refused leaves the analysis as it was; the file's own back.
     let mut v = s.analysis_json().unwrap();
     v["report"] = json!({ "blocks": [{ "kind": "nothing", "at": [0, 0, 1, 1] }] });
@@ -772,4 +775,60 @@ fn the_parameters_block_names_the_inside_climate_in_the_unit_shown() {
     assert_ne!(without, with, "the climate shows on the page");
     s.run("climate.clear", &Value::Null).unwrap();
     assert_eq!(page(&mut s), without);
+}
+
+/// The streams of a PDF, unpacked where they are zlib-packed: what a reader would see in them.
+fn pdf_streams(pdf: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut rest = pdf;
+    while let Some(i) = rest.windows(7).position(|w| w == b"stream\n") {
+        let body = &rest[i + 7..];
+        let end = body.windows(10).position(|w| w == b"\nendstream").unwrap();
+        let raw = &body[..end];
+        out.push(miniz_oxide::inflate::decompress_to_vec_zlib(raw).unwrap_or_else(|_| raw.to_vec()));
+        rest = &body[end + 10..];
+    }
+    out
+}
+
+fn contains(hay: &[u8], needle: &str) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+#[test]
+fn a_report_saved_as_pdf_keeps_text_as_text_and_pixels_as_measured() {
+    let mut s = opened(&flir());
+    // One thermal block 80 × 60 mm (the file's 80 × 60 pixels), a text block with a character only the
+    // fallback font has, on a custom paper.
+    let layout = json!({ "paper": { "width": 150, "height": 100 }, "blocks": [
+        { "kind": "thermal", "at": [10, 10, 80, 60], "labels": false },
+        { "kind": "text", "at": [95, 10, 50, 20], "text": "Wall → 21 °C" },
+    ] });
+    s.run("report.set", &json!({ "layout": layout })).unwrap();
+    let pdf = s.report_pdf().unwrap();
+    assert!(pdf.starts_with(b"%PDF-") && pdf.trim_ascii_end().ends_with(b"%%EOF"));
+    // The same page, the same bytes: nothing in it depends on when it was made.
+    assert_eq!(s.report_pdf().unwrap(), pdf);
+    // The paper, in points (72 an inch).
+    assert!(contains(&pdf, "/MediaBox [0 0 425.19"), "150 mm wide");
+    assert!(contains(&pdf, "283.46"), "100 mm high");
+    assert!(contains(&pdf, "/Producer (planck "));
+    // Both fonts embedded as subsets, each with a map back to the characters (copyable, searchable).
+    assert!(contains(&pdf, "+Ubuntu-Light") && contains(&pdf, "+Hack-Regular"), "the arrow from the fallback font");
+    assert_eq!(pdf.windows(10).filter(|w| w == b"/FontFile2").count(), 2);
+    let streams = pdf_streams(&pdf);
+    let cmaps: Vec<&Vec<u8>> = streams.iter().filter(|s| contains(s, "begincmap")).collect();
+    assert_eq!(cmaps.len(), 2);
+    assert!(cmaps.iter().any(|c| contains(c, "<2192>")), "→ maps back to U+2192");
+    assert!(cmaps.iter().any(|c| contains(c, "<0057>")), "W maps back to U+0057");
+    // The text is drawn as text, not as outlines.
+    let content = streams.iter().find(|s| contains(s, "BT")).expect("a content stream with text");
+    assert!(contains(content, "Tf") && contains(content, "TJ"));
+    // The thermal image embedded once, its pixels repeated to 300 dpi (80 mm: 12 times its 80 pixels), unsmoothed.
+    assert!(contains(&pdf, "/Width 960") && contains(&pdf, "/Height 720"));
+    assert!(contains(&pdf, "/Interpolate false"));
+    // Opaque: no soft mask. With a part transparent, its alpha goes along.
+    assert!(!contains(&pdf, "/SMask"));
+    s.run("scale.transparent", &json!({ "below": 30.0 })).unwrap();
+    assert!(contains(&s.report_pdf().unwrap(), "/SMask"));
 }

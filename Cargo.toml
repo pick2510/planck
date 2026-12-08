@@ -34,6 +34,9 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std", "si
 ab_glyph = "0.2"
 epaint_default_fonts = "0.37"
 sha2 = "0.10"
+# The report as PDF: its objects written by pdf-writer, the fonts embedded as subsets (only the glyphs used).
+pdf-writer = "0.15"
+subsetter = { version = "0.2", default-features = false }
 
 # The report page's drawing and its PNG are arithmetic over millions of pixels: optimised in debug builds too, so tests
 # and the viewer's debug build make a page in about a second rather than several.

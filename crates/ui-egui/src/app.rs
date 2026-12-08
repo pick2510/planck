@@ -294,6 +294,8 @@ enum ExportFormat {
     Humidity(Option<CsvSeparator>),
     Measurements(StatsFormat),
     Report(RenderFormat),
+    /// The report page as a PDF.
+    ReportPdf,
 }
 
 impl ExportFormat {
@@ -312,6 +314,7 @@ impl ExportFormat {
             ExportFormat::Measurements(StatsFormat::Json) => (format!("{stem}-measurements.json"), &["json"]),
             ExportFormat::Report(RenderFormat::Png) => (format!("{stem}-report.png"), &["png"]),
             ExportFormat::Report(RenderFormat::Jpeg) => (format!("{stem}-report.jpg"), &["jpg", "jpeg"]),
+            ExportFormat::ReportPdf => (format!("{stem}-report.pdf"), &["pdf"]),
         }
     }
 
@@ -330,6 +333,7 @@ impl ExportFormat {
             ExportFormat::Measurements(StatsFormat::Json) => "The same, with shapes and parameters; for programs",
             ExportFormat::Report(RenderFormat::Png) => "Lossless, at the page's dpi; sharp text",
             ExportFormat::Report(RenderFormat::Jpeg) => "Smaller, at the page's dpi",
+            ExportFormat::ReportPdf => "Text as text, sharp at any size; pictures at their own resolution",
         }
     }
 
@@ -363,6 +367,7 @@ impl ExportFormat {
             ExportFormat::Measurements(StatsFormat::Json) => "JSON, °C",
             ExportFormat::Report(RenderFormat::Png) => "PNG image",
             ExportFormat::Report(RenderFormat::Jpeg) => "JPEG image",
+            ExportFormat::ReportPdf => "PDF document",
         }
     }
 
@@ -404,7 +409,7 @@ fn export_formats(what: Export) -> &'static [ExportFormat] {
         Export::Uncertainty => &[ExportFormat::Uncertainty],
         Export::Humidity => &[ExportFormat::Humidity(None), ExportFormat::Humidity(Some(CsvSeparator::Comma))],
         Export::Measurements => &[ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)), ExportFormat::Measurements(StatsFormat::Json)],
-        Export::Report => &[ExportFormat::Report(RenderFormat::Png), ExportFormat::Report(RenderFormat::Jpeg)],
+        Export::Report => &[ExportFormat::Report(RenderFormat::Png), ExportFormat::Report(RenderFormat::Jpeg), ExportFormat::ReportPdf],
     }
 }
 
@@ -1646,7 +1651,7 @@ impl App {
             ExportFormat::Uncertainty => self.session.export_uncertainty(path),
             ExportFormat::Humidity(sep) => self.session.export_surface_humidity(path, sep),
             ExportFormat::Measurements(f) => self.session.export_measurements(path, Some(f)),
-            ExportFormat::Report(_) => self.session.export_report(path),
+            ExportFormat::Report(_) | ExportFormat::ReportPdf => self.session.export_report(path),
         };
         self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
     }
@@ -2025,6 +2030,7 @@ impl App {
             ExportFormat::Humidity(sep) => self.session.surface_humidity_bytes(sep),
             ExportFormat::Measurements(f) => self.session.measurements_bytes(f),
             ExportFormat::Report(f) => self.session.report_bytes(f),
+            ExportFormat::ReportPdf => self.session.report_pdf(),
         };
         match bytes {
             Ok(bytes) => {

@@ -1216,7 +1216,7 @@ static COMMANDS: &[CommandSpec] = &[
         need_file,
         |s, p| s.use_report_as_default(flag(p, "on")?.unwrap_or(true)),
     ),
-    spec("export.report", "Save report…", "Export › Report", "path: string (.png, .jpg or .jpeg)", &["path"], need_file, |s, p| {
+    spec("export.report", "Save report…", "Export › Report", "path: string (.png, .jpg, .jpeg or .pdf)", &["path"], need_file, |s, p| {
         s.export_report(&path(p)?)
     }),
     spec(

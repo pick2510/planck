@@ -3791,6 +3791,10 @@ fn a_reports_format_choice_closes_when_another_analysis_is_applied() {
     h.get_by_label("Save report…").click();
     h.run_steps(4);
     assert!(h.query_by_label("Save the report").is_some(), "the format is asked");
+    // A picture or a PDF.
+    for format in ["PNG image", "JPEG image", "PDF document"] {
+        assert!(h.query_by_label(format).is_some(), "{format} offered");
+    }
     // Applied on the same file meanwhile: the choice was for the analysis before, so it goes.
     h.state_mut().command("analysis.apply", &json!({ "path": other })).unwrap();
     h.run_steps(2);

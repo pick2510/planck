@@ -22,7 +22,7 @@ Design inspiration (ideas only; no code, artwork or icons were copied):
 Fonts taken from dependencies (not stored in this repository): the report page (`crates/engine/src/report`) draws
 its text with Ubuntu Light (Ubuntu Font Licence 1.0) and, for characters it lacks, Hack (MIT, with parts under the
 Bitstream Vera licence), both from the [`epaint_default_fonts`](https://crates.io/crates/epaint_default_fonts)
-crate, as egui does.
+crate, as egui does. A report saved as PDF embeds subsets of them (the glyphs it uses), as both licences allow.
 
 Palettes taken from dependencies (not stored in this repository): turbo, inferno, magma, plasma, viridis and
 cividis come from the [`colorous`](https://crates.io/crates/colorous) crate (MIT OR Apache-2.0).

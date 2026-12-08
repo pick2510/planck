@@ -1268,6 +1268,14 @@ fn report_saves_the_page_on_the_paper_asked_and_refuses_bad_flags() {
     let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", template.to_str().unwrap(), "--fit", "2"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(image::image_dimensions(&out).unwrap(), px(fitted(2.0), 300.0));
+    // As a PDF, by its extension (on the fitted paper: its size in points, 72 an inch).
+    let out = dir().join("fitted.pdf");
+    let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", template.to_str().unwrap(), "--fit", "2"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let pdf = std::fs::read(&out).unwrap();
+    assert!(pdf.starts_with(b"%PDF-"));
+    let media = format!("/MediaBox [0 0 {}", (fitted(2.0).0 * 72.0 / 25.4 * 100.0).floor() / 100.0);
+    assert!(pdf.windows(media.len()).any(|w| w == media.as_bytes()), "{media}");
     // Usage errors exit 2; a template that isn't one, 1.
     for args in [
         vec!["report", input.as_str(), "-o", "/tmp/x.tif"],
@@ -1276,6 +1284,8 @@ fn report_saves_the_page_on_the_paper_asked_and_refuses_bad_flags() {
     ] {
         assert_eq!(cli(&args).status.code(), Some(2), "{args:?}");
     }
+    let o = cli(&["report", &input, "-o", "/tmp/x.tif"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains(".png, .jpg, .jpeg or .pdf"), "{}", String::from_utf8_lossy(&o.stderr));
     // A resolution out of range: refused (1), nothing written.
     let out = dir().join("z.png");
     assert_eq!(cli(&["report", &input, "-o", out.to_str().unwrap(), "--dpi", "1200"]).status.code(), Some(1));
