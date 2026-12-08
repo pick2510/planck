@@ -4,9 +4,11 @@
 
 ## 0.3.0 (2026-12-08)
 
-Measurement uncertainty, differences, formulas, alarms and sizes on the object; local parameters, emissivity
-masks and images; analysis projects; report pages laid out in the viewer; an MCP server for AI agents; the dew point
-and surface humidity.
+Analyses saved beside the thermogram or together in projects; ellipses, polygons, the magic wand and hot and cold
+spots; region statistics, histograms, differences, formulas, alarms and sizes on the object; measurement
+uncertainty; local parameters, emissivity masks and images; isotherms, transparency and discrete colours; CSV
+exports and `planck-cli compare`; report pages laid out in the viewer; an MCP server for AI agents; the dew point and
+surface humidity.
 
 - The copyright is held by Dominik Strebel and planck contributors (`LICENSE-MIT`), and the About window says so.
   Changed defaults: none.

@@ -38,8 +38,10 @@ that isn't available, or experimental validation.
   JPEG; layouts kept with the analysis and as templates.
 - **Folders:** a strip of the folder's thermograms as thumbnails, to browse them.
 - **Export:** the view as PNG or JPEG, the temperatures as single-band TIFF, 16-bit PNG or CSV, their uncertainty
-  map as TIFF, and the measurements' statistics as CSV or JSON.
-- **Colour scale:** palettes, and the range set on the ribbon or by dragging the inspector's colour bar.
+  map as TIFF, the surface humidity as TIFF or CSV, the measurements' statistics as CSV or JSON, and the report page
+  as PNG or JPEG.
+- **Colour scale:** palettes, and the range set on the ribbon or by dragging the inspector's colour bar; isotherms,
+  transparency below and above limits, and discrete colours.
 - **Copy and paste:** measurements, measurement parameters and the range copied from one image to another; readings
   copied as text for a spreadsheet.
 - **Everywhere:** the same viewer on the desktop and in the browser, a command line for every action, an MCP server
