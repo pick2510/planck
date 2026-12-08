@@ -14,6 +14,7 @@ pub mod folder;
 pub mod formulas;
 pub mod prefs;
 pub mod project;
+pub mod provenance;
 pub mod stats;
 pub mod thresholds;
 pub mod thumbs;
@@ -229,7 +230,10 @@ struct Search {
 
 /// What a measurement's reading depends on: the file opened, its parameters, the measurements, the uncertainties
 /// propagated for the image, and those given (propagated for a measurement's own parameters).
-type ReadingsKey = (u64, Option<String>, Vec<Measurement>, Option<Vec<(uncertainty::Input, f64)>>, Vec<(uncertainty::Input, f64)>);
+pub(crate) type ReadingsKey = (u64, Option<String>, Vec<Measurement>, Option<Vec<(uncertainty::Input, f64)>>, Vec<(uncertainty::Input, f64)>);
+
+/// Where each measurement's parameters come from, for [`Session::provenances`].
+pub type Provenances = Arc<[Option<provenance::Provenance>]>;
 
 /// Each measurement's reading and the uncertainties of it, for [`Session::readings`].
 pub type Readings = Arc<[(Option<measure::Reading>, Option<ReadingBudget>)]>;
@@ -256,8 +260,11 @@ pub struct Own {
 /// under the pointer, the image's statistics and the measurements without local parameters read it.
 pub struct Picture {
     pub t: Thermogram,
-    /// Per pixel, row by row: 0 for the image's parameters, `k` for the `k`-th set of local ones in `layers`.
-    layer: Vec<u16>,
+    /// Per pixel, row by row: 0 for the image's parameters, `k` for the `k`-th measurement in `owners` whose local
+    /// parameters it is read with. One buffer serves both the uncertainties and where the parameters come from.
+    owner: Vec<u16>,
+    /// Per measurement taking pixels, in turn: its position in the list and its set of parameters in `layers`.
+    owners: Vec<(usize, usize)>,
     /// Per distinct set of local parameters, the uncertainties propagated with it (where they are given): all a
     /// pixel read with them needs besides its temperature, which the picture holds, and its raw value, the image's.
     layers: Vec<Option<Arc<Propagation>>>,
@@ -272,8 +279,18 @@ impl Picture {
     /// The propagation for the local parameters pixel (`x`, `y`) is read with: `None` for the image's parameters,
     /// `Some(None)` for local ones without uncertainties propagated.
     fn local_at(&self, x: usize, y: usize) -> Option<Option<&Propagation>> {
-        let k = *self.layer.get(y * self.t.width() + x)?;
-        self.layers.get(usize::from(k).checked_sub(1)?).map(|p| p.as_deref())
+        let &(_, set) = self.owner_at(x, y)?;
+        self.layers.get(set).map(|p| p.as_deref())
+    }
+
+    /// The measurement (its position and set of parameters) whose local parameters pixel (`x`, `y`) is read with.
+    pub(crate) fn owner_at(&self, x: usize, y: usize) -> Option<&(usize, usize)> {
+        // Past the right edge, the index would land in the next row.
+        if x >= self.t.width() || y >= self.t.height() {
+            return None;
+        }
+        let k = *self.owner.get(y * self.t.width() + x)?;
+        self.owners.get(usize::from(k).checked_sub(1)?)
     }
 }
 
@@ -384,6 +401,8 @@ pub struct Session {
     /// The measurements' readings and their uncertainties, kept until what they depend on changes (the viewer asks
     /// for them every frame; a large polygon costs a scan of its edges).
     readings: std::cell::RefCell<ReadingsCache>,
+    /// Where each measurement's parameters come from ([`Session::provenances`]), with what it depends on.
+    pub(crate) provenance: std::cell::RefCell<Option<(ReadingsKey, Provenances)>>,
     /// The images recomputed with measurements' own parameters, kept so moving a measurement or drawing a profile
     /// doesn't recompute the image again (newest last).
     own: std::cell::RefCell<Vec<(OwnKey, Arc<Own>)>>,
@@ -432,6 +451,7 @@ impl Session {
             replaced: 0,
             status: String::new(),
             readings: std::cell::RefCell::default(),
+            provenance: std::cell::RefCell::default(),
             own: std::cell::RefCell::default(),
             picture: std::cell::RefCell::default(),
             drawn: None,
@@ -1381,13 +1401,7 @@ impl Session {
     /// again only when the file, its parameters, the measurements or the uncertainties change.
     pub fn readings(&self) -> Readings {
         let Some(doc) = self.doc.as_ref() else { return Readings::from([]) };
-        let key: ReadingsKey = (
-            self.generation,
-            radiometry_key(doc.t.metadata.radiometry),
-            doc.measurements.clone(),
-            doc.propagation.as_ref().map(|p| p.inputs().to_vec()),
-            self.uncertainties.given(),
-        );
+        let key = self.readings_key(doc);
         let mut cache = self.readings.borrow_mut();
         if let (Some(k), Some(r)) = (&cache.key, &cache.readings)
             && *k == key
@@ -1498,40 +1512,76 @@ impl Session {
         // Each in turn, so where several cover a pixel the last one's is taken. Only each set's propagation is kept,
         // one per distinct set: the recomputed images are let go of once their pixels are taken.
         let mut t = doc.t.clone();
-        let mut layer = vec![0u16; doc.t.celsius().len()];
+        let mut owner = vec![0u16; doc.t.celsius().len()];
+        let mut owners: Vec<(usize, usize)> = Vec::new();
         let mut sets: Vec<String> = Vec::new();
         let mut layers: Vec<Option<Arc<Propagation>>> = Vec::new();
         let w = doc.t.width();
         let h = doc.t.height();
-        for (_, m) in &key.2 {
+        // Taken from the key: positions in the list, so a measurement added or removed ahead makes another picture.
+        for &(i, ref m) in &key.2 {
             let Some(o) = self.own_for(m) else { continue };
+            let Ok(by) = u16::try_from(owners.len() + 1) else { break };
             let set = m.parameters.map(|p| format!("{p:?}")).unwrap_or_default();
             let k = match sets.iter().position(|s| *s == set) {
-                Some(at) => at + 1,
+                Some(at) => at,
                 None => {
                     sets.push(set);
                     layers.push(o.propagation.clone());
-                    layers.len()
+                    layers.len() - 1
                 }
             };
-            let Ok(k) = u16::try_from(k) else { break };
+            owners.push((i, k));
             m.for_each_pixel(&doc.t, |x, y| {
                 // A camera's spot or line may reach past the image: those points have no pixel.
                 if x >= w || y >= h {
                     return;
                 }
                 t.take_pixel(&o.t, x, y);
-                if let Some(l) = layer.get_mut(y * w + x) {
-                    *l = k;
+                if let Some(b) = owner.get_mut(y * w + x) {
+                    *b = by;
                 }
             });
         }
         let picture = (!layers.is_empty()).then(|| {
             let (stats, extremes) = (t.stats(), extremes_of(&t));
-            Arc::new(Picture { t, layer, layers, stats, extremes, uncertainty: std::sync::OnceLock::new() })
+            Arc::new(Picture { t, owner, owners, layers, stats, extremes, uncertainty: std::sync::OnceLock::new() })
         });
         *self.picture.borrow_mut() = Some((key, picture.clone()));
         Some(picture.map_or(ReadBy::Image(&doc.t), ReadBy::Picture))
+    }
+
+    /// Measurement `m` is read with its local parameters (it has some, and they give an image).
+    pub(crate) fn local_image(&self, m: &Measurement) -> bool {
+        self.doc.as_ref().and_then(|d| d.t.metadata.radiometry.filter(|_| d.t.is_radiometric())).zip(m.parameters).is_some_and(|(r, p)| acts(&p, &r))
+    }
+
+    /// What the readings (and where their parameters come from) depend on.
+    pub(crate) fn readings_key(&self, doc: &Doc) -> ReadingsKey {
+        (
+            self.generation,
+            radiometry_key(doc.t.metadata.radiometry),
+            doc.measurements.clone(),
+            doc.propagation.as_ref().map(|p| p.inputs().to_vec()),
+            self.uncertainties.given(),
+        )
+    }
+
+    /// The measurements (by index, ascending) whose local parameters the picture reads some of `m`'s pixels with.
+    pub(crate) fn local_owners(&self, m: &Measurement) -> Vec<usize> {
+        let Some(ReadBy::Picture(pic)) = self.picture() else { return Vec::new() };
+        let (w, h) = (pic.t.width(), pic.t.height());
+        let mut by = std::collections::BTreeSet::new();
+        m.for_each_pixel(&pic.t, |x, y| {
+            // A camera's spot or line may reach past the image: those points have no pixel.
+            if x >= w || y >= h {
+                return;
+            }
+            if let Some(&(i, _)) = pic.owner_at(x, y) {
+                by.insert(i);
+            }
+        });
+        by.into_iter().collect()
     }
 
     /// The uncertainties of a reading on the picture: each pixel's from the parameters it was read with.

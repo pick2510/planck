@@ -62,14 +62,14 @@ pub(crate) fn list() -> Value {
         {
             "name": "inspect",
             "title": "Inspect the open thermogram",
-            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation), the differences between them, the formulas with their values (temperatures in formula_unit, the unit shown), the alarm thresholds (°C) with each measurement's verdict (crossed, clear, undecided, no reading), the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i (give its name too, as `name`, to have the index checked against the folder now); folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
+            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation) and where the parameters it is read with come from (read_with: the file's, changed or local, and the measurements whose local parameters part of it is read with), the differences between them, the formulas with their values (temperatures in formula_unit, the unit shown), the alarm thresholds (°C) with each measurement's verdict (crossed, clear, undecided, no reading), the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i (give its name too, as `name`, to have the index checked against the folder now); folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         },
         {
             "name": "temperature_at",
             "title": "Temperature of one pixel",
-            "description": "The temperature (°C) of one thermal pixel, its raw sensor value where the file has one, and its uncertainty when params.uncertainty set any.",
+            "description": "The temperature (°C) of one thermal pixel, its raw sensor value where the file has one, its uncertainty when params.uncertainty set any, and local_parameters_of: the measurement whose local parameters read it (the one listed last where several cover it), null where the image's parameters read it (the file's, or as params.set changed them).",
             "inputSchema": { "type": "object", "required": ["x", "y"], "properties": {
                 "x": { "type": "integer", "minimum": 0, "description": "From the left, from 0." },
                 "y": { "type": "integer", "minimum": 0, "description": "From the top, from 0." }
@@ -487,6 +487,7 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
     let d = doc(s)?;
     let t = &d.t;
     let readings = s.readings();
+    let provenances = s.provenances();
     let measurements: Vec<Value> = d
         .measurements
         .iter()
@@ -496,8 +497,9 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
             // As the camera stored it, as the saved analysis tells (one moved or renamed here is one's own).
             let camera = t.measurements.iter().any(|f| f.shape == m.shape && f.display_label() == m.display_label());
             // Its own parameters (null: the image's), which its reading and uncertainty are worked out with.
+            // And the parameters it is read with, each with where it comes from.
             json!({ "index": i, "name": m.display_label(), "shape": m.shape, "camera": camera, "parameters": m.parameters,
-                    "celsius": reading, "uncertainty": uncertainty })
+                    "read_with": provenances.get(i).cloned().flatten(), "celsius": reading, "uncertainty": uncertainty })
         })
         .collect();
     // The differences between them, like the measurements export, but each side by its position (as the commands
@@ -577,7 +579,8 @@ fn temperature_at(s: &Session, args: &Map<String, Value>) -> Result<Vec<Value>, 
         (None, true) => Some(None),
         (None, false) => None,
     };
-    pretty(&json!({ "x": x, "y": y, "celsius": c, "raw": t.raw_at(x, y), "uncertainty": budget }))
+    pretty(&json!({ "x": x, "y": y, "celsius": c, "raw": t.raw_at(x, y), "uncertainty": budget,
+                    "local_parameters_of": s.local_parameters_at(x, y) }))
 }
 
 /// The measurement `index` or `name` picks; `None` for neither.

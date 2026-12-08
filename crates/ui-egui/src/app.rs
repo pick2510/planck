@@ -2434,7 +2434,9 @@ impl App {
                     (None, false) => temperature,
                 };
                 tag(painter, pos + vec2(16.0, -12.0), &label, ON_IMAGE_TEXT, area);
-                self.cursor_reading = Some(format!("{label} at {px}, {py}"));
+                // Where local parameters read this pixel, whose.
+                let local = self.session.local_parameters_at(px, py).map(|n| format!(" · local parameters of {n}")).unwrap_or_default();
+                self.cursor_reading = Some(format!("{label} at {px}, {py}{local}"));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
         }

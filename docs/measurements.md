@@ -153,6 +153,25 @@ last) is taken. The picture's temperatures are used throughout:
 A measurement with local parameters that act reads with its own throughout its shape, also where a later one covers
 part of it. While no measurement has local parameters that act, the picture is the image.
 
+### Where a reading's parameters come from
+
+Each measurement tells the parameters its reading is worked out with, and where each comes from:
+
+- **the file's:** as the file stores it;
+- **changed:** the image's, changed from the file's (by hand, a command or a saved analysis), with the file's value;
+- **local:** the measurement's local parameter.
+
+A measurement without local parameters also names the measurements whose local parameters part of it is read with
+(those covering some of its pixels in the picture). The viewer shows what isn't the file's when the pointer rests on
+a reading in the Measurements card ("Read with the file's parameters, except …"). With the pointer on the image, the
+status bar names the measurement whose local parameters the pixel under it is read with ("· local parameters of
+Pipe"); MCP `temperature_at` and `planck-cli at` (`local_parameters_of` in `--json`) tell the same. The
+measurements export's JSON has it as `readWith`, MCP `inspect` as `read_with`, and `planck-cli inspect` as
+`read_with` in `--json` (in its text, a line under each measurement where any parameter isn't the file's or part of
+it is read with another's local parameters). The parameters listed are those `params.set` takes (the window's
+temperature, which acts below a transmission of 1, isn't among them). A file of finished temperatures has no
+parameters to tell.
+
 ## Placing
 
 - A shape added by a command (`measure.add`, `planck-cli inspect --spot/--box/--ellipse/--polygon/--line/--polyline`,
