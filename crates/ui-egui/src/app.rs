@@ -160,8 +160,8 @@ pub struct App {
     open_requested: bool,
     /// In a browser: an emissivity image was asked for; the page shows its file picker for one.
     emissivity_requested: bool,
-    /// In a browser: the file (the session's generation) an emissivity image was asked for, so that one read after
-    /// another file or a saved analysis was given is not imported over it.
+    /// In a browser: the file and analysis (the session's measurements generation) an emissivity image was asked for,
+    /// so that one read after another file opened, or an analysis was applied or reverted, is not imported over it.
     emissivity_for: Option<u64>,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
@@ -1451,7 +1451,7 @@ impl App {
     pub(super) fn import_emissivity_dialog(&mut self) {
         if self.browser {
             self.emissivity_requested = true;
-            self.emissivity_for = Some(self.session.generation());
+            self.emissivity_for = Some(self.session.measurements_generation());
         } else {
             #[cfg(not(target_arch = "wasm32"))]
             self.import_emissivity_dialog_native();
@@ -1465,9 +1465,10 @@ impl App {
 
     /// In a browser: imports the emissivity image the page's picker read, as `mask.importEmissivity` imports a file.
     pub fn import_emissivity(&mut self, name: &str, bytes: &[u8]) {
-        // Asked before another file or a saved analysis was given (while the page read it): not for what is shown now.
-        if self.emissivity_for.take() != Some(self.session.generation()) {
-            self.session.status = format!("error: {name} was picked before another file or analysis was opened; import it again");
+        // Asked before another file opened or an analysis was applied or reverted (while the page read it): not for
+        // what is shown now.
+        if self.emissivity_for.take() != Some(self.session.measurements_generation()) {
+            self.session.status = format!("error: {name} was picked before another file or analysis replaced the one shown; import it again");
             return;
         }
         self.session.status = match self.session.import_emissivity_bytes(name, bytes) {

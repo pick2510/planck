@@ -3516,7 +3516,19 @@ fn in_a_browser_an_emissivity_image_comes_from_the_page_s_picker() {
     h.state_mut().import_emissivity("late.csv", rows.join("\n").as_bytes());
     assert!(h.state().session().status.contains("picked before another file or analysis"), "{}", h.state().session().status);
     assert_eq!(h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.as_str()), Some("saved.csv"));
+    // Read after the file's own analysis was gone back to: the one reverted to stays without one.
     h.state_mut().command("mask.removeEmissivity", &json!(null)).unwrap();
+    h.run_steps(3);
+    pick(&mut h);
+    h.state_mut().command("analysis.revert", &json!(null)).unwrap();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Don't save").click();
+    settle(&mut h);
+    assert!(h.state().session().status.starts_with("Back to the file's own"), "{}", h.state().session().status);
+    let before = h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.clone());
+    h.state_mut().import_emissivity("late.csv", rows.join("\n").as_bytes());
+    assert!(h.state().session().status.contains("picked before another file or analysis"), "{}", h.state().session().status);
+    assert_eq!(h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.clone()), before);
     // A file of another size: said so, nothing changed. (The changes made here are let go.)
     h.state_mut().open_files(vec![("flir_c2.jpg".to_owned(), std::fs::read(testfile("flir_c2.jpg")).unwrap())]);
     settle(&mut h);
