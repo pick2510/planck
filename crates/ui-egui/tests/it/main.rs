@@ -3724,3 +3724,50 @@ fn the_report_window_shrinks_the_page_to_its_blocks_and_takes_any_paper() {
     h.run_steps(2);
     assert_eq!(h.state().session().report_layout().unwrap().pixels(), (1240.0, 1754.0));
 }
+
+#[test]
+fn the_report_windows_measurement_choices_suit_the_block_and_tell_same_names_apart() {
+    use planck_engine::report::Target;
+    // Two camera spots named alike (a camera may give them), and a line.
+    let dir = temp_dir("report-choices");
+    let mut b = fixture::Builder::pattern_with_photo(40, 30, 2.0, (0.0, 0.0));
+    b.tools = vec![
+        fixture::Tool { shown: true, kind: 1, params: vec![5, 6], label: "1".into() },
+        fixture::Tool { shown: true, kind: 1, params: vec![20, 15], label: "1".into() },
+    ];
+    let path = dir.join("c.jpg");
+    std::fs::write(&path, b.jpeg()).unwrap();
+    let mut h = harness(Start { file: Some(path), ..Start::default() });
+    settle(&mut h);
+    let added = h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "2,25;35,25", "name": "Edge" }] }));
+    let blocks = json!([{ "kind": "profile", "at": [10, 10, 90, 60] }, { "kind": "histogram", "at": [10, 80, 90, 60] }]);
+    h.state_mut().command("report.set", &json!({ "layout": { "blocks": blocks } })).unwrap();
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    let names = h.state().session().doc().unwrap().measurements.iter().map(|m| m.display_label()).collect::<Vec<_>>();
+    assert_eq!(names, ["Sp1", "Sp1", "Edge"], "{added:?}");
+    // The profile: lines only.
+    h.get_by_label("Profile").click();
+    h.run_steps(2);
+    h.get_by_label("The profile's measurement").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Sp1 (#1)").is_none() && h.query_by_label("Sp1 (#2)").is_none(), "spots are no profile");
+    // (The popup's: the last of the nodes so named, over the inspector's list.)
+    h.get_all_by_label("Edge").last().unwrap().click();
+    h.run_steps(2);
+    assert_eq!(h.state().session().report_layout().unwrap().blocks[0].measurement, Some(Target::Name("Edge".to_owned())));
+    // The histogram: every measurement; the two named alike told apart, kept by place.
+    // Chosen on the page (the inspector has a Histogram card too): its middle, 50 × 110 mm on A4.
+    let page = h.get_by_label("Report page").rect();
+    let at = page.min + egui::vec2(50.0, 110.0) * (page.width() / 210.0);
+    h.hover_at(at);
+    h.run_steps(1);
+    click_at(&mut h, at);
+    h.run_steps(2);
+    h.get_by_label("The histogram's measurement").click();
+    h.run_steps(2);
+    h.get_by_label("Sp1 (#2)").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session().report_layout().unwrap().blocks[1].measurement, Some(Target::Index(1)));
+    let _ = std::fs::remove_dir_all(&dir);
+}

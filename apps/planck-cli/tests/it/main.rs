@@ -1213,6 +1213,22 @@ fn report_saves_the_page_on_the_paper_asked_and_refuses_bad_flags() {
     let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", template.to_str().unwrap()]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(image::image_dimensions(&out).unwrap(), (2550, 3300));
+    // A paper and a resolution asked for together, whatever the template's: 800 × 800 mm at 100 dpi to A4 at 600.
+    let large = dir().join("large.planck-report.json");
+    std::fs::write(
+        &large,
+        r#"{"planckReport": 1, "paper": {"width": 800, "height": 800}, "dpi": 100, "blocks": [{"kind": "thermal", "at": [10, 10, 100, 80]}]}"#,
+    )
+    .unwrap();
+    let out = dir().join("a4-600.png");
+    let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", large.to_str().unwrap(), "--paper", "a4", "--dpi", "600"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(image::image_dimensions(&out).unwrap(), (4961, 7016));
+    // Fitted likewise: the dpi asked for the fitted page (104 × 84 mm), not the template's 800 mm.
+    let out = dir().join("fit-600.png");
+    let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", large.to_str().unwrap(), "--fit", "2", "--dpi", "600"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(image::image_dimensions(&out).unwrap(), (2457, 1984));
     // Fitted to the template's one block, 2 mm around it: 104 × 84 mm.
     let out = dir().join("fitted.png");
     let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", template.to_str().unwrap(), "--fit", "2"]);

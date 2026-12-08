@@ -263,7 +263,8 @@ fn thermal(s: &Session, c: &mut dyn Surface, r: Rect, labels: bool, pictures: &m
 
 /// A light chequer under what may be transparent.
 fn checker(c: &mut dyn Surface, r: Rect) {
-    let cell: f32 = 2.0;
+    // 2 mm squares, larger on a large picture (at most 200 a side, however small its text is scaled).
+    let cell = 2.0_f32.max(r.w.max(r.h) / 200.0);
     let mut y = r.y;
     let mut row = 0;
     while y < r.bottom() {

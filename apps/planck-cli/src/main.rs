@@ -272,7 +272,7 @@ enum Command {
         /// Every block's text this many times larger, 0.25 to 4 (default: the layout's).
         #[arg(long)]
         text_scale: Option<f32>,
-        /// Shrink the page to its blocks, this many millimetres around them (after --paper): with a template of only
+        /// Shrink the page to its blocks, this many millimetres around them (after --paper, before --dpi): with a template of only
         /// the thermal image and its colour bar, a picture of just those.
         #[arg(long, value_name = "MARGIN_MM")]
         fit: Option<f32>,
@@ -1824,23 +1824,28 @@ fn run(command: Command) -> Result<String, String> {
             if let Some(t) = template {
                 s.load_report_template(&t)?;
             }
-            // The resolution first: a large paper may be possible only at fewer dpi.
-            if let Some(d) = dpi {
-                s.set_report_dpi(d)?;
+            // The paper and the resolution checked together: the paper at the fewest dpi (any paper's page is small
+            // enough there), then the resolution asked for, for the page asked for.
+            // (Fitting likewise: the page checked at the size it is fitted to.)
+            if dpi.is_some() && (paper.is_some() || landscape || fit.is_some()) {
+                s.set_report_dpi(planck_engine::report::MIN_DPI)?;
             }
             if paper.is_some() || landscape {
                 let layout = s.report_layout().ok_or("no file is open")?;
                 let orientation = if landscape { planck_engine::report::Orientation::Landscape } else { layout.orientation };
                 s.set_report_paper(paper.unwrap_or(layout.paper), orientation)?;
             }
+            if let Some(m) = fit {
+                s.fit_report_page(m)?;
+            }
+            if let Some(d) = dpi {
+                s.set_report_dpi(d)?;
+            }
             if let Some(n) = notes {
                 s.set_notes(&n)?;
             }
             if let Some(t) = text_scale {
                 s.set_report_text_scale(t, None)?;
-            }
-            if let Some(m) = fit {
-                s.fit_report_page(m)?;
             }
             s.export_report(&output)?;
             Ok(String::new())

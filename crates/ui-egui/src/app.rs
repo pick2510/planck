@@ -1341,6 +1341,20 @@ impl App {
         }
     }
 
+    /// Runs a command on a file a dialog chose, the path as `params`' `path`: refused in the status bar when the
+    /// path is not text a command can take (a name not in UTF-8). (The system's dialogs only: not in a browser.)
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run_on_path(&mut self, id: &str, path: &std::path::Path, mut params: Value) -> bool {
+        let Some(text) = path.to_str() else {
+            self.session.status = format!("error: {} cannot be used: its name is not UTF-8 text; rename it", path.display());
+            return false;
+        };
+        if let Some(o) = params.as_object_mut() {
+            o.insert("path".to_owned(), Value::String(text.to_owned()));
+        }
+        self.run(id, &params)
+    }
+
     /// Runs a command by id; its outcome goes to the status bar.
     fn run(&mut self, id: &str, params: &Value) -> bool {
         let ok = match self.run_engine(id, params) {
@@ -1519,7 +1533,7 @@ impl App {
             dialog = dialog.set_directory(dir);
         }
         if let Some(path) = dialog.pick_file() {
-            self.run("mask.importEmissivity", &serde_json::json!({ "path": path }));
+            self.run_on_path("mask.importEmissivity", &path, serde_json::json!({}));
         }
     }
 

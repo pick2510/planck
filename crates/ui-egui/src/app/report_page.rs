@@ -4,6 +4,7 @@
 
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use planck_engine::report::{self, Block, Kind, Layout, Orientation, Paper, Target};
+use planck_thermogram::measure::Shape;
 use serde_json::{Value, json};
 
 use super::{App, Export, named};
@@ -30,6 +31,9 @@ pub(super) struct ReportPage {
     /// When the preview was last drawn (seconds, egui's clock): drawn again at most every [`REDRAW`] while the
     /// page keeps changing (a field dragged).
     drawn_at: f64,
+    /// What the page showed when last asked ([`planck_engine::Session::report_fingerprint`]) and when: asked at
+    /// most every [`REDRAW`] (it goes through the whole analysis), at once after a change made here.
+    page: Option<(u64, f64)>,
     /// The block chosen, by its place in the layout.
     selected: Option<usize>,
     /// A block being moved or resized with the pointer.
@@ -57,6 +61,16 @@ struct Drag {
     from: [f32; 4],
     /// Where it is now.
     to: [f32; 4],
+    /// The layout it began on: let go on another (a template come meanwhile), it is dropped.
+    layout: u64,
+}
+
+/// A layout's identity, to tell whether it was replaced.
+fn layout_hash(l: &Layout) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    l.to_json().to_string().hash(&mut h);
+    h.finish()
 }
 
 /// A block kind's name in the window.
@@ -159,6 +173,7 @@ impl App {
             self.report_page.drag = None;
             self.report_page.text = None;
             self.report_page.paper_size = None;
+            self.report_page.page = None;
             self.report_page.shown = self.report_shown();
         }
         let Some(layout) = self.session.report_layout() else {
@@ -206,6 +221,7 @@ impl App {
         if let Some(a) = action {
             self.report_action(a, layout);
             // The page and its outlines drawn as they are now, without waiting for the pointer to move.
+            self.report_page.page = None;
             ctx.request_repaint();
         }
         if !open {
@@ -222,9 +238,22 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, "Report page"));
         // Drawn at the screen's pixels (at most 600 dpi), again when what it shows changed (however it
         // changed: a command, a file dropped, background work done) or the window grew; not while a block is dragged.
-        let k = scale * ui.ctx().pixels_per_point();
-        let page = self.session.report_fingerprint();
+        // (Never more pixels a side than the renderer takes: a long, narrow page.)
+        #[allow(clippy::cast_precision_loss)] // a few thousand
+        let max_side = ui.ctx().input(|i| i.max_texture_side).max(1) as f32;
+        let k = (scale * ui.ctx().pixels_per_point()).min(max_side / pw.max(ph));
         let now = ui.input(|i| i.time);
+        let page = match self.report_page.page {
+            Some((page, at)) if now - at < REDRAW => {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(at + REDRAW - now));
+                page
+            }
+            _ => {
+                let page = self.session.report_fingerprint();
+                self.report_page.page = Some((page, now));
+                page
+            }
+        };
         let redraw = match &self.report_page.texture {
             None => true,
             Some((_, at, shows)) => *shows != page || (k / at - 1.0).abs() > 0.15,
@@ -287,7 +316,8 @@ impl App {
             }
         }
         let clicked = response.clicked().then(|| response.interact_pointer_pos().and_then(hit));
-        let started = if response.drag_started() { response.interact_pointer_pos().and_then(hit) } else { None };
+        // The block where the button went down (the pointer may be over another by the time a drag is told).
+        let started = if response.drag_started() { ui.input(|i| i.pointer.press_origin()).and_then(hit) } else { None };
         if let Some(on) = clicked {
             self.report_page.selected = on.map(|(i, _)| i);
         }
@@ -295,7 +325,7 @@ impl App {
             && let Some(b) = layout.blocks.get(i)
         {
             self.report_page.selected = Some(i);
-            self.report_page.drag = Some(Drag { block: i, resize, from: b.at, to: b.at });
+            self.report_page.drag = Some(Drag { block: i, resize, from: b.at, to: b.at, layout: layout_hash(layout) });
         }
         if let Some(d) = &mut self.report_page.drag {
             if response.dragged()
@@ -306,7 +336,7 @@ impl App {
             if response.drag_stopped() || !ui.input(|i| i.pointer.any_down()) {
                 let d = *d;
                 self.report_page.drag = None;
-                if d.to != d.from {
+                if d.to != d.from && d.layout == layout_hash(layout) {
                     action = Some(Action::Place(d.block, d.to));
                 }
             }
@@ -533,21 +563,43 @@ impl App {
                 }
             }
             Kind::Profile | Kind::Histogram => {
-                let names: Vec<String> = self.session.doc().map(|d| d.measurements.iter().map(|m| m.display_label()).collect()).unwrap_or_default();
+                // (A profile: lines and polylines only.) By name, so a template finds it in another file; by place
+                // where two have the name (as a camera may give them), which a name could not tell apart.
+                let measurements = self.session.doc().map(|d| d.measurements.as_slice()).unwrap_or_default();
+                let labels: Vec<String> = measurements.iter().map(planck_thermogram::measure::Measurement::display_label).collect();
+                let choices: Vec<(Target, String)> = measurements
+                    .iter()
+                    .zip(&labels)
+                    .enumerate()
+                    .filter(|(_, (m, _))| b.kind != Kind::Profile || matches!(m.shape, Shape::Line { .. } | Shape::Polyline { .. }))
+                    .map(|(k, (_, l))| {
+                        // (Alike as the engine finds names: case ignored, in any script.)
+                        if labels.iter().filter(|o| o.to_lowercase() == l.to_lowercase()).count() > 1 {
+                            (Target::Index(k), format!("{l} (#{})", k + 1))
+                        } else {
+                            (Target::Name(l.clone()), l.clone())
+                        }
+                    })
+                    .collect();
                 let none = if b.kind == Kind::Profile { "The first line" } else { "The whole image" };
                 let shown = match &b.measurement {
                     None => none.to_owned(),
-                    Some(Target::Name(n)) => n.clone(),
-                    Some(Target::Index(k)) => names.get(*k).cloned().unwrap_or_else(|| format!("#{k}")),
+                    Some(t) => choices.iter().find(|(c, _)| c == t).map_or_else(
+                        || match t {
+                            Target::Name(n) => n.clone(),
+                            Target::Index(k) => format!("#{}", k + 1),
+                        },
+                        |(_, l)| l.clone(),
+                    ),
                 };
                 let r = egui::ComboBox::from_id_salt("report measurement").selected_text(shown).width(SIDE - 16.0).show_ui(ui, |ui| {
                     if ui.selectable_label(b.measurement.is_none(), none).clicked() {
                         action = Some(Action::Measurement(i, None));
                     }
-                    for n in names {
-                        let on = matches!(&b.measurement, Some(Target::Name(m)) if *m == n);
-                        if ui.selectable_label(on, &n).clicked() {
-                            action = Some(Action::Measurement(i, Some(n)));
+                    for (target, label) in choices {
+                        let on = b.measurement.as_ref() == Some(&target);
+                        if ui.selectable_label(on, &label).clicked() {
+                            action = Some(Action::Measurement(i, Some(target)));
                         }
                     }
                 });
@@ -619,9 +671,9 @@ impl App {
                     self.set_layout(&layout);
                 }
             }
-            Action::Measurement(i, name) => {
+            Action::Measurement(i, target) => {
                 if let Some(b) = layout.blocks.get_mut(i) {
-                    b.measurement = name.map(Target::Name);
+                    b.measurement = target;
                     self.set_layout(&layout);
                 }
             }
@@ -685,7 +737,7 @@ impl App {
             dialog = dialog.set_directory(dir);
         }
         if let Some(path) = dialog.pick_file() {
-            self.run("report.loadTemplate", &json!({ "path": path }));
+            self.run_on_path("report.loadTemplate", &path, json!({}));
         }
     }
 
@@ -718,7 +770,7 @@ impl App {
         }
         // A name not ending in .planck-report.json, or a file that isn't a template, is refused by the command.
         if let Some(path) = dialog.save_file() {
-            self.run("report.saveTemplate", &json!({ "path": path }));
+            self.run_on_path("report.saveTemplate", &path, json!({}));
         }
     }
 
@@ -757,7 +809,7 @@ enum Action {
     /// A block to `[x, y, w, h]`.
     Place(usize, [f32; 4]),
     Labels(usize, bool),
-    Measurement(usize, Option<String>),
+    Measurement(usize, Option<Target>),
     Add(Kind),
     Front(usize),
     Remove(usize),

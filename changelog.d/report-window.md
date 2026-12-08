@@ -10,4 +10,5 @@
   blocks now follow the view's edges and Smooth pixels too. A default layout for files
   without one of their own: `report.setDefault`, kept in the viewer's settings (`reportTemplate`). The blocks now
   draw through one interface in millimetres (pixels from `report::raster`), so a PDF can later give the same page as
-  vectors; the colour bar is one picture instead of hundreds of slivers. Changed defaults: none.
+  vectors; the colour bar is one picture instead of hundreds of slivers. Changed defaults: the report's thermal
+  image follows the view's edges and Smooth pixels (before: always without edges, each pixel sharp).
