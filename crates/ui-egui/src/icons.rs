@@ -56,6 +56,7 @@ pub enum Icon {
     ExportTemperatures,
     Uncertainty,
     ExportUncertainty,
+    ExportHumidity,
     ExportMeasurements,
     SaveAnalysis,
     ApplyAnalysis,
@@ -76,7 +77,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 57] = [
+    pub const ALL: [Icon; 58] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -118,6 +119,7 @@ impl Icon {
         Icon::ExportTemperatures,
         Icon::Uncertainty,
         Icon::ExportUncertainty,
+        Icon::ExportHumidity,
         Icon::ExportMeasurements,
         Icon::SaveAnalysis,
         Icon::ApplyAnalysis,
@@ -887,6 +889,19 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.line(&[(10.25, 6.75), (10.25, 12.25)], ACTION, c.ink);
             g.line(&[(7.5, 15.0), (13.0, 15.0)], ACTION, c.ink);
             g.disc(4.0, 15.0, 1.6, a2, true);
+            g.arrow((12.5, 7.0), (18.8, 0.8));
+        }
+        Icon::ExportHumidity => {
+            // The surface humidity, leaving: a sheet with a % on it, and a drop of water in front.
+            g.page(5.0, 3.5, 16.0, 18.0);
+            g.line(&[(8.0, 15.5), (13.0, 7.5)], OUTLINE * 1.4, c.ink);
+            g.ring(8.6, 8.6, 1.2, OUTLINE, c.ink);
+            g.ring(12.4, 14.4, 1.2, OUTLINE, c.ink);
+            // The drop: a point above a round bottom.
+            let mut drop = vec![(3.8, 8.2)];
+            drop.extend(Grid::arc_points(3.8, 15.0, 2.8, -0.3, PI + 0.3));
+            drop.reverse();
+            g.face(&drop, g.cold());
             g.arrow((12.5, 7.0), (18.8, 0.8));
         }
         Icon::ExportMeasurements => {

@@ -25,6 +25,7 @@ pub mod emissivity;
 pub mod flir;
 pub mod formula;
 pub mod histogram;
+pub mod humidity;
 pub mod infratec;
 pub mod measure;
 pub mod palette;
@@ -453,8 +454,8 @@ fn probe_reader<R: std::io::Read + std::io::Seek>(mut f: R, len: u64, bmt: bool)
     let Ok(n) = f.read(&mut head) else { return false };
     let head = head.get(..n).unwrap_or_default();
     if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
-        // planck's uncertainty map is passed over like an ordinary image: it holds no temperatures.
-        return !plain::is_uncertainty_map(f);
+        // planck's maps of other quantities are passed over like an ordinary image: they hold no temperatures.
+        return plain::map_of(f).is_none();
     }
     if head.starts_with(b"FFF\0") || head.starts_with(infratec::MAGIC) {
         return true;

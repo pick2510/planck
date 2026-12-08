@@ -1,0 +1,17 @@
+# The inside climate on the FLIR sample, light theme: 20 °C and 55 % given in the Climate card (dew point shown), a box
+# Wall with formulas reading its coldest pixel's surface humidity and the dew point, and the pointer giving a pixel's
+# surface humidity in the status bar; the Export tab shows Surface humidity….
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "light"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "climate.set", "params": {"air": 20, "humidity": 55}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [4, 28, 50, 28], "name": "Wall"}]}}
+{"cmd": "measure.addFormula", "params": {"name": "RHmax", "formula": "Wall.surfaceRh"}}
+{"cmd": "measure.addFormula", "params": {"name": "Margin", "formula": "Wall.min - dewPoint"}}
+{"cmd": "ui.card", "params": {"card": "image", "on": false}}
+{"cmd": "ui.card", "params": {"card": "histogram", "on": false}}
+{"cmd": "ui.card", "params": {"card": "parameters", "on": false}}
+{"click": "Export", "role": "tab"}
+{"steps": 3}
+{"hover": [330, 560]}
+{"steps": 3}
+{"shot": "climate-light.png"}

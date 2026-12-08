@@ -1347,6 +1347,10 @@ struct Inspect<'a> {
     /// gives an emissivity and their range.
     #[serde(skip_serializing_if = "Option::is_none")]
     emissivity_image: Option<EmissivityImageReport>,
+    /// The inside climate (from the file's saved analysis): air °C, humidity %, and its dew point °C (null below the
+    /// formula's range).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    climate: Option<serde_json::Value>,
     /// The standard uncertainties assumed for the parameters, with --u-….
     #[serde(skip_serializing_if = "Option::is_none")]
     uncertainties: Option<Uncertainties>,
@@ -1534,6 +1538,7 @@ fn run(command: Command) -> Result<String, String> {
                         max: range.map(|r| r.1),
                     }
                 }),
+                climate: d.climate.as_ref().map(planck_engine::climate::inspect_json),
                 uncertainties: u.uncertainties(),
                 size: (sized || scale.is_ok() || !d.size.is_empty()).then(|| planck_engine::size::scale_json(&scale, &d.size)),
             };
@@ -1576,9 +1581,14 @@ fn run(command: Command) -> Result<String, String> {
                     /// The emissivity the emissivity image gives this pixel, where that reads it; absent elsewhere.
                     #[serde(skip_serializing_if = "Option::is_none")]
                     emissivity_image: Option<f32>,
+                    /// The inside air's relative humidity (%) at this pixel's surface, with the saved analysis's
+                    /// climate; absent without one.
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    surface_humidity: Option<f64>,
                 }
                 let (local_parameters_of, mask) = (s.local_parameters_at(x, y), s.mask_at(x, y));
                 let emissivity_image = s.emissivity_image_at(x, y);
+                let surface_humidity = s.surface_humidity_at(x, y);
                 json(&At {
                     x,
                     y,
@@ -1590,6 +1600,7 @@ fn run(command: Command) -> Result<String, String> {
                     local_parameters_of,
                     mask,
                     emissivity_image,
+                    surface_humidity,
                 })
             } else {
                 let text = match budget {
@@ -1597,13 +1608,17 @@ fn run(command: Command) -> Result<String, String> {
                     Some(None) => format!("{} ± unknown (a moved parameter leaves this pixel without a temperature)", unit.format(Some(c))),
                     None => unit.format(Some(c)),
                 };
-                Ok(match (s.local_parameters_at(x, y), s.mask_at(x, y)) {
+                let text = match (s.local_parameters_at(x, y), s.mask_at(x, y)) {
                     (Some(n), _) => format!("{text}\nread with the local parameters of {n}"),
                     (None, Some(n)) => format!("{text}\nread with the mask's region {n}"),
                     (None, None) => match s.emissivity_image_at(x, y) {
                         Some(e) => format!("{text}\nread with the emissivity image's {e:.3}"),
                         None => text,
                     },
+                };
+                Ok(match s.surface_humidity_at(x, y) {
+                    Some(h) => format!("{text}\nsurface humidity {h:.0} % with the inside climate"),
+                    None => text,
                 })
             }
         }
@@ -2072,6 +2087,9 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
     }
     if let Some(e) = &d.emissivity {
         lines.push(planck_engine::emissivity::describe(e).replacen("Emissivity image", "emissivity image", 1));
+    }
+    if let Some(c) = &d.climate {
+        lines.push(format!("inside climate: {} °C, {} %, {}", c.air_c, c.humidity_pct, planck_engine::climate::dew_point_text(c)));
     }
     for (t, verdicts) in s.alarms() {
         let each: Vec<String> =

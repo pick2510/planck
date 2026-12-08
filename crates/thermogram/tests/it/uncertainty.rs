@@ -393,3 +393,17 @@ fn a_big_endian_map_and_a_real_export_are_known_too() {
     assert!(read_tiff(&bytes).is_err());
     assert!(planck_thermogram::probe_bytes("t.tiff", &planck_thermogram::plain::tiff_bytes(&t).unwrap()));
 }
+
+#[test]
+fn the_surface_humidity_map_is_known_by_its_marker_and_never_read_as_temperatures() {
+    use planck_thermogram::plain::{Map, map_of, map_tiff_bytes, read_tiff, read_uncertainty_tiff};
+    let t = planck_thermogram::Thermogram::new(2, 1, vec![55.0, 101.5], planck_thermogram::SourceFormat::Tiff).unwrap();
+    let b = map_tiff_bytes(&t, Map::SurfaceHumidity).unwrap();
+    assert_eq!(map_of(std::io::Cursor::new(&b)), Some(Map::SurfaceHumidity));
+    assert!(read_tiff(&b).unwrap_err().to_string().contains("surface humidity map"));
+    assert!(read_uncertainty_tiff(&b).is_err());
+    assert!(!planck_thermogram::probe_bytes("h.tif", &b));
+    let u = map_tiff_bytes(&t, Map::Uncertainty).unwrap();
+    assert_eq!(map_of(std::io::Cursor::new(&u)), Some(Map::Uncertainty));
+    assert_eq!(read_uncertainty_tiff(&u).unwrap().at(1, 0), Some(101.5));
+}

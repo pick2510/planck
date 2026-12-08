@@ -740,6 +740,13 @@ impl App {
                 }
             });
         }
+        if self.session.climate().is_some() {
+            self.group(ui, "Surface humidity", |this, ui| {
+                if this.button(ui, Size::Big, "export.surfaceHumidity", Icon::ExportHumidity, "Surface\nhumidity…") {
+                    this.export_dialog(Export::Humidity);
+                }
+            });
+        }
         self.group(ui, "Measurements", |this, ui| {
             if this.button(ui, Size::Big, "export.measurements", Icon::ExportMeasurements, "Measure-\nments…") {
                 this.export_dialog(Export::Measurements);
@@ -823,6 +830,7 @@ impl App {
             Export::Picture => ("Save the picture", self.picture_format),
             Export::Temperatures => ("Save the temperatures", self.temperature_format),
             Export::Uncertainty => ("Save the uncertainty map", ExportFormat::Uncertainty),
+            Export::Humidity => ("Save the surface humidity map", self.humidity_format),
             Export::Measurements => ("Save the measurements' statistics", self.measurements_format),
         };
         let csv = ExportFormat::is_csv;
@@ -874,6 +882,7 @@ impl App {
             Export::Picture => self.picture_format = picked,
             Export::Temperatures => self.temperature_format = picked,
             Export::Measurements => self.measurements_format = picked,
+            Export::Humidity => self.humidity_format = picked,
             Export::Uncertainty => {}
         }
         if save {

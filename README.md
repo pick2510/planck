@@ -57,7 +57,9 @@ file, and hovering it says why).*
   colour bar, and undecided where the limit lies within the reading's uncertainty
   ([alarms](docs/measurements.md#alarms)). With the lens's field of view and the object distance, from the file or
   typed in the card's Size line, each measurement's hover text gives its length or area on the object
-  ([size](docs/measurements.md#size)). Drag a spot, or a box's border or
+  ([size](docs/measurements.md#size)). With the inside air's temperature and humidity typed in the Climate card, the
+  dew point, each surface's relative humidity under the pointer, the formulas' `dewPoint` and `.surfaceRh`, and a
+  surface humidity map to export ([building physics](docs/building.md)). Drag a spot, or a box's border or
   label, to move it; drag a box's corner to resize it. This works for the camera's boxes too, in the Thermal and
   Overlay views, for every file planck opens. Click a measurement on the image or its name in the inspector to select
   it (Measure tab: Rename, Remove); click its name in the inspector to rename it (Enter or clicking elsewhere applies

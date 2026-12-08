@@ -1,5 +1,5 @@
 //! The inspector: a pane of cards about the open file (image and colour bar, measurements, histogram, parameters,
-//! camera, notes). The ribbon holds the controls for the view; the inspector what belongs to the file.
+//! climate, camera, notes). The ribbon holds the controls for the view; the inspector what belongs to the file.
 
 use eframe::egui::{self, Sense, vec2};
 use planck_thermogram::Radiometry;
@@ -920,6 +920,31 @@ impl App {
             }
         }
 
+        // The inside climate, given by hand: closed until one is given (it is for buildings), then open.
+        let mut set_climate: Option<Value> = None;
+        let mut clear_climate = false;
+        if !hidden.contains(&Card::Climate) {
+            let climate = doc.climate;
+            ui.add_space(4.0);
+            // One id whether or not a climate is given, so a field keeps its focus as its first edit gives one. Opened
+            // as one comes (an edit, Set, a command, a saved analysis), closed as it goes; else left to the user.
+            let given = egui::Id::unique("climate card given");
+            let was = ui.data(|d| d.get_temp::<bool>(given));
+            ui.data_mut(|d| d.insert_temp(given, climate.is_some()));
+            let open = match (was, climate.is_some()) {
+                (Some(false) | None, true) => Some(true),
+                (Some(true), false) => Some(false),
+                _ => None,
+            };
+            egui::CollapsingHeader::new(egui::RichText::new("Climate").strong().color(tk.accent))
+                .id_salt("climate")
+                .default_open(climate.is_some())
+                .open(open)
+                .show(ui, |ui| climate_card(ui, climate, unit, &mut set_climate, &mut clear_climate, &tk))
+                .header_response
+                .on_hover_text("The inside air for building physics: its dew point, and the relative humidity it has at each surface");
+        }
+
         // Camera and file.
         let m = &t.metadata;
         let fields: Vec<(&str, String)> = [
@@ -1083,6 +1108,12 @@ impl App {
         // A local parameter typed for the measurement at its index before a removal moves those after it.
         if let Some(change) = own_edit {
             self.run("measure.setParameters", &change);
+        }
+        if let Some(p) = set_climate {
+            self.run("climate.set", &p);
+        }
+        if clear_climate {
+            self.run("climate.clear", &Value::Null);
         }
         if let Some((id, p)) = mask_edit {
             self.run(id, &p);
@@ -1465,6 +1496,88 @@ fn size_line(
             None => {}
         }
     });
+}
+
+/// The Climate card: the inside air's temperature (°C) and relative humidity (%), each a field, and the dew point.
+/// Given both at once. Without one, the fields start at 20 °C and 50 %: a field changed, or Set, gives what they show.
+fn climate_card(
+    ui: &mut egui::Ui,
+    climate: Option<planck_thermogram::humidity::Climate>,
+    unit: Unit,
+    set: &mut Option<Value>,
+    clear: &mut bool,
+    tk: &theme::Tokens,
+) {
+    use planck_thermogram::humidity::{HIGHEST_C, LOWEST_C};
+    let (air_c, mut rh) = climate.map_or((20.0, 50.0), |c| (c.air_c, c.humidity_pct));
+    // In the unit shown; given in °C.
+    let mut air = unit.from_celsius_f64(air_c);
+    let range = unit.from_celsius_f64(LOWEST_C)..=unit.from_celsius_f64(HIGHEST_C);
+    // What the fields show, in °C and %, if it is a climate.
+    let valid = |air: f64, rh: f64| {
+        ((LOWEST_C..=HIGHEST_C).contains(&air) && rh > 0.0 && rh <= 100.0)
+            .then(|| json!({ "air": (air * 1e6).round() / 1e6, "humidity": (rh * 1e6).round() / 1e6 }))
+    };
+    let shown = egui::Grid::new("climate").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+        ui.label("Inside air");
+        let r = ui.add(
+            egui::DragValue::new(&mut air)
+                .speed(0.1)
+                .range(range)
+                .clamp_existing_to_range(false)
+                .max_decimals(2)
+                .suffix(format!(" {}", unit.symbol())),
+        );
+        let r = named(r, "Inside air temperature").on_hover_text(format!(
+            "The inside air's temperature (from {} to {}, the dew point formula's range)",
+            unit.format(Some(-40.0)),
+            unit.format(Some(50.0))
+        ));
+        let air = unit.to_celsius_f64(air);
+        let changed_air = r.changed();
+        ui.end_row();
+        ui.label("Humidity");
+        let r = ui.add(egui::DragValue::new(&mut rh).speed(0.5).range(1.0..=100.0).clamp_existing_to_range(false).max_decimals(1).suffix(" %"));
+        let r = named(r, "Inside relative humidity").on_hover_text("The inside air's relative humidity, %");
+        let shown = valid(air, rh);
+        if (changed_air || r.changed())
+            && let Some(v) = &shown
+        {
+            *set = Some(v.clone());
+        }
+        ui.end_row();
+        shown
+    });
+    match climate {
+        Some(c) => {
+            ui.horizontal(|ui| {
+                let text = match c.dew_point_c() {
+                    #[allow(clippy::cast_possible_truncation)] // shown as a temperature is
+                    Some(d) => format!("Dew point {}", unit.format(Some(d as f32))),
+                    None => planck_engine::climate::dew_point_text(&c).replacen("dew point", "Dew point", 1),
+                };
+                ui.label(text);
+                if named(ui.small_button("✕"), "Remove the inside climate").on_hover_text("Remove the inside climate").clicked() {
+                    *clear = true;
+                }
+            });
+            ui.label(
+                egui::RichText::new("The surface humidity under the pointer is shown in the status bar; formulas read dewPoint and .surfaceRh")
+                    .color(tk.muted)
+                    .size(11.0),
+            );
+        }
+        None => {
+            ui.horizontal(|ui| {
+                let given =
+                    ui.add_enabled(shown.inner.is_some(), egui::Button::new("Set")).on_hover_text("Give the inside air as the fields show it");
+                if named(given, "Set the inside climate").clicked() {
+                    *set = shown.inner.clone();
+                }
+                ui.label(egui::RichText::new("the inside air, to see the dew point and each surface's humidity").color(tk.muted).size(11.0));
+            });
+        }
+    }
 }
 
 impl App {

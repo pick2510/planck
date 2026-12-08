@@ -276,11 +276,16 @@ What a formula reads:
     ellipse or polygon), in square metres. Both come from its [size](#size), whatever the unit shown, and have no
     value without one (no field of view or distance) or for another shape (a spot has neither). A measurement with
     its own distance is sized at that distance. They need no temperature;
+  - `surfaceRh`: the inside air's relative humidity (%) at the measurement's coldest pixel, the highest it reaches
+    there, with the inside climate ([building physics](building.md)); no value without one, or where that pixel is
+    outside −40 to 50 °C (the formula's range);
   - a measurement without `.STAT` is its `max` (a spot's every temperature statistic is its one temperature).
 - **a parameter of the file**: `emissivity`, `distance` (m), `reflected`, `air` and `windowTemperature`
   (temperatures, as above), `humidity` (%), `window` (the window's transmission, 0 to 1). A file of temperatures
   has none. These are the image's, also in a formula about a measurement with local parameters (its readings are
   read with those).
+- **the inside climate**, given by hand ([building physics](building.md)): `insideAir` (a temperature, as above),
+  `insideHumidity` (%) and `dewPoint` (a temperature). No value without one; any file can have one.
 - **a formula above it**, by its name or `f[i]` (from 0). A formula cannot use itself or one below it, so there are
   no cycles.
 - **functions**: `abs(x)`, `sqrt(x)`, `pow(x, y)`, and `min`, `max` and `avg` of 1 to 100 values.
@@ -305,7 +310,8 @@ formulaRef  = ( "f" | "F" ) , "[" , index , "]" ;
 name        = identifier | quoted ;
 identifier  = ( letter | "_" ) , { letter | digit | "_" } ;    (* letter: any Unicode letter; digit: 0-9 *)
 quoted      = '"' , { character - '"' | '""' } , '"' ;          (* "" stands for one " *)
-statistic   = "max" | "min" | "mean" | "median" | "p5" | "p95" | "std" | "var" | "pixels" | "length" | "area" ;
+statistic   = "max" | "min" | "mean" | "median" | "p5" | "p95" | "std" | "var" | "pixels" | "length" | "area"
+            | "surfaceRh" ;
 function    = "abs" | "sqrt" | "pow" | "min" | "max" | "avg" ;
 number      = digits , [ "." , [ digits ] ] , [ exponent ]
             | "." , digits , [ exponent ] ;
@@ -324,6 +330,12 @@ Rules that the grammar does not express:
   `air` is `"air"`. Any other name, bare or quoted, is the one measurement or formula above with that name; a name
   that two of them share is refused (write `m[i]` or `f[i]`), as is one that none has. A name that is not an
   identifier (`Box 1`, `Pipe - in`) is written in quotes.
+- The parameters' names are those above: the file's and the inside climate's. A new formula can't be named as a
+  parameter. A saved formula refers to measurements, formulas and parameters by place, so it reads back whatever they
+  are named. One saved with `insideAir`, `insideHumidity` or `dewPoint` as its name (by planck 0.2 or earlier, before
+  these were parameters) keeps it, and other formulas show it in quotes (`"dewPoint"`), as typed text must too;
+  saved with an older parameter's name (`air`), it is refused, as it always was.
+  A *measurement* so named is likewise written in quotes: bare, the name is the parameter.
 - At most 1000 tokens (numbers, names, operators, brackets, commas: a count that is the same however the formula is
   shown or saved), nested at most 64 deep (brackets, function calls, signs, powers), and at most 500 formulas.
 - A formula has **no value** where something it reads has none: a measurement without a temperature (or, for

@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use crate::humidity::Climate;
 use crate::measure::{MAX_LABEL, Reading, check_name};
 use crate::radiometry::Radiometry;
 use crate::size::Size;
@@ -44,10 +45,13 @@ pub enum Quantity {
     Length,
     /// A region's area on the object, square metres (none for a spot or a line, or without a size).
     Area,
+    /// The inside air's relative humidity at the measurement's coldest pixel (the highest it reaches there), per
+    /// cent; none without the inside climate (`docs/building.md`).
+    SurfaceRh,
 }
 
 impl Quantity {
-    pub const ALL: [Quantity; 11] = [
+    pub const ALL: [Quantity; 12] = [
         Quantity::Max,
         Quantity::Min,
         Quantity::Mean,
@@ -59,6 +63,7 @@ impl Quantity {
         Quantity::Pixels,
         Quantity::Length,
         Quantity::Area,
+        Quantity::SurfaceRh,
     ];
 
     pub fn id(self) -> &'static str {
@@ -74,6 +79,7 @@ impl Quantity {
             Quantity::Pixels => "pixels",
             Quantity::Length => "length",
             Quantity::Area => "area",
+            Quantity::SurfaceRh => "surfaceRh",
         }
     }
 
@@ -102,6 +108,7 @@ impl Quantity {
             Quantity::Std => f64::from(r.std_dev) * span,
             Quantity::Var => f64::from(r.variance) * span * span,
             Quantity::Pixels => r.pixels as f64,
+            Quantity::SurfaceRh => x.climate?.surface_humidity_pct(r.min.into())?,
             Quantity::Length | Quantity::Area => return None,
         })
     }
@@ -132,11 +139,34 @@ pub enum Param {
     Window,
     /// A temperature.
     WindowTemperature,
+    /// The inside air's temperature, given by hand (`docs/building.md`).
+    InsideAir,
+    /// The inside air's relative humidity, per cent, given by hand.
+    InsideHumidity,
+    /// The inside air's dew point, a temperature.
+    DewPoint,
 }
 
 impl Param {
-    pub const ALL: [Param; 7] =
-        [Param::Emissivity, Param::Distance, Param::Reflected, Param::Air, Param::Humidity, Param::Window, Param::WindowTemperature];
+    /// One of the inside climate's (added in planck 0.3, so a formula saved before may carry its name).
+    pub fn is_climate(self) -> bool {
+        matches!(self, Param::InsideAir | Param::InsideHumidity | Param::DewPoint)
+    }
+}
+
+impl Param {
+    pub const ALL: [Param; 10] = [
+        Param::Emissivity,
+        Param::Distance,
+        Param::Reflected,
+        Param::Air,
+        Param::Humidity,
+        Param::Window,
+        Param::WindowTemperature,
+        Param::InsideAir,
+        Param::InsideHumidity,
+        Param::DewPoint,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -147,6 +177,9 @@ impl Param {
             Param::Humidity => "humidity",
             Param::Window => "window",
             Param::WindowTemperature => "windowTemperature",
+            Param::InsideAir => "insideAir",
+            Param::InsideHumidity => "insideHumidity",
+            Param::DewPoint => "dewPoint",
         }
     }
 
@@ -155,8 +188,19 @@ impl Param {
         Param::ALL.into_iter().find(|p| p.id().eq_ignore_ascii_case(name))
     }
 
-    fn of(self, r: &Radiometry, unit: Unit) -> f64 {
-        match self {
+    /// Its value: the file's parameters' (none without them), or the inside climate's (none without it).
+    fn of(self, x: &Inputs) -> Option<f64> {
+        let unit = x.unit;
+        if let Some(v) = match self {
+            Param::InsideAir => Some(x.climate.map(|c| temperature(c.air_c, unit))),
+            Param::InsideHumidity => Some(x.climate.map(|c| c.humidity_pct)),
+            Param::DewPoint => Some(x.climate.and_then(|c| c.dew_point_c()).map(|t| temperature(t, unit))),
+            _ => None,
+        } {
+            return v;
+        }
+        let r = x.parameters?;
+        Some(match self {
             Param::Emissivity => r.emissivity,
             Param::Distance => r.distance_m,
             Param::Reflected => temperature(r.reflected_c, unit),
@@ -164,7 +208,8 @@ impl Param {
             Param::Humidity => r.humidity * 100.0,
             Param::Window => r.window_transmission,
             Param::WindowTemperature => temperature(r.window_c, unit),
-        }
+            Param::InsideAir | Param::InsideHumidity | Param::DewPoint => return None,
+        })
     }
 }
 
@@ -424,6 +469,8 @@ pub struct Inputs<'a> {
     pub readings: &'a [Option<Reading>],
     pub sizes: &'a [Option<(Size, f64)>],
     pub parameters: Option<&'a Radiometry>,
+    /// The inside air, given by hand (`None` without it).
+    pub climate: Option<&'a Climate>,
     pub unit: Unit,
 }
 
@@ -573,7 +620,7 @@ impl Expr {
             }
             Expr::Measurement { index, stat } => stat.unwrap_or(Quantity::Max).of(*index, x)?,
             Expr::Formula(index) => formulas.get(*index).copied().flatten()?,
-            Expr::Param(p) => p.of(x.parameters?, x.unit),
+            Expr::Param(p) => p.of(x)?,
         };
         Some(v).filter(|v| v.is_finite())
     }
@@ -647,6 +694,24 @@ pub fn check_formula_name(name: &str, index: usize, formulas: &[String], measure
     if Param::parse(&name).is_some() {
         return Err(format!("{} is a parameter's name", cut(&name)));
     }
+    check_names_free(name, index, formulas, measurements)
+}
+
+/// [`check_formula_name`] for a formula read from a saved analysis: the name of a parameter added since planck 0.2
+/// ([`Param::is_climate`]: `insideAir`, `insideHumidity`, `dewPoint`) is kept, so an analysis saved before it was a
+/// parameter's still opens. Saved formulas refer to each other by place, so such a name reads back as itself; typed,
+/// it is the parameter's, and the formula is written `f[i]` or in quotes. Another parameter's name never was a
+/// formula's: refused as when typed.
+pub fn check_saved_formula_name(name: &str, index: usize, formulas: &[String], measurements: &[String]) -> Result<String, String> {
+    let name = check_name(name)?;
+    if Param::parse(&name).is_some_and(|p| !p.is_climate()) {
+        return Err(format!("{} is a parameter's name", cut(&name)));
+    }
+    check_names_free(name, index, formulas, measurements)
+}
+
+/// `name` unique among the formulas but `index`, and not a measurement's (ignoring case).
+fn check_names_free(name: String, index: usize, formulas: &[String], measurements: &[String]) -> Result<String, String> {
     let key = name.to_lowercase();
     if formulas.iter().enumerate().any(|(i, f)| i != index && f.to_lowercase() == key) {
         return Err(format!("{} is already a formula's name", cut(&name)));
@@ -959,13 +1024,16 @@ impl Parser<'_> {
             self.at += 1;
             let Some((Tok::Ident(id), id_at)) = self.peek().cloned() else {
                 return Err(format!(
-                    "at character {}: a statistic follows the \".\" (max, min, mean, median, p5, p95, std, var, pixels, length or area)",
+                    "at character {}: a statistic follows the \".\" (max, min, mean, median, p5, p95, std, var, pixels, length, area or surfaceRh)",
                     self.here()
                 ));
             };
             self.at += 1;
             let q = Quantity::parse(&id).ok_or_else(|| {
-                format!("at character {id_at}: {} is no statistic (max, min, mean, median, p5, p95, std, var, pixels, length or area are)", cut(&id))
+                format!(
+                    "at character {id_at}: {} is no statistic (max, min, mean, median, p5, p95, std, var, pixels, length, area or surfaceRh are)",
+                    cut(&id)
+                )
             })?;
             Some(q)
         } else {
