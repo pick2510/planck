@@ -649,6 +649,7 @@ impl Session {
         if let Some(doc) = self.doc.as_mut() {
             doc.applied = None;
         }
+        self.follow_picture();
         self.replaced = self.replaced.wrapping_add(1);
         Ok(format!("Back to the file's own measurements and settings{}", self.uncertainty_note()))
     }
@@ -986,6 +987,8 @@ impl Session {
             doc.thresholds = p.thresholds;
         }
         self.invalidate();
+        // Its measurements' local parameters make the picture: a range following the image follows that.
+        self.follow_picture();
         Ok(())
     }
 

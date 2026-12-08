@@ -1042,7 +1042,8 @@ fn run(command: Command) -> Result<String, String> {
                 width: t.width(),
                 height: t.height(),
                 radiometric: t.is_radiometric(),
-                stats_celsius: t.stats(),
+                // The picture's: local parameters where measurements have them.
+                stats_celsius: s.picture_stats(),
                 visible_photo: t.visible.as_ref().map(|p| (p.width(), p.height())),
                 metadata: &t.metadata,
                 measurements: d
@@ -1060,7 +1061,7 @@ fn run(command: Command) -> Result<String, String> {
                         histogram: bins.map(|b| s.read_by(m).and_then(|t| m.histogram(&t, b))),
                     })
                     .collect(),
-                histogram_celsius: bins.map(|b| histogram::image(t, b)),
+                histogram_celsius: bins.map(|b| s.histogram(None, b).map(|h| (*h).clone())),
                 differences: s
                     .differences()
                     .into_iter()
@@ -1083,9 +1084,14 @@ fn run(command: Command) -> Result<String, String> {
             if x >= t.width() || y >= t.height() {
                 return Err(format!("pixel ({x}, {y}) is outside the {}×{} image", t.width(), t.height()));
             }
-            let c = t.at(x, y).ok_or_else(|| format!("no temperature at ({x}, {y})"))?;
+            // What is shown there: read with a measurement's local parameters inside it.
+            let c = s.temperature_at(x, y).ok_or_else(|| format!("no temperature at ({x}, {y})"))?;
             // With --u-…: the budget, or `None` where a moved input leaves the pixel without a temperature both ways.
-            let budget = doc(&s)?.propagation.as_ref().map(|p| p.at(t, x, y));
+            let budget = match (s.uncertainty_at(x, y), doc(&s)?.propagation.is_some()) {
+                (Some(b), _) => Some(Some(b)),
+                (None, true) => Some(None),
+                (None, false) => None,
+            };
             if as_json {
                 #[derive(Serialize)]
                 struct At {
@@ -1141,7 +1147,8 @@ fn run(command: Command) -> Result<String, String> {
             let saved = *s.view();
             let saved_range = (analysed && !saved.auto_range).then_some(saved.range);
             let d = doc(&s)?;
-            let (lo, hi) = match (mode, d.t.stats(), saved_range) {
+            // The range of the temperatures shown (local parameters where measurements have them).
+            let (lo, hi) = match (mode, s.picture_stats(), saved_range) {
                 (Mode::Visible, ..) => (0.0, 1.0),
                 (_, _, Some((l, h))) => (min.unwrap_or(l), max.unwrap_or(h)),
                 (_, Some(stats), None) => (min.unwrap_or(stats.min), max.unwrap_or(stats.max)),
@@ -1424,11 +1431,11 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
     let (t, measurements) = (&d.t, &d.measurements);
     let mut lines = vec![format!("format: {}", t.format.label()), format!("size: {} × {} px", t.width(), t.height())];
     let c = |v: f32| Unit::Celsius.format(Some(v));
-    match t.stats() {
+    match s.picture_stats() {
         Some(s) => lines.push(format!("temperature: min {}, max {}, mean {}", c(s.min), c(s.max), c(s.mean))),
         None => lines.push("temperature: none".to_owned()),
     }
-    if let Some(h) = bins.and_then(|b| histogram::image(t, b)) {
+    if let Some(h) = bins.and_then(|b| s.histogram(None, b)) {
         lines.push(format!("temperature {}", histogram_text(&h)));
     }
     if let Some(p) = &t.visible {

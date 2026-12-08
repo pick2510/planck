@@ -196,18 +196,7 @@ impl Doc {
 
     fn refresh_stats(&mut self) {
         self.stats = self.t.stats();
-        let w = self.t.width().max(1);
-        let mut cold: Option<(usize, f32)> = None;
-        let mut hot: Option<(usize, f32)> = None;
-        for (i, &c) in self.t.celsius().iter().enumerate().filter(|(_, c)| c.is_finite()) {
-            if cold.is_none_or(|(_, v)| c < v) {
-                cold = Some((i, c));
-            }
-            if hot.is_none_or(|(_, v)| c > v) {
-                hot = Some((i, c));
-            }
-        }
-        self.extremes = cold.zip(hot).map(|((ci, _), (hi, _))| ((ci % w, ci / w), (hi % w, hi / w)));
+        self.extremes = extremes_of(&self.t);
     }
 
     fn cancel_fit(&mut self) {
@@ -247,7 +236,7 @@ pub type Readings = Arc<[(Option<measure::Reading>, Option<ReadingBudget>)]>;
 
 /// What a histogram depends on: the file opened, its parameters, the measurement (none: the whole image) and the
 /// bins.
-type HistogramKey = (u64, Option<String>, Option<Measurement>, usize);
+type HistogramKey = (u64, Option<String>, Option<Measurement>, usize, Option<PictureKey>);
 
 /// The parameters as a cache key ([`Radiometry::key`]): equal to themselves even with a `NaN` in a field the file
 /// doesn't use, which a comparison of the numbers never finds equal (so nothing would ever be reused).
@@ -259,13 +248,41 @@ fn radiometry_key(r: Option<Radiometry>) -> Option<String> {
 /// uncertainties propagated for it.
 pub struct Own {
     pub t: Thermogram,
-    pub propagation: Option<Propagation>,
+    pub propagation: Option<Arc<Propagation>>,
 }
 
-/// What a measurement reads: the image, or the image with its own parameters.
+/// The picture: the image, with each pixel inside a measurement with local parameters read with those (the last
+/// such measurement in the list where several cover it). What is shown, the colour scale's range, the temperature
+/// under the pointer, the image's statistics and the measurements without local parameters read it.
+pub struct Picture {
+    pub t: Thermogram,
+    /// Per pixel, row by row: 0 for the image's parameters, `k` for the `k`-th set of local ones in `layers`.
+    layer: Vec<u16>,
+    /// Per distinct set of local parameters, the uncertainties propagated with it (where they are given): all a
+    /// pixel read with them needs besides its temperature, which the picture holds, and its raw value, the image's.
+    layers: Vec<Option<Arc<Propagation>>>,
+    pub stats: Option<Stats>,
+    /// Pixels of the coldest and hottest temperature.
+    pub extremes: Option<((usize, usize), (usize, usize))>,
+    /// Each pixel's propagated uncertainty and the largest of them, worked out when first asked for.
+    uncertainty: std::sync::OnceLock<Option<(Arc<[f32]>, f32)>>,
+}
+
+impl Picture {
+    /// The propagation for the local parameters pixel (`x`, `y`) is read with: `None` for the image's parameters,
+    /// `Some(None)` for local ones without uncertainties propagated.
+    fn local_at(&self, x: usize, y: usize) -> Option<Option<&Propagation>> {
+        let k = *self.layer.get(y * self.t.width() + x)?;
+        self.layers.get(usize::from(k).checked_sub(1)?).map(|p| p.as_deref())
+    }
+}
+
+/// What a measurement reads: the image, the image with its own parameters, or the picture (the image with other
+/// measurements' local parameters in places).
 pub enum ReadBy<'a> {
     Image(&'a Thermogram),
     Own(Arc<Own>),
+    Picture(Arc<Picture>),
 }
 
 impl std::ops::Deref for ReadBy<'_> {
@@ -274,12 +291,40 @@ impl std::ops::Deref for ReadBy<'_> {
         match self {
             ReadBy::Image(t) => t,
             ReadBy::Own(o) => &o.t,
+            ReadBy::Picture(p) => &p.t,
         }
     }
 }
 
 /// What an [`Own`] depends on: the file opened, its parameters, the measurement's own, and the uncertainties given.
 type OwnKey = (u64, Option<String>, String, Vec<(uncertainty::Input, f64)>);
+
+/// What the [`Picture`] depends on: the file opened, its parameters, the measurements whose local parameters act
+/// (with their places in the list, in order), and the uncertainties given.
+type PictureKey = (u64, Option<String>, Vec<(usize, Measurement)>, Vec<(uncertainty::Input, f64)>);
+
+/// Local parameters `p` change what a file with parameters `r` reads: an emissivity or reflected temperature, or a
+/// distance where the file has an atmosphere model (without one, a distance changes nothing).
+fn acts(p: &RegionParameters, r: &Radiometry) -> bool {
+    p.emissivity.is_some() || p.reflected_c.is_some() || (p.distance_m.is_some() && r.models_atmosphere())
+}
+
+/// The coldest and hottest pixel of `t`.
+fn extremes_of(t: &Thermogram) -> Option<((usize, usize), (usize, usize))> {
+    let w = t.width().max(1);
+    let mut cold: Option<(usize, f32)> = None;
+    let mut hot: Option<(usize, f32)> = None;
+    for (i, &c) in t.celsius().iter().enumerate().filter(|(_, c)| c.is_finite()) {
+        if cold.is_none_or(|(_, v)| c < v) {
+            cold = Some((i, c));
+        }
+        if hot.is_none_or(|(_, v)| c > v) {
+            hot = Some((i, c));
+        }
+    }
+    let at = |i: usize| (i % w, i / w);
+    Some((at(cold?.0), at(hot?.0)))
+}
 
 /// Most images with own parameters kept (one per distinct set of them).
 const OWN_KEPT: usize = 16;
@@ -342,6 +387,11 @@ pub struct Session {
     /// The images recomputed with measurements' own parameters, kept so moving a measurement or drawing a profile
     /// doesn't recompute the image again (newest last).
     own: std::cell::RefCell<Vec<(OwnKey, Arc<Own>)>>,
+    /// The picture last worked out, with what it depends on; `None` inside while no measurement has local
+    /// parameters (the picture is the image).
+    picture: std::cell::RefCell<Option<(PictureKey, Option<Arc<Picture>>)>>,
+    /// What the picture shown was composed from ([`Session::update_picture`]).
+    drawn: Option<PictureKey>,
     /// The histogram last asked for ([`Session::histogram`]), with what it depends on.
     histogram: std::cell::RefCell<Option<(HistogramKey, Option<Arc<Histogram>>)>>,
     /// The bytes a polygon or polyline takes saved, by its points (a hash of them and their count): counting a large
@@ -383,6 +433,8 @@ impl Session {
             status: String::new(),
             readings: std::cell::RefCell::default(),
             own: std::cell::RefCell::default(),
+            picture: std::cell::RefCell::default(),
+            drawn: None,
             histogram: std::cell::RefCell::default(),
             saved_lens: std::cell::RefCell::default(),
             saved_lens_keys: std::collections::hash_map::RandomState::new(),
@@ -549,7 +601,25 @@ impl Session {
 
     /// Runs the command `id`, as the registry describes it; the result is a message for the status bar.
     pub fn run(&mut self, id: &str, params: &serde_json::Value) -> Result<String, String> {
-        cmd::run(self, id, params)
+        let r = cmd::run(self, id, params);
+        self.follow_picture();
+        r
+    }
+
+    /// Notices a changed picture (a measurement with local parameters added, moved, changed or removed): it is
+    /// composed again, and a range following the image follows it.
+    pub(crate) fn follow_picture(&mut self) {
+        let key = self.doc.as_ref().map(|d| self.picture_key(d));
+        if key == self.drawn {
+            return;
+        }
+        self.drawn = key;
+        if self.view.auto_range
+            && let Some(s) = self.picture_stats()
+        {
+            self.view.range = if s.max > s.min { (s.min, s.max) } else { (s.min - 0.5, s.max + 0.5) };
+        }
+        self.invalidate();
     }
 
     /// Why the command `id` can't run now (`None`: it can, or there is no such command).
@@ -733,6 +803,7 @@ impl Session {
             self.view.uncertainty_map = true;
             self.invalidate();
         }
+        self.follow_picture();
         msg + &applied + &self.uncertainty_note()
     }
 
@@ -955,7 +1026,7 @@ impl Session {
     /// The range follows the image again.
     pub fn fit_range(&mut self) {
         self.view.auto_range = true;
-        if let Some(s) = self.doc.as_ref().and_then(|d| d.stats) {
+        if let Some(s) = self.picture_stats() {
             self.view.range = if s.max > s.min { (s.min, s.max) } else { (s.min - 0.5, s.max + 0.5) };
         }
         self.invalidate();
@@ -1343,9 +1414,12 @@ impl Session {
                         }
                     }
                 }
-                _ => {
+                (_, by) => {
                     if let Some(slot) = out.get_mut(i) {
-                        *slot = Some((m.read(&doc.t), doc.propagation.as_ref().and_then(|p| p.reading(m, &doc.t))));
+                        *slot = Some(match by {
+                            Some(ReadBy::Picture(pic)) => (m.read(&pic.t), self.picture_reading_budget(doc, &pic, m)),
+                            _ => (m.read(&doc.t), doc.propagation.as_ref().and_then(|p| p.reading(m, &doc.t))),
+                        });
                     }
                 }
             }
@@ -1355,13 +1429,27 @@ impl Session {
         readings
     }
 
-    /// The thermogram measurement `m` reads: the image, or the image recomputed with the measurement's own
-    /// parameters, kept for the next time (`None` without a file).
+    /// The thermogram measurement `m` reads: the image recomputed with its local parameters, kept for the next
+    /// time; without them (or where they give no image) the picture, which is the image while no measurement has
+    /// local parameters (`None` without a file).
     pub fn read_by(&self, m: &Measurement) -> Option<ReadBy<'_>> {
+        match self.own_for(m) {
+            Some(o) => Some(ReadBy::Own(o)),
+            None => self.picture(),
+        }
+    }
+
+    /// The image recomputed with measurement `m`'s local parameters, kept for the next time; `None` where it has
+    /// none, or they give no image.
+    fn own_for(&self, m: &Measurement) -> Option<Arc<Own>> {
         let doc = self.doc.as_ref()?;
         // Another file's are of no more use: let go of at the first read after it is opened, whatever is read.
         self.own.borrow_mut().retain(|(k, _)| k.0 == self.generation);
-        let Some(p) = m.parameters.filter(|p| !p.is_empty()) else { return Some(ReadBy::Image(&doc.t)) };
+        let p = m.parameters.filter(|p| !p.is_empty())?;
+        // Those that change nothing (a distance without an atmosphere model) read the picture, as none would.
+        if !doc.t.metadata.radiometry.is_some_and(|r| acts(&p, &r)) {
+            return None;
+        }
         let given = self.uncertainties.given();
         let key: OwnKey = (self.generation, radiometry_key(doc.t.metadata.radiometry), format!("{p:?}"), given.clone());
         let mut kept = self.own.borrow_mut();
@@ -1370,17 +1458,146 @@ impl Session {
             let hit = kept.remove(at);
             let own = Arc::clone(&hit.1);
             kept.push(hit);
-            return Some(ReadBy::Own(own));
+            return Some(own);
         }
-        let Some(t) = doc.t.with_parameters(&p) else { return Some(ReadBy::Image(&doc.t)) };
+        let t = doc.t.with_parameters(&p)?;
         // Propagated whenever uncertainties are given: its own parameters may allow it where the image's don't.
-        let propagation = if given.is_empty() { None } else { uncertainty::propagate(&t, &self.uncertainties).ok().flatten() };
+        let propagation = if given.is_empty() { None } else { uncertainty::propagate(&t, &self.uncertainties).ok().flatten().map(Arc::new) };
         let own = Arc::new(Own { t, propagation });
         if kept.len() >= OWN_KEPT {
             kept.remove(0);
         }
         kept.push((key, Arc::clone(&own)));
-        Some(ReadBy::Own(own))
+        Some(own)
+    }
+
+    fn picture_key(&self, doc: &Doc) -> PictureKey {
+        let r = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric());
+        let local: Vec<(usize, Measurement)> = doc
+            .measurements
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.parameters.zip(r).is_some_and(|(p, r)| acts(&p, &r)))
+            .map(|(i, m)| (i, m.clone()))
+            .collect();
+        (self.generation, radiometry_key(doc.t.metadata.radiometry), local, self.uncertainties.given())
+    }
+
+    /// The picture ([`Picture`]): the image while no measurement has local parameters (`None` without a file).
+    pub fn picture(&self) -> Option<ReadBy<'_>> {
+        let doc = self.doc.as_ref()?;
+        let key = self.picture_key(doc);
+        if key.2.is_empty() {
+            return Some(ReadBy::Image(&doc.t));
+        }
+        if let Some((k, p)) = self.picture.borrow().as_ref()
+            && *k == key
+        {
+            return Some(p.clone().map_or(ReadBy::Image(&doc.t), ReadBy::Picture));
+        }
+        // Each in turn, so where several cover a pixel the last one's is taken. Only each set's propagation is kept,
+        // one per distinct set: the recomputed images are let go of once their pixels are taken.
+        let mut t = doc.t.clone();
+        let mut layer = vec![0u16; doc.t.celsius().len()];
+        let mut sets: Vec<String> = Vec::new();
+        let mut layers: Vec<Option<Arc<Propagation>>> = Vec::new();
+        let w = doc.t.width();
+        let h = doc.t.height();
+        for (_, m) in &key.2 {
+            let Some(o) = self.own_for(m) else { continue };
+            let set = m.parameters.map(|p| format!("{p:?}")).unwrap_or_default();
+            let k = match sets.iter().position(|s| *s == set) {
+                Some(at) => at + 1,
+                None => {
+                    sets.push(set);
+                    layers.push(o.propagation.clone());
+                    layers.len()
+                }
+            };
+            let Ok(k) = u16::try_from(k) else { break };
+            m.for_each_pixel(&doc.t, |x, y| {
+                // A camera's spot or line may reach past the image: those points have no pixel.
+                if x >= w || y >= h {
+                    return;
+                }
+                t.take_pixel(&o.t, x, y);
+                if let Some(l) = layer.get_mut(y * w + x) {
+                    *l = k;
+                }
+            });
+        }
+        let picture = (!layers.is_empty()).then(|| {
+            let (stats, extremes) = (t.stats(), extremes_of(&t));
+            Arc::new(Picture { t, layer, layers, stats, extremes, uncertainty: std::sync::OnceLock::new() })
+        });
+        *self.picture.borrow_mut() = Some((key, picture.clone()));
+        Some(picture.map_or(ReadBy::Image(&doc.t), ReadBy::Picture))
+    }
+
+    /// The uncertainties of a reading on the picture: each pixel's from the parameters it was read with.
+    fn picture_reading_budget(&self, doc: &Doc, pic: &Picture, m: &Measurement) -> Option<ReadingBudget> {
+        uncertainty::layered_reading(m, &pic.t, |x, y| match pic.local_at(x, y) {
+            Some(local) => local.map(|p| (p, &pic.t)),
+            None => doc.propagation.as_ref().map(|p| (p, &doc.t)),
+        })
+    }
+
+    /// The picture's statistics: the image's, with local parameters where measurements have them.
+    pub fn picture_stats(&self) -> Option<Stats> {
+        match self.picture()? {
+            ReadBy::Picture(p) => p.stats,
+            _ => self.doc.as_ref()?.stats,
+        }
+    }
+
+    /// The picture's coldest and hottest pixel.
+    pub fn picture_extremes(&self) -> Option<((usize, usize), (usize, usize))> {
+        match self.picture()? {
+            ReadBy::Picture(p) => p.extremes,
+            _ => self.doc.as_ref()?.extremes,
+        }
+    }
+
+    /// The temperature of the picture's pixel (`x`, `y`), °C: what is shown there.
+    pub fn temperature_at(&self, x: usize, y: usize) -> Option<f32> {
+        self.picture()?.at(x, y)
+    }
+
+    /// The uncertainty of the picture's pixel (`x`, `y`), propagated with the parameters it is read with, where
+    /// uncertainties are given.
+    pub fn uncertainty_at(&self, x: usize, y: usize) -> Option<uncertainty::Budget> {
+        let doc = self.doc.as_ref()?;
+        if let Some(ReadBy::Picture(pic)) = self.picture()
+            && let Some(local) = pic.local_at(x, y)
+        {
+            return local?.at(&pic.t, x, y);
+        }
+        doc.propagation.as_ref()?.at(&doc.t, x, y)
+    }
+
+    /// Each pixel's propagated uncertainty, kelvin, row by row (`NaN` where unknown), with the parameters it is read
+    /// with, and the top of the map's colour span (the largest, at least a millikelvin); `None` where the image's
+    /// uncertainties aren't propagated.
+    fn uncertainty_values(&self) -> Option<(Arc<[f32]>, f32)> {
+        let doc = self.doc.as_ref()?;
+        let p = doc.propagation.as_ref()?;
+        let Some(ReadBy::Picture(pic)) = self.picture() else {
+            return Some((p.map(&doc.t).into(), p.max().max(1e-3)));
+        };
+        // Kept with the picture: the map is shown, and its span asked for, every frame.
+        pic.uncertainty
+            .get_or_init(|| {
+                let mut map = p.map(&doc.t);
+                let w = doc.t.width().max(1);
+                for (i, v) in map.iter_mut().enumerate() {
+                    if let Some(local) = pic.local_at(i % w, i / w) {
+                        *v = local.and_then(|q| q.combined_at(&pic.t, i % w, i / w)).unwrap_or(f32::NAN);
+                    }
+                }
+                let top = map.iter().copied().filter(|v| v.is_finite()).fold(0.0, f32::max).max(1e-3);
+                Some((map.into(), top))
+            })
+            .clone()
     }
 
     /// The histogram of measurement `index`'s temperatures, or of the whole image's (`None`), in `bins` bins;
@@ -1392,7 +1609,10 @@ impl Session {
             Some(i) => Some(doc.measurements.get(i)?.clone()),
             None => None,
         };
-        let key: HistogramKey = (self.generation, radiometry_key(doc.t.metadata.radiometry), m, bins);
+        // The whole image's and a measurement's without local parameters are the picture's.
+        // What it reads may be the picture (the whole image's, or a measurement's without acting local parameters).
+        let picture = Some(self.picture_key(doc));
+        let key: HistogramKey = (self.generation, radiometry_key(doc.t.metadata.radiometry), m, bins, picture);
         let mut cache = self.histogram.borrow_mut();
         if let Some((k, h)) = cache.as_ref()
             && *k == key
@@ -1401,7 +1621,7 @@ impl Session {
         }
         let h = match &key.2 {
             Some(m) => self.read_by(m).and_then(|t| m.histogram(&t, bins)),
-            None => histogram::image(&doc.t, bins),
+            None => self.picture().and_then(|t| histogram::image(&t, bins)),
         }
         .map(Arc::new);
         *cache = Some((key, h.clone()));
@@ -1429,7 +1649,11 @@ impl Session {
     /// The span the uncertainty map's colours cover, kelvin: 0 to the largest uncertainty.
     pub fn uncertainty_map_range(&self) -> Option<(f32, f32)> {
         let p = self.doc.as_ref()?.propagation.as_ref()?;
-        Some((0.0, map_top(p)))
+        match self.picture() {
+            // Asked for every frame: the picture's is kept with it, the image's is the propagation's largest.
+            Some(ReadBy::Picture(_)) => Some((0.0, self.uncertainty_values()?.1)),
+            _ => Some((0.0, p.max().max(1e-3))),
+        }
     }
 
     /// Saves each pixel's propagated standard uncertainty (k = 1, kelvin) as a 32-bit float TIFF; `NaN` where
@@ -1452,8 +1676,8 @@ impl Session {
 
     fn uncertainty_raster(&self) -> Result<Thermogram, String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
-        let p = doc.propagation.as_ref().ok_or("no uncertainties are given (params.uncertainty)")?;
-        Thermogram::new(doc.t.width(), doc.t.height(), p.map(&doc.t), planck_thermogram::SourceFormat::Tiff).map_err(|e| e.to_string())
+        let (values, _) = self.uncertainty_values().ok_or("no uncertainties are given (params.uncertainty)")?;
+        Thermogram::new(doc.t.width(), doc.t.height(), values.to_vec(), planck_thermogram::SourceFormat::Tiff).map_err(|e| e.to_string())
     }
 
     // ---- Picture ----
@@ -1462,6 +1686,16 @@ impl Session {
     /// On failure the view falls back to the plain thermal picture (rebuilt on the next call) and the error is
     /// returned.
     pub fn update_picture(&mut self) -> Result<bool, String> {
+        self.follow_picture();
+        let picture = match self.picture() {
+            Some(ReadBy::Picture(p)) => Some(p),
+            _ => None,
+        };
+        let map_values = if self.view.uncertainty_map && self.doc.as_ref().is_some_and(|d| d.stale || d.composite.is_none()) {
+            self.uncertainty_values()
+        } else {
+            None
+        };
         let geometry = self.geometry();
         let breaks = self.breaks();
         let View { mode, edges, palette, range, interpolate, .. } = self.view;
@@ -1475,9 +1709,9 @@ impl Session {
         }
         let lut = palette.lut_for(&doc.t);
         // The uncertainty map: the same palette over 0 to the largest uncertainty, in the Thermal view alone.
-        let map = match (&doc.propagation, self.view.uncertainty_map) {
-            (Some(p), true) => {
-                Some((Thermogram::new(doc.t.width(), doc.t.height(), p.map(&doc.t), planck_thermogram::SourceFormat::Tiff), map_top(p)))
+        let map = match (&doc.propagation, map_values) {
+            (Some(_), Some((values, top))) => {
+                Some((Thermogram::new(doc.t.width(), doc.t.height(), values.to_vec(), planck_thermogram::SourceFormat::Tiff), top))
             }
             _ => None,
         };
@@ -1516,7 +1750,7 @@ impl Session {
         let composed = match &map {
             Some(Ok(m)) => compose::compose(m, &opts),
             Some(Err(e)) => Err(planck_thermogram::Error::Unsupported(e.to_string())),
-            None => compose::compose(&doc.t, &opts),
+            None => compose::compose(picture.as_ref().map_or(&doc.t, |p| &p.t), &opts),
         };
         match composed {
             Ok(c) => {
@@ -1714,7 +1948,9 @@ impl Session {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // on the image
         let (px, py) = (x.floor() as usize, y.floor() as usize);
         #[allow(clippy::cast_possible_truncation)] // bounded above
-        let mask = region::wand(&doc.t, px, py, tolerance as f32).ok_or_else(|| format!("pixel {px},{py} has no temperature"))?;
+        // On the temperatures shown (the picture).
+        let picture = self.picture().ok_or("no file is open")?;
+        let mask = region::wand(&picture, px, py, tolerance as f32).ok_or_else(|| format!("pixel {px},{py} has no temperature"))?;
         let n = mask.count();
         let shape = region::outline(&mask)
             .ok_or_else(|| format!("this region's outline has more than {} corners: try another tolerance or pixel", measure::MAX_CORNERS))?;
@@ -1734,13 +1970,15 @@ impl Session {
         if !(1..=MAX_SPOTS).contains(&count) {
             return Err(format!("count: 1 to {MAX_SPOTS}"));
         }
+        // On the temperatures shown (the picture).
+        let picture = self.picture().ok_or("no file is open")?;
         let threshold = match threshold {
             Some(t) if t.is_finite() => t,
             Some(_) => return Err("threshold: a number".to_owned()),
-            None => region::percentile(&doc.t, if hot { 0.95 } else { 0.05 }).ok_or("this image has no temperatures")?,
+            None => region::percentile(&picture, if hot { 0.95 } else { 0.05 }).ok_or("this image has no temperatures")?,
         };
         let what = if hot { "hot" } else { "cold" };
-        let masks = region::spots(&doc.t, hot, threshold, min_pixels, count);
+        let masks = region::spots(&picture, hot, threshold, min_pixels, count);
         if masks.is_empty() {
             let side = if hot { "at or above" } else { "at or below" };
             return Err(format!("no {what} spot of {} pixels or more {side} {threshold:.2} °C", min_pixels.max(1)));
@@ -1991,7 +2229,7 @@ impl Session {
     /// 16-bit centikelvin, .csv as text in °C.
     pub fn export_temperatures(&mut self, path: &Path, format: Option<TemperatureFormat>) -> Result<String, String> {
         self.refuse_input(path)?;
-        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        self.doc.as_ref().ok_or("no file is open")?;
         let format = match format {
             Some(f) => f,
             None => match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
@@ -2001,10 +2239,12 @@ impl Session {
                 _ => return Err("temperatures are exported as .tif, .tiff, .png or .csv".to_owned()),
             },
         };
+        // The temperatures shown: local parameters where measurements have them.
+        let picture = self.picture().ok_or("no file is open")?;
         match format {
-            TemperatureFormat::Png16 => plain::write_png16(&doc.t, path),
-            TemperatureFormat::Tiff => plain::write_tiff(&doc.t, path),
-            TemperatureFormat::Csv(sep) => plain::write_csv(&doc.t, path, sep),
+            TemperatureFormat::Png16 => plain::write_png16(&picture, path),
+            TemperatureFormat::Tiff => plain::write_tiff(&picture, path),
+            TemperatureFormat::Csv(sep) => plain::write_csv(&picture, path, sep),
         }
         .map_err(|e| e.to_string())?;
         Ok(format!("Saved {}", path.display()))
@@ -2013,7 +2253,7 @@ impl Session {
     /// Compares the open file's temperatures, pixel by pixel, with a reference image of the same size: a TIFF or
     /// 16-bit PNG in planck's formats, or a CSV file whose values are in `csv_unit` ([`compare::read_csv`]).
     pub fn compare(&self, reference: &Path, csv_unit: Unit) -> Result<compare::Comparison, String> {
-        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        self.doc.as_ref().ok_or("no file is open")?;
         let ext = reference.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
         let read: fn(&[u8], Unit) -> planck_thermogram::Result<compare::Raster> = match ext.as_deref() {
             Some("tif" | "tiff") => |d, _| plain::read_tiff(d).map(|t| compare::Raster::from(&t)),
@@ -2044,7 +2284,7 @@ impl Session {
             return Err(too_large("over".to_owned()));
         }
         let raster = read(&data, csv_unit).map_err(|e| format!("{}: {e}", reference.display()))?;
-        compare::compare(&compare::Raster::from(&doc.t), &raster).map_err(|e| e.to_string())
+        compare::compare(&compare::Raster::from(&*self.picture().ok_or("no file is open")?), &raster).map_err(|e| e.to_string())
     }
 
     /// The temperatures along measurement `index`, a line or polyline ([`measure::profile`]).
@@ -2085,11 +2325,11 @@ impl Session {
 
     /// The temperatures encoded as `format`: the bytes [`Session::export_temperatures`] writes.
     pub fn temperatures_bytes(&self, format: TemperatureFormat) -> Result<Vec<u8>, String> {
-        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let picture = self.picture().ok_or("no file is open")?;
         match format {
-            TemperatureFormat::Png16 => plain::png16_bytes(&doc.t),
-            TemperatureFormat::Tiff => plain::tiff_bytes(&doc.t),
-            TemperatureFormat::Csv(sep) => plain::csv_bytes(&doc.t, sep),
+            TemperatureFormat::Png16 => plain::png16_bytes(&picture),
+            TemperatureFormat::Tiff => plain::tiff_bytes(&picture),
+            TemperatureFormat::Csv(sep) => plain::csv_bytes(&picture, sep),
         }
         .map_err(|e| e.to_string())
     }
@@ -2509,11 +2749,6 @@ fn problem_text(e: &planck_thermogram::Error) -> String {
         planck_thermogram::Error::Unsupported(m) => m.clone(),
         other => other.to_string(),
     }
-}
-
-/// The top of the uncertainty map's colour span, kelvin: its largest uncertainty, at least a millikelvin.
-fn map_top(p: &Propagation) -> f32 {
-    p.max().max(1e-3)
 }
 
 #[cfg(test)]

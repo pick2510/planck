@@ -1,0 +1,9 @@
+# Local parameters in the picture on the FLIR sample, dark theme: Pipe (emissivity 0.3) and Patch (0.7, added later,
+# overlapping it) shown with their own; Wall around both reads the picture, and the pointer over Pipe reads Pipe's.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "measure.add", "params": {"items": [{"shape": [4, 28, 50, 28], "name": "Wall"}, {"shape": [10, 35, 25, 15], "name": "Pipe", "parameters": {"emissivity": 0.3}}, {"shape": [28, 32, 18, 12], "name": "Patch", "parameters": {"emissivity": 0.7}}]}}
+{"click": "Measure", "role": "tab"}
+{"steps": 3}
+{"hover": [330, 520]}
+{"shot": "local-picture-dark.png"}
