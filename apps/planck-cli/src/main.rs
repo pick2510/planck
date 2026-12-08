@@ -1839,10 +1839,11 @@ fn run(command: Command) -> Result<String, String> {
             if let Some(t) = template {
                 s.load_report_template(&t)?;
             }
-            // The paper and the resolution checked together: the paper at the fewest dpi (any paper's page is small
-            // enough there), then the resolution asked for, for the page asked for.
-            // (Fitting likewise: the page checked at the size it is fitted to.)
-            if dpi.is_some() && (paper.is_some() || landscape || fit.is_some()) {
+            // The paper, the fit and the resolution checked together: the page changed at the fewest dpi (any page is
+            // small enough there), then the resolution asked for, else the layout's, checked for the page it ends as.
+            let resize = paper.is_some() || landscape || fit.is_some();
+            let dpi = dpi.or_else(|| resize.then(|| s.report_layout().map(|l| l.dpi)).flatten());
+            if resize {
                 s.set_report_dpi(planck_engine::report::MIN_DPI)?;
             }
             if paper.is_some() || landscape {

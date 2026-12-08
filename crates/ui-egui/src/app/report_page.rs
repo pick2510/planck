@@ -248,7 +248,8 @@ impl App {
     fn report_preview(&mut self, ui: &mut egui::Ui, layout: &Layout, t: &theme::Tokens) -> Option<Action> {
         let (pw, ph) = layout.size_mm();
         let room = ui.available_size() - vec2(4.0, 4.0);
-        let scale = (room.x / pw).min(room.y / ph).max(0.5);
+        // As large as the room allows, however large the paper (a small guard only against no room at all).
+        let scale = (room.x / pw).min(room.y / ph).max(0.01);
         let (rect, response) = ui.allocate_exact_size(vec2(pw, ph) * scale, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, "Report page"));
         // Drawn at the screen's pixels (at most 600 dpi), again when what it shows changed (however it
