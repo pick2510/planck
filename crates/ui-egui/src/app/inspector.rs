@@ -112,15 +112,16 @@ impl App {
         let mut start_alarm_edit: Option<(usize, String)> = None;
         let mut end_alarm_edit = false;
         let alarm_edit = &mut self.alarm_edit;
-        // The measurements' size on the object: each one's, and the field of view and distance it comes from.
-        let sizes = self.session.sizes();
-        let scale = self.session.scale();
         let mut set_size: Option<Value> = None;
         let typing = renaming.is_some() || !formula_edit.is_empty() || alarm_edit.is_some();
         let shown = card(ui, "Measurements", hidden, typing, |ui| {
             // One row per measurement at the pane's width: long values are cut (whole on hover) rather than
             // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
             let readings = self.session.readings();
+            // The measurements' size on the object: each one's, and the field of view and distance it comes from.
+            // Worked out only while the card shows (a large polygon's pixel count is not free).
+            let sizes = self.session.sizes();
+            let scale = self.session.scale();
             for (i, m) in doc.measurements.iter().enumerate() {
                 let (reading, budget) = readings.get(i).cloned().unwrap_or_default();
                 // Uncertainties given, but a moved parameter leaves a pixel it reads without a temperature both ways.
@@ -201,23 +202,20 @@ impl App {
                             },
                             _ => full,
                         };
-                        let full = match sizes.get(i) {
-                            Some(Ok(z)) => {
-                                let own = if z.scale.distance_from == planck_engine::size::Source::Measurement {
-                                    format!(" (at its own distance, {} m)", z.scale.distance_m)
-                                } else {
-                                    String::new()
-                                };
-                                format!(
-                                    "{full}
-on the object: {}{own}",
-                                    planck_engine::size::describe(z, shape)
-                                )
-                            }
-                            _ => full,
-                        };
                         (short, full)
                     }
+                };
+                // The size on the object, for every measurement with a reading (a spot's pixel too).
+                let full = match (reading, sizes.get(i)) {
+                    (Some(_), Some(Ok(z))) => {
+                        let own = if z.scale.distance_from == planck_engine::size::Source::Measurement {
+                            format!(" (at its own distance, {} m)", z.scale.distance_m)
+                        } else {
+                            String::new()
+                        };
+                        format!("{full}\non the object: {}{own}", planck_engine::size::describe(z, &m.shape))
+                    }
+                    _ => full,
                 };
                 let one_value = matches!(m.shape, Shape::Spot { .. }) || reading.is_none();
                 let editing = renaming.as_mut().filter(|(r, _)| *r == i);

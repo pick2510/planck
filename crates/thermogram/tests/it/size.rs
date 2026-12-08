@@ -58,6 +58,13 @@ fn each_shape_has_its_length_or_area_from_its_geometry() {
     let touch = vec![(0.0, 0.0), (20.0, 0.0), (10.0, 10.0), (20.0, 20.0), (0.0, 20.0), (10.0, 10.0)];
     let Size::Area(t) = Size::of(&Shape::Polygon { points: touch }, W, H) else { panic!() };
     assert!(t > 0.0, "{t}");
+    // Edges that run along one another (two overlapping squares drawn as one path, sharing stretches of their top
+    // and bottom edges): the shoelace formula would count the overlap twice (800 px²); the pixels read, even-odd,
+    // leave it out (400 px²).
+    let overlap =
+        vec![(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0), (0.0, 0.0), (10.0, 0.0), (30.0, 0.0), (30.0, 20.0), (10.0, 20.0), (10.0, 0.0)];
+    let Size::Area(o) = Size::of(&Shape::Polygon { points: overlap }, W, H) else { panic!() };
+    assert!((380.0..=420.0).contains(&o), "{o}");
     // In metres: a pixel's width, a length in metres, an area in square metres.
     assert!(close(Size::Pixel.metres(0.04), 0.04));
     assert!(close(Size::Length(50.0).metres(0.04), 2.0));

@@ -117,7 +117,11 @@ fn crosses_itself(points: &[(f32, f32)]) -> bool {
     let p: Vec<(f64, f64)> = points.iter().map(|&(x, y)| (f64::from(x), f64::from(y))).collect();
     let n = p.len();
     let edge = |i: usize| (p.get(i).copied().unwrap_or_default(), p.get((i + 1) % n).copied().unwrap_or_default());
-    let turn = |a: (f64, f64), b: (f64, f64), c: (f64, f64)| ((b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)).signum();
+    // Which side of `a`→`b` `c` lies on: -1, 0 on the line, 1 (`signum` alone gives 1 for 0, losing that case).
+    let turn = |a: (f64, f64), b: (f64, f64), c: (f64, f64)| {
+        let d = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+        if d == 0.0 { 0.0 } else { d.signum() }
+    };
     // `c`, on the line through `a` and `b`, lies between them.
     let within =
         |a: (f64, f64), b: (f64, f64), c: (f64, f64)| (a.0.min(b.0)..=a.0.max(b.0)).contains(&c.0) && (a.1.min(b.1)..=a.1.max(b.1)).contains(&c.1);

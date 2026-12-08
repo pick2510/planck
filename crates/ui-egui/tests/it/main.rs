@@ -414,6 +414,27 @@ fn the_size_line_takes_a_field_of_view_and_distance_and_rows_show_the_size() {
 }
 
 #[test]
+fn a_spots_hover_text_gives_its_pixel_on_the_object() {
+    // 16 × 10 at 21.5 °C, sized by hand: 90° at 2 m over 16 pixels, 25 cm a pixel.
+    let dir = temp_dir("size-spot");
+    let t = planck_thermogram::Thermogram::new(16, 10, vec![21.5; 160], planck_thermogram::SourceFormat::Tiff).unwrap();
+    planck_thermogram::plain::write_tiff(&t, &dir.join("a.tiff")).unwrap();
+    let mut h = harness_with(Start { file: Some(dir.join("a.tiff")), ..Start::default() }, |ctx| {
+        ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    });
+    settle(&mut h);
+    for card in ["image", "histogram"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [5.5, 5.5], "name": "Hot" }] })).unwrap();
+    h.state_mut().command("size.set", &json!({ "fov": 90, "distance": 2 })).unwrap();
+    h.run_steps(2);
+    h.get_by_label_contains("21.5").hover();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("on the object: one pixel 25.0 cm across").is_some());
+}
+
+#[test]
 fn alarms_are_added_set_renamed_and_removed_in_the_measurements_card() {
     // 16 × 10, each pixel 20 °C + its column: Hot (column 12) at 32 °C, Box (columns 2 to 4) at 22 to 24 °C.
     let dir = temp_dir("alarms");
