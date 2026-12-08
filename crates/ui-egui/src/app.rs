@@ -158,6 +158,11 @@ pub struct App {
     browser: bool,
     /// In a browser: Open was asked for; the page shows its file picker.
     open_requested: bool,
+    /// In a browser: an emissivity image was asked for; the page shows its file picker for one.
+    emissivity_requested: bool,
+    /// In a browser: the file and analysis (the session's measurements generation) an emissivity image was asked for,
+    /// so that one read after another file opened, or an analysis was applied or reverted, is not imported over it.
+    emissivity_for: Option<u64>,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
     /// The export whose format is being chosen, and the file it was asked for (another file closes it).
@@ -584,6 +589,8 @@ impl App {
             store,
             browser: start.browser,
             open_requested: false,
+            emissivity_requested: false,
+            emissivity_for: None,
             downloads: Vec::new(),
             export_choice: None,
             picture_format: ExportFormat::Render(RenderFormat::Png),
@@ -1194,6 +1201,8 @@ impl App {
             self.leave = Some(Leave::Files(files));
             return;
         }
+        // A file or an analysis given now replaces what an emissivity pick still being read was asked for.
+        self.emissivity_for = None;
         match self.session.open_files(files) {
             Ok(msg) => self.session.status = msg,
             Err(e) => self.session.status = format!("error: {e}"),
@@ -1434,6 +1443,50 @@ impl App {
         } else {
             #[cfg(not(target_arch = "wasm32"))]
             self.apply_analysis_dialog_native();
+        }
+    }
+
+    /// Asks for an emissivity image for the open file and imports it: a file dialog (`mask.importEmissivity`), or in
+    /// a browser the page's picker ([`App::take_emissivity_request`], then [`App::import_emissivity`]).
+    pub(super) fn import_emissivity_dialog(&mut self) {
+        if self.browser {
+            self.emissivity_requested = true;
+            self.emissivity_for = Some(self.session.measurements_generation());
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.import_emissivity_dialog_native();
+        }
+    }
+
+    /// In a browser: an emissivity image was asked for since the last call (the page then shows its file picker).
+    pub fn take_emissivity_request(&mut self) -> bool {
+        std::mem::take(&mut self.emissivity_requested)
+    }
+
+    /// In a browser: imports the emissivity image the page's picker read, as `mask.importEmissivity` imports a file.
+    pub fn import_emissivity(&mut self, name: &str, bytes: &[u8]) {
+        // Asked before another file opened or an analysis was applied or reverted (while the page read it): not for
+        // what is shown now.
+        if self.emissivity_for.take() != Some(self.session.measurements_generation()) {
+            self.session.status = format!("error: {name} was picked before another file or analysis replaced the one shown; import it again");
+            return;
+        }
+        self.session.status = match self.session.import_emissivity_bytes(name, bytes) {
+            Ok(msg) => msg,
+            Err(e) => format!("error: {e}"),
+        };
+        self.follow_session();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn import_emissivity_dialog_native(&mut self) {
+        let mut dialog =
+            rfd::FileDialog::new().add_filter("Emissivity image", &["tif", "tiff", "png", "csv", "txt", "TIF", "TIFF", "PNG", "CSV", "TXT"]);
+        if let Some(dir) = self.session.doc().and_then(|d| d.path.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.run("mask.importEmissivity", &serde_json::json!({ "path": path }));
         }
     }
 
@@ -2445,7 +2498,7 @@ impl App {
                 let local = match (self.session.local_parameters_at(px, py), self.session.mask_at(px, py)) {
                     (Some(n), _) => format!(" · local parameters of {n}"),
                     (None, Some(n)) => format!(" · mask {n}"),
-                    (None, None) => String::new(),
+                    (None, None) => self.session.emissivity_image_at(px, py).map(|e| format!(" · emissivity image {e:.3}")).unwrap_or_default(),
                 };
                 self.cursor_reading = Some(format!("{label} at {px}, {py}{local}"));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);

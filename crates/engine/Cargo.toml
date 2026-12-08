@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 planck-thermogram.workspace = true
+miniz_oxide.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 image.workspace = true

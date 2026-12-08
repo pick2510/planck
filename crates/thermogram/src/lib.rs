@@ -21,6 +21,7 @@ mod bytes;
 pub mod compare;
 pub mod compose;
 pub mod difference;
+pub mod emissivity;
 pub mod flir;
 pub mod formula;
 pub mod histogram;

@@ -795,6 +795,11 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     let blocks = json!([{ "kind": "thermal", "at": [10, 10, 100, 80], "labels": false }, { "kind": "histogram", "at": [10, 95, 90, 60], "measurement": "A" },
         { "kind": "text", "at": [10, 160, 90, 20], "text": "Seen from the street" }]);
     run(&mut s, "report.set", json!({ "layout": { "paper": "letter", "orientation": "portrait", "blocks": blocks } })).unwrap();
+    // An emissivity image of the image's size: 0.8 in the first row, the image's elsewhere.
+    let (w, h) = (s.session().doc().unwrap().t.width(), s.session().doc().unwrap().t.height());
+    let rows: Vec<String> = (0..h).map(|y| vec![if y == 0 { "0.8" } else { "0" }; w].join(";")).collect();
+    std::fs::write(d.0.join("in/eps.csv"), rows.join("\n")).unwrap();
+    run(&mut s, "mask.importEmissivity", json!({ "path": d.0.join("in/eps.csv") })).unwrap();
     run(&mut s, "scale.isotherm", json!({ "from": 20, "to": 30 })).unwrap();
     run(&mut s, "scale.transparent", json!({ "below": 10, "above": 40 })).unwrap();
     run(&mut s, "scale.breaks", json!({ "breaks": [15, 25] })).unwrap();
@@ -834,6 +839,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("mask", Ok("/mask")),
                 ("notes", Ok("/notes")),
                 ("report", Ok("/report")),
+                ("emissivityImage", Ok("/emissivity_image")),
             ],
         ),
         (
@@ -951,6 +957,16 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("labels", Ok("/report/blocks/0/labels")),
                 ("measurement", Ok("/report/blocks/1/measurement")),
                 ("text", Ok("/report/blocks/2/text")),
+            ],
+        ),
+        (
+            "emissivity image",
+            keys::EMISSIVITY_IMAGE,
+            &[
+                ("name", Ok("/emissivity_image/name")),
+                ("width", Ok("/emissivity_image/width")),
+                ("height", Ok("/emissivity_image/height")),
+                ("values", Err("one per pixel: inspect gives how many pixels have one and their range (pixels, min, max)")),
             ],
         ),
     ];

@@ -150,6 +150,9 @@ impl Session {
                     if !p.partly_masked.is_empty() {
                         w.insert("partlyMasked".to_owned(), json!(p.partly_masked));
                     }
+                    if p.partly_emissivity_image {
+                        w.insert("partlyEmissivityImage".to_owned(), json!(true));
+                    }
                     o.insert("readWith".to_owned(), Value::Object(w));
                 }
                 if uncertain {

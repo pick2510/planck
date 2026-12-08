@@ -240,6 +240,12 @@ fn hostile_sidecars_are_refused_without_a_crash() {
         g.to_string()
     };
     let many: Vec<Value> = (0..600).map(|i| json!({"name": format!("S{i}"), "shape": [1, 1]})).collect();
+    // An emissivity image of the file's size, its values as given (each a 32-bit float), packed as an analysis holds
+    // them; `bytes` packs any bytes.
+    let (w, h) = (good["file"]["width"].as_u64().unwrap() as usize, good["file"]["height"].as_u64().unwrap() as usize);
+    let bytes = |b: &[u8]| base64(&miniz_oxide::deflate::compress_to_vec_zlib(b, 6));
+    let floats = |v: f32| bytes(&(0..w * h).flat_map(|_| v.to_le_bytes()).collect::<Vec<u8>>());
+    let image = |values: String| json!({ "name": "e.tif", "width": w, "height": h, "values": values });
     let deep = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
     let cases = [
         set("/measurements/0/shape", json!([1e300, 2, 3, 4])),
@@ -273,6 +279,17 @@ fn hostile_sidecars_are_refused_without_a_crash() {
         set("/alignment/shift", json!([1])),
         set("/file/width", json!(41)),
         set("/version", json!(-1)),
+        set("/emissivityImage", image("not base64!".to_owned())),
+        set("/emissivityImage", image(base64(b"not zlib at all"))),
+        set("/emissivityImage", image(bytes(&[0; 7]))),
+        set("/emissivityImage", image(bytes(&vec![0; w * h * 4 + 4]))),
+        set("/emissivityImage", image(floats(f32::NAN))),
+        set("/emissivityImage", image(floats(1.5))),
+        set("/emissivityImage", image(floats(0.001))),
+        set("/emissivityImage", image(floats(f32::INFINITY))),
+        set("/emissivityImage", json!({ "name": "e.tif", "width": 1u64 << 40, "height": 1u64 << 40, "values": floats(0.5) })),
+        set("/emissivityImage", json!({ "name": "e.tif", "width": w, "height": h, "values": floats(0.5), "colour": 1 })),
+        set("/emissivityImage", json!([0.5])),
         deep,
         "null".to_owned(),
         "\u{feff}{}".to_owned(),
@@ -957,4 +974,18 @@ fn alarms_are_saved_by_place_reopened_and_refused_when_broken() {
         std::fs::write(sidecar_path(&path), serde_json::to_string(&v).unwrap()).unwrap();
         refused(&path, why);
     }
+}
+
+/// Standard base64, padded: an emissivity image's values as an analysis holds them.
+fn base64(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { char::from(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]) } else { '=' });
+        }
+    }
+    out
 }

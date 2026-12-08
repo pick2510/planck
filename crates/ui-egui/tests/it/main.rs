@@ -3430,3 +3430,114 @@ fn a_selected_measurement_is_made_a_mask_region_and_its_emissivity_typed() {
     assert!(h.state().session().doc().unwrap().mask.is_empty());
     assert_eq!(h.state().session().temperature_at(20, 40), Some(before));
 }
+
+#[test]
+fn an_imported_emissivity_image_is_shown_in_the_mask_section_and_removed_there() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    for card in ["image", "histogram", "measurements"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    let (w, ht) = {
+        let t = &h.state().session().doc().unwrap().t;
+        (t.width(), t.height())
+    };
+    let dir = temp_dir("emissivity");
+    let path = dir.join("walls.csv");
+    let rows: Vec<String> = (0..ht).map(|y| vec![if y < 10 { "0.5" } else { "0" }; w].join(";")).collect();
+    std::fs::write(&path, rows.join("\n")).unwrap();
+    let before = h.state().session().temperature_at(3, 3).unwrap();
+    h.state_mut().command("mask.importEmissivity", &json!({ "path": path })).unwrap();
+    h.run_steps(3);
+    assert!(h.state().session().temperature_at(3, 3).unwrap() > before + 1.0, "read with 0.5 there");
+    // Open as an image is added, naming it.
+    h.get_by_label("Emissivity mask (image)");
+    h.get_by_label("Image walls.csv");
+    h.get_by_label("Remove the emissivity image").click();
+    h.run_steps(3);
+    assert!(h.state().session().doc().unwrap().emissivity.is_none());
+    assert_eq!(h.state().session().temperature_at(3, 3), Some(before));
+    // Closed again with nothing in it; opened, the import offered in its place.
+    h.get_by_label("Emissivity mask").click();
+    h.run_steps(3);
+    h.get_by_label("Import emissivity image…");
+}
+
+#[test]
+fn in_a_browser_an_emissivity_image_comes_from_the_page_s_picker() {
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.state_mut().open_files(vec![("flir_c2.jpg".to_owned(), std::fs::read(testfile("flir_c2.jpg")).unwrap())]);
+    settle(&mut h);
+    for card in ["image", "histogram", "measurements"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    h.run_steps(2);
+    h.get_by_label("Emissivity mask").click();
+    h.run_steps(3);
+    // The same control as on the desktop: it asks the page for its picker, nothing imported by itself.
+    h.get_by_label("Import emissivity image…").click();
+    h.run_steps(2);
+    assert!(h.state_mut().take_emissivity_request());
+    assert!(!h.state_mut().take_emissivity_request(), "asked once");
+    let (w, ht) = {
+        let t = &h.state().session().doc().unwrap().t;
+        (t.width(), t.height())
+    };
+    let rows: Vec<String> = (0..ht).map(|_| vec!["0.5"; w].join(";")).collect();
+    h.state_mut().import_emissivity("walls.csv", rows.join("\n").as_bytes());
+    h.run_steps(3);
+    assert_eq!(h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.as_str()), Some("walls.csv"));
+    // Read after another file opened: not imported into that one.
+    h.state_mut().command("mask.removeEmissivity", &json!(null)).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Import emissivity image…").click();
+    h.run_steps(2);
+    assert!(h.state_mut().take_emissivity_request());
+    h.state_mut().open_files(vec![("again.jpg".to_owned(), std::fs::read(testfile("flir_c2.jpg")).unwrap())]);
+    settle(&mut h);
+    h.state_mut().import_emissivity("late.csv", rows.join("\n").as_bytes());
+    assert!(h.state().session().status.contains("picked before another file or analysis"), "{}", h.state().session().status);
+    assert!(h.state().session().doc().unwrap().emissivity.is_none());
+    // Read after a saved analysis was given for the file shown: the analysis's image stays.
+    let pick = |h: &mut Harness<'_, App>| {
+        h.get_by_label("Import emissivity image…").click();
+        h.run_steps(2);
+        assert!(h.state_mut().take_emissivity_request());
+    };
+    pick(&mut h);
+    h.state_mut().import_emissivity("saved.csv", rows.join("\n").as_bytes());
+    let text = h.state().session().analysis_text().unwrap();
+    h.state_mut().command("mask.removeEmissivity", &json!(null)).unwrap();
+    h.run_steps(3);
+    pick(&mut h);
+    h.state_mut().open_files(vec![("again.jpg.planck.json".to_owned(), text.into_bytes())]);
+    settle(&mut h);
+    assert_eq!(h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.as_str()), Some("saved.csv"), "{}", h.state().session().status);
+    h.state_mut().import_emissivity("late.csv", rows.join("\n").as_bytes());
+    assert!(h.state().session().status.contains("picked before another file or analysis"), "{}", h.state().session().status);
+    assert_eq!(h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.as_str()), Some("saved.csv"));
+    // Read after the file's own analysis was gone back to: the one reverted to stays without one.
+    h.state_mut().command("mask.removeEmissivity", &json!(null)).unwrap();
+    h.run_steps(3);
+    pick(&mut h);
+    h.state_mut().command("analysis.revert", &json!(null)).unwrap();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Don't save").click();
+    settle(&mut h);
+    assert!(h.state().session().status.starts_with("Back to the file's own"), "{}", h.state().session().status);
+    let before = h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.clone());
+    h.state_mut().import_emissivity("late.csv", rows.join("\n").as_bytes());
+    assert!(h.state().session().status.contains("picked before another file or analysis"), "{}", h.state().session().status);
+    assert_eq!(h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.clone()), before);
+    // A file of another size: said so, nothing changed. (The changes made here are let go.)
+    h.state_mut().open_files(vec![("flir_c2.jpg".to_owned(), std::fs::read(testfile("flir_c2.jpg")).unwrap())]);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Don't save").click();
+    settle(&mut h);
+    h.get_by_label("Import emissivity image…").click();
+    h.run_steps(2);
+    assert!(h.state_mut().take_emissivity_request());
+    h.state_mut().import_emissivity("small.csv", b"0.5;0.5\n0.5;0.5");
+    assert!(h.state().session().status.contains("2×2 pixels"), "{}", h.state().session().status);
+    assert!(h.state().session().doc().unwrap().emissivity.is_none());
+}

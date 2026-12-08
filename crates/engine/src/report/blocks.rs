@@ -731,6 +731,10 @@ fn parameters(s: &Session, c: &mut Canvas, r: Rect) {
             lines.push(format!("{}: its own {}", m.display_label(), crate::region_params_text(p)));
         }
     }
+    if let Some(e) = &doc.emissivity {
+        let range = e.image.range().map_or(String::new(), |(lo, hi)| format!(", {} to {}", short_number(lo.into()), short_number(hi.into())));
+        lines.push(format!("Emissivity image: {} ({} pixels{range})", e.name, e.image.given()));
+    }
     if !doc.mask.is_empty() {
         lines.push(format!("Emissivity mask: {} regions", doc.mask.len()));
     }
