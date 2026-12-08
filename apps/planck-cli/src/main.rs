@@ -1999,8 +1999,12 @@ mod tests {
         server.set_read_timeout(Some(std::time::Duration::from_millis(50))).unwrap();
         let mut four = [0u8; 4];
         std::io::Read::read_exact(&mut &server, &mut four).unwrap();
+        // (A socket left non-blocking would fail at once, not after the timeout.)
+        let asked = std::time::Instant::now();
         let waited = std::io::Read::read(&mut &server, &mut byte).unwrap_err();
         assert!(matches!(waited.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut), "{waited}");
+        assert!(asked.elapsed() >= std::time::Duration::from_millis(25), "{:?}", asked.elapsed());
+        server.set_read_timeout(None).unwrap();
         // Closed, or only its sending side ended.
         drop(client);
         until_ended(&server);
