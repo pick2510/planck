@@ -126,8 +126,9 @@ fn shown(p: &Parameter, value: f64, unit: Unit) -> String {
     }
 }
 
-/// The provenance in words, for a hover text: "Read with emissivity 0.300 (local), distance 36.00 m (the file's),
-/// …", and the measurements whose local parameters part of it is read with.
+/// The provenance in words, for a hover text: only what isn't the file's, as "Read with the file's parameters,
+/// except emissivity 0.300 (local), air temperature 22.0 °C (changed from the file's 20.0 °C)", and the measurements
+/// whose local parameters part of it is read with.
 pub fn text(p: &Provenance, unit: Unit) -> String {
     let label = |name: &str| {
         match name {
@@ -142,17 +143,22 @@ pub fn text(p: &Provenance, unit: Unit) -> String {
     let parts: Vec<String> = p
         .parameters
         .iter()
-        .map(|q| {
+        .filter_map(|q| {
             let from = match (q.source, q.file) {
                 (Source::Local, _) => "local".to_owned(),
                 (Source::Changed, Some(f)) => format!("changed from the file's {}", shown(q, f, unit)),
                 (Source::Changed, None) => "changed".to_owned(),
-                (Source::File, _) => "the file's".to_owned(),
+                (Source::File, _) => return None,
             };
-            format!("{} {} ({from})", label(q.name), shown(q, q.value, unit))
+            Some(format!("{} {} ({from})", label(q.name), shown(q, q.value, unit)))
         })
         .collect();
-    let mut s = format!("Read with {}", parts.join(", "));
+    let any_file = p.parameters.iter().any(|q| q.source == Source::File);
+    let mut s = match (parts.is_empty(), any_file) {
+        (true, _) => "Read with the file's parameters".to_owned(),
+        (false, true) => format!("Read with the file's parameters, except {}", parts.join(", ")),
+        (false, false) => format!("Read with {}", parts.join(", ")),
+    };
     if !p.partly_local.is_empty() {
         s.push_str(&format!("; partly with the local parameters of {}", p.partly_local.join(", ")));
     }

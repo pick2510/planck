@@ -35,6 +35,7 @@ fn each_parameter_says_whether_it_is_the_files_changed_or_local() {
     let names: Vec<&str> = p.parameters.iter().map(|q| q.name).collect();
     assert_eq!(names, ["emissivity", "distance", "air", "humidity", "reflected", "window"]);
     assert!(p.parameters.iter().all(|q| q.source == Source::File && q.file.is_none()), "{p:?}");
+    assert_eq!(text(&p, Unit::Celsius), "Read with the file's parameters");
     assert_eq!(find(&p.parameters, "emissivity").value, r.emissivity);
     // The image's emissivity changed: so said, with the file's.
     s.run("params.set", &json!({ "emissivity": 0.8 })).unwrap();
@@ -47,11 +48,15 @@ fn each_parameter_says_whether_it_is_the_files_changed_or_local() {
     assert_eq!(find(&p.parameters, "emissivity").source, Source::Changed);
     assert_eq!(find(&p.parameters, "distance").source, Source::File);
     assert!(p.partly_local.is_empty());
+    // In words, only what isn't the file's.
     assert_eq!(
-        text(&p, Unit::Celsius).split(", ").next().unwrap(),
-        format!("Read with emissivity 0.800 (changed from the file's {:.3})", r.emissivity)
+        text(&p, Unit::Celsius),
+        format!(
+            "Read with the file's parameters, except emissivity 0.800 (changed from the file's {:.3}), reflected \
+             temperature 5.0 °C (local)",
+            r.emissivity
+        )
     );
-    assert!(text(&p, Unit::Celsius).contains("reflected temperature 5.0 °C (local)"), "{}", text(&p, Unit::Celsius));
 }
 
 #[test]
