@@ -28,7 +28,7 @@ planck-cli compare IR_0001.jpg exported.csv --check --json        # exit 1 unles
   decimal comma is allowed, with `,` separating the fields only in quotes. Header lines before the first
   all-number line are skipped, as are spacer lines of quoted empty fields (`"";""`) there, and so are lines of
   separators only; an empty field or `NaN` is a pixel without a temperature. A header line made only of numbers
-  (image dimensions, column numbers) can't be told from data: remove it first. An empty, unquoted last field in
+  (image dimensions, column numbers) cannot be told from data: remove it first. An empty, unquoted last field in
   the first data line reads as a trailing separator: write a missing last pixel there as `NaN` or `""`.
 - **Measures**, in kelvin, of FILE − REFERENCE over the pixels with a temperature in both: mean bias, mean
   absolute error, root mean square error, and the largest deviation with its pixel. Pixels with a temperature in
@@ -37,7 +37,7 @@ planck-cli compare IR_0001.jpg exported.csv --check --json        # exit 1 unles
 - **Targets**, the roadmap's provisional software verification targets: |mean bias| ≤ 0.05 K, mean absolute error
   ≤ 0.1 K, root mean square error ≤ 0.15 K, largest deviation ≤ 0.5 K. They are for software against software,
   not a camera's accuracy.
-- **Precision of the reference.** A reference rounded to fewer digits can't agree more closely than its rounding:
+- **Precision of the reference.** A reference rounded to fewer digits cannot agree more closely than its rounding:
   a CSV with one decimal is off by up to 0.05 K everywhere, a 16-bit PNG by up to 0.005 K. A result is read
   against the reference's precision, and each entry below states it.
 
@@ -45,7 +45,7 @@ planck-cli compare IR_0001.jpg exported.csv --check --json        # exit 1 unles
 
 Each reference names the software and version that made it, the settings, its precision, whether it may be
 published, and what the comparison gave. Files that may not be published stay with the maintainer; their results
-are recorded here all the same.
+are recorded here nevertheless.
 
 | File | Reference | Made with | Precision | Published | Result |
 |---|---|---|---|---|---|
@@ -54,7 +54,7 @@ are recorded here all the same.
 | `testfiles/infratec_varioscan-hr_*.irb` | the `.bmp` beside each | the camera, and IRBIS's control software | colour pictures, not temperatures | yes | not a temperature reference |
 | `testfiles/flir_c2.jpg` | none yet | – | – | – | – |
 
-Still wanted, for each format: a full-image temperature export (CSV) from the maker's own software for the same
+Still needed, for each format: a full-image temperature export (CSV) from the maker's own software for the same
 file, with the software's version and the parameters it used. With one, `planck-cli compare` gives the pixel-wise
 result for this table.
 

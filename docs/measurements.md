@@ -34,10 +34,10 @@ maximum less its minimum), then each side is picked below it, and its ✕ remove
 `measure.setDifference` and `measure.removeDifference`; `planck-cli inspect --difference "A [STAT] - B [STAT]"`;
 there each side is a measurement's name, optionally followed by its statistic, and one that can be read two ways (a
 name holding " - " or ending in a statistic's word) is refused. The saved analysis keeps them and the measurements
-export's JSON holds them (CSV doesn't); copying measurements to another image leaves them behind
+export's JSON holds them (CSV does not); copying measurements to another image leaves them behind
 (`crates/thermogram/src/difference.rs`).
 
-A **formula** is a named number worked out from the measurements' statistics, the file's parameters and the
+A **formula** is a named number computed from the measurements' statistics, the file's parameters and the
 formulas above it: a thermal index `(Sp1 - reflected) / (Bx1.max - reflected)`, the mean of several spots
 `avg(Sp1, Sp2, Sp3)`, a spread in per cent `100 * (Bx1.max - Bx1.min) / Bx1.mean`. See [Formulas](#formulas)
 below.
@@ -99,7 +99,7 @@ exactly those pixels.
   above (at or below) a **threshold**, of at least a **minimum** number of pixels (default 4), the hottest
   (coldest) first by the hottest (coldest) pixel in each, at most a **count** (default 3, at most 20). They are
   named `Hot1`, `Hot2`, … and `Cold1`, …. Without a threshold, it is the image's 95th percentile (5th for cold
-  spots): the lowest temperature that at least 95 % of the pixels don't exceed (nearest rank). Unlike a region's
+  spots): the lowest temperature that at least 95 % of the pixels do not exceed (nearest rank). Unlike a region's
   percentiles (above), it is not interpolated: it is a temperature some pixel has, so that pixel counts as at or
   above it.
 
@@ -127,7 +127,7 @@ sample. A profile has at most 100 000 samples.
 ## Local parameters
 
 A measurement can be read with a local emissivity, reflected temperature and distance instead of the image's, for an
-object unlike the rest of the scene: a shiny pipe on a painted wall, say (`measure.setParameters`, or Local
+object unlike the rest of the scene, for example a shiny pipe on a painted wall (`measure.setParameters`, or Local
 parameters in the Parameters card). Its pixels' temperatures are then recomputed from the raw values with the
 image's parameters, but with each one it gives in their place; those it leaves out follow the image's, also when
 they change later. Everything about the measurement uses them: its reading and percentiles, its histogram, a line's
@@ -166,7 +166,7 @@ are clicked.
 
 ## Formulas
 
-A formula's value is worked out each time the readings change, with **temperatures in the unit shown**: the
+A formula's value is computed each time the readings change, with **temperatures in the unit shown**: the
 viewer's unit (Home › Colours), `planck-cli inspect --unit c|f|k` (default `c`), and in the measurements export
 the viewer's unit, named in `unit.formula`. So `Bx1 / Sp1` differs between °C and K, while `Bx1 - Sp1` is a span
 (×1.8 in °F). The value has no unit of its own.
@@ -182,7 +182,7 @@ What a formula reads:
   (temperatures, as above), `humidity` (%), `window` (the window's transmission, 0 to 1). A file of temperatures
   has none. These are the image's, also in a formula about a measurement with local parameters (its readings are
   read with those).
-- **a formula above it**, by its name or `f[i]` (from 0). A formula can't use itself or one below it, so there are
+- **a formula above it**, by its name or `f[i]` (from 0). A formula cannot use itself or one below it, so there are
   no cycles.
 - **functions**: `abs(x)`, `sqrt(x)`, `pow(x, y)`, and `min`, `max` and `avg` of 1 to 100 values.
 
@@ -215,7 +215,7 @@ index       = digits ;                                         (* from 0 *)
 digits      = digit , { digit } ;
 ```
 
-And the rules it doesn't show:
+Rules that the grammar does not express:
 
 - Whitespace (spaces, tabs, any Unicode space) may stand between any two tokens. Statistics, functions, parameters and names are matched ignoring case.
 - An identifier followed by `(` is a function; any other is a name. So a measurement named `max` is `max`, and the
@@ -223,13 +223,13 @@ And the rules it doesn't show:
 - A `.STAT` follows only a measurement.
 - A bare name that is a parameter's is the parameter. In quotes, a name is never a parameter: a measurement named
   `air` is `"air"`. Any other name, bare or quoted, is the one measurement or formula above with that name; a name
-  that two of them share is refused (write `m[i]` or `f[i]`), as is one that none has. A name that isn't an
+  that two of them share is refused (write `m[i]` or `f[i]`), as is one that none has. A name that is not an
   identifier (`Box 1`, `Pipe - in`) is written in quotes.
 - At most 1000 tokens (numbers, names, operators, brackets, commas: a count that is the same however the formula is
   shown or saved), nested at most 64 deep (brackets, function calls, signs, powers), and at most 500 formulas.
 - A formula has **no value** where something it reads has none: a measurement without a temperature, a parameter
-  the file hasn't, a formula above without a value, a division by zero, the root of a negative number, or a result
-  too large for a number. It is worked out in double precision.
+  the file does not have, a formula above without a value, a division by zero, the root of a negative number, or a result
+  too large for a number. It is computed in double precision.
 
 A formula is kept with its references resolved. It is shown with the names as they are now: renaming a measurement
 renames it in every formula. A name that would read as something else (renamed to a parameter's name, or to another
@@ -249,7 +249,7 @@ elsewhere applies it. Esc puts it back. A formula that is refused stays as typed
 says why. Its ✕ removes it. Commands `measure.addFormula` (`formula`, `name`), `measure.setFormula` (`index`,
 `of`, `name`, `formula`) and `measure.removeFormula` (`index`, `of`). `of`, the formula's name now, is optional: given,
 the call is refused unless the formula at `index` has that name (ignoring case and spaces around it), so one repeated after the list changed (a removal
-moves those below up) can't reach another; the viewer always gives it. `planck-cli inspect --formula "[NAME=]EXPR"`
+moves those below up) cannot reach another; the viewer always gives it. `planck-cli inspect --formula "[NAME=]EXPR"`
 (repeatable; the name is what comes before the first `=` outside double quotes; `--unit` for the unit), whose text
 output says the unit in a `formulas: temperatures in …` line and whose `--json` has `formulas` (`name`, `formula`, `value`) and
 `formula_unit` (`crates/thermogram/src/formula.rs`).
