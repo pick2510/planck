@@ -11,6 +11,7 @@ use planck_thermogram::{SourceFormat, Thermogram, Unit, plain};
 use serde_json::{Value, json};
 
 mod analysis;
+mod picture;
 mod project;
 mod region;
 // The synthetic radiometric files the reading crate's tests build.

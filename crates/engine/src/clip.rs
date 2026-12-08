@@ -189,7 +189,8 @@ impl Session {
                 let (Some(px), Some(py)) = (px(x, t.width()), px(y, t.height())) else {
                     return Err("that point is not on the thermal image".to_owned());
                 };
-                let c = t.at(px, py).filter(|c| c.is_finite()).ok_or("that pixel has no temperature")?;
+                // What is shown there (the picture).
+                let c = self.temperature_at(px, py).filter(|c| c.is_finite()).ok_or("that pixel has no temperature")?;
                 Ok(unit.format(Some(c)))
             }
         }

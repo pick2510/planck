@@ -55,7 +55,8 @@ impl App {
             egui::Grid::new("image").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                 row(ui, "Format", t.format.label());
                 row(ui, "Size", &format!("{} × {} px", t.width(), t.height()));
-                if let Some(s) = doc.stats {
+                // The picture's: local parameters where measurements have them.
+                if let Some(s) = self.session.picture_stats() {
                     row(ui, "Minimum", &unit.format(Some(s.min)));
                     row(ui, "Maximum", &unit.format(Some(s.max)));
                     row(ui, "Mean", &unit.format(Some(s.mean)));

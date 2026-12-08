@@ -82,8 +82,9 @@ file, and hovering it says why).*
 - **Measurement parameters:** change emissivity, distance, reflected and air temperature, humidity and IR window
   transmission, and the temperatures are recomputed from the raw sensor values (radiometric JPEG, FFF and IRB files;
   BMT files store finished temperatures, so theirs stay as the camera computed them). A measurement can have a local
-  emissivity, reflected temperature and distance, for an object unlike the rest of the scene
-  ([docs/measurements.md](docs/measurements.md))
+  emissivity, reflected temperature and distance, for an object unlike the rest of the scene; the picture, the colour
+  scale and the temperature under the pointer read its pixels with them too (the one listed last where several overlap,
+  [docs/measurements.md](docs/measurements.md))
 - **Uncertainty:** give the parameters' uncertainties as you assume them (the ± column of the Parameters card) and
   every temperature shows the uncertainty propagated from them: ± on readings and under the pointer, an uncertainty
   map (Measure › Uncertainty map), saved as a TIFF. First-order propagation as the GUM describes it, checked

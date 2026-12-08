@@ -2330,7 +2330,6 @@ impl App {
         painter.image(tex_id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 
         // Measurements.
-        let t = &doc.t;
         for (i, m) in doc.measurements.iter().enumerate() {
             let reading = readings.get(i).and_then(|r| r.0);
             let lit = active.is_some_and(|(a, _)| a == i) || self.selected == Some(i);
@@ -2376,7 +2375,7 @@ impl App {
             }
         }
         if view.mark_extremes
-            && let Some((cold, hot)) = doc.extremes
+            && let Some((cold, hot)) = self.session.picture_extremes()
         {
             for ((x, y), color) in [(cold, COLD), (hot, HOT)] {
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -2384,7 +2383,7 @@ impl App {
                     && let Some(s) = to_screen(fx, fy)
                 {
                     painter.circle(s, 5.0, Color32::TRANSPARENT, Stroke::new(2.0, color));
-                    tag(painter, s + vec2(9.0, -9.0), &unit.format(t.at(x, y)), color, area);
+                    tag(painter, s + vec2(9.0, -9.0), &unit.format(self.session.temperature_at(x, y)), color, area);
                 }
             }
         }
@@ -2405,14 +2404,17 @@ impl App {
             } else if let Some((x, y)) = to_thermal(pos) {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // inside the thermal area
                 let (px, py) = (x as usize, y as usize);
-                let temperature = unit.format(t.at(px, py));
+                // What is shown there: read with a measurement's local parameters inside it.
+                let c = self.session.temperature_at(px, py);
+                let temperature = unit.format(c);
                 // With uncertainties: the temperature ± its uncertainty; on the uncertainty map, that first.
-                let label = match doc.propagation.as_ref().filter(|_| t.at(px, py).is_some()).map(|p| p.at(t, px, py)) {
-                    Some(Some(b)) if view.uncertainty_map => format!("{} ({temperature})", plus_minus(b.combined_k, unit)),
-                    Some(Some(b)) => format!("{temperature} {}", plus_minus(b.combined_k, unit)),
+                let budget = c.and_then(|_| self.session.uncertainty_at(px, py));
+                let label = match (budget, doc.propagation.is_some() && c.is_some()) {
+                    (Some(b), _) if view.uncertainty_map => format!("{} ({temperature})", plus_minus(b.combined_k, unit)),
+                    (Some(b), _) => format!("{temperature} {}", plus_minus(b.combined_k, unit)),
                     // A moved input leaves this pixel without a temperature both ways.
-                    Some(None) => format!("{temperature} ± unknown"),
-                    None => temperature,
+                    (None, true) => format!("{temperature} ± unknown"),
+                    (None, false) => temperature,
                 };
                 tag(painter, pos + vec2(16.0, -12.0), &label, ON_IMAGE_TEXT, area);
                 self.cursor_reading = Some(format!("{label} at {px}, {py}"));
