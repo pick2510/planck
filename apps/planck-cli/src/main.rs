@@ -1121,9 +1121,10 @@ fn connection(stream: std::net::TcpStream, slot: &Slot, gate: &planck_mcp::http:
         response.write_to(&mut out).inspect_err(|e| eprintln!("planck MCP server: writing a response: {e}")).is_err()
     };
     // What the reply said (the open file it named) didn't reach the agent: the next one says it again.
+    // Queued before it is said and before the connection closes, so no request sent after either overtakes it.
     if lost && let Some(session) = session {
-        eprintln!("planck MCP server: a reply never reached its client; the next one names the open file again");
         let _ = requests.send(Job::Undelivered(session));
+        eprintln!("planck MCP server: a reply never reached its client; the next one names the open file again");
     }
 }
 
@@ -1964,4 +1965,49 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
         lines.push(format!("note: {n}"));
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::net::{Shutdown, TcpListener, TcpStream};
+
+    /// A connected pair: the client's end and the server's.
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (client, server)
+    }
+
+    /// Waits (blocking) until the client's end of input reaches the server, without reading it.
+    fn until_ended(server: &TcpStream) {
+        let mut byte = [0u8; 1];
+        while server.peek(&mut byte).unwrap() != 0 {}
+    }
+
+    #[test]
+    fn a_client_is_gone_once_it_has_closed_or_ended_its_sending_side() {
+        // Still there: nothing sent, or bytes sent and not yet read.
+        let (mut client, server) = pair();
+        assert!(!super::gone(&server));
+        client.write_all(b"more").unwrap();
+        let mut byte = [0u8; 1];
+        server.peek(&mut byte).unwrap();
+        assert!(!super::gone(&server));
+        // The server's end is blocking again afterwards: a read waits rather than failing at once.
+        server.set_read_timeout(Some(std::time::Duration::from_millis(50))).unwrap();
+        let mut four = [0u8; 4];
+        std::io::Read::read_exact(&mut &server, &mut four).unwrap();
+        let waited = std::io::Read::read(&mut &server, &mut byte).unwrap_err();
+        assert!(matches!(waited.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut), "{waited}");
+        // Closed, or only its sending side ended.
+        drop(client);
+        until_ended(&server);
+        assert!(super::gone(&server));
+        let (client, server) = pair();
+        client.shutdown(Shutdown::Write).unwrap();
+        until_ended(&server);
+        assert!(super::gone(&server));
+    }
 }

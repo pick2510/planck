@@ -1318,30 +1318,44 @@ fn mcp_listens_over_http_only_with_a_token_and_on_this_machine() {
     let session = head.lines().find_map(|l| l.strip_prefix("Mcp-Session-Id: ")).unwrap().to_owned();
     // --open's file is open in the session, and a tool reads it.
     let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"temperature_at","arguments":{"x":7,"y":0}}}"#;
-    // The first reply names the file; a client that leaves before reading it never learns that, so the next
-    // reply names it again (once the server has seen it leave, which it says on stderr).
-    {
+    // A reply that names the file (opening it again does) to a client that leaves before reading it: the next
+    // reply names it again. The client only ends its sending side and reads on, so it sees which came first (its
+    // leaving, or the reply): when the reply came first, it is tried again. A reply not sent is followed by the
+    // connection's close only after the session has been told, so nothing sent after it overtakes that.
+    let reopen =
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_command","arguments":{"id":"file.open","params":{"path":"t.png"}}}}"#;
+    let mut left = false;
+    for _ in 0..20 {
         let mut s = std::net::TcpStream::connect(&addr).unwrap();
         s.write_all(
             format!(
-                "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nMcp-Session-Id: {session}\r\nContent-Length: {}\r\n\r\n{call}",
-                call.len()
+                "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nMcp-Session-Id: {session}\r\nContent-Length: {}\r\n\r\n{reopen}",
+                reopen.len()
             )
             .as_bytes(),
         )
         .unwrap();
+        s.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut rest = String::new();
+        s.read_to_string(&mut rest).unwrap();
+        if rest.is_empty() {
+            left = true;
+            break;
+        }
+        // The reply came first, and said what it had to.
+        assert!(rest.contains("the open file is now t.png"), "{rest}");
     }
-    let seen = std::time::Instant::now();
+    assert!(left, "the server never saw a client leave");
+    let (status, _, body) = post(call, Some(token), Some(&session));
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("the open file is now t.png"), "{body}");
+    // And it said so on stderr.
     loop {
-        let line = said.recv_timeout(std::time::Duration::from_secs(20)).expect("the server never saw the client leave");
+        let line = said.recv_timeout(std::time::Duration::from_secs(20)).expect("no word of the reply lost");
         if line.contains("a reply never reached its client") {
             break;
         }
     }
-    assert!(seen.elapsed() < std::time::Duration::from_secs(10), "{:?}", seen.elapsed());
-    let (status, _, body) = post(call, Some(token), Some(&session));
-    assert_eq!(status, 200, "{body}");
-    assert!(body.contains("the open file is now t.png"), "{body}");
     let (_, _, body) = post(call, Some(token), Some(&session));
     assert!(!body.contains("the open file is now"), "{body}");
     let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
