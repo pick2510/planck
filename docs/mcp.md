@@ -1,7 +1,7 @@
 # planck for AI agents (MCP)
 
 `planck-cli mcp` runs planck as a [Model Context Protocol](https://modelcontextprotocol.io) server on standard
-input and output. An agent (Claude Code, Claude Desktop, Cursor, VS Code, …) can then open thermograms, run any of
+input and output, or over HTTP with `--listen` ([Over HTTP](#over-http)). An agent (Claude Code, Claude Desktop, Cursor, VS Code, …) can then open thermograms, run any of
 the viewer's commands, read temperatures and measurements, and look at the picture. The agent's client supplies
 the model; planck calls no model and needs no key.
 
@@ -34,13 +34,86 @@ For clients that read an `mcpServers` object (Claude Desktop, Cursor):
 
 Use absolute paths: clients may start the server in another working folder.
 
+## Over HTTP
+
+With `--listen`, the server speaks MCP's Streamable HTTP on `/mcp` instead of standard input and output, for a
+client that connects to a running server rather than starting one. It needs a token, taken from the environment
+(not the command line, where other users of the machine could read it):
+
+```sh
+# Once: a token in a file only you can read.
+rm -f ~/.planck-mcp-token && (umask 077 && openssl rand -hex 32 > ~/.planck-mcp-token)
+# In your shell's profile, so the server's terminal and the client's share it:
+export PLANCK_MCP_TOKEN=$(cat ~/.planck-mcp-token)
+# The server keeps running (Ctrl-C ends it): start it in a terminal of its own, or in the background.
+planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms/out --listen 127.0.0.1:8765
+```
+
+The client then reads the token from the same environment. In a project's `.mcp.json` (Claude Code expands
+`${…}` from its environment when it starts):
+
+```json
+{
+  "mcpServers": {
+    "planck": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": { "Authorization": "Bearer ${PLANCK_MCP_TOKEN}" }
+    }
+  }
+}
+```
+
+`claude mcp add --transport http planck http://127.0.0.1:8765/mcp --header "Authorization: Bearer $PLANCK_MCP_TOKEN"`
+works too, but it puts the token on that command's line for a moment and stores it in the client's configuration
+as plain text.
+
+- **The token** is at least 32 characters of visible ASCII, and every request carries it
+  (`Authorization: Bearer …`); without it the reply is `401`. Anyone holding it can use the folders as the agent
+  can.
+- **This machine only**, unless `--allow-remote` is given: an address other machines reach is refused, as plain
+  HTTP sends the token unencrypted. To reach the server from elsewhere, use an SSH tunnel
+  (`ssh -L 8765:127.0.0.1:8765 host`), or a reverse proxy with TLS **on the same machine**, forwarding to the
+  listener on `127.0.0.1` (no `--allow-remote`) with a `Host` it accepts (below). `--allow-remote` exposes the
+  plain-HTTP listener itself: use it only where the path to it is encrypted otherwise (a VPN, a tunnel).
+- **Not from web pages:** a request with an `Origin` header is refused (`403`), and on a loopback address the
+  `Host` must be `localhost`, `127.0.0.1`, `[::1]` or the address listened on, with the port (on port 80 also
+  without it), so a page can't reach
+  the server through DNS rebinding. A client that runs inside a browser engine and sends an `Origin` (some desktop
+  apps' web views) is refused too; use the stdio transport there.
+- **One client at a time:** `initialize` starts a new planck session (with `--open`'s file opened in it) and gives
+  it an `Mcp-Session-Id`, which every later request carries; the previous session ends. A request without the id is
+  refused (`400`), one with another id gets `404` (initialize again, without an id). `DELETE /mcp` ends the
+  session. A reply the client can be seen not to get (it closed the connection, or ended its sending side, before the
+  reply was ready; or writing it failed) is said again where it matters: the next reply names the open file, if one
+  is open. A client that ends its sending side and still waits gets no reply.
+- **One request per connection.** Connections are read side by side, and the requests handled one after another:
+  a tool call that waits for background work (up to 10 seconds) holds the next request until it is answered. A
+  request is answered as `application/json`; a notification, or a response to the server, gets `202`; anything
+  else (such as a batch, no `"jsonrpc": "2.0"`, an id or method of the wrong type, a response without an id) gets
+  `400` with a JSON-RPC error, and never reaches the session; the server sends nothing unasked, so
+  `GET /mcp` is `405`. A body is at most 1 MiB, sent with `Content-Length` (given once, in digits).
+- **Slow clients:** a client has 10 seconds to send a request's head, which is checked (`Host`, `Origin`, the
+  token) before the body is read (a client that asks for `100 Continue` gets it then); then 30 seconds for the
+  body and 30 to read the answer. A client too slow gets
+  `408`. Up to 16 connections are kept: when all are taken, a new one closes the oldest that hasn't shown the token,
+  so clients without it that hold connections open can't keep one with it out. While 32 connections' threads still
+  run (those just closed, ending), the new one waits up to a second for one to end. When all have shown the token,
+  or the threads haven't ended by then, it gets `503` (or, while 16 others are being told so, is closed
+  unanswered). A program that opens
+  connections without end, faster than a client sends its head, can still crowd that client out: no number of
+  places withstands a flood. On this machine such a program can as well use up the processor or memory; from
+  elsewhere, keep the server behind a tunnel or proxy that limits connections.
+- stdout stays empty; the start-up line (with the address, also when port 0 picked one) goes to stderr.
+
 ## Folders it may use
 
 The server refuses to start without both folders, and each must exist.
 
 - **Read root:** thermograms are opened, analyses applied (`analysis.apply`), reference images compared
-  (`measure.compare`) and emissivity images imported (`mask.importEmissivity`) only from here.
-- **Write root:** exports (`export.*`, `measure.saveProfile`) and saved analyses (`analysis.save` with a path) go
+  (`measure.compare`), emissivity images imported (`mask.importEmissivity`) and report templates read
+  (`report.loadTemplate`) only from here.
+- **Write root:** exports (`export.*`, `measure.saveProfile`), report templates (`report.saveTemplate`) and saved analyses (`analysis.save` with a path) go
   only here. `analysis.save` without a path writes `<file>.planck.json` beside the thermogram, so it works only when
   the thermogram's folder is inside the write root too. To allow this, give the same folder for both roots.
 
@@ -97,10 +170,11 @@ agent, not other users of the machine.
 |---|---|
 | `list_commands` | Every command by id: what it does, where the viewer offers it, its parameters, and whether it can run now (and why not). `filter` narrows the list. |
 | `run_command` | Runs one command (`id`, `params`), and waits up to 10 seconds for background work (the parallax fit, a folder search, an open): what it starts, and what earlier calls left running. The 10 seconds limit only that wait: time for the command's own work, such as writing an export to a slow disk, is added to it. Work still running continues between calls, and the reply says so. `file.next` and `file.previous` fail unless another file was opened, and say whether the search ended, paused at its limit, or still runs. |
-| `inspect` | The open file: format, size, temperature statistics, camera information, every view setting as the engine keeps it (mode, palette, range, colours and breaks, transparency, isotherm, edges, alignment, …), whether the breaks were placed by hand (`breaks_placed`) and the photo's alignment is kept with the analysis (`alignment_stored`), the parameters as planck holds them (`metadata.radiometry`: humidity as a fraction, where a saved analysis has percent), each measurement with its shape, whether it is the camera's own (`camera`), its local parameters (`parameters`: `emissivity`, `reflected`, `distance` as `measure.setParameters` takes them; `null` where it follows the image's), the parameters it is read with and where each comes from (`read_with`: `parameters`, each with `name`, `value` (as `params.set` takes it: humidity in percent), `source` (`file`, `changed` or `local`) and, where changed, the file's value `file`; `partly_local`, the measurements whose local parameters part of it is read with, `partly_masked`, the emissivity mask's regions, when there are any, and `partly_emissivity_image`, `true` when part of it is read with the emissivity image; `null` for finished temperatures), and its reading (with those), and the temperature differences between them (each side's measurement and statistic, the value in kelvin), the formulas (each name, its text as the viewer shows it, and its value, temperatures counted in `formula_unit`, the unit shown), the alarm thresholds (`thresholds`, as the measurements export writes them: limits in °C, and each measurement's verdict), each measurement's size on the object (`size`: its `area` in m², `length` in m or a spot's `pixel` width, with the distance it was worked out at; `null` without a scale) and the image's scale (`size`: the field of view and object distance, each with where it comes from, and the pixel's width, or why there is none; `byHand` with what `size.set` gave), the emissivity mask (`mask`: each region's `name`, `shape` and `parameters`, as saved), the emissivity image (`emissivity_image`: the file it came from as `name`, its `width` and `height`, how many `pixels` it gives an emissivity and their `min` and `max`; `null` without one), the inside climate (`climate`: `air` °C and `humidity` % as `climate.set` gave them, and its `dewPoint` °C, `null` below the formula's range; `null` without one), the folder's thermograms (`folder`: a window of at most 1000 around the open one in a larger folder; the one at position *i* is `file.openAt` number `folder_from` + *i*, of `folder_count` in all) and the open one's number (`folder_index`), named from the read root as `file` is (as text: a name that is not UTF-8 shows replacement characters), and the parallax fit's state (running, done, or failed and why: a fit's outcome is reported here, not as a background notification). `file.openAt` takes the listed name too (`name`, beside `index`): the index is then checked against the folder as it is now, and refused, nothing opened, when another file is at that number (a search may have changed the list). A name listed with a replacement character (one that is not UTF-8, or that holds one) cannot check an index, as others may list alike: such a call is refused. An index given alone is not checked: it opens the file at that number when the call runs, so inspect again first if a search may have changed the list since. |
+| `inspect` | The open file: format, size, temperature statistics, camera information, every view setting as the engine keeps it (mode, palette, range, colours and breaks, transparency, isotherm, edges, alignment, …), whether the breaks were placed by hand (`breaks_placed`) and the photo's alignment is kept with the analysis (`alignment_stored`), the parameters as planck holds them (`metadata.radiometry`: humidity as a fraction, where a saved analysis has percent), each measurement with its shape, whether it is the camera's own (`camera`), its local parameters (`parameters`: `emissivity`, `reflected`, `distance` as `measure.setParameters` takes them; `null` where it follows the image's), the parameters it is read with and where each comes from (`read_with`: `parameters`, each with `name`, `value` (as `params.set` takes it: humidity in percent), `source` (`file`, `changed` or `local`) and, where changed, the file's value `file`; `partly_local`, the measurements whose local parameters part of it is read with, `partly_masked`, the emissivity mask's regions, when there are any, and `partly_emissivity_image`, `true` when part of it is read with the emissivity image; `null` for finished temperatures), and its reading (with those), and the temperature differences between them (each side's measurement and statistic, the value in kelvin), the formulas (each name, its text as the viewer shows it, and its value, temperatures counted in `formula_unit`, the unit shown), the alarm thresholds (`thresholds`, as the measurements export writes them: limits in °C, and each measurement's verdict), each measurement's size on the object (`size`: its `area` in m², `length` in m or a spot's `pixel` width, with the distance it was worked out at; `null` without a scale) and the image's scale (`size`: the field of view and object distance, each with where it comes from, and the pixel's width, or why there is none; `byHand` with what `size.set` gave), the emissivity mask (`mask`: each region's `name`, `shape` and `parameters`, as saved), the emissivity image (`emissivity_image`: the file it came from as `name`, its `width` and `height`, how many `pixels` it gives an emissivity and their `min` and `max`; `null` without one), the notes (`notes`) and the report page's layout (`report`, as saved; `null` for the built-in one, `docs/report.md`), the inside climate (`climate`: `air` °C and `humidity` % as `climate.set` gave them, and its `dewPoint` °C, `null` below the formula's range; `null` without one), the folder's thermograms (`folder`: a window of at most 1000 around the open one in a larger folder; the one at position *i* is `file.openAt` number `folder_from` + *i*, of `folder_count` in all) and the open one's number (`folder_index`), named from the read root as `file` is (as text: a name that is not UTF-8 shows replacement characters), and the parallax fit's state (running, done, or failed and why: a fit's outcome is reported here, not as a background notification). `file.openAt` takes the listed name too (`name`, beside `index`): the index is then checked against the folder as it is now, and refused, nothing opened, when another file is at that number (a search may have changed the list). A name listed with a replacement character (one that is not UTF-8, or that holds one) cannot check an index, as others may list alike: such a call is refused. An index given alone is not checked: it opens the file at that number when the call runs, so inspect again first if a search may have changed the list since. |
 | `temperature_at` | One thermal pixel's temperature (°C), its raw value where the file has one, its uncertainty when one was set, and `local_parameters_of`: the measurement whose local parameters read it (the one listed last where several cover it), `null` where the image's parameters read it (the file's, or as `params.set` changed them), and `mask`: the emissivity mask's region that reads it, `null` for none (a measurement's local parameters win over the mask), `emissivity_image`: the emissivity the emissivity image gives it where that reads it, `null` where none does (the mask and a measurement's local parameters win over it), and `surface_humidity`: the inside air's relative humidity (%) at its surface with `climate.set`'s climate, `null` without one (`docs/building.md`). |
 | `profile` | The temperatures along a line or polyline (`index` or `name`), and whether they reach its end (`complete`: a very long one is cut short, as in the viewer). |
 | `histogram` | The temperatures of a measurement, or of the whole image, counted in equal bins. |
+| `report` | The open file's report page (`docs/report.md`), as a PNG (or JPEG) image: the layout `inspect` gives as `report` (`null`: the built-in one), with its `notes`. |
 | `view` | The picture as the viewer composes it, as a PNG (or JPEG) image, once background work has ended (waiting up to 10 seconds, as `run_command`; the outcome of that work is reported before the picture, and any work still running is reported after it). |
 
 New features reach agents without a change here when they are engine commands, settings of the view, or statistics
@@ -116,14 +190,15 @@ a project lists files that are read and written later, past the checks the roots
 
 ## Protocol
 
-- **Transport:** newline-delimited JSON-RPC 2.0, one message per line.
+- **Transport:** newline-delimited JSON-RPC 2.0, one message per line; with `--listen`, Streamable HTTP (above).
 - **Versions:** 2025-06-18, 2025-03-26 and 2024-11-05. A client asking for another gets the newest.
 - **Message size:** at most 1 MiB, not counting the line end. A longer line is skipped unread and answered with a
   parse error.
 - **Ids:** a request with a null id is refused as invalid, and nothing runs.
 - **Batches:** not accepted.
 - **Output:** stdout carries only replies. The start-up line and any warnings go to stderr.
-- **End:** the server ends when its input closes.
+- **End:** over standard input and output, the server ends when its input closes; with `--listen`, when it is
+  stopped (Ctrl-C, or a signal such as `kill`).
 
 Background work can outlive its call: a browse or an open past its wait ends between calls. Two rules keep
 the agent's view of the session accurate. They are about tool replies (`tools/call` answered with a result): other replies (`initialize`, `ping`, the

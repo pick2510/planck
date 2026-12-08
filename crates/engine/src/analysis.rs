@@ -73,6 +73,8 @@ pub(crate) struct Snapshot {
     size: crate::size::SizeSet,
     climate: Option<planck_thermogram::humidity::Climate>,
     mask: Vec<Measurement>,
+    notes: String,
+    report: Option<crate::report::Layout>,
     emissivity: Option<std::sync::Arc<crate::emissivity::Emissivities>>,
 }
 
@@ -325,6 +327,8 @@ pub mod keys {
         ("size", SIZE),
         ("climate", CLIMATE),
         ("mask region", MASK),
+        ("report", REPORT),
+        ("report block", REPORT_BLOCK),
         ("emissivity image", EMISSIVITY_IMAGE),
     ];
     /// The analysis itself.
@@ -343,6 +347,8 @@ pub mod keys {
         "size",
         "climate",
         "mask",
+        "notes",
+        "report",
         "emissivityImage",
     ];
     /// `file`: the thermogram it was made on.
@@ -371,6 +377,10 @@ pub mod keys {
     pub const CLIMATE: &[&str] = &["air", "humidity"];
     /// Each of `mask` (its `parameters` as a measurement's).
     pub const MASK: &[&str] = &["name", "shape", "parameters"];
+    /// `report`: the report page's layout (`docs/report.md`).
+    pub const REPORT: &[&str] = &["paper", "orientation", "blocks"];
+    /// Each of `report.blocks`: `kind` and `at`, and the options its kind takes.
+    pub const REPORT_BLOCK: &[&str] = &["kind", "at", "text", "labels", "measurement"];
     /// `emissivityImage`: one emissivity per pixel, compressed (`docs/analysis.md`).
     pub const EMISSIVITY_IMAGE: &[&str] = &["name", "width", "height", "values"];
     /// `scale.isotherm`.
@@ -396,6 +406,8 @@ struct Parsed {
     size: crate::size::SizeSet,
     climate: Option<planck_thermogram::humidity::Climate>,
     mask: Vec<Measurement>,
+    notes: String,
+    report: Option<crate::report::Layout>,
     emissivity: Option<std::sync::Arc<crate::emissivity::Emissivities>>,
 }
 
@@ -484,6 +496,12 @@ impl Session {
         }
         if !doc.mask.is_empty() {
             core.insert("mask".to_owned(), crate::masks::to_json(&doc.mask));
+        }
+        if let Some(notes) = crate::report::notes_json(doc) {
+            core.insert("notes".to_owned(), notes);
+        }
+        if let Some(layout) = &doc.report {
+            core.insert("report".to_owned(), layout.to_json());
         }
         if let Some(e) = &doc.emissivity {
             let image = if whole { crate::emissivity::to_json(e) } else { json!({ "name": e.name, "id": e.id.to_string() }) };
@@ -645,8 +663,13 @@ impl Session {
         write_replacing(&target, text.as_bytes()).map_err(|e| format!("cannot save {}: {e}", file_name(&target)))?;
         // Written where it is read from (also when that place was chosen by name): what the folder holds now.
         let beside = path.is_none_or(|p| p == sidecar_path(&doc.path) || planck_thermogram::same_file(p, &sidecar_path(&doc.path)));
-        if beside && let Some(doc) = self.doc.as_mut() {
-            doc.sidecar = SidecarState::Applied;
+        if let Some(doc) = self.doc.as_mut() {
+            if beside {
+                doc.sidecar = SidecarState::Applied;
+                doc.analysis_from = None;
+            } else {
+                doc.analysis_from = Some(file_name(&target));
+            }
         }
         self.mark_saved();
         Ok(format!("Saved the analysis to {}", file_name(&target)))
@@ -656,7 +679,12 @@ impl Session {
     pub fn analysis_download(&mut self) -> Result<(String, Vec<u8>), String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let name = file_name(&sidecar_path(&doc.path));
+        // Saved by download, under the sidecar's name: what the report names as its source.
+        let from = name.clone();
         let text = self.analysis_text()?;
+        if let Some(doc) = self.doc.as_mut() {
+            doc.analysis_from = Some(from);
+        }
         self.mark_saved();
         Ok((name, text.into_bytes()))
     }
@@ -683,6 +711,11 @@ impl Session {
             doc.applied = Some((first, after));
         }
         self.replaced = self.replaced.wrapping_add(1);
+        // Its source is named by the callers that know it (a file applied, a file given); a sidecar or project
+        // applied on opening is told by the sidecar state and the project.
+        if let Some(doc) = self.doc.as_mut() {
+            doc.analysis_from = None;
+        }
         self.mark_saved();
         Ok(String::new())
     }
@@ -692,10 +725,13 @@ impl Session {
         let text = read_capped(path)?.ok_or_else(|| format!("{} does not exist", file_name(path)))?;
         self.apply_analysis(&text).map_err(|e| format!("{}: {e}", file_name(path)))?;
         // The file's own sidecar, applied by hand: read now, so a plain save may write over it.
-        if let Some(doc) = self.doc.as_mut()
-            && planck_thermogram::same_file(path, &sidecar_path(&doc.path))
-        {
-            doc.sidecar = SidecarState::Applied;
+        if let Some(doc) = self.doc.as_mut() {
+            if planck_thermogram::same_file(path, &sidecar_path(&doc.path)) {
+                doc.sidecar = SidecarState::Applied;
+                doc.analysis_from = None;
+            } else {
+                doc.analysis_from = Some(file_name(path));
+            }
         }
         Ok(format!("Applied the analysis from {}{}", file_name(path), self.uncertainty_note()))
     }
@@ -707,6 +743,7 @@ impl Session {
         self.restore(s);
         if let Some(doc) = self.doc.as_mut() {
             doc.applied = None;
+            doc.analysis_from = None;
         }
         self.follow_picture();
         self.replaced = self.replaced.wrapping_add(1);
@@ -769,6 +806,8 @@ impl Session {
             size: doc.size,
             climate: doc.climate,
             mask: doc.mask.clone(),
+            notes: doc.notes.clone(),
+            report: doc.report.clone(),
             emissivity: doc.emissivity.clone(),
         })
     }
@@ -806,6 +845,8 @@ impl Session {
             doc.size = s.size;
             doc.climate = s.climate;
             doc.mask = s.mask;
+            doc.notes = s.notes;
+            doc.report = s.report;
             doc.emissivity = s.emissivity;
         }
         if recompute && let Some(r) = s.radiometry {
@@ -1000,6 +1041,8 @@ impl Session {
         let size = crate::size::from_json(o.get("size"), doc)?;
         let climate = crate::climate::from_json(o.get("climate"))?;
         let mask = crate::masks::from_json(self, o.get("mask"))?;
+        let notes = crate::report::notes_from_json(o.get("notes"))?;
+        let report = crate::report::layout_from_json(o.get("report"))?;
         let emissivity = crate::emissivity::from_json(self, o.get("emissivityImage"))?;
         Ok(Parsed {
             measurements,
@@ -1018,6 +1061,8 @@ impl Session {
             size,
             climate,
             mask,
+            notes,
+            report,
             emissivity,
         })
     }
@@ -1077,6 +1122,8 @@ impl Session {
             doc.size = p.size;
             doc.climate = p.climate;
             doc.mask = p.mask;
+            doc.notes = p.notes;
+            doc.report = p.report;
             doc.emissivity = p.emissivity;
         }
         self.invalidate();

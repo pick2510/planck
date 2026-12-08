@@ -197,7 +197,10 @@ image.
   "size": { "fov": 24.0 },
   "climate": { "air": 20.0, "humidity": 50.0 },
   "mask": [{ "name": "Glass", "shape": [40.0, 5.0, 12.0, 8.0], "parameters": { "emissivity": 0.85 } }],
-  "emissivityImage": { "name": "walls.tif", "width": 320, "height": 240, "values": "eJzt…" }
+  "emissivityImage": { "name": "walls.tif", "width": 320, "height": 240, "values": "eJzt…" },
+  "notes": "Seen from the street after the repair.",
+  "report": { "paper": "a4", "orientation": "portrait",
+              "blocks": [{ "kind": "thermal", "at": [15, 15, 120, 90] }, { "kind": "notes", "at": [15, 110, 180, 30] }] }
 }
 ```
 
@@ -278,6 +281,11 @@ pixel.
   analysis holds it whole, so it reopens on another machine without the file it came from. Read back, it is checked
   as an import is: the image's size, values that are `NaN`, 0 (taken as `NaN`) or from 0.01 to 1, at least one pixel
   with one, and a radiometric file; anything else, or values that don't unpack to exactly one per pixel, is refused.
+
+- **`notes`**: notes about the image (text, at most 10,000 characters), written only when there are any.
+- **`report`**: the report page's layout (`paper`, `orientation`, `blocks`), written only when it is not the
+  built-in one, as `docs/report.md` describes. Read back, a block that is not on the page, of an unknown kind, or
+  with an option its kind does not take is refused.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that is not finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that

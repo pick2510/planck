@@ -133,8 +133,13 @@ file, and hovering it says why).*
   run)
 - **Export:** the current view as PNG or JPEG (exactly what is shown: view, palette, range, edges, alignment), and
   the temperatures as 32-bit float TIFF (°C), 16-bit PNG (centikelvin) or CSV text (°C, for spreadsheets)
-- **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, check alignment, profiles along
-  lines, and run any of the viewer's actions by id
+- **Report page:** one picture on A4 or US Letter paper at 300 dpi with the thermal image and its measurements, the
+  photo, the colour bar, the measurements' table, differences, formulas, a profile, a histogram, the parameters and
+  where they come from, the file's provenance (with its SHA-256) and notes, each block placed freely; the layout and
+  the notes are kept with the analysis, and layouts in template files (`planck-cli report`, commands `export.report`,
+  `report.set`, `notes.set`; [docs/report.md](docs/report.md)). The viewer's page editor comes next
+- **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, a report page, check alignment,
+  profiles along lines, and run any of the viewer's actions by id
 - **AI agents** (`planck-cli mcp`): a Model Context Protocol server, so an agent such as Claude Code can open
   thermograms, run the viewer's commands, read temperatures and look at the picture, reading and writing only in
   the folders you give it ([docs/mcp.md](docs/mcp.md))
@@ -220,6 +225,7 @@ planck-cli inspect IR_0001.jpg --box Door=10,10,20,15 --formula "Index=(Sp1 - re
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
 planck-cli mcp --read-root ~/thermograms --write-root ~/out   # serve planck to an AI agent (docs/mcp.md)
+planck-cli mcp --read-root ~/thermograms --write-root ~/out --listen 127.0.0.1:8765   # the same over HTTP (token in PLANCK_MCP_TOKEN)
 ```
 
 Exit status: 0 success, 1 failure, 2 usage error. With `--json`, stdout holds only JSON.

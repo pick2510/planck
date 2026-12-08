@@ -58,7 +58,7 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
 |---|---|---|
 | L0 | `crates/thermogram` | reading formats, radiometry, palettes, measurements, alignment, composing the picture |
 | L1 | `crates/engine` | the `Session` (open file, folder browsing, view settings, measurements, parameters, alignment, export), the command registry and the saved settings (`Prefs`); background work on plain threads, driven by `Session::poll` |
-| L2 | `crates/mcp` | the MCP server for AI agents, sans I/O (`Server::handle_line`; `planck-cli mcp` is its stdio transport): the engine's commands as tools, read-only tools for readings and the picture, and the folders it may read and write ([`docs/mcp.md`](docs/mcp.md)) |
+| L2 | `crates/mcp` | the MCP server for AI agents, sans I/O (`Server::handle_line`, `http::Http::handle`; `planck-cli mcp` is its stdio transport, `--listen` its HTTP one): the engine's commands as tools, read-only tools for readings and the picture, and the folders it may read and write ([`docs/mcp.md`](docs/mcp.md)) |
 | L3 | `crates/ui-egui` | the viewer's screens and icons, the light and dark themes (`theme.rs`: every colour is a named token; no colour literals in widgets except those drawn on the image), the window's own commands (`ui.*`), headless tests and screenshots |
 | apps | `apps/planck`, `apps/planck-cli`, `apps/planck-web` | the desktop window (arguments, icon, settings file), the command line, and the browser's page (picker, dropped files, downloads, settings in the browser's storage) |
 | tools | `xtask` | the checks and chores run as `cargo xtask …`: `ci`, `layers`, `web-parity`, `changelog` |
@@ -97,9 +97,10 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
     page's memory while browsing). A newer pick or drop stops an older one still reading. Opening the batch passes
     over ordinary images and stops after as many files that fail to open as a search does.
   - *Commands with a path* (`file.open`, `export.*`, `measure.saveProfile`, `measure.compare`, `analysis.apply`,
-    `mask.importEmissivity`, `analysis.save` with a path, as `planck-cli run` uses them) refuse in a browser, saying
-    where files come from and go instead; the ribbon's Open and Export don't use a path there, and Import emissivity
-    image… shows the page's picker for one file (`App::take_emissivity_request`, `App::import_emissivity`).
+    `mask.importEmissivity`, `analysis.save` with a path, `report.loadTemplate`, `report.saveTemplate`, as `planck-cli
+    run` uses them) refuse in a browser, saying where files come from and go instead; the ribbon's Open and Export
+    don't use a path there, and Import emissivity image… shows the page's picker for one file
+    (`App::take_emissivity_request`, `App::import_emissivity`).
   - *Analysis projects* (`project.*`) name files in folders, which a browser doesn't have: the File menu's project
     section is not shown there, and the commands refuse (`project.close` has no project to close).
   - *The saved analysis* (`docs/analysis.md`): Save analysis and Save analysis as… download the sidecar (the page

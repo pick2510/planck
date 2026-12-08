@@ -2,7 +2,8 @@
 //! through the engine's commands, reads temperatures and measurements, and looks at the picture.
 //!
 //! Sans I/O: [`Server::handle_line`] takes one JSON-RPC message (one line of the stdio transport) and gives back
-//! the reply, so `planck-cli mcp` and the tests drive the same code. The design follows RustGIS's MCP server
+//! the reply, and [`http`] does the same for one HTTP request (`planck-cli mcp --listen`), so `planck-cli mcp` and
+//! the tests drive the same code. The design follows RustGIS's MCP server
 //! (Apache-2.0) and the Craft apps' `<app>-cli mcp` (`--automation-read-root`, `--automation-write-root`); no
 //! code was taken from either.
 //!
@@ -14,6 +15,7 @@
 
 pub mod access;
 mod base64;
+pub mod http;
 mod tools;
 
 use planck_engine::Session;
@@ -38,7 +40,7 @@ const INSTRUCTIONS: &str = "planck is a viewer for thermograms (thermal images).
 - Open a thermogram with run_command file.open {\"path\": …}. Paths are read from the read root and written to the write root given when the server started; a relative path is taken from that root.\n\
 - Every action of the viewer is a command: list_commands finds one (with its parameters and whether it can run now), run_command runs it. Pass only the parameter keys a command lists.\n\
 - inspect gives the open file's format, size, temperature statistics, camera information, every measurement's reading, the differences between them and the formulas' values; temperature_at reads one pixel; profile gives the temperatures along a line or polyline; histogram how a measurement's (or the image's) temperatures are spread.\n\
-- view shows the picture as the viewer would (view mode, palette, range, measurements are not drawn): look after changing it.\n\
+- view shows the picture as the viewer would (view mode, palette, range, measurements are not drawn): look after changing it. report shows the report page (the measurements drawn and named, the colour bar, tables, plots, parameters, provenance and notes); notes.set, report.set and report.paper change it, export.report saves it.\n\
 - Temperatures are in °C, except differences (kelvin) and formula values (temperatures in inspect's formula_unit, the unit shown, which view.unit changes; .length and .area in m and m²); pixel coordinates are thermal pixels from the top left.\n\
 - planck never writes a thermogram. analysis.save keeps measurements, differences, formulas and parameters in <file>.planck.json beside it; exports write new files.";
 

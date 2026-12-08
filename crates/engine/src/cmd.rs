@@ -1088,6 +1088,70 @@ static COMMANDS: &[CommandSpec] = &[
     ),
     spec("climate.clear", "Remove inside climate", "Inspector › Climate", "", &[], need_climate, |s, _| s.clear_climate()),
     spec(
+        "notes.set",
+        "Notes",
+        "Export › Report",
+        "text: string (notes about the image, for its report; at most 10000 characters; empty removes them)",
+        &["text"],
+        need_file,
+        |s, p| s.set_notes(text(p, "text")?.ok_or("text is required")?),
+    ),
+    spec(
+        "report.set",
+        "Report layout",
+        "Export › Report",
+        "layout: object or null (docs/report.md: {paper?: \"a4\" | \"letter\", orientation?: \"portrait\" | \"landscape\", \
+         blocks: [{kind, at: [x, y, width, height] mm, text?, labels?, measurement?}]}; kinds title thermal photo \
+         colourBar measurements differences formulas profile histogram parameters provenance notes text; null: the \
+         built-in layout)",
+        &["layout"],
+        need_file,
+        |s, p| match p.get("layout") {
+            None => Err("layout is required (null for the built-in one)".to_owned()),
+            Some(Value::Null) => s.set_report(None),
+            Some(v) => s.set_report(Some(crate::report::Layout::from_json(v)?)),
+        },
+    ),
+    spec(
+        "report.paper",
+        "Report paper",
+        "Export › Report",
+        "paper: \"a4\" | \"letter\", orientation?: \"portrait\" | \"landscape\" (default: as it is): the built-in layout for \
+         it, or the blocks laid out so far scaled to it",
+        &["paper", "orientation"],
+        need_file,
+        |s, p| {
+            let paper = text(p, "paper")?.ok_or("paper is required (a4 or letter)")?;
+            let paper = crate::report::Paper::parse(paper).ok_or_else(|| format!("paper: a4 or letter, not {paper:?}"))?;
+            let orientation = match text(p, "orientation")? {
+                None => s.report_layout().map_or(crate::report::Orientation::Portrait, |l| l.orientation),
+                Some(o) => crate::report::Orientation::parse(o).ok_or_else(|| format!("orientation: portrait or landscape, not {o:?}"))?,
+            };
+            s.set_report_paper(paper, orientation)
+        },
+    ),
+    spec(
+        "report.loadTemplate",
+        "Use report template…",
+        "Export › Report",
+        "path: string (a report template, ….planck-report.json)",
+        &["path"],
+        need_file,
+        |s, p| s.load_report_template(&path(p)?),
+    ),
+    spec(
+        "report.saveTemplate",
+        "Save report template…",
+        "Export › Report",
+        "path: string (ending in .planck-report.json; only over another template)",
+        &["path"],
+        need_file,
+        |s, p| s.save_report_template(&path(p)?),
+    ),
+    spec("export.report", "Save report…", "Export › Report", "path: string (.png, .jpg or .jpeg)", &["path"], need_file, |s, p| {
+        s.export_report(&path(p)?)
+    }),
+    spec(
         "params.set",
         "Measurement parameters",
         "Measure › Parameters",

@@ -194,10 +194,15 @@ fn walk(path: &Path, root: &Path) -> Option<PathBuf> {
 /// What a command does with files, for [`Access`]: `None` for a command that touches none.
 pub fn files(id: &str) -> Option<Files> {
     match id {
-        "file.open" | "analysis.apply" | "measure.compare" | "mask.importEmissivity" => Some(Files::Read),
-        "export.render" | "export.temperatures" | "export.uncertainty" | "export.surfaceHumidity" | "export.measurements" | "measure.saveProfile" => {
-            Some(Files::Write)
-        }
+        "file.open" | "analysis.apply" | "measure.compare" | "mask.importEmissivity" | "report.loadTemplate" => Some(Files::Read),
+        "export.render"
+        | "export.temperatures"
+        | "export.uncertainty"
+        | "export.surfaceHumidity"
+        | "export.measurements"
+        | "measure.saveProfile"
+        | "export.report"
+        | "report.saveTemplate" => Some(Files::Write),
         "analysis.save" => Some(Files::SaveAnalysis),
         // A project names the files it lists and reads and writes them later, beyond what the roots check here.
         "project.new" | "project.open" | "project.add" | "project.remove" | "project.close" => Some(Files::NotOffered),
