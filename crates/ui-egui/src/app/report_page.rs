@@ -34,6 +34,8 @@ pub(super) struct ReportPage {
     /// What the page showed when last asked ([`planck_engine::Session::report_fingerprint`]) and when: asked at
     /// most every [`REDRAW`] (it goes through the whole analysis), at once after a change made here.
     page: Option<(u64, f64)>,
+    /// When it was asked the time before (the preview may have asked in this very frame, before a change).
+    asked_before: f64,
     /// The block chosen, by its place in the layout.
     selected: Option<usize>,
     /// A block being moved or resized with the pointer.
@@ -220,8 +222,21 @@ impl App {
             });
         if let Some(a) = action {
             self.report_action(a, layout);
-            // The page and its outlines drawn as they are now, without waiting for the pointer to move.
-            self.report_page.page = None;
+            // The page and its outlines drawn as they are now, without waiting for the pointer to move: asked at once
+            // unless asked within the last REDRAW (a field dragged changes it every frame), when the repaint already
+            // due at the interval's end asks for the last change.
+            // (The preview, drawn before, may have asked in this frame: then the ask before that counts.)
+            let now = ctx.input(|i| i.time);
+            let last = match self.report_page.page {
+                Some((_, at)) if at == now => self.report_page.asked_before,
+                Some((_, at)) => at,
+                None => f64::NEG_INFINITY,
+            };
+            if now - last >= REDRAW {
+                // Asked again next frame, its time kept as the ask before (so a field dragged waits).
+                self.report_page.asked_before = now;
+                self.report_page.page = None;
+            }
             ctx.request_repaint();
         }
         if !open {
@@ -250,6 +265,9 @@ impl App {
             }
             _ => {
                 let page = self.session.report_fingerprint();
+                if let Some((_, at)) = self.report_page.page {
+                    self.report_page.asked_before = at;
+                }
                 self.report_page.page = Some((page, now));
                 page
             }
