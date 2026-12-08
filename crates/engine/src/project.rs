@@ -689,8 +689,10 @@ impl Session {
         self.project_refused = None;
         if let Some(doc) = self.doc.as_mut() {
             doc.sidecar = analysis::SidecarState::None;
-            // The analysis shown is the one the project holds (or changes since): named as from it.
-            doc.analysis_from = Some(file_name(&project.path));
+            // The analysis shown came from the project (or changes since), unless one was applied from a file since.
+            if doc.analysis_from.is_none() {
+                doc.analysis_from = Some(file_name(&project.path));
+            }
             let path = doc.path.clone();
             let folder = crate::folder::list_or_self(&path);
             let folder = folder.into_iter().filter(|p| *p == path || crate::folder::admitted(&self.read_guard, p)).collect();

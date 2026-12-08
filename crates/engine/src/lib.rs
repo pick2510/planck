@@ -749,13 +749,10 @@ impl Session {
             }
             let text = std::str::from_utf8(data).map_err(|_| format!("{}: not a planck analysis (not UTF-8 text)", file_name(name)))?;
             self.apply_analysis(text).map_err(|e| format!("{}: {e}", file_name(name)))?;
+            // Named as given, whatever its name: bytes are not the sidecar on disk, which keeps its state (and the
+            // protection a sidecar not read has against a plain save).
             if let Some(doc) = self.doc.as_mut() {
-                // The open file's own sidecar, picked: as beside the file, as on the desktop.
-                let own = file_name(name) == file_name(&analysis::sidecar_path(&doc.path));
-                doc.analysis_from = (!own).then(|| file_name(name));
-                if own {
-                    doc.sidecar = analysis::SidecarState::Applied;
-                }
+                doc.analysis_from = Some(file_name(name));
             }
             return Ok(format!("Applied the analysis from {}{}", file_name(name), self.uncertainty_note()));
         }

@@ -404,6 +404,11 @@ fn provenance_follows_where_the_analysis_came_from() {
     assert_eq!(t.doc().unwrap().analysis_from, None);
     t.run("project.close", &Value::Null).unwrap();
     assert_eq!(t.doc().unwrap().analysis_from.as_deref(), Some("p.planck-project.json"));
+    // An analysis applied while a project is open keeps its own name when the project closes.
+    t.run("project.open", &json!({ "path": project })).unwrap();
+    t.apply_analysis_file(&elsewhere).unwrap();
+    t.run("project.close", &Value::Null).unwrap();
+    assert_eq!(t.doc().unwrap().analysis_from.as_deref(), Some("other.planck.json"));
     s.run("analysis.revert", &Value::Null).unwrap();
     assert_eq!(s.doc().unwrap().analysis_from, None);
 }
