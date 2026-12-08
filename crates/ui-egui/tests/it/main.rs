@@ -3862,3 +3862,17 @@ fn the_climate_card_gives_the_dew_point_and_the_surface_humidity_map_downloads()
     assert_eq!(h.state().session().climate(), None);
     assert!(h.query_by_label("Surface\nhumidity…").is_none());
 }
+
+#[test]
+fn the_about_window_names_the_version_copyright_and_licence() {
+    let mut h = harness(Start::default());
+    h.run_steps(2);
+    h.state_mut().command("ui.about", &serde_json::Value::Null).unwrap();
+    h.run_steps(2);
+    h.get_by_label(&format!("planck {}", env!("CARGO_PKG_VERSION")));
+    h.get_by_label("© 2026 Dominik Strebel and planck contributors");
+    h.get_by_label("MIT OR Apache-2.0");
+    // As the MIT licence names the holders.
+    let licence = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../LICENSE-MIT")).unwrap();
+    assert!(licence.contains("Copyright (c) 2026 Dominik Strebel and planck contributors"));
+}
