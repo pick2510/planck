@@ -14,6 +14,7 @@ mod alarms;
 mod analysis;
 mod picture;
 mod project;
+mod provenance;
 mod region;
 mod size;
 // The synthetic radiometric files the reading crate's tests build.

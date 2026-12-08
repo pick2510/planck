@@ -122,6 +122,7 @@ impl App {
             // Worked out only while the card shows (a large polygon's pixel count is not free).
             let sizes = self.session.sizes();
             let scale = self.session.scale();
+            let provenances = self.session.provenances();
             for (i, m) in doc.measurements.iter().enumerate() {
                 let (reading, budget) = readings.get(i).cloned().unwrap_or_default();
                 // Uncertainties given, but a moved parameter leaves a pixel it reads without a temperature both ways.
@@ -141,6 +142,12 @@ impl App {
                         .collect();
                     format!("\nStandard uncertainty (k = 1) propagated from the assumed\n{}", parts.join("\n"))
                 });
+                // The parameters it is read with and where each comes from, on hover only (the card has no room).
+                let read_with = provenances
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .map(|p| format!("\n{}", planck_engine::provenance::text(p, unit)))
+                    .unwrap_or_default();
                 // A region's median and standard deviation, on a line below its other statistics.
                 let mut spreads = String::new();
                 let (short, full) = match (&m.shape, reading) {
@@ -217,6 +224,7 @@ impl App {
                     }
                     _ => full,
                 };
+                let full = format!("{full}{read_with}");
                 let one_value = matches!(m.shape, Shape::Spot { .. }) || reading.is_none();
                 let editing = renaming.as_mut().filter(|(r, _)| *r == i);
                 let is_selected = selected == Some(i);

@@ -289,7 +289,10 @@ are written only when the parameters' uncertainties are given.
   `median`, `p5`, `p95` (°C), `stdDev` (kelvin), `variance` (K²) (`null` where there is none; `unit` names each
   unit), `histogram` (`lo` and `hi` in °C and `counts`, 32 equal bins between them, one where they are the same, as
   `docs/measurements.md` describes; `null` where there is none), `parameters` when it has local ones (as a saved analysis
-  holds them; its numbers are read with them) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`). When
+  holds them; its numbers are read with them), `readWith` for a radiometric file (`parameters`: each one it was read
+  with, as `params.set` names and takes it, with `name`, `value`, `source` (`file`, `changed` or `local`) and, where
+  changed, `file` (the file's value); `partlyLocal`: the measurements whose local parameters part of it was read with,
+  when there are any) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`). When
   there are temperature differences, `differences` too, each with `a` and `b` (the measurements' names), `ofA` and
   `ofB` (`max`, `min`, `mean` or `median`) and `difference` (kelvin, `null` where there is none; `unit` then has
   `difference` too). When there are formulas, `formulas` too, each with `name`, `formula` (its text with the

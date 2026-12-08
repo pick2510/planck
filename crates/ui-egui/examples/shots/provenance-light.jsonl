@@ -1,0 +1,11 @@
+# Where a reading's parameters come from, on the FLIR sample, light theme: the hover text of Wall's reading in the
+# Measurements card, with the air temperature changed from the file's and Pipe's local emissivity covering part of it.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "light"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "params.set", "params": {"air": 22}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [4, 28, 50, 28], "name": "Wall"}, {"shape": [10, 35, 25, 15], "name": "Pipe", "parameters": {"emissivity": 0.3}}]}}
+{"cmd": "ui.card", "params": {"card": "image", "on": false}}
+{"steps": 3}
+{"hover": [1150, 244]}
+{"steps": 30}
+{"shot": "provenance-light.png"}

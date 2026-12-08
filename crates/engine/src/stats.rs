@@ -50,6 +50,8 @@ impl StatsFormat {
 
 /// One measurement's row.
 struct Row<'a> {
+    /// Its place in the list.
+    index: usize,
     m: &'a Measurement,
     /// As the camera stored it (one moved or renamed here is one's own), as a saved analysis tells.
     camera: bool,
@@ -70,7 +72,9 @@ impl Session {
             .measurements
             .iter()
             .zip(readings.iter())
-            .map(|(m, (reading, budget))| Row {
+            .enumerate()
+            .map(|(index, (m, (reading, budget)))| Row {
+                index,
                 m,
                 camera: t.measurements.iter().any(|f| f.shape == m.shape && f.display_label() == m.display_label()),
                 reading: *reading,
@@ -105,13 +109,13 @@ impl Session {
         let t = &doc.t;
         let sizes = self.sizes();
         let sized = sizes.iter().any(Result::is_ok);
+        let provenances = self.provenances();
         // As short as the 32-bit float it rounds to: an uncertainty needs no more digits than a temperature.
         #[allow(clippy::cast_possible_truncation)]
         let k = |v: f64| num(v as f32);
         let measurements: Vec<Value> = rows
             .iter()
-            .enumerate()
-            .map(|(i, r)| {
+            .map(|r| {
                 let mut o = Map::new();
                 o.insert("name".to_owned(), Value::String(r.m.display_label()));
                 o.insert("kind".to_owned(), Value::String(kind(&r.m.shape).to_owned()));
@@ -134,7 +138,16 @@ impl Session {
                     o.insert("parameters".to_owned(), Value::Object(crate::analysis::region_params_json(p)));
                 }
                 if sized {
-                    o.insert("size".to_owned(), sizes.get(i).map_or(Value::Null, crate::size::size_json));
+                    o.insert("size".to_owned(), sizes.get(r.index).map_or(Value::Null, crate::size::size_json));
+                }
+                // The parameters it was read with, each with where it comes from (not for finished temperatures).
+                if let Some(p) = provenances.get(r.index).and_then(Option::as_ref) {
+                    let mut w = Map::new();
+                    w.insert("parameters".to_owned(), serde_json::to_value(&p.parameters).unwrap_or(Value::Null));
+                    if !p.partly_local.is_empty() {
+                        w.insert("partlyLocal".to_owned(), json!(p.partly_local));
+                    }
+                    o.insert("readWith".to_owned(), Value::Object(w));
                 }
                 if uncertain {
                     o.insert(
@@ -320,7 +333,7 @@ fn csv(
     let f64_exact = |v: Option<f64>| v.map(|v| decimal(format!("{v}"))).unwrap_or_default();
     let mut out = header.join(&s.to_string());
     out.push_str("\r\n");
-    for (i, r) in rows.iter().enumerate() {
+    for r in rows {
         let mut cells = vec![
             text_cell(&r.m.display_label(), s),
             kind(&r.m.shape).to_owned(),
@@ -344,10 +357,10 @@ fn csv(
             cells.extend([p.emissivity, p.reflected_c, p.distance_m].map(f64_exact));
         }
         if !alarms.is_empty() {
-            cells.push(text_cell(&alarm_cell(alarms, i), s));
+            cells.push(text_cell(&alarm_cell(alarms, r.index), s));
         }
         if sized {
-            let m = sizes.get(i).and_then(|m| m.as_ref().ok());
+            let m = sizes.get(r.index).and_then(|m| m.as_ref().ok());
             let of = |want: &str| m.filter(|m| m.size.id() == want).map(|m| m.metres);
             cells.extend([m.map(|m| m.scale.pixel_m), of("length"), of("area")].map(f64_exact));
         }

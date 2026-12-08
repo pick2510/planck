@@ -1009,6 +1009,11 @@ struct MeasurementReport {
     /// Its own parameters, which it is read with instead of the image's (only when it has any).
     #[serde(skip_serializing_if = "Option::is_none")]
     parameters: Option<planck_thermogram::RegionParameters>,
+    /// The parameters its reading is worked out with and where each comes from (the file's, changed, or local),
+    /// and the measurements whose local parameters part of it is read with; none where the file holds finished
+    /// temperatures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read_with: Option<planck_engine::provenance::Provenance>,
     /// With --u-…: the reading's standard uncertainties (k = 1), propagated from the uncertainties given; `null`
     /// where unknown (a moved parameter leaves a pixel it reads without a temperature both ways).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1078,6 +1083,7 @@ fn run(command: Command) -> Result<String, String> {
             let d = doc(&s)?;
             let t = &d.t;
             let readings = s.readings();
+            let provenances = s.provenances();
             let uncertain = d.propagation.is_some() || readings.iter().any(|r| r.1.is_some());
             let sizes = s.sizes();
             let scale = s.scale().ok_or("no file is open")?;
@@ -1097,11 +1103,13 @@ fn run(command: Command) -> Result<String, String> {
                     .iter()
                     .zip(readings.iter())
                     .zip(sizes.iter())
-                    .map(|((m, (celsius, budget)), size)| MeasurementReport {
+                    .enumerate()
+                    .map(|(i, ((m, (celsius, budget)), size))| MeasurementReport {
                         label: m.display_label(),
                         shape: m.shape.clone(),
                         celsius: *celsius,
                         parameters: m.parameters,
+                        read_with: provenances.get(i).cloned().flatten(),
                         // Where uncertainties are propagated (the image's, or this measurement's own): its budget,
                         // `null` where it has none.
                         uncertainty: (uncertain && celsius.is_some()).then(|| budget.clone()),
@@ -1153,13 +1161,22 @@ fn run(command: Command) -> Result<String, String> {
                     /// The standard uncertainty (k = 1) and its budget, kelvin, with --u-…; `null` where unknown.
                     #[serde(skip_serializing_if = "Option::is_none")]
                     uncertainty: Option<Option<Budget>>,
+                    /// The measurement whose local parameters read this pixel (the one listed last where several
+                    /// cover it); absent where the image's parameters read it.
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    local_parameters_of: Option<String>,
                 }
-                json(&At { x, y, celsius: c, value: unit.from_celsius(c), unit, raw: t.raw_at(x, y), uncertainty: budget })
+                let local_parameters_of = s.local_parameters_at(x, y);
+                json(&At { x, y, celsius: c, value: unit.from_celsius(c), unit, raw: t.raw_at(x, y), uncertainty: budget, local_parameters_of })
             } else {
-                Ok(match budget {
+                let text = match budget {
                     Some(Some(b)) => format!("{} {}\n{}", unit.format(Some(c)), plus_minus(b.combined_k, unit), budget_text(&b, unit)),
                     Some(None) => format!("{} ± unknown (a moved parameter leaves this pixel without a temperature)", unit.format(Some(c))),
                     None => unit.format(Some(c)),
+                };
+                Ok(match s.local_parameters_at(x, y) {
+                    Some(n) => format!("{text}\nread with the local parameters of {n}"),
+                    None => text,
                 })
             }
         }
@@ -1478,6 +1495,7 @@ const _: () = assert!(histogram::DEFAULT_BINS == 32);
 fn inspect_text(s: &Session, bins: Option<usize>) -> String {
     let Some(d) = s.doc() else { return String::new() };
     let (t, measurements) = (&d.t, &d.measurements);
+    let provenances = s.provenances();
     let mut lines = vec![format!("format: {}", t.format.label()), format!("size: {} × {} px", t.width(), t.height())];
     let c = |v: f32| Unit::Celsius.format(Some(v));
     match s.picture_stats() {
@@ -1561,8 +1579,13 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
             ),
         };
         lines.push(format!("measurement {}: {v}", meas.display_label()));
-        if let Some(p) = &meas.parameters {
-            lines.push(format!("  read with local {}", planck_engine::region_params_text(p)));
+        // Where its parameters come from, where any isn't the file's.
+        if let Some(p) = provenances
+            .get(i)
+            .and_then(Option::as_ref)
+            .filter(|p| !p.partly_local.is_empty() || p.parameters.iter().any(|q| q.source != planck_engine::provenance::Source::File))
+        {
+            lines.push(format!("  {}", planck_engine::provenance::text(p, Unit::Celsius)));
         }
         // Where the mean's uncertainty comes from (the shares of the minimum and maximum are in --json).
         if let (Some(u), Some(_)) = (&u, r) {
