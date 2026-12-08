@@ -132,7 +132,8 @@ parameters in the Parameters card). Its pixels' temperatures are then recomputed
 image's parameters, but with each one it gives in their place; those it leaves out follow the image's, also when
 they change later. Everything about the measurement uses them: its reading and percentiles, its histogram, a line's
 profile, the uncertainties propagated, its differences, the formulas that name it, its copied readings, and the
-statistics saved. Only radiometric files can do this; a distance needs a file with an atmosphere model.
+statistics saved. Only radiometric files can do this. A distance acts only in a file with an atmosphere model:
+without one, a measurement whose only local parameter is a distance reads as one without local parameters.
 `measure.clearParameters`, or `null` for one of them, goes back to the image's.
 
 The picture reads them too. Each pixel inside a measurement with local parameters is read with those, so the picture
@@ -149,8 +150,8 @@ last) is taken. The picture's temperatures are used throughout:
 - every measurement without local parameters: a wall box drawn around the pipe reads the pipe's pixels as the pipe's.
   Its uncertainties come from each pixel's parameters.
 
-A measurement with local parameters reads with its own throughout its shape, also where a later one covers part of
-it. While no measurement has local parameters, the picture is the image.
+A measurement with local parameters that act reads with its own throughout its shape, also where a later one covers
+part of it. While no measurement has local parameters that act, the picture is the image.
 
 ## Placing
 
