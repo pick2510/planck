@@ -3541,3 +3541,52 @@ fn in_a_browser_an_emissivity_image_comes_from_the_page_s_picker() {
     assert!(h.state().session().status.contains("2×2 pixels"), "{}", h.state().session().status);
     assert!(h.state().session().doc().unwrap().emissivity.is_none());
 }
+
+#[test]
+fn the_climate_card_gives_the_dew_point_and_the_surface_humidity_map_downloads() {
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.state_mut().open_files(vec![("wall.jpg".to_owned(), std::fs::read(testfile("flir_c2.jpg")).unwrap())]);
+    settle(&mut h);
+    for card in ["image", "histogram", "measurements", "parameters"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    h.run_steps(2);
+    // Closed without a climate, and nothing to export.
+    assert!(h.query_by_label("Inside air temperature").is_none());
+    h.get_by_role_and_label(Role::Tab, "Export").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Surface\nhumidity…").is_none());
+    // Opened: it asks for the inside air; given, the dew point.
+    h.get_by_label("Climate").click();
+    h.run_steps(2);
+    h.get_by_label("Give the inside air to see the dew point and each surface's humidity");
+    h.state_mut().command("climate.set", &json!({ "air": 20, "humidity": 50 })).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Dew point 9.3 °C");
+    // In °F, the fields and the dew point follow.
+    h.state_mut().command("view.unit", &json!({ "unit": "f" })).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Dew point 48.7 °F");
+    h.state_mut().command("view.unit", &json!({ "unit": "c" })).unwrap();
+    h.run_steps(3);
+    // Export › Surface humidity…: the TIFF the desktop writes, then the CSV.
+    h.get_by_role_and_label(Role::Button, "Surface\nhumidity…").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "TIFF, per cent (32-bit float)").click();
+    h.get_by_role_and_label(Role::Button, "Download").click();
+    h.run_steps(2);
+    let d = h.state_mut().take_downloads();
+    assert_eq!(d.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["wall-surface-humidity.tiff"]);
+    assert_eq!(d[0].bytes, h.state().session().surface_humidity_bytes(None).unwrap());
+    h.get_by_role_and_label(Role::Button, "Surface\nhumidity…").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "CSV, per cent (text, for spreadsheets)").click();
+    h.get_by_role_and_label(Role::Button, "Download").click();
+    h.run_steps(2);
+    assert_eq!(h.state_mut().take_downloads()[0].name, "wall-surface-humidity.csv");
+    // Removed: the dew point goes, and the export with it.
+    h.get_by_label("Remove the inside climate").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session().climate(), None);
+    assert!(h.query_by_label("Surface\nhumidity…").is_none());
+}

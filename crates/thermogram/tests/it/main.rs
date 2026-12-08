@@ -5,6 +5,7 @@ mod difference;
 mod fixture;
 mod formula;
 mod histogram;
+mod humidity;
 mod radiometry;
 mod region;
 mod shapes;

@@ -790,6 +790,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     run(&mut s, "measure.addThreshold", json!({ "name": "Hot", "above": 60, "only": ["A"] })).unwrap();
     run(&mut s, "measure.addThreshold", json!({ "name": "Cold", "below": 5, "of": "mean" })).unwrap();
     run(&mut s, "size.set", json!({ "fov": 30 })).unwrap();
+    run(&mut s, "climate.set", json!({ "air": 20, "humidity": 50 })).unwrap();
     run(&mut s, "mask.add", json!({ "items": [{ "shape": "2,2,4,4", "name": "Glass", "parameters": { "emissivity": 0.5 } }] })).unwrap();
     // An emissivity image of the image's size: 0.8 in the first row, the image's elsewhere.
     let (w, h) = (s.session().doc().unwrap().t.width(), s.session().doc().unwrap().t.height());
@@ -832,6 +833,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("formulas", Ok("/formulas")),
                 ("thresholds", Ok("/thresholds")),
                 ("size", Ok("/size/byHand")),
+                ("climate", Ok("/climate")),
                 ("mask", Ok("/mask")),
                 ("emissivityImage", Ok("/emissivity_image")),
             ],
@@ -940,6 +942,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("distance", Err("given by hand only where the distance is not a parameter, as it is in this file")),
             ],
         ),
+        ("climate", keys::CLIMATE, &[("air", Ok("/climate/air")), ("humidity", Ok("/climate/humidity"))]),
         ("mask region", keys::MASK, &[("name", Ok("/mask/0/name")), ("shape", Ok("/mask/0/shape")), ("parameters", Ok("/mask/0/parameters"))]),
         (
             "emissivity image",

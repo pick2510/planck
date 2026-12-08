@@ -118,6 +118,10 @@ fn need_radiometric_measurement(s: &Session) -> Option<&'static str> {
     need_radiometric(s).or_else(|| need_measurement(s))
 }
 
+fn need_climate(s: &Session) -> Option<&'static str> {
+    need_file(s).or_else(|| s.climate().is_none().then_some("No inside climate is given"))
+}
+
 fn need_emissivity_image(s: &Session) -> Option<&'static str> {
     need_radiometric(s).or_else(|| s.doc().is_some_and(|d| d.emissivity.is_none()).then_some("There is no emissivity image"))
 }
@@ -1069,6 +1073,21 @@ static COMMANDS: &[CommandSpec] = &[
         },
     ),
     spec(
+        "climate.set",
+        "Inside climate",
+        "Inspector › Parameters › Inside climate",
+        "air: number (the inside air temperature, °C, from -40 to 50), humidity: number (its relative humidity, %, above 0 \
+         and at most 100): given by hand for the dew point and each pixel's surface humidity",
+        &["air", "humidity"],
+        need_file,
+        |s, p| {
+            let air = p.get("air").and_then(Value::as_f64).ok_or("air is required: the inside air temperature (°C)")?;
+            let humidity = p.get("humidity").and_then(Value::as_f64).ok_or("humidity is required: the inside relative humidity (%)")?;
+            s.set_climate(air, humidity)
+        },
+    ),
+    spec("climate.clear", "Remove inside climate", "Inspector › Parameters › Inside climate", "", &[], need_climate, |s, _| s.clear_climate()),
+    spec(
         "params.set",
         "Measurement parameters",
         "Measure › Parameters",
@@ -1233,6 +1252,19 @@ static COMMANDS: &[CommandSpec] = &[
         &["path"],
         need_propagation,
         |s, p| s.export_uncertainty(&path(p)?),
+    ),
+    spec(
+        "export.surfaceHumidity",
+        "Save surface humidity map…",
+        "Export › Surface humidity",
+        "path: string (.tif or .tiff: 32-bit float, per cent, marked as planck's surface humidity map; .csv: text, per \
+         cent), separator?: \"comma\" (decimal point, default) | \"semicolon\" (decimal comma) | \"tab\" (CSV only)",
+        &["path", "separator"],
+        need_climate,
+        |s, p| {
+            let separator = csv_separator(p)?;
+            s.export_surface_humidity(&path(p)?, separator)
+        },
     ),
     spec(
         "export.measurements",

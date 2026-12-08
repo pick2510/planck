@@ -87,7 +87,7 @@ impl Session {
             Vec::new()
         };
         let parameters = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric());
-        let x = Inputs { readings: &readings, sizes: &sizes, parameters: parameters.as_ref(), unit: self.view.unit };
+        let x = Inputs { readings: &readings, sizes: &sizes, parameters: parameters.as_ref(), climate: doc.climate.as_ref(), unit: self.view.unit };
         let values = formula::values(&doc.formulas, &x);
         let texts = texts(&doc.measurements, &doc.formulas);
         doc.formulas.iter().zip(texts).zip(values).map(|((f, text), value)| Shown { name: f.name.clone(), text, value }).collect()
