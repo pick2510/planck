@@ -360,3 +360,34 @@ fn own_parameters_that_leave_nothing_to_read_are_said_when_set_and_applied() {
     let msg = opened(&path).apply_analysis_file(&planck_engine::analysis::sidecar_path(&path)).unwrap();
     assert!(!msg.contains("no temperatures"), "{msg}");
 }
+
+/// An alarm reads a measurement as it is read, with its own parameters, and allows for its uncertainty.
+#[test]
+fn an_alarm_checks_a_measurements_own_reading_and_its_uncertainty() {
+    let dir = temp_dir("region-alarm");
+    let mut s = measured(&file(&dir, "wall.jpg", true));
+    let max = f64::from(s.readings()[0].0.unwrap().max);
+    // Just under A's maximum: crossed; just over: clear.
+    s.run("measure.addThreshold", &json!({ "above": max - 0.01, "only": ["A"] })).unwrap();
+    s.run("measure.addThreshold", &json!({ "above": max + 0.5, "only": ["A"] })).unwrap();
+    let says = |s: &Session| s.alarms().iter().map(|(_, v)| v[0].map(|v| v.id())).collect::<Vec<_>>();
+    assert_eq!(says(&s), [Some("crossed"), Some("clear")]);
+    // A's own, lower emissivity reads it warmer: past both.
+    s.run("measure.setParameters", &json!({ "name": "A", "emissivity": 0.5 })).unwrap();
+    assert_eq!(says(&s), [Some("crossed"), Some("crossed")]);
+    s.run("measure.clearParameters", &json!({ "name": "A" })).unwrap();
+    // With the emissivity uncertain, a limit 0.01 K from the reading can't be told apart from it.
+    s.run("params.uncertainty", &json!({ "emissivity": 0.005 })).unwrap();
+    let u = s.readings()[0].1.as_ref().unwrap().max.combined_k;
+    assert!(u > 0.01 && 2.0 * u < 0.5, "the premise: {u}");
+    assert_eq!(says(&s), [Some("undecided"), Some("clear")]);
+    let export: Value = serde_json::from_slice(&s.measurements_bytes(planck_engine::stats::StatsFormat::Json).unwrap()).unwrap();
+    assert_eq!(export["thresholds"][0]["verdicts"][0], "undecided");
+    // Parameters that move the uncertainty past its range (an emissivity of 0.5 ± 0.6 leaves 0 to 1 both ways): the
+    // uncertainties are refused for this file, and the readings' unknown, so no longer decided.
+    s.run("params.uncertainty", &json!({ "emissivity": 0.6 })).unwrap();
+    s.run("params.set", &json!({ "emissivity": 0.5 })).unwrap();
+    assert!(s.doc().unwrap().propagation.is_none() && s.doc().unwrap().uncertainty_problem.is_some(), "the premise");
+    s.run("measure.setThreshold", &json!({ "index": 1, "above": 1000 })).unwrap();
+    assert_eq!(says(&s), [Some("undecided"), Some("undecided")]);
+}

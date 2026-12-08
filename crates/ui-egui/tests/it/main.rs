@@ -375,6 +375,95 @@ fn differences_are_added_picked_and_removed_in_the_measurements_card() {
 }
 
 #[test]
+fn alarms_are_added_set_renamed_and_removed_in_the_measurements_card() {
+    // 16 × 10, each pixel 20 °C + its column: Hot (column 12) at 32 °C, Box (columns 2 to 4) at 22 to 24 °C.
+    let dir = temp_dir("alarms");
+    #[allow(clippy::cast_precision_loss)]
+    let celsius: Vec<f32> = (0..160).map(|i| 20.0 + (i % 16) as f32).collect();
+    let t = planck_thermogram::Thermogram::new(16, 10, celsius, planck_thermogram::SourceFormat::Tiff).unwrap();
+    planck_thermogram::plain::write_tiff(&t, &dir.join("a.tiff")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.tiff")), ..Start::default() });
+    settle(&mut h);
+    for card in ["image", "histogram"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    assert!(h.get_by_label("+ Alarm").accesskit_node().is_disabled(), "nothing to check");
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Alarm").accesskit_node().is_disabled(), "on the ribbon too");
+    h.state_mut()
+        .command("measure.add", &json!({ "items": [{ "shape": [2, 2, 3, 2], "name": "Box" }, { "shape": [12.5, 4.5], "name": "Hot" }] }))
+        .unwrap();
+    h.run_steps(2);
+    // Added above the hottest temperature: every measurement clear, no mark on any.
+    h.get_by_label("+ Alarm").click();
+    h.run_steps(2);
+    let alarms = |h: &Harness<'_, App>| h.state().session().alarms();
+    assert_eq!(alarms(&h).len(), 1, "{}", h.state().session().status);
+    assert_eq!((alarms(&h)[0].0.name.as_str(), alarms(&h)[0].0.limit_c), ("T1", 36.0), "above the image's 35 °C");
+    assert!(h.query_by_label("clear").is_some());
+    assert_eq!(mark(&h, "Hot"), None);
+    // The limit typed: Hot crosses it, and is marked in its row and on the colour bar's tick.
+    h.get_by_label("The limit of T1").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("The limit of T1").type_text("30");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(alarms(&h)[0].0.limit_c, 30.0);
+    assert!(h.query_by_label("1 crossed").is_some());
+    assert_eq!(mark(&h, "Hot").as_deref(), Some("▲"));
+    assert_eq!(mark(&h, "Box"), None);
+    // Below instead, still of the maximum: Box's (24 °C) is under 30 °C, Hot's (32 °C) is not.
+    h.get_by_label("Which side of the limit raises T1").click();
+    h.run_steps(2);
+    h.get_all_by_label("below").last().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(alarms(&h)[0].0.when, planck_thermogram::threshold::When::Below);
+    assert_eq!(alarms(&h)[0].0.of, planck_thermogram::difference::Stat::Max, "the statistic stays as it was");
+    assert_eq!((mark(&h, "Box").as_deref(), mark(&h, "Hot")), (Some("▼"), None));
+    // In kelvin, the side alone changed: the limit stays as it was, to the bit (22.1 °C there and back is not).
+    h.state_mut().command("measure.setThreshold", &json!({ "index": 0, "below": 22.1 })).unwrap();
+    h.state_mut().command("view.unit", &json!({ "unit": "k" })).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Which side of the limit raises T1").click();
+    h.run_steps(2);
+    h.get_all_by_label("above").last().unwrap().click();
+    h.run_steps(3);
+    assert_eq!((alarms(&h)[0].0.when, alarms(&h)[0].0.limit_c), (planck_thermogram::threshold::When::Above, 22.1));
+    h.state_mut().command("view.unit", &json!({ "unit": "c" })).unwrap();
+    h.state_mut().command("measure.setThreshold", &json!({ "index": 0, "below": 30 })).unwrap();
+    h.run_steps(2);
+    // Renamed by clicking its name.
+    h.get_by_label("T1").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("The name of alarm 1").type_text("Cold pipe");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(alarms(&h)[0].0.name, "Cold pipe");
+    // Its name being typed when its ✕ is clicked: removed, the name typed dropped.
+    h.get_by_label("Cold pipe").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("The name of alarm 1").type_text("Renamed");
+    h.run_steps(1);
+    h.get_by_label("Remove the alarm Cold pipe").click();
+    h.run_steps(2);
+    assert!(alarms(&h).is_empty(), "{}", h.state().session().status);
+    assert_eq!(mark(&h, "Box"), None);
+}
+
+/// The mark a measurement's row shows for its alarms (▲, ▼ or ?), if any.
+fn mark(h: &Harness<'_, App>, name: &str) -> Option<String> {
+    let label = format!("Alarms of {name}");
+    ["▲", "▼", "?"]
+        .into_iter()
+        .find(|m| h.query_all_by_label_contains(m).any(|n| n.accesskit_node().label().as_deref() == Some(label.as_str())))
+        .map(str::to_owned)
+}
+
+#[test]
 fn formulas_are_added_typed_into_and_removed_in_the_measurements_card() {
     // 16 × 10, each pixel 20 °C + its column.
     let dir = temp_dir("formulas");

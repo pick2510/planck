@@ -31,6 +31,7 @@ pub mod plain;
 pub mod radiometry;
 pub mod region;
 pub mod testo;
+pub mod threshold;
 pub mod uncertainty;
 pub mod units;
 

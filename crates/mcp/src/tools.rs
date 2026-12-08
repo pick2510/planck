@@ -62,7 +62,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "inspect",
             "title": "Inspect the open thermogram",
-            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation), the differences between them, the formulas with their values (temperatures in formula_unit, the unit shown), the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i (give its name too, as `name`, to have the index checked against the folder now); folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
+            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation), the differences between them, the formulas with their values (temperatures in formula_unit, the unit shown), the alarm thresholds (°C) with each measurement's verdict (crossed, clear, undecided, no reading), the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i (give its name too, as `name`, to have the index checked against the folder now); folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         },
@@ -515,6 +515,8 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
     // (the unit shown; null where it has none).
     let formulas: Vec<Value> =
         s.formulas().into_iter().enumerate().map(|(i, f)| json!({ "index": i, "name": f.name, "formula": f.text, "value": f.value })).collect();
+    // The alarm thresholds as saved (limits in °C), each with its verdict on every measurement.
+    let thresholds = planck_engine::thresholds::export_json(&s.alarms());
     let v = s.view();
     let from_root = |p: &std::path::Path| listed(p, server_root);
     let index = s.folder().iter().position(|p| *p == d.path);
@@ -555,6 +557,7 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
         "differences": differences,
         "formulas": formulas,
         "formula_unit": planck_engine::stats::unit_name(v.unit),
+        "thresholds": thresholds,
     }))
 }
 

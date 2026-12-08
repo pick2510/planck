@@ -10,6 +10,7 @@ use planck_thermogram::uncertainty::Uncertainties;
 use planck_thermogram::{SourceFormat, Thermogram, Unit, plain};
 use serde_json::{Value, json};
 
+mod alarms;
 mod analysis;
 mod project;
 mod region;
