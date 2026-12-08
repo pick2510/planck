@@ -114,6 +114,10 @@ fn need_radiometric_measurement(s: &Session) -> Option<&'static str> {
     need_radiometric(s).or_else(|| need_measurement(s))
 }
 
+fn need_emissivity_image(s: &Session) -> Option<&'static str> {
+    need_radiometric(s).or_else(|| s.doc().is_some_and(|d| d.emissivity.is_none()).then_some("There is no emissivity image"))
+}
+
 fn need_mask(s: &Session) -> Option<&'static str> {
     need_radiometric(s).or_else(|| s.doc().is_some_and(|d| d.mask.is_empty()).then_some("The mask has no regions"))
 }
@@ -908,6 +912,19 @@ static COMMANDS: &[CommandSpec] = &[
             s.remove_mask(i)
         },
     ),
+    spec(
+        "mask.importEmissivity",
+        "Import emissivity image…",
+        "Inspector › Parameters › Mask",
+        "path: string (a single-band TIFF, a grayscale PNG or a CSV file of the image's size: one emissivity per pixel, \
+         above 0 and at most 1; 0, NaN or empty for the image's)",
+        &["path"],
+        need_radiometric,
+        |s, p| s.import_emissivity(&path(p)?),
+    ),
+    spec("mask.removeEmissivity", "Remove emissivity image", "Inspector › Parameters › Mask", "", &[], need_emissivity_image, |s, _| {
+        s.remove_emissivity()
+    }),
     spec(
         "measure.addDifference",
         "Difference",

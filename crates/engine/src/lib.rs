@@ -10,6 +10,7 @@ pub mod analysis;
 pub mod clip;
 pub mod cmd;
 pub mod differences;
+pub mod emissivity;
 pub mod folder;
 pub mod formulas;
 pub mod masks;
@@ -145,6 +146,9 @@ pub struct Doc {
     /// The emissivity mask ([`masks`]): regions read with their own parameters, under the measurements' local ones,
     /// giving no readings of their own (none to start with). Each is held as a measurement with parameters.
     pub mask: Vec<Measurement>,
+    /// The emissivity image ([`emissivity`]): one emissivity per pixel, under the mask and the measurements' local
+    /// parameters (none to start with).
+    pub emissivity: Option<Arc<emissivity::Emissivities>>,
     pub stored_geometry: Option<Geometry>,
     /// The temperatures' uncertainties from the session's [`Uncertainties`], if any are given.
     pub propagation: Option<Propagation>,
@@ -187,6 +191,7 @@ impl Doc {
             thresholds: Vec::new(),
             size: size::SizeSet::default(),
             mask: Vec::new(),
+            emissivity: None,
             stored_geometry,
             propagation: None,
             uncertainty_problem: None,
@@ -242,7 +247,7 @@ struct Search {
 /// What the readings depend on: the file, its parameters, the measurements and the mask (which the picture they
 /// read is made with), and the uncertainties.
 pub(crate) type ReadingsKey =
-    (u64, Option<String>, (Vec<Measurement>, Vec<Measurement>), Option<Vec<(uncertainty::Input, f64)>>, Vec<(uncertainty::Input, f64)>);
+    (u64, Option<String>, (Vec<Measurement>, Vec<Measurement>, Option<u64>), Option<Vec<(uncertainty::Input, f64)>>, Vec<(uncertainty::Input, f64)>);
 
 /// Where each measurement's parameters come from, for [`Session::provenances`].
 pub type Provenances = Arc<[Option<provenance::Provenance>]>;
@@ -329,13 +334,16 @@ impl std::ops::Deref for ReadBy<'_> {
 type OwnKey = (u64, Option<String>, String, Vec<(uncertainty::Input, f64)>);
 
 /// What the [`Picture`] depends on: the file opened, its parameters, the measurements whose local parameters act
-/// (with their places in the list, in order), and the uncertainties given.
-type PictureKey = (u64, Option<String>, Vec<(Layer, Measurement)>, Vec<(uncertainty::Input, f64)>);
+/// (with their places in the list, in order), the uncertainties given, and the emissivity image (its values'
+/// fingerprint).
+type PictureKey = (u64, Option<String>, Vec<(Layer, Measurement)>, Vec<(uncertainty::Input, f64)>, Option<u64>);
 
-/// What reads a pixel of the picture with its own parameters: a region of the emissivity mask or a measurement with
-/// local parameters, by its place in its list. Masks go first, so a measurement's local parameters win over them.
+/// What reads a pixel of the picture with its own parameters: the emissivity image, a region of the emissivity mask
+/// or a measurement with local parameters, by its place in its list. In this order, each over the one before: a
+/// mask region wins over the emissivity image, a measurement's local parameters over both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Layer {
+    EmissivityImage,
     Mask(usize),
     Measurement(usize),
 }
@@ -1512,14 +1520,15 @@ impl Session {
         let masked = doc.mask.iter().enumerate().filter(|(_, m)| acting(m)).map(|(i, m)| (Layer::Mask(i), m.clone()));
         let local = doc.measurements.iter().enumerate().filter(|(_, m)| acting(m)).map(|(i, m)| (Layer::Measurement(i), m.clone()));
         let local: Vec<(Layer, Measurement)> = masked.chain(local).collect();
-        (self.generation, radiometry_key(doc.t.metadata.radiometry), local, self.uncertainties.given())
+        let image = doc.emissivity.as_ref().filter(|_| r.is_some()).map(|e| e.id);
+        (self.generation, radiometry_key(doc.t.metadata.radiometry), local, self.uncertainties.given(), image)
     }
 
     /// The picture ([`Picture`]): the image while no measurement has local parameters (`None` without a file).
     pub fn picture(&self) -> Option<ReadBy<'_>> {
         let doc = self.doc.as_ref()?;
         let key = self.picture_key(doc);
-        if key.2.is_empty() {
+        if key.2.is_empty() && key.4.is_none() {
             return Some(ReadBy::Image(&doc.t));
         }
         if let Some((k, p)) = self.picture.borrow().as_ref()
@@ -1536,12 +1545,29 @@ impl Session {
         let mut layers: Vec<Option<Arc<Propagation>>> = Vec::new();
         let w = doc.t.width();
         let h = doc.t.height();
+        // First the emissivity image, under the mask and the measurements: its pixels, each with its own emissivity.
+        // No uncertainties are propagated for them (one set of parameters per pixel).
+        if key.4.is_some()
+            && let Some(e) = doc.emissivity.as_deref()
+            && let Some(by_image) = doc.t.with_emissivity_image(&e.image)
+        {
+            t = by_image;
+            sets.push(String::new());
+            layers.push(None);
+            owners.push((Layer::EmissivityImage, 0));
+            for (b, v) in owner.iter_mut().zip(&e.image.values) {
+                if v.is_finite() {
+                    *b = 1;
+                }
+            }
+        }
         // Taken from the key: positions in the list, so a measurement added or removed ahead makes another picture.
         for &(i, ref m) in &key.2 {
             // `i`: the mask region or measurement, as the key holds it.
             let Some(o) = self.own_for(m) else { continue };
             let Ok(by) = u16::try_from(owners.len() + 1) else { break };
             let set = m.parameters.map(|p| format!("{p:?}")).unwrap_or_default();
+            // Never the emissivity image's set (empty): a region's parameters are some.
             let k = match sets.iter().position(|s| *s == set) {
                 Some(at) => at,
                 None => {
@@ -1580,7 +1606,7 @@ impl Session {
         (
             self.generation,
             radiometry_key(doc.t.metadata.radiometry),
-            (doc.measurements.clone(), doc.mask.clone()),
+            (doc.measurements.clone(), doc.mask.clone(), doc.emissivity.as_ref().map(|e| e.id)),
             doc.propagation.as_ref().map(|p| p.inputs().to_vec()),
             self.uncertainties.given(),
         )
@@ -2333,28 +2359,7 @@ impl Session {
             Some("csv" | "txt") => compare::read_csv,
             _ => return Err("a reference is a .tif, .tiff, .png, .csv or .txt file".to_owned()),
         };
-        let io = |e: std::io::Error| format!("{}: {e}", reference.display());
-        // Reading a FIFO or device would block or never end. Checked first by path, as opening a pipe without a
-        // writer blocks too, then on the opened file, which is what is read; the read is capped either way.
-        if !std::fs::metadata(reference).map_err(io)?.is_file() {
-            return Err(format!("{}: not a regular file", reference.display()));
-        }
-        let cap = planck_thermogram::MAX_FILE_LEN;
-        let too_large = |len: String| format!("{}: {len} bytes, larger than {cap} bytes", reference.display());
-        let file = std::fs::File::open(reference).map_err(io)?;
-        let meta = file.metadata().map_err(io)?;
-        if !meta.is_file() {
-            return Err(format!("{}: not a regular file", reference.display()));
-        }
-        if meta.len() > cap {
-            return Err(too_large(meta.len().to_string()));
-        }
-        // Capped also if the file grows meanwhile.
-        let mut data = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::Read::take(file, cap + 1), &mut data).map_err(io)?;
-        if data.len() as u64 > cap {
-            return Err(too_large("over".to_owned()));
-        }
+        let data = read_regular_capped(reference)?;
         let raster = read(&data, csv_unit).map_err(|e| format!("{}: {e}", reference.display()))?;
         compare::compare(&compare::Raster::from(&*self.picture().ok_or("no file is open")?), &raster).map_err(|e| e.to_string())
     }
@@ -2751,6 +2756,34 @@ pub(crate) fn destination_names(path: &Path) -> Vec<PathBuf> {
         names.push(hop.clone());
     }
     names
+}
+
+/// The bytes of the plain file at `path`, up to [`planck_thermogram::MAX_FILE_LEN`]: a folder, pipe or device is
+/// refused (reading one would block or never end), as is a larger file.
+pub(crate) fn read_regular_capped(path: &Path) -> Result<Vec<u8>, String> {
+    let io = |e: std::io::Error| format!("{}: {e}", path.display());
+    // Reading a FIFO or device would block or never end. Checked first by path, as opening a pipe without a
+    // writer blocks too, then on the opened file, which is what is read; the read is capped either way.
+    if !std::fs::metadata(path).map_err(io)?.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    let cap = planck_thermogram::MAX_FILE_LEN;
+    let too_large = |len: String| format!("{}: {len} bytes, larger than {cap} bytes", path.display());
+    let file = std::fs::File::open(path).map_err(io)?;
+    let meta = file.metadata().map_err(io)?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    if meta.len() > cap {
+        return Err(too_large(meta.len().to_string()));
+    }
+    // Capped also if the file grows meanwhile.
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, cap + 1), &mut data).map_err(io)?;
+    if data.len() as u64 > cap {
+        return Err(too_large("over".to_owned()));
+    }
+    Ok(data)
 }
 
 pub fn file_name(path: &Path) -> String {

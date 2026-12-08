@@ -183,6 +183,31 @@ regions ("… where the mask's region Glass covers it"; `partlyMasked` in the me
 Glass"), and MCP `temperature_at` and `planck-cli at` give it as `mask`. MCP `inspect` and `planck-cli inspect` list
 the regions. The mask is saved with the analysis (`docs/analysis.md`).
 
+### Emissivity image
+
+For a scene of many surfaces, an emissivity image gives each pixel an emissivity of its own: a file of the image's
+size, imported for the open file (`mask.importEmissivity`, a path; in the viewer, Import emissivity image… in the
+Emissivity mask section, desktop only). It is read from a single-band TIFF (floating-point samples are the
+emissivity; 8- and 16-bit integer samples a fraction of their largest value), an 8- or 16-bit grayscale PNG (a
+fraction, as for TIFF), or a CSV file (one image row per line, read as `planck-cli compare` reads temperatures).
+`docs/formats.md` ("Emissivity image") has the details. A pixel without one (`NaN`, an empty field, or 0) is read with
+the image's emissivity; any other value must be above 0 and at most 1, and an image with a value outside that, of
+another size, or giving no pixel one, is refused, saying why. Only radiometric files can have one; importing another
+replaces it, and `mask.removeEmissivity` removes it.
+
+Each pixel it gives one is read with that emissivity and the image's other parameters. It lies under the mask: a
+mask region wins over it, and a measurement's local parameters over both. Like the mask's regions it gives no
+readings of its own; the picture, its colour scale, the pointer and every measurement without local parameters read
+it. No uncertainties are propagated for the pixels it reads (each has its own emissivity), so with uncertainties
+given, a reading over it has none where those pixels count.
+
+The Emissivity mask section shows the file it came from, how many pixels it gives one and their range, with ✕ to
+remove it. Provenance tells where it reads part of a measurement ("… where the emissivity image gives a pixel's
+emissivity"; `partlyEmissivityImage` in the measurements export's JSON, `partly_emissivity_image` in MCP and
+`planck-cli inspect --json`); the status bar gives a pixel's emissivity from it ("· emissivity image 0.850"), as MCP
+`temperature_at` and `planck-cli at` do (`emissivity_image`). MCP `inspect` and `planck-cli inspect` describe it. The
+analysis saves it whole, so it reopens without the file it came from (`docs/analysis.md`).
+
 ### Where a reading's parameters come from
 
 Each measurement tells the parameters its reading is worked out with, and where each comes from:

@@ -791,6 +791,11 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     run(&mut s, "measure.addThreshold", json!({ "name": "Cold", "below": 5, "of": "mean" })).unwrap();
     run(&mut s, "size.set", json!({ "fov": 30 })).unwrap();
     run(&mut s, "mask.add", json!({ "items": [{ "shape": "2,2,4,4", "name": "Glass", "parameters": { "emissivity": 0.5 } }] })).unwrap();
+    // An emissivity image of the image's size: 0.8 in the first row, the image's elsewhere.
+    let (w, h) = (s.session().doc().unwrap().t.width(), s.session().doc().unwrap().t.height());
+    let rows: Vec<String> = (0..h).map(|y| vec![if y == 0 { "0.8" } else { "0" }; w].join(";")).collect();
+    std::fs::write(d.0.join("in/eps.csv"), rows.join("\n")).unwrap();
+    run(&mut s, "mask.importEmissivity", json!({ "path": d.0.join("in/eps.csv") })).unwrap();
     run(&mut s, "scale.isotherm", json!({ "from": 20, "to": 30 })).unwrap();
     run(&mut s, "scale.transparent", json!({ "below": 10, "above": 40 })).unwrap();
     run(&mut s, "scale.breaks", json!({ "breaks": [15, 25] })).unwrap();
@@ -828,6 +833,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("thresholds", Ok("/thresholds")),
                 ("size", Ok("/size/byHand")),
                 ("mask", Ok("/mask")),
+                ("emissivityImage", Ok("/emissivity_image")),
             ],
         ),
         (
@@ -935,6 +941,16 @@ fn inspect_shows_everything_an_analysis_can_hold() {
             ],
         ),
         ("mask region", keys::MASK, &[("name", Ok("/mask/0/name")), ("shape", Ok("/mask/0/shape")), ("parameters", Ok("/mask/0/parameters"))]),
+        (
+            "emissivity image",
+            keys::EMISSIVITY_IMAGE,
+            &[
+                ("name", Ok("/emissivity_image/name")),
+                ("width", Ok("/emissivity_image/width")),
+                ("height", Ok("/emissivity_image/height")),
+                ("values", Err("one per pixel: inspect gives how many pixels have one and their range (pixels, min, max)")),
+            ],
+        ),
     ];
     // Each level the analysis has is here, and no other.
     for (level, saved) in keys::ALL {

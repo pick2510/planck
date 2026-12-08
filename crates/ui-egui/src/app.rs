@@ -1437,6 +1437,20 @@ impl App {
         }
     }
 
+    /// Asks for an emissivity image for the open file and imports it (`mask.importEmissivity`); the desktop's file
+    /// dialog only.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn import_emissivity_dialog(&mut self) {
+        let mut dialog =
+            rfd::FileDialog::new().add_filter("Emissivity image", &["tif", "tiff", "png", "csv", "txt", "TIF", "TIFF", "PNG", "CSV", "TXT"]);
+        if let Some(dir) = self.session.doc().and_then(|d| d.path.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.run("mask.importEmissivity", &serde_json::json!({ "path": path }));
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn apply_analysis_dialog_native(&mut self) {
         let mut dialog = rfd::FileDialog::new().add_filter("planck analysis", &["json", "JSON"]);
@@ -2445,7 +2459,7 @@ impl App {
                 let local = match (self.session.local_parameters_at(px, py), self.session.mask_at(px, py)) {
                     (Some(n), _) => format!(" · local parameters of {n}"),
                     (None, Some(n)) => format!(" · mask {n}"),
-                    (None, None) => String::new(),
+                    (None, None) => self.session.emissivity_image_at(px, py).map(|e| format!(" · emissivity image {e:.3}")).unwrap_or_default(),
                 };
                 self.cursor_reading = Some(format!("{label} at {px}, {py}{local}"));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);

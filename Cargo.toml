@@ -24,6 +24,8 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# zlib for the emissivity image a saved analysis holds (already in the tree through png).
+miniz_oxide = "0.8"
 # O_NONBLOCK: a sidecar swapped for a pipe can't block its open (crates/engine/src/analysis.rs).
 libc = "0.2"
 

@@ -1,6 +1,6 @@
 //! Where a measurement's parameters come from: each one it is read with, and whether that is the file's, changed in
 //! planck (by hand or by a saved analysis), or its local one; and for a measurement without local parameters, the
-//! measurements whose local parameters part of it is read with (the picture's, [`crate::Picture`]).
+//! measurements, mask regions and emissivity image part of it is read with (the picture's, [`crate::Picture`]).
 
 use planck_thermogram::{Radiometry, Unit};
 use serde::Serialize;
@@ -46,6 +46,9 @@ pub struct Provenance {
     /// The regions of the emissivity mask (by name) part of this one is read with, as for `partly_local`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub partly_masked: Vec<String>,
+    /// Part of this one is read with the emissivity image's emissivities, as for `partly_local`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub partly_emissivity_image: bool,
 }
 
 /// The parameters that act on the file, by name, as `params.set` takes them (the atmosphere's only with an
@@ -92,7 +95,7 @@ impl Session {
     pub fn local_parameters_at(&self, x: usize, y: usize) -> Option<String> {
         match self.layer_at(x, y)? {
             Layer::Measurement(i) => self.doc()?.measurements.get(i).map(crate::Measurement::display_label),
-            Layer::Mask(_) => None,
+            Layer::Mask(_) | Layer::EmissivityImage => None,
         }
     }
 
@@ -101,7 +104,16 @@ impl Session {
     pub fn mask_at(&self, x: usize, y: usize) -> Option<String> {
         match self.layer_at(x, y)? {
             Layer::Mask(i) => self.doc()?.mask.get(i).map(|m| m.label.clone()),
-            Layer::Measurement(_) => None,
+            Layer::Measurement(_) | Layer::EmissivityImage => None,
+        }
+    }
+
+    /// The emissivity the emissivity image gives pixel (`x`, `y`), where the picture reads it with that: `None` where
+    /// the image gives none, or a mask region or a measurement's local parameters cover the pixel.
+    pub fn emissivity_image_at(&self, x: usize, y: usize) -> Option<f32> {
+        match self.layer_at(x, y)? {
+            Layer::EmissivityImage => self.doc()?.emissivity.as_ref()?.image.at(x, y),
+            _ => None,
         }
     }
 
@@ -139,17 +151,18 @@ impl Session {
             .iter()
             .filter_map(|l| match *l {
                 Layer::Measurement(i) => doc.measurements.get(i).map(crate::Measurement::display_label),
-                Layer::Mask(_) => None,
+                Layer::Mask(_) | Layer::EmissivityImage => None,
             })
             .collect();
         let partly_masked = owners
             .iter()
             .filter_map(|l| match *l {
                 Layer::Mask(i) => doc.mask.get(i).map(|m| m.label.clone()),
-                Layer::Measurement(_) => None,
+                Layer::Measurement(_) | Layer::EmissivityImage => None,
             })
             .collect();
-        Some(Provenance { parameters, partly_local, partly_masked })
+        let partly_emissivity_image = owners.contains(&Layer::EmissivityImage);
+        Some(Provenance { parameters, partly_local, partly_masked, partly_emissivity_image })
     }
 }
 
@@ -209,6 +222,9 @@ pub fn text(p: &Provenance, unit: Unit) -> String {
             more => format!("regions {} cover", more.join(", ")),
         };
         s.push_str(&format!("{} where the mask's {regions} it", joint()));
+    }
+    if p.partly_emissivity_image {
+        s.push_str(&format!("{} where the emissivity image gives a pixel's emissivity", joint()));
     }
     s
 }

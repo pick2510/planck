@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 mod alarms;
 mod analysis;
+mod emissivity;
 mod masks;
 mod picture;
 mod project;

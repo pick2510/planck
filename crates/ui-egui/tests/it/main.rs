@@ -3430,3 +3430,35 @@ fn a_selected_measurement_is_made_a_mask_region_and_its_emissivity_typed() {
     assert!(h.state().session().doc().unwrap().mask.is_empty());
     assert_eq!(h.state().session().temperature_at(20, 40), Some(before));
 }
+
+#[test]
+fn an_imported_emissivity_image_is_shown_in_the_mask_section_and_removed_there() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    for card in ["image", "histogram", "measurements"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    let (w, ht) = {
+        let t = &h.state().session().doc().unwrap().t;
+        (t.width(), t.height())
+    };
+    let dir = temp_dir("emissivity");
+    let path = dir.join("walls.csv");
+    let rows: Vec<String> = (0..ht).map(|y| vec![if y < 10 { "0.5" } else { "0" }; w].join(";")).collect();
+    std::fs::write(&path, rows.join("\n")).unwrap();
+    let before = h.state().session().temperature_at(3, 3).unwrap();
+    h.state_mut().command("mask.importEmissivity", &json!({ "path": path })).unwrap();
+    h.run_steps(3);
+    assert!(h.state().session().temperature_at(3, 3).unwrap() > before + 1.0, "read with 0.5 there");
+    // Open as an image is added, naming it.
+    h.get_by_label("Emissivity mask (image)");
+    h.get_by_label("Image walls.csv");
+    h.get_by_label("Remove the emissivity image").click();
+    h.run_steps(3);
+    assert!(h.state().session().doc().unwrap().emissivity.is_none());
+    assert_eq!(h.state().session().temperature_at(3, 3), Some(before));
+    // Closed again with nothing in it; opened, the import offered in its place.
+    h.get_by_label("Emissivity mask").click();
+    h.run_steps(3);
+    h.get_by_label("Import emissivity image…");
+}
