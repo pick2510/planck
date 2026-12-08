@@ -161,7 +161,7 @@ pub struct App {
     /// In a browser: an emissivity image was asked for; the page shows its file picker for one.
     emissivity_requested: bool,
     /// In a browser: the file (the session's generation) an emissivity image was asked for, so that one read after
-    /// another file opened is not imported into that one.
+    /// another file or a saved analysis was given is not imported over it.
     emissivity_for: Option<u64>,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
@@ -1201,6 +1201,8 @@ impl App {
             self.leave = Some(Leave::Files(files));
             return;
         }
+        // A file or an analysis given now replaces what an emissivity pick still being read was asked for.
+        self.emissivity_for = None;
         match self.session.open_files(files) {
             Ok(msg) => self.session.status = msg,
             Err(e) => self.session.status = format!("error: {e}"),
@@ -1463,9 +1465,9 @@ impl App {
 
     /// In a browser: imports the emissivity image the page's picker read, as `mask.importEmissivity` imports a file.
     pub fn import_emissivity(&mut self, name: &str, bytes: &[u8]) {
-        // Asked for another file than the one open now (one opened while the page read it): not this one's.
+        // Asked before another file or a saved analysis was given (while the page read it): not for what is shown now.
         if self.emissivity_for.take() != Some(self.session.generation()) {
-            self.session.status = format!("error: {name} was picked for another file; import it again for this one");
+            self.session.status = format!("error: {name} was picked before another file or analysis was opened; import it again");
             return;
         }
         self.session.status = match self.session.import_emissivity_bytes(name, bytes) {

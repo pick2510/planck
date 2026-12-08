@@ -3496,10 +3496,31 @@ fn in_a_browser_an_emissivity_image_comes_from_the_page_s_picker() {
     h.state_mut().open_files(vec![("again.jpg".to_owned(), std::fs::read(testfile("flir_c2.jpg")).unwrap())]);
     settle(&mut h);
     h.state_mut().import_emissivity("late.csv", rows.join("\n").as_bytes());
-    assert!(h.state().session().status.contains("picked for another file"), "{}", h.state().session().status);
+    assert!(h.state().session().status.contains("picked before another file or analysis"), "{}", h.state().session().status);
     assert!(h.state().session().doc().unwrap().emissivity.is_none());
-    // A file of another size: said so, nothing changed.
+    // Read after a saved analysis was given for the file shown: the analysis's image stays.
+    let pick = |h: &mut Harness<'_, App>| {
+        h.get_by_label("Import emissivity image…").click();
+        h.run_steps(2);
+        assert!(h.state_mut().take_emissivity_request());
+    };
+    pick(&mut h);
+    h.state_mut().import_emissivity("saved.csv", rows.join("\n").as_bytes());
+    let text = h.state().session().analysis_text().unwrap();
+    h.state_mut().command("mask.removeEmissivity", &json!(null)).unwrap();
+    h.run_steps(3);
+    pick(&mut h);
+    h.state_mut().open_files(vec![("again.jpg.planck.json".to_owned(), text.into_bytes())]);
+    settle(&mut h);
+    assert_eq!(h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.as_str()), Some("saved.csv"), "{}", h.state().session().status);
+    h.state_mut().import_emissivity("late.csv", rows.join("\n").as_bytes());
+    assert!(h.state().session().status.contains("picked before another file or analysis"), "{}", h.state().session().status);
+    assert_eq!(h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.as_str()), Some("saved.csv"));
+    h.state_mut().command("mask.removeEmissivity", &json!(null)).unwrap();
+    // A file of another size: said so, nothing changed. (The changes made here are let go.)
     h.state_mut().open_files(vec![("flir_c2.jpg".to_owned(), std::fs::read(testfile("flir_c2.jpg")).unwrap())]);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Don't save").click();
     settle(&mut h);
     h.get_by_label("Import emissivity image…").click();
     h.run_steps(2);

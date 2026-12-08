@@ -337,6 +337,37 @@ impl Radiometry {
     }
 }
 
+/// Converters for one image under any emissivity, its other parameters as they are
+/// ([`Radiometry::emissivity_converters`]): an emissivity image gives each pixel its own.
+#[derive(Debug, Clone, Copy)]
+pub struct EmissivityConverters {
+    at0: Converter,
+    at1: Converter,
+}
+
+impl Radiometry {
+    /// Converters for these parameters under any emissivity ([`EmissivityConverters::at`]); `None` where they give
+    /// no temperatures whatever the emissivity (an unusable calibration, a temperature at or below absolute zero).
+    /// The gain and the offset are linear in the emissivity, so each is worked out from those at 0 and at 1 with a
+    /// multiply and an add, not the air's transmission again.
+    pub fn emissivity_converters(&self) -> Option<EmissivityConverters> {
+        let (mut zero, mut one) = (*self, *self);
+        zero.emissivity = 0.0;
+        one.emissivity = 1.0;
+        one.is_usable().then(|| EmissivityConverters { at0: zero.converter(), at1: one.converter() })
+    }
+}
+
+impl EmissivityConverters {
+    /// The converter for emissivity `e` (0 < `e` ≤ 1), as [`Radiometry::converter`] gives it with that emissivity, up
+    /// to rounding.
+    pub fn at(&self, e: f64) -> Converter {
+        let mut radiometry = self.at1.radiometry;
+        radiometry.emissivity = e;
+        Converter { radiometry, gain: self.at1.gain * e, offset: self.at0.offset + (self.at1.offset - self.at0.offset) * e }
+    }
+}
+
 /// Raw-to-temperature conversion for one image (see [`Radiometry::converter`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Converter {

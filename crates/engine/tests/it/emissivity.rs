@@ -192,3 +192,21 @@ fn pixels_left_without_a_temperature_are_said() {
     let msg = s.run("mask.importEmissivity", &json!({ "path": csv(&dir, "high.csv", |_, _| 0.95) })).unwrap();
     assert!(!msg.contains("no temperature"), "{msg}");
 }
+
+#[test]
+fn each_pixel_reads_as_its_emissivity_would_with_a_window_and_air() {
+    let dir = temp_dir("emissivity-window");
+    let path = file(&dir, "wall.jpg");
+    let mut s = opened(&path);
+    s.run("params.set", &json!({ "window": 0.7, "reflected": 35 })).unwrap();
+    let eps = |x: usize, y: usize| 0.3 + 0.7 * (x * H + y) as f32 / (W * H) as f32;
+    s.run("mask.importEmissivity", &json!({ "path": csv(&dir, "eps.csv", eps) })).unwrap();
+    for (x, y) in [(0, 0), (13, 7), (39, 29)] {
+        let mut m = opened(&path);
+        m.run("params.set", &json!({ "window": 0.7, "reflected": 35 })).unwrap();
+        m.run("measure.add", &json!({ "items": [{ "shape": [x, y], "parameters": { "emissivity": eps(x, y) } }] })).unwrap();
+        let want = m.readings()[0].0.unwrap().mean;
+        let got = s.temperature_at(x, y).unwrap();
+        assert!((got - want).abs() < 1e-4, "pixel ({x}, {y}): {got} vs {want}");
+    }
+}
