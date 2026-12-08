@@ -69,7 +69,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "temperature_at",
             "title": "Temperature of one pixel",
-            "description": "The temperature (°C) of one thermal pixel, its raw sensor value where the file has one, and its uncertainty when params.uncertainty set any.",
+            "description": "The temperature (°C) of one thermal pixel, its raw sensor value where the file has one, its uncertainty when params.uncertainty set any, and local_parameters_of: the measurement whose local parameters read it (the one listed last where several cover it), null for the file's.",
             "inputSchema": { "type": "object", "required": ["x", "y"], "properties": {
                 "x": { "type": "integer", "minimum": 0, "description": "From the left, from 0." },
                 "y": { "type": "integer", "minimum": 0, "description": "From the top, from 0." }
@@ -579,7 +579,8 @@ fn temperature_at(s: &Session, args: &Map<String, Value>) -> Result<Vec<Value>, 
         (None, true) => Some(None),
         (None, false) => None,
     };
-    pretty(&json!({ "x": x, "y": y, "celsius": c, "raw": t.raw_at(x, y), "uncertainty": budget }))
+    pretty(&json!({ "x": x, "y": y, "celsius": c, "raw": t.raw_at(x, y), "uncertainty": budget,
+                    "local_parameters_of": s.local_parameters_at(x, y) }))
 }
 
 /// The measurement `index` or `name` picks; `None` for neither.

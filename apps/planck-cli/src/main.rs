@@ -1112,13 +1112,22 @@ fn run(command: Command) -> Result<String, String> {
                     /// The standard uncertainty (k = 1) and its budget, kelvin, with --u-…; `null` where unknown.
                     #[serde(skip_serializing_if = "Option::is_none")]
                     uncertainty: Option<Option<Budget>>,
+                    /// The measurement whose local parameters read this pixel (the one listed last where several
+                    /// cover it); absent where the file's do.
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    local_parameters_of: Option<String>,
                 }
-                json(&At { x, y, celsius: c, value: unit.from_celsius(c), unit, raw: t.raw_at(x, y), uncertainty: budget })
+                let local_parameters_of = s.local_parameters_at(x, y);
+                json(&At { x, y, celsius: c, value: unit.from_celsius(c), unit, raw: t.raw_at(x, y), uncertainty: budget, local_parameters_of })
             } else {
-                Ok(match budget {
+                let text = match budget {
                     Some(Some(b)) => format!("{} {}\n{}", unit.format(Some(c)), plus_minus(b.combined_k, unit), budget_text(&b, unit)),
                     Some(None) => format!("{} ± unknown (a moved parameter leaves this pixel without a temperature)", unit.format(Some(c))),
                     None => unit.format(Some(c)),
+                };
+                Ok(match s.local_parameters_at(x, y) {
+                    Some(n) => format!("{text}\nread with the local parameters of {n}"),
+                    None => text,
                 })
             }
         }

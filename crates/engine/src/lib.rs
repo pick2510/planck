@@ -285,6 +285,10 @@ impl Picture {
 
     /// The measurement (its position and set of parameters) whose local parameters pixel (`x`, `y`) is read with.
     pub(crate) fn owner_at(&self, x: usize, y: usize) -> Option<&(usize, usize)> {
+        // Past the right edge, the index would land in the next row.
+        if x >= self.t.width() || y >= self.t.height() {
+            return None;
+        }
         let k = *self.owner.get(y * self.t.width() + x)?;
         self.owners.get(usize::from(k).checked_sub(1)?)
     }

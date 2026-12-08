@@ -161,3 +161,14 @@ fn a_pixel_tells_whose_local_parameters_read_it() {
     assert_eq!(s.local_parameters_at(12, 12).as_deref(), Some("Valve"), "the one listed last where they overlap");
     assert_eq!(s.local_parameters_at(30, 25), None, "the file's");
 }
+
+#[test]
+fn a_point_past_the_right_edge_has_no_local_parameters() {
+    let dir = temp_dir("provenance-past-edge");
+    let path = file(&dir, "wall.jpg");
+    let mut s = opened(&path);
+    s.run("measure.add", &json!({ "items": [{ "shape": "0,3,5,5", "name": "Pipe", "parameters": { "emissivity": 0.6 } }] })).unwrap();
+    let w = s.doc().unwrap().t.width();
+    assert_eq!(s.local_parameters_at(1, 3).as_deref(), Some("Pipe"));
+    assert_eq!(s.local_parameters_at(w + 1, 2), None, "not the next row's first pixels");
+}
