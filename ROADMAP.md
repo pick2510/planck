@@ -381,9 +381,9 @@ temperature datasets.
 **Objective:** professional thermographic surveys and scientific documentation.
 
 - [x] Report pages laid out from the thermal image, the photo, the colour bar, the measurements' table, profiles and
-  notes, exported as one picture (the engine, `planck-cli report` and MCP; the viewer's page editor follows)
-- [ ] PDF reports
-- [ ] Custom report templates
+  notes, exported as one picture (the engine, `planck-cli report`, MCP and the viewer's report window)
+- [ ] PDF reports (the blocks already draw through one interface in millimetres, for vectors)
+- [x] Custom report templates (template files, and a default layout kept in the viewer's settings)
 - [x] Automatic measurement tables
 - [x] Embedded temperature profiles
 - [x] Embedded histograms

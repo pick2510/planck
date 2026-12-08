@@ -1284,6 +1284,33 @@ fn transparency_thresholds_are_kept_as_numbers_or_null() {
 }
 
 #[test]
+fn a_default_report_layout_is_kept_as_a_layout_or_null() {
+    use planck_engine::Prefs;
+    use planck_engine::report::{Layout, Orientation, Paper};
+    let dir = temp_dir("prefs-report");
+    let path = dir.join("prefs.json");
+    let mut p = Prefs::default();
+    let layout = Layout::default_for(Paper::Letter, Orientation::Landscape);
+    p.report_template = Some(Some(layout.clone()));
+    p.save(&path).unwrap();
+    assert_eq!(Prefs::load(&path).report_template, Some(Some(layout)));
+    p.report_template = Some(None);
+    p.save(&path).unwrap();
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(back, json!({ "reportTemplate": null }));
+    assert_eq!(Prefs::load(&path).report_template, Some(None));
+    // One this planck can't read (a newer one's): kept as it was, not used.
+    let newer = r#"{"reportTemplate": {"blocks": [{"kind": "hologram", "at": [1, 1, 5, 5]}]}}"#;
+    std::fs::write(&path, newer).unwrap();
+    let p = Prefs::load(&path);
+    assert_eq!(p.report_template, None);
+    p.save(&path).unwrap();
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(back, serde_json::from_str::<Value>(newer).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn file_compare_reports_the_four_measures_against_a_reference() {
     let dir = temp_dir("compare");
     let _cleanup = Cleanup(dir.clone());

@@ -4,6 +4,7 @@
 
 mod inspector;
 mod profile;
+mod report_page;
 mod ribbon;
 mod scale;
 mod strip;
@@ -91,6 +92,8 @@ enum Export {
     Uncertainty,
     /// The measurements' statistics (CSV or JSON).
     Measurements,
+    /// The report page (PNG or JPEG).
+    Report,
 }
 
 /// A zoom asked for from the ribbon, done by the canvas (which knows the window's size).
@@ -169,6 +172,12 @@ pub struct App {
     export_choice: Option<(Export, u64)>,
     /// The formats last picked for the picture and the temperatures, and the separator of a CSV, in this window.
     picture_format: ExportFormat,
+    /// The report's format last chosen.
+    report_format: ExportFormat,
+    /// The report window (Export › Report).
+    report_page: report_page::ReportPage,
+    /// Where the picture was shown in the last frame (between the ribbon, the inspector and the status bar).
+    canvas_rect: Option<Rect>,
     temperature_format: ExportFormat,
     measurements_format: ExportFormat,
     csv_separator: CsvSeparator,
@@ -267,6 +276,8 @@ enum Pref {
     /// Both transparency thresholds.
     Transparent,
     Card(Card),
+    /// The default report page.
+    ReportTemplate,
 }
 
 /// A format to save in, chosen before the file's name.
@@ -276,6 +287,7 @@ enum ExportFormat {
     Temperatures(TemperatureFormat),
     Uncertainty,
     Measurements(StatsFormat),
+    Report(RenderFormat),
 }
 
 impl ExportFormat {
@@ -290,6 +302,8 @@ impl ExportFormat {
             ExportFormat::Uncertainty => (format!("{stem}-uncertainty.tiff"), &["tiff", "tif"]),
             ExportFormat::Measurements(StatsFormat::Csv(_)) => (format!("{stem}-measurements.csv"), &["csv"]),
             ExportFormat::Measurements(StatsFormat::Json) => (format!("{stem}-measurements.json"), &["json"]),
+            ExportFormat::Report(RenderFormat::Png) => (format!("{stem}-report.png"), &["png"]),
+            ExportFormat::Report(RenderFormat::Jpeg) => (format!("{stem}-report.jpg"), &["jpg", "jpeg"]),
         }
     }
 
@@ -304,6 +318,8 @@ impl ExportFormat {
             ExportFormat::Uncertainty => "Each pixel's standard uncertainty (k = 1); never opened as temperatures",
             ExportFormat::Measurements(StatsFormat::Csv(_)) => "One row per measurement: pixels, min, max, mean",
             ExportFormat::Measurements(StatsFormat::Json) => "The same, with shapes and parameters; for programs",
+            ExportFormat::Report(RenderFormat::Png) => "Lossless, at the page's dpi; sharp text",
+            ExportFormat::Report(RenderFormat::Jpeg) => "Smaller, at the page's dpi",
         }
     }
 
@@ -333,6 +349,8 @@ impl ExportFormat {
             ExportFormat::Uncertainty => "TIFF, kelvin (32-bit float)",
             ExportFormat::Measurements(StatsFormat::Csv(_)) => "CSV, °C (text, for spreadsheets)",
             ExportFormat::Measurements(StatsFormat::Json) => "JSON, °C",
+            ExportFormat::Report(RenderFormat::Png) => "PNG image",
+            ExportFormat::Report(RenderFormat::Jpeg) => "JPEG image",
         }
     }
 
@@ -369,6 +387,7 @@ fn export_formats(what: Export) -> &'static [ExportFormat] {
         ],
         Export::Uncertainty => &[ExportFormat::Uncertainty],
         Export::Measurements => &[ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)), ExportFormat::Measurements(StatsFormat::Json)],
+        Export::Report => &[ExportFormat::Report(RenderFormat::Png), ExportFormat::Report(RenderFormat::Jpeg)],
     }
 }
 
@@ -466,6 +485,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.uncertainties", "Show the parameters' uncertainties, to give them (each temperature then shows ±)", None, ""),
     ui_cmd("ui.shortcuts", "Keyboard shortcuts", Some("F1"), ""),
     ui_cmd("ui.about", "About planck", None, ""),
+    ui_cmd("ui.report", "Report: lay out the file's report page and save it", None, "on?: bool (default: toggle)"),
     ui_cmd("ui.quit", "Quit", None, ""),
 ];
 
@@ -567,6 +587,8 @@ impl App {
         let view =
             View { mode: start.mode, edges: start.edges, palette, unit, interpolate: start.interpolate, colours, below, above, ..View::default() };
         let mut session = Session::new(view);
+        // A default page that can't be used (it can't be saved with an analysis) leaves the built-in one.
+        let _ = session.set_default_report(prefs.report_template.clone().flatten());
         session.status = "Open a thermogram (Ctrl+O) or drop one on the window".to_owned();
         let mut app = Self {
             session,
@@ -594,6 +616,9 @@ impl App {
             downloads: Vec::new(),
             export_choice: None,
             picture_format: ExportFormat::Render(RenderFormat::Png),
+            report_format: ExportFormat::Report(RenderFormat::Png),
+            report_page: report_page::ReportPage::default(),
+            canvas_rect: None,
             temperature_format: ExportFormat::Temperatures(TemperatureFormat::Tiff),
             measurements_format: ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)),
             csv_separator: CsvSeparator::default(),
@@ -683,7 +708,7 @@ impl App {
         }
         let allowed: &[&str] = match id {
             "ui.theme" => &["mode"],
-            "ui.ribbon" | "ui.inspector" | "ui.strip" | "ui.uncertainty" => &["on"],
+            "ui.ribbon" | "ui.inspector" | "ui.strip" | "ui.uncertainty" | "ui.report" => &["on"],
             "ui.card" => &["card", "on"],
             "ui.wand" => &["on", "tolerance"],
             _ => &[],
@@ -832,6 +857,11 @@ impl App {
                 self.show_about = true;
                 Ok(String::new())
             }
+            "ui.report" => {
+                let on = on(self.report_page.open)?;
+                self.toggle_report(Some(on));
+                Ok(String::new())
+            }
             _ => Err(format!("unknown command {id:?}")),
         }
     }
@@ -957,6 +987,7 @@ impl App {
             Pref::Transparent => format!("{:?} {:?}", p.transparent_below, p.transparent_above),
             // Hidden or not: another card's change, or a list written for the first time, doesn't count.
             Pref::Card(card) => p.hidden_cards.as_ref().is_some_and(|h| h.iter().any(|c| Card::parse(c) == Some(card))).to_string(),
+            Pref::ReportTemplate => format!("{:?}", p.report_template),
         }
     }
 
@@ -973,6 +1004,7 @@ impl App {
             Pref::Unit => p.unit = Some(planck_engine::cmd::unit_id(view.unit).to_owned()),
             Pref::Colours => p.colours = Some(view.colours),
             Pref::Transparent => (p.transparent_below, p.transparent_above) = (Some(view.below), Some(view.above)),
+            Pref::ReportTemplate => p.report_template = Some(self.session.has_default_report().then(|| self.session.default_report())),
             // Only this card changes in the file: another window's choices stay as it saved them.
             Pref::Card(card) => {
                 let hide = self.hidden_cards.contains(&card);
@@ -1071,6 +1103,7 @@ impl App {
             _ if analysis => None,
             "view.palette" => Some(Pref::Palette),
             "view.unit" => Some(Pref::Unit),
+            "report.setDefault" => Some(Pref::ReportTemplate),
             _ if self.session.view().colours != colours_before => Some(Pref::Colours),
             _ => None,
         };
@@ -1577,6 +1610,7 @@ impl App {
             ExportFormat::Temperatures(f) => self.session.export_temperatures(path, Some(f)),
             ExportFormat::Uncertainty => self.session.export_uncertainty(path),
             ExportFormat::Measurements(f) => self.session.export_measurements(path, Some(f)),
+            ExportFormat::Report(_) => self.session.export_report(path),
         };
         self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
     }
@@ -1726,6 +1760,7 @@ impl App {
         }
         self.windows(&ctx);
         self.profile_window(&ctx);
+        self.report_window(&ctx);
         // Closed by the window's close button or the system: what is still to be saved goes first.
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.hold(Leave::Quit) {
@@ -1853,6 +1888,8 @@ impl App {
             self.export_choice = None;
         } else if escape && !self.keyboard_busy && self.profile.is_some() {
             self.profile = None;
+        } else if escape && !self.keyboard_busy && self.report_page.open {
+            self.run_ui("ui.report", &json!({ "on": false }));
         } else if escape && !self.keyboard_busy && self.session.searching().is_some() {
             self.run("file.stopSearch", &Value::Null);
         }
@@ -1950,6 +1987,7 @@ impl App {
             ExportFormat::Temperatures(f) => self.session.temperatures_bytes(f),
             ExportFormat::Uncertainty => self.session.uncertainty_bytes(),
             ExportFormat::Measurements(f) => self.session.measurements_bytes(f),
+            ExportFormat::Report(f) => self.session.report_bytes(f),
         };
         match bytes {
             Ok(bytes) => {
@@ -2031,6 +2069,7 @@ impl App {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
+        self.canvas_rect = Some(ui.max_rect());
         let area = ui.max_rect();
         // The inspector's resize handle reaches into the canvas: the canvas leaves it that strip, or a press there
         // would pan instead of resizing the pane.

@@ -1,14 +1,13 @@
 //! Each kind of block drawn into its rectangle (`docs/report.md`). A block draws only inside its rectangle; what
 //! does not fit is cut with a line saying how much more there is, never silently.
 
+use planck_thermogram::compose::ThermalMap;
 use planck_thermogram::measure::{Measurement, Shape};
 use planck_thermogram::palette::Scale;
 use planck_thermogram::threshold::Verdict;
 use planck_thermogram::units::Unit;
 
-use tiny_skia::Pixmap;
-
-use super::draw::{ALARM, BLACK, Canvas, GREY, INK, LIGHT, Rect, Rgb, WHITE, fit, image, text_width, wrap};
+use super::draw::{ALARM, BLACK, GREY, INK, LIGHT, Picture, Rect, Rgb, Surface, WHITE, fit, text_width, wrap};
 use super::{Block, Kind, Target};
 use crate::Session;
 
@@ -27,25 +26,99 @@ const HAIR: f32 = 0.2;
 /// What several blocks of a page draw, made once for the page: the thermal picture and the photo.
 #[derive(Default)]
 pub(super) struct Pictures {
-    thermal: Option<(Pixmap, usize, usize)>,
-    photo: Option<Option<Pixmap>>,
+    /// The thermal picture and where its thermal pixels lie (edges blended in make it larger).
+    thermal: Option<(Picture, Option<ThermalMap>)>,
+    photo: Option<Option<Picture>>,
+    /// The overlay and where its thermal pixels lie, or why there is none.
+    overlay: Option<Result<(Picture, Option<ThermalMap>), String>>,
 }
 
-pub(super) fn draw(s: &Session, c: &mut Canvas, b: &Block, pictures: &mut Pictures) -> Result<(), String> {
+/// Draws block `b`, its text `page_scale` times the page's size (and its own factor).
+pub(super) fn draw(s: &Session, c: &mut dyn Surface, b: &Block, page_scale: f32, pictures: &mut Pictures) -> Result<(), String> {
     let [x, y, w, h] = b.at;
     let r = Rect::new(x, y, w, h);
     // Nothing a block draws reaches past its rectangle.
     c.clip(Some(r));
-    let drawn = draw_kind(s, c, b, r, pictures);
+    let k = (page_scale * b.text_scale).clamp(0.05, 20.0);
+    let drawn = if (k - 1.0).abs() < 1e-6 {
+        draw_kind(s, c, b, r, pictures)
+    } else {
+        // Drawn in a rectangle `k` times smaller, everything scaled by `k` about its corner: it fills the block, its
+        // text, lines and gaps `k` times larger.
+        let mut scaled = Scaled { to: c, x, y, k };
+        draw_kind(s, &mut scaled, b, Rect::new(x, y, w / k, h / k), pictures)
+    };
     c.clip(None);
     drawn
 }
 
-fn draw_kind(s: &Session, c: &mut Canvas, b: &Block, r: Rect, pictures: &mut Pictures) -> Result<(), String> {
+/// A surface whose drawing is scaled by `k` about `(x, y)` (a block's corner) onto another.
+struct Scaled<'a> {
+    to: &'a mut dyn Surface,
+    x: f32,
+    y: f32,
+    k: f32,
+}
+
+impl Scaled<'_> {
+    fn p(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        (self.x + (x - self.x) * self.k, self.y + (y - self.y) * self.k)
+    }
+
+    fn r(&self, r: Rect) -> Rect {
+        let (x, y) = self.p((r.x, r.y));
+        Rect::new(x, y, r.w * self.k, r.h * self.k)
+    }
+}
+
+impl Surface for Scaled<'_> {
+    fn clip(&mut self, r: Option<Rect>) {
+        let r = r.map(|r| self.r(r));
+        self.to.clip(r);
+    }
+
+    fn fill_rect(&mut self, r: Rect, c: Rgb) {
+        let r = self.r(r);
+        self.to.fill_rect(r, c);
+    }
+
+    fn stroke_rect(&mut self, r: Rect, c: Rgb, width: f32) {
+        let r = self.r(r);
+        self.to.stroke_rect(r, c, width * self.k);
+    }
+
+    fn polyline(&mut self, points: &[(f32, f32)], closed: bool, c: Rgb, width: f32) {
+        let points: Vec<(f32, f32)> = points.iter().map(|&p| self.p(p)).collect();
+        self.to.polyline(&points, closed, c, width * self.k);
+    }
+
+    fn ellipse(&mut self, r: Rect, c: Rgb, width: f32) {
+        let r = self.r(r);
+        self.to.ellipse(r, c, width * self.k);
+    }
+
+    fn dot(&mut self, x: f32, y: f32, r: f32, c: Rgb) {
+        let (x, y) = self.p((x, y));
+        self.to.dot(x, y, r * self.k, c);
+    }
+
+    fn picture(&mut self, picture: &Picture, r: Rect, smooth: bool) {
+        let r = self.r(r);
+        self.to.picture(picture, r, smooth);
+    }
+
+    fn text(&mut self, text: &str, x: f32, y: f32, size: f32, c: Rgb) -> f32 {
+        let (x, y) = self.p((x, y));
+        self.to.text(text, x, y, size * self.k, c) / self.k
+    }
+}
+
+fn draw_kind(s: &Session, c: &mut dyn Surface, b: &Block, r: Rect, pictures: &mut Pictures) -> Result<(), String> {
     match b.kind {
         Kind::Title => title(s, c, r, b.text.as_deref()),
         Kind::Thermal => thermal(s, c, r, b.labels, pictures)?,
         Kind::Photo => photo(s, c, r, pictures),
+        Kind::Overlay => overlay(s, c, r, b.labels, pictures),
         Kind::ColourBar => colour_bar(s, c, r),
         Kind::Measurements => measurements(s, c, r),
         Kind::Differences => differences(s, c, r),
@@ -69,7 +142,7 @@ fn draw_kind(s: &Session, c: &mut Canvas, b: &Block, r: Rect, pictures: &mut Pic
 }
 
 /// The block's heading at its top, with a rule under it; the rest of the block.
-fn heading(c: &mut Canvas, r: Rect, text: &str) -> Rect {
+fn heading(c: &mut dyn Surface, r: Rect, text: &str) -> Rect {
     if r.h < HEADING + 1.0 {
         return r;
     }
@@ -80,18 +153,18 @@ fn heading(c: &mut Canvas, r: Rect, text: &str) -> Rect {
 }
 
 /// Lines of text in `r`, wrapped; cut with the number of lines left out when they do not fit.
-fn paragraph(c: &mut Canvas, r: Rect, text: &str) {
+fn paragraph(c: &mut dyn Surface, r: Rect, text: &str) {
     let lines = wrap(text, BODY, r.w);
     lines_in(c, r, &lines, "lines");
 }
 
 /// `lines`, one under another in `r`; those that do not fit left out, said in a last line ("… 3 more lines").
-fn lines_in(c: &mut Canvas, r: Rect, lines: &[String], what: &str) {
+fn lines_in(c: &mut dyn Surface, r: Rect, lines: &[String], what: &str) {
     lines_sized(c, r, lines, what, BODY, LINE);
 }
 
 /// [`lines_in`] in text `size` high, `line` apart.
-fn lines_sized(c: &mut Canvas, r: Rect, lines: &[String], what: &str, size: f32, line: f32) {
+fn lines_sized(c: &mut dyn Surface, r: Rect, lines: &[String], what: &str, size: f32, line: f32) {
     let fits = fitting(r.h, lines.len(), size, line);
     for (i, text) in lines.iter().take(fits).enumerate() {
         c.text_fit(text, r.x, r.y + size + line * i as f32, size, r.w, BLACK);
@@ -103,7 +176,7 @@ fn lines_sized(c: &mut Canvas, r: Rect, lines: &[String], what: &str, size: f32,
 
 /// A line saying what was left out, its baseline at `y`, or at the bottom of `r` (over what is there) when `r` is
 /// too low to have it there: what does not fit is always said, in a block at least a line high.
-fn notice(c: &mut Canvas, r: Rect, y: f32, text: &str, size: f32) {
+fn notice(c: &mut dyn Surface, r: Rect, y: f32, text: &str, size: f32) {
     let low = r.bottom() - size * 0.25;
     let y = if y > low {
         c.fill_rect(Rect::new(r.x, low - size, r.w, size * 1.25), WHITE);
@@ -123,11 +196,11 @@ fn fitting(h: f32, n: usize, size: f32, line: f32) -> usize {
 }
 
 /// The "… N more" line at line `at`.
-fn more(c: &mut Canvas, r: Rect, at: usize, n: usize, what: &str) {
+fn more(c: &mut dyn Surface, r: Rect, at: usize, n: usize, what: &str) {
     notice(c, r, r.y + BODY + LINE * at as f32, &format!("… {n} more {what}"), BODY);
 }
 
-fn title(s: &Session, c: &mut Canvas, r: Rect, text: Option<&str>) {
+fn title(s: &Session, c: &mut dyn Surface, r: Rect, text: Option<&str>) {
     let Some(doc) = s.doc() else { return };
     let name = doc.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let main = text.map_or(name.clone(), str::to_owned);
@@ -157,25 +230,28 @@ fn fit_into(w: f32, h: f32, r: Rect) -> Rect {
     Rect::new(r.x + (r.w - fw) / 2.0, r.y + (r.h - fh) / 2.0, fw, fh)
 }
 
-fn thermal(s: &Session, c: &mut Canvas, r: Rect, labels: bool, pictures: &mut Pictures) -> Result<(), String> {
+fn thermal(s: &Session, c: &mut dyn Surface, r: Rect, labels: bool, pictures: &mut Pictures) -> Result<(), String> {
     let Some(doc) = s.doc() else { return Ok(()) };
     if pictures.thermal.is_none() {
         let pic = s.thermal_composite()?;
-        let image = image(&pic.rgba, pic.width, pic.height).ok_or("the thermal picture is empty")?;
-        pictures.thermal = Some((image, pic.width, pic.height));
+        let map = pic.thermal;
+        pictures.thermal = Some((Picture::new(pic.rgba, pic.width, pic.height).ok_or("the thermal picture is empty")?, map));
     }
-    let Some((image, width, height)) = &pictures.thermal else { return Ok(()) };
+    let Some((image, map)) = &pictures.thermal else { return Ok(()) };
+    let (width, height) = (image.width(), image.height());
     #[allow(clippy::cast_precision_loss)] // a picture is far smaller than 2²⁴ pixels across
-    let at = fit_into(*width as f32, *height as f32, r);
+    let at = fit_into(width as f32, height as f32, r);
     // What is transparent shows the page's white through a light chequer, as on screen.
     checker(c, at);
-    c.picture(image, at, false);
+    // Each thermal pixel a sharp square, unless the view smooths them.
+    c.picture(image, at, s.view().interpolate);
     c.stroke_rect(at, GREY, HAIR);
     #[allow(clippy::cast_precision_loss)]
-    let k = at.w / *width as f32;
-    let to = |(x, y): (f32, f32)| (at.x + x * k, at.y + y * k);
+    let k = at.w / width as f32;
+    let (origin, scale) = map.map_or(((0.0, 0.0), 1.0), |m| (m.origin, m.scale));
+    let to = |(x, y): (f32, f32)| (at.x + (origin.0 + x * scale) * k, at.y + (origin.1 + y * scale) * k);
     for m in &doc.measurements {
-        outline(c, &m.shape, &to, k);
+        outline(c, &m.shape, &to, k * scale);
     }
     if labels {
         for m in &doc.measurements {
@@ -186,7 +262,7 @@ fn thermal(s: &Session, c: &mut Canvas, r: Rect, labels: bool, pictures: &mut Pi
 }
 
 /// A light chequer under what may be transparent.
-fn checker(c: &mut Canvas, r: Rect) {
+fn checker(c: &mut dyn Surface, r: Rect) {
     let cell: f32 = 2.0;
     let mut y = r.y;
     let mut row = 0;
@@ -206,7 +282,7 @@ fn checker(c: &mut Canvas, r: Rect) {
 }
 
 /// A measurement's outline: black under white, so it shows on any colour.
-fn outline(c: &mut Canvas, shape: &Shape, to: &impl Fn((f32, f32)) -> (f32, f32), k: f32) {
+fn outline(c: &mut dyn Surface, shape: &Shape, to: &impl Fn((f32, f32)) -> (f32, f32), k: f32) {
     for (colour, width) in [(BLACK, 0.7), (WHITE, 0.3)] {
         match shape {
             Shape::Spot { x, y } => {
@@ -236,7 +312,7 @@ fn outline(c: &mut Canvas, shape: &Shape, to: &impl Fn((f32, f32)) -> (f32, f32)
 }
 
 /// A measurement's name on a white tag beside it, kept within the picture.
-fn label(c: &mut Canvas, m: &Measurement, to: &impl Fn((f32, f32)) -> (f32, f32), at: Rect) {
+fn label(c: &mut dyn Surface, m: &Measurement, to: &impl Fn((f32, f32)) -> (f32, f32), at: Rect) {
     let anchor = match &m.shape {
         Shape::Spot { x, y } => {
             let (px, py) = to((*x, *y));
@@ -260,12 +336,55 @@ fn label(c: &mut Canvas, m: &Measurement, to: &impl Fn((f32, f32)) -> (f32, f32)
     c.text(&name, x + 0.6, y + SMALL * 0.85 + 0.3, SMALL, BLACK);
 }
 
-fn photo(s: &Session, c: &mut Canvas, r: Rect, pictures: &mut Pictures) {
+/// The overlay, its measurements outlined (and named) where the alignment places them; a line saying why when the
+/// file has no photo or no alignment.
+fn overlay(s: &Session, c: &mut dyn Surface, r: Rect, labels: bool, pictures: &mut Pictures) {
+    let Some(doc) = s.doc() else { return };
+    let made = pictures.overlay.get_or_insert_with(|| {
+        let pic = s.overlay_composite()?;
+        let map = pic.thermal;
+        Ok((Picture::new(pic.rgba, pic.width, pic.height).ok_or("the overlay is empty")?, map))
+    });
+    let (image, map) = match made {
+        Ok((image, map)) => (image, *map),
+        Err(why) => {
+            let body = heading(c, r, "Overlay");
+            let why = fit(why, BODY, body.w);
+            c.text(&why, body.x, body.y + BODY, BODY, GREY);
+            return;
+        }
+    };
+    #[allow(clippy::cast_precision_loss)] // a picture is far smaller than 2²⁴ pixels across
+    let at = fit_into(image.width() as f32, image.height() as f32, r);
+    // The thermal pixels sharp, unless the view smooths them (as the viewer draws it).
+    c.picture(image, at, s.view().interpolate);
+    c.stroke_rect(at, GREY, HAIR);
+    let Some(map) = map else { return };
+    // Thermal pixels to the picture's, to millimetres.
+    #[allow(clippy::cast_precision_loss)]
+    let k = at.w / image.width() as f32;
+    let to = |(x, y): (f32, f32)| {
+        let (px, py) = map.to_picture(x, y);
+        (at.x + px * k, at.y + py * k)
+    };
+    // A spot off the thermal image shown (cropped, shifted off the photo) is not drawn, as in the viewer.
+    let shown = |m: &&Measurement| !matches!(m.shape, Shape::Spot { x, y } if !map.contains_thermal(x, y));
+    for m in doc.measurements.iter().filter(shown) {
+        outline(c, &m.shape, &to, k * map.scale);
+    }
+    if labels {
+        for m in doc.measurements.iter().filter(shown) {
+            label(c, m, &to, at);
+        }
+    }
+}
+
+fn photo(s: &Session, c: &mut dyn Surface, r: Rect, pictures: &mut Pictures) {
     let Some(doc) = s.doc() else { return };
     let made = pictures.photo.get_or_insert_with(|| {
         let photo = doc.t.visible.as_deref()?;
         let rgba: Vec<u8> = photo.pixels().flat_map(|p| [p.0[0], p.0[1], p.0[2], 255]).collect();
-        image(&rgba, photo.width() as usize, photo.height() as usize)
+        Picture::new(rgba, photo.width() as usize, photo.height() as usize)
     });
     let Some(image) = made else {
         let body = heading(c, r, "Photo");
@@ -333,7 +452,7 @@ fn tick_text(v: f64, step: f64) -> String {
     format!("{v:.d$}")
 }
 
-fn colour_bar(s: &Session, c: &mut Canvas, r: Rect) {
+fn colour_bar(s: &Session, c: &mut dyn Surface, r: Rect) {
     let Some(doc) = s.doc() else { return };
     let v = *s.view();
     let unit = v.unit;
@@ -353,20 +472,21 @@ fn colour_bar(s: &Session, c: &mut Canvas, r: Rect) {
         let bw = (r.w * 0.3).clamp(2.0, 6.0);
         (Rect::new(r.x, r.y + 1.5, bw, r.h - 3.0), Rect::new(r.x + bw, r.y, r.w - bw, r.h))
     };
+    // The colours as a picture a pixel thick, one pixel per step, hottest at the top (or the right): one picture
+    // on any page, however large, and not hundreds of slivers.
     let steps = 512;
-    for i in 0..steps {
-        #[allow(clippy::cast_precision_loss)]
-        let (t0, t1) = (i as f32 / steps as f32, (i + 1) as f32 / steps as f32);
-        let t = f32::midpoint(t0, t1);
-        let celsius = lo + (hi - lo) * t;
-        let colour = scale.color(celsius).map_or(Rgb(236, 236, 236), |[r, g, b]| Rgb(r, g, b));
-        let cell = if horizontal {
-            Rect::new(bar.x + bar.w * t0, bar.y, bar.w / steps as f32 + 0.02, bar.h)
-        } else {
-            // Hottest at the top.
-            Rect::new(bar.x, bar.bottom() - bar.h * t1, bar.w, bar.h / steps as f32 + 0.02)
-        };
-        c.fill_rect(cell, colour);
+    let rgba: Vec<u8> = (0..steps)
+        .flat_map(|i| {
+            #[allow(clippy::cast_precision_loss)]
+            let t = (i as f32 + 0.5) / steps as f32;
+            let t = if horizontal { t } else { 1.0 - t };
+            let [r, g, b] = scale.color(lo + (hi - lo) * t).unwrap_or([236, 236, 236]);
+            [r, g, b, 255]
+        })
+        .collect();
+    let strip = if horizontal { Picture::new(rgba, steps, 1) } else { Picture::new(rgba, 1, steps) };
+    if let Some(strip) = strip {
+        c.picture(&strip, bar, false);
     }
     c.stroke_rect(bar, GREY, HAIR);
     // Ticks in the unit shown; the place along the bar is the same in any unit (each is linear in °C).
@@ -447,7 +567,7 @@ fn temperature(unit: Unit, c: f32, u_k: Option<f64>, asked: bool) -> String {
 }
 
 /// Columns of text: each column's x and width.
-fn table(c: &mut Canvas, r: Rect, header: &[&str], widths: &[f32], rows: &[Vec<(String, Rgb)>], what: &str) {
+fn table(c: &mut dyn Surface, r: Rect, header: &[&str], widths: &[f32], rows: &[Vec<(String, Rgb)>], what: &str) {
     let total: f32 = widths.iter().sum();
     let k = if total > 0.0 { r.w / total } else { 1.0 };
     let xs: Vec<f32> = widths
@@ -475,7 +595,7 @@ fn table(c: &mut Canvas, r: Rect, header: &[&str], widths: &[f32], rows: &[Vec<(
     }
 }
 
-fn measurements(s: &Session, c: &mut Canvas, r: Rect) {
+fn measurements(s: &Session, c: &mut dyn Surface, r: Rect) {
     let Some(doc) = s.doc() else { return };
     let body = heading(c, r, "Measurements");
     if doc.measurements.is_empty() {
@@ -540,7 +660,7 @@ fn measurements(s: &Session, c: &mut Canvas, r: Rect) {
     table(c, body, &header, &widths, &rows, "measurements (see the measurements export)");
 }
 
-fn differences(s: &Session, c: &mut Canvas, r: Rect) {
+fn differences(s: &Session, c: &mut dyn Surface, r: Rect) {
     let Some(doc) = s.doc() else { return };
     let body = heading(c, r, "Differences");
     let list = s.differences();
@@ -564,7 +684,7 @@ fn span_symbol(unit: Unit) -> &'static str {
     if unit == Unit::Fahrenheit { "°F" } else { "K" }
 }
 
-fn formulas(s: &Session, c: &mut Canvas, r: Rect) {
+fn formulas(s: &Session, c: &mut dyn Surface, r: Rect) {
     let body = heading(c, r, "Formulas");
     let list = s.formulas();
     if list.is_empty() {
@@ -593,7 +713,7 @@ fn target(s: &Session, t: &Target) -> Result<usize, String> {
 }
 
 /// A plot's frame, with ticks along both axes; returns where the data go.
-fn axes(c: &mut Canvas, r: Rect, x: (f64, f64), y: (f64, f64), x_name: &str, y_name: &str) -> Rect {
+fn axes(c: &mut dyn Surface, r: Rect, x: (f64, f64), y: (f64, f64), x_name: &str, y_name: &str) -> Rect {
     let left = 11.0;
     let bottom = BODY + SMALL + 2.5;
     // The vertical axis's unit over it, the horizontal's under its right end.
@@ -626,7 +746,7 @@ fn axes(c: &mut Canvas, r: Rect, x: (f64, f64), y: (f64, f64), x_name: &str, y_n
     plot
 }
 
-fn profile(s: &Session, c: &mut Canvas, r: Rect, t: Option<&Target>) {
+fn profile(s: &Session, c: &mut dyn Surface, r: Rect, t: Option<&Target>) {
     let Some(doc) = s.doc() else { return };
     let index = match t {
         Some(t) => target(s, t),
@@ -681,7 +801,7 @@ fn profile(s: &Session, c: &mut Canvas, r: Rect, t: Option<&Target>) {
     c.polyline(&run, false, INK, 0.35);
 }
 
-fn histogram(s: &Session, c: &mut Canvas, r: Rect, t: Option<&Target>) {
+fn histogram(s: &Session, c: &mut dyn Surface, r: Rect, t: Option<&Target>) {
     let Some(doc) = s.doc() else { return };
     let index = match t {
         Some(t) => match target(s, t) {
@@ -716,7 +836,7 @@ fn histogram(s: &Session, c: &mut Canvas, r: Rect, t: Option<&Target>) {
     }
 }
 
-fn parameters(s: &Session, c: &mut Canvas, r: Rect) {
+fn parameters(s: &Session, c: &mut dyn Surface, r: Rect) {
     let Some(doc) = s.doc() else { return };
     let body = heading(c, r, "Parameters");
     let unit = s.view().unit;
@@ -773,7 +893,7 @@ fn parameters(s: &Session, c: &mut Canvas, r: Rect) {
     lines_sized(c, body, &wrapped, "lines", SMALL, SMALL_LINE);
 }
 
-fn provenance(s: &Session, c: &mut Canvas, r: Rect) {
+fn provenance(s: &Session, c: &mut dyn Surface, r: Rect) {
     let Some(doc) = s.doc() else { return };
     let body = heading(c, r, "Provenance");
     let md = &doc.t.metadata;

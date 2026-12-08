@@ -419,6 +419,9 @@ pub struct Session {
     /// Counts the times the measurements were replaced whole (an analysis applied or gone back from), so a front end
     /// can drop what it held for one of them (a name being edited, the selection).
     replaced: u64,
+    /// The page a file without a layout of its own gets (the viewer's choice, kept in its settings); `None`: the
+    /// built-in one.
+    default_report: Option<report::Layout>,
     /// The last thing that happened, for a status bar; `error: …` for failures.
     pub status: String,
     /// Thumbnails of the folder's files, made in the background.
@@ -495,6 +498,7 @@ impl Session {
             generation: 0,
             uncertainties: Uncertainties::default(),
             replaced: 0,
+            default_report: None,
             status: String::new(),
             readings: std::cell::RefCell::default(),
             provenance: std::cell::RefCell::default(),
@@ -1355,9 +1359,19 @@ impl Session {
         result
     }
 
-    /// Starts the automatic fit when its result is needed, and collects a finished one.
+    /// The automatic fit's result, waited for here when it has not come yet (automatic alignment on, an alignment
+    /// stored); a failed fit leaves the stored alignment.
+    pub(crate) fn settle_fit(&mut self) {
+        let pending = self.doc.as_ref().is_some_and(|d| d.stored_geometry.is_some() && !matches!(d.fit, FitJob::Done(_) | FitJob::Failed(_)));
+        if self.view.auto_align && pending {
+            let _ = self.fit_now();
+        }
+    }
+
+    /// Starts the automatic fit when its result is needed (shown, or on the report page), and collects a finished
+    /// one.
     fn poll_fit(&mut self) {
-        let wanted = self.view.auto_align && self.alignment_used();
+        let wanted = self.view.auto_align && (self.alignment_used() || self.report_uses_alignment());
         let Some(doc) = self.doc.as_mut() else { return };
         if let FitJob::Running { rx, .. } = &doc.fit {
             match rx.try_recv() {
@@ -1815,19 +1829,47 @@ impl Session {
 
     // ---- Picture ----
 
-    /// The thermal image alone, one picture pixel per thermal pixel, with the view's palette, range, colours,
-    /// transparency and isotherm (and the measurements' local parameters): the report's thermal block.
+    /// The overlay for a report: the photo with the thermal image inset where the alignment shown places it (the
+    /// stored one, the fit when it has run and is better, the shift), as the view gives its colours (palette,
+    /// range, transparency, isotherm), edges and smoothing. Refused for a file without a photo or an alignment.
+    pub(crate) fn overlay_composite(&self) -> Result<compose::Composite, String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        if doc.t.visible.is_none() {
+            return Err("This file holds no photo".to_owned());
+        }
+        let geometry = self.geometry().ok_or("This file has no photo alignment")?;
+        self.report_composite(Mode::Overlay, Some(geometry))
+    }
+
+    /// The thermal image for a report, as the Thermal view shows it: colours, the photo's edges blended in (where
+    /// the file is aligned) and smoothing.
+    /// (Edges that would make the picture too large are left out, as the view does.)
     pub(crate) fn thermal_composite(&self) -> Result<compose::Composite, String> {
+        self.report_composite(Mode::Thermal, self.geometry()).or_else(|_| self.report_composite(Mode::Thermal, None))
+    }
+
+    fn report_composite(&self, mode: Mode, geometry: Option<Geometry>) -> Result<compose::Composite, String> {
         let picture = match self.picture() {
             Some(ReadBy::Picture(p)) => Some(p),
             _ => None,
         };
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let breaks = self.breaks();
-        let View { palette, range, .. } = self.view;
+        let View { palette, range, edges, interpolate, .. } = self.view;
         let lut = palette.lut_for(&doc.t);
+        // The photo's edges as the view has them (worked out here when the view has not needed them yet).
+        let made;
+        let edge_plane = match (&doc.edge_plane, doc.t.visible.as_deref()) {
+            _ if edges <= 0.0 || geometry.is_none() => None,
+            (Some(p), _) => Some(p),
+            (None, Some(photo)) => {
+                made = align::edges(photo);
+                Some(&made)
+            }
+            (None, None) => None,
+        };
         let opts = compose::Options {
-            mode: Mode::Thermal,
+            mode,
             lut: &lut,
             lo: range.0,
             hi: range.1,
@@ -1835,10 +1877,10 @@ impl Session {
             below: self.view.below,
             above: self.view.above,
             isotherm: self.view.isotherm,
-            edges: 0.0,
-            geometry: None,
-            edge_plane: None,
-            interpolate: false,
+            edges: if edge_plane.is_some() { edges } else { 0.0 },
+            geometry,
+            edge_plane,
+            interpolate,
         };
         compose::compose(picture.as_ref().map_or(&doc.t, |p| &p.t), &opts).map_err(|e| e.to_string())
     }

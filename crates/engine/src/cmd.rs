@@ -1081,10 +1081,11 @@ static COMMANDS: &[CommandSpec] = &[
         "report.set",
         "Report layout",
         "Export › Report",
-        "layout: object or null (docs/report.md: {paper?: \"a4\" | \"letter\", orientation?: \"portrait\" | \"landscape\", \
-         blocks: [{kind, at: [x, y, width, height] mm, text?, labels?, measurement?}]}; kinds title thermal photo \
+        "layout: object or null (docs/report.md: {paper?: \"a4\" | \"letter\" | {width, height} mm, orientation?: \
+         \"portrait\" | \"landscape\", dpi?: 72 to 600, textScale?: 0.25 to 4, blocks: [{kind, at: [x, y, width, height] \
+         mm, text?, labels?, measurement?, textScale?}]}; kinds title thermal photo overlay \
          colourBar measurements differences formulas profile histogram parameters provenance notes text; null: the \
-         built-in layout)",
+         default layout, report.setDefault)",
         &["layout"],
         need_file,
         |s, p| match p.get("layout") {
@@ -1097,18 +1098,75 @@ static COMMANDS: &[CommandSpec] = &[
         "report.paper",
         "Report paper",
         "Export › Report",
-        "paper: \"a4\" | \"letter\", orientation?: \"portrait\" | \"landscape\" (default: as it is): the built-in layout for \
-         it, or the blocks laid out so far scaled to it",
-        &["paper", "orientation"],
+        "paper: \"a4\" | \"letter\" | \"custom\" (with width and height, millimetres, 10 to 1000), orientation?: \
+         \"portrait\" | \"landscape\" (default: as it is): the built-in layout for A4 or Letter, or the blocks laid out \
+         so far scaled to it",
+        &["paper", "width", "height", "orientation"],
         need_file,
         |s, p| {
-            let paper = text(p, "paper")?.ok_or("paper is required (a4 or letter)")?;
-            let paper = crate::report::Paper::parse(paper).ok_or_else(|| format!("paper: a4 or letter, not {paper:?}"))?;
+            let name = text(p, "paper")?.ok_or("paper is required (a4, letter or custom)")?;
+            #[allow(clippy::cast_possible_truncation)] // checked: 10 to 1000
+            let paper = match (name, number(p, "width")?, number(p, "height")?) {
+                ("custom", Some(w), Some(h)) => crate::report::Paper::custom(w as f32, h as f32)?,
+                ("custom", _, _) => return Err("a custom paper takes width and height, millimetres".to_owned()),
+                (_, None, None) => crate::report::Paper::parse(name).ok_or_else(|| format!("paper: a4, letter or custom, not {name:?}"))?,
+                _ => return Err("width and height are for a custom paper".to_owned()),
+            };
             let orientation = match text(p, "orientation")? {
                 None => s.report_layout().map_or(crate::report::Orientation::Portrait, |l| l.orientation),
                 Some(o) => crate::report::Orientation::parse(o).ok_or_else(|| format!("orientation: portrait or landscape, not {o:?}"))?,
             };
             s.set_report_paper(paper, orientation)
+        },
+    ),
+    spec(
+        "report.fitPage",
+        "Fit page to blocks",
+        "Export › Report",
+        "margin?: millimetres around the blocks (default 5, 0 to 50): the page shrunk or grown to its blocks, on custom \
+         paper (a page of only the thermal image and the colour bar becomes a picture of just those)",
+        &["margin"],
+        need_file,
+        |s, p| {
+            #[allow(clippy::cast_possible_truncation)] // clamped to 0 to 50
+            let margin = number(p, "margin")?.unwrap_or(5.0) as f32;
+            s.fit_report_page(margin)
+        },
+    ),
+    spec(
+        "report.dpi",
+        "Report resolution",
+        "Export › Report",
+        "dpi: the saved page's dots per inch, 72 to 600 (default 300)",
+        &["dpi"],
+        need_file,
+        |s, p| {
+            let dpi = required(p, "dpi")?;
+            if dpi.fract() != 0.0 {
+                return Err(format!("dpi: a whole number, not {dpi}"));
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked in the layout
+            s.set_report_dpi(dpi.clamp(0.0, 100_000.0) as u32)
+        },
+    ),
+    spec(
+        "report.textScale",
+        "Report text size",
+        "Export › Report",
+        "scale: a factor, 0.25 to 4 (1 as designed); block?: a block's place in the layout (from 0): that block's own \
+         (multiplying the page's), else the whole page's",
+        &["scale", "block"],
+        need_file,
+        |s, p| {
+            #[allow(clippy::cast_possible_truncation)] // checked in the layout
+            let scale = required(p, "scale")? as f32;
+            let block = match number(p, "block")? {
+                None => None,
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                Some(b) if b >= 0.0 && b.fract() == 0.0 => Some(b as usize),
+                Some(b) => return Err(format!("block: a block's place from 0, not {b}")),
+            };
+            s.set_report_text_scale(scale, block)
         },
     ),
     spec(
@@ -1128,6 +1186,16 @@ static COMMANDS: &[CommandSpec] = &[
         &["path"],
         need_file,
         |s, p| s.save_report_template(&path(p)?),
+    ),
+    spec(
+        "report.setDefault",
+        "Use as default layout",
+        "Export › Report",
+        "on?: bool (default: true): this file's layout for every file without one of its own (the viewer keeps it for \
+         the next start), or (false) the built-in one",
+        &["on"],
+        need_file,
+        |s, p| s.use_report_as_default(flag(p, "on")?.unwrap_or(true)),
     ),
     spec("export.report", "Save report…", "Export › Report", "path: string (.png, .jpg or .jpeg)", &["path"], need_file, |s, p| {
         s.export_report(&path(p)?)
