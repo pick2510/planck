@@ -85,6 +85,45 @@ fn at_reads_the_temperature_of_a_pixel_in_any_unit() {
 }
 
 #[test]
+fn inspect_gives_sizes_with_a_field_of_view_and_distance_by_hand() {
+    // 8 × 4 pixels, no field of view or distance stored: no size, unless given.
+    let png = thermal_png();
+    let args = ["inspect", &png, "--box", "Left=0,0,4,4", "--line", "L=0,1;6,1"];
+    let out = cli(&args);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let plain = String::from_utf8(out.stdout).unwrap();
+    assert!(!plain.contains("scale:") && !plain.contains("  size"), "{plain}");
+    let mut given = args.to_vec();
+    given.extend(["--size", "fov=90,distance=2"]);
+    // 90° at 2 m over 8 pixels: 50 cm a pixel; the box 4 × 4 px, 2 m × 2 m; the line 6 px, 3 m.
+    let text = String::from_utf8(cli(&given).stdout).unwrap();
+    assert!(text.contains("scale: one pixel 50.0 cm across at 2 m (hand), field of view 90° (hand)"), "{text}");
+    assert!(text.contains("  size 2.00 m × 2.00 m (4.00 m²)"), "{text}");
+    assert!(text.contains("  size 3.00 m"), "{text}");
+    given.push("--json");
+    let v: serde_json::Value = serde_json::from_slice(&cli(&given).stdout).unwrap();
+    assert_eq!(v["size"]["pixel"], 0.5, "{v}");
+    assert_eq!(v["size"]["byHand"], serde_json::json!({ "fov": 90.0, "distance": 2.0 }));
+    let ms = v["measurements"].as_array().unwrap();
+    let by = |name: &str| ms.iter().find(|m| m["label"] == name).unwrap()["size"].clone();
+    assert_eq!(by("Left")["area"], 4.0);
+    assert_eq!(by("L")["length"], 3.0);
+    // Only a field of view: no size, and why, with what was given by hand.
+    let mut half = args.to_vec();
+    half.extend(["--size", "fov=90", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&cli(&half).stdout).unwrap();
+    assert_eq!(v["size"]["reason"], "the file stores no object distance: give it by hand", "{v}");
+    assert_eq!(v["size"]["byHand"], serde_json::json!({ "fov": 90.0 }));
+    assert!(v["measurements"][0].get("size").is_none());
+    // Badly given: a usage error.
+    for bad in ["fov=0", "fov=180", "fov=x", "zoom=2", "fov=20,fov=30", "distance=-1", "90"] {
+        let mut a = args.to_vec();
+        a.extend(["--size", bad]);
+        assert_eq!(cli(&a).status.code(), Some(2), "{bad}");
+    }
+}
+
+#[test]
 fn inspect_checks_alarms() {
     // 20 °C on the left half, 30 °C on the right, 8×4 pixels; spots are added before boxes.
     let args = ["inspect", &thermal_png(), "--box", "Left=0,0,4,4", "--spot", "Hot=7,0"];

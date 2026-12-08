@@ -70,6 +70,7 @@ pub(crate) struct Snapshot {
     differences: Vec<Difference>,
     formulas: Vec<Formula>,
     thresholds: Vec<Threshold>,
+    size: crate::size::SizeSet,
     mask: Vec<Measurement>,
 }
 
@@ -319,6 +320,7 @@ pub mod keys {
         ("difference", DIFFERENCE),
         ("formula", FORMULA),
         ("threshold", THRESHOLD),
+        ("size", SIZE),
         ("mask region", MASK),
     ];
     /// The analysis itself.
@@ -334,6 +336,7 @@ pub mod keys {
         "differences",
         "formulas",
         "thresholds",
+        "size",
         "mask",
     ];
     /// `file`: the thermogram it was made on.
@@ -356,6 +359,8 @@ pub mod keys {
     pub const FORMULA: &[&str] = &["name", "formula"];
     /// Each of `thresholds`.
     pub const THRESHOLD: &[&str] = &["name", "above", "below", "of", "only"];
+    /// `size`: the field of view (°) and the object distance (m) given by hand for the measurements' size.
+    pub const SIZE: &[&str] = &["fov", "distance"];
     /// Each of `mask` (its `parameters` as a measurement's).
     pub const MASK: &[&str] = &["name", "shape", "parameters"];
     /// `scale.isotherm`.
@@ -378,6 +383,7 @@ struct Parsed {
     differences: Vec<Difference>,
     formulas: Vec<Formula>,
     thresholds: Vec<Threshold>,
+    size: crate::size::SizeSet,
     mask: Vec<Measurement>,
 }
 
@@ -456,6 +462,9 @@ impl Session {
         }
         if !doc.thresholds.is_empty() {
             core.insert("thresholds".to_owned(), crate::thresholds::to_json(&doc.thresholds));
+        }
+        if let Some(size) = crate::size::to_json(&doc.size) {
+            core.insert("size".to_owned(), size);
         }
         if !doc.mask.is_empty() {
             core.insert("mask".to_owned(), crate::masks::to_json(&doc.mask));
@@ -727,6 +736,7 @@ impl Session {
             differences: doc.differences.clone(),
             formulas: doc.formulas.clone(),
             thresholds: doc.thresholds.clone(),
+            size: doc.size,
             mask: doc.mask.clone(),
         })
     }
@@ -761,6 +771,7 @@ impl Session {
             doc.differences = s.differences;
             doc.formulas = s.formulas;
             doc.thresholds = s.thresholds;
+            doc.size = s.size;
             doc.mask = s.mask;
         }
         if recompute && let Some(r) = s.radiometry {
@@ -952,6 +963,7 @@ impl Session {
         let differences = crate::differences::from_json(o.get("differences"), measurements.len())?;
         let formulas = crate::formulas::from_json(o.get("formulas"), &measurements)?;
         let thresholds = crate::thresholds::from_json(o.get("thresholds"), measurements.len())?;
+        let size = crate::size::from_json(o.get("size"), doc)?;
         let mask = crate::masks::from_json(self, o.get("mask"))?;
         Ok(Parsed {
             measurements,
@@ -967,6 +979,7 @@ impl Session {
             differences,
             formulas,
             thresholds,
+            size,
             mask,
         })
     }
@@ -1023,6 +1036,7 @@ impl Session {
             doc.differences = p.differences;
             doc.formulas = p.formulas;
             doc.thresholds = p.thresholds;
+            doc.size = p.size;
             doc.mask = p.mask;
         }
         self.invalidate();

@@ -1033,6 +1033,21 @@ static COMMANDS: &[CommandSpec] = &[
         },
     ),
     spec(
+        "size.set",
+        "Size",
+        "Inspector › Measurements",
+        "fov?: number (the lens's horizontal field of view, degrees, more than 0 and less than 180), distance?: number \
+         (the object distance, metres; only where it is not one of the file's parameters, which params.set sets): \
+         each given by hand for the measurements' length and area, null for the file's again; what is left out stays",
+        &["fov", "distance"],
+        need_file,
+        |s, p| {
+            let fov = number_or_null(p, "fov")?;
+            let distance = number_or_null(p, "distance")?;
+            s.set_size(fov, distance)
+        },
+    ),
+    spec(
         "params.set",
         "Measurement parameters",
         "Measure › Parameters",

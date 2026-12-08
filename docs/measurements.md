@@ -360,3 +360,51 @@ cannot hold `@` or `=` there and the measurements' names cannot hold `,`; a malf
 included, is a usage error, exit 2), whose text output has an `alarm NAME (RULE °C): …` line and whose `--json` has `thresholds`,
 as the measurements export writes them (`crates/thermogram/src/threshold.rs`).
 
+## Size
+
+A measurement's **size on the object** is given in metres: a line's or polyline's length, a region's area (box,
+ellipse, polygon, and the regions the magic wand and hot and cold spots give), and for a spot the width of the one
+pixel under it. It is worked out from the lens's horizontal field of view θ and the distance d to the object: one
+pixel covers
+
+    p = 2 · d · tan(θ / 2) / width
+
+metres, `width` being the thermal image's width in pixels. The camera is taken as a pinhole looking straight at a
+flat object, its lens without distortion and its pixels square, so a pixel covers the same everywhere in the image.
+An object at a slant, a curved one, or a wide lens's distortion at the edges make the true size differ; the size
+is a guide, not a survey.
+
+The size comes from the shape's geometry in pixels, not from which pixels it reads: a box `w × h`, an ellipse
+`π/4 · w · h`, a polygon its area inside its corners (the shoelace formula), a line its length from end to end, a
+polyline the sum of its segments. Two kinds of polygon are sized by the pixels they read instead (one square pixel
+each, the even-odd rule their temperatures are read by): one whose edges cross or touch (a bow tie's two loops
+would cancel in the shoelace formula), and one with more than 500 corners, which is not checked for that (the
+regions traced from the image run along pixel edges, so their pixels are exactly their area).
+
+Where the two values come from:
+
+- **Field of view:** given by hand if it was; otherwise the file's (FLIR and Testo files store one).
+- **Distance:**
+  - Where the distance is one of the file's parameters (a radiometric file with an atmosphere model, as FLIR's): a
+    measurement's own distance (one of its local parameters) if it has one, the same distance its temperatures are
+    read with; otherwise the image's object distance as it is set, so changing it in Parameters changes the
+    temperatures and the sizes together. A distance by hand is refused there: it is set as a parameter.
+  - Elsewhere: the distance given by hand, or else the one the file stores (InfraTec files store one, without an
+    atmosphere model). A measurement's own distance plays no part there (such a file takes none: it would change no
+    temperature).
+
+Values given by hand belong to the file they were given for (saved in its analysis), not to the next file opened.
+With neither a field of view nor a distance, from the file or by hand, there is no size, and the viewer says
+which is missing. A field of view is more than 0° and less than 180°; a distance is 0 m or more and below 10⁶ m,
+and gives a size only when more than 0. Sizes are kept to 12 significant digits.
+
+In the viewer, the Measurements card's **Size** line shows the field of view and the distance (a field to type
+in, or the object distance set in Parameters), and what one pixel covers (`1 px = 0.62 mm`), or "no size" with
+the reason on hover; ↺ goes back to the file's value. A measurement's hover text gives its size on the object
+("on the object: 7.40 mm × 5.00 mm (37.0 mm²)"; a measurement with its own distance says so). Shown sizes are in
+mm, cm or m, and mm², cm² or m², to three significant digits; exports are in m and m². Command `size.set` (`fov`
+in degrees, `distance` in m, each `null` for the file's again; what is left out stays). `planck-cli inspect --size
+"fov=DEG,distance=M"` gives them by hand (either may be left out; a malformed one is a usage error, exit 2); its
+text output has a `scale: …` line and a `size …` line under each measurement that has one, and its `--json` has
+`size` at the top and in each measurement, as the measurements export writes them
+(`crates/thermogram/src/size.rs`, `crates/engine/src/size.rs`).

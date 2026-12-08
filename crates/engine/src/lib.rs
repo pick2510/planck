@@ -16,6 +16,7 @@ pub mod masks;
 pub mod prefs;
 pub mod project;
 pub mod provenance;
+pub mod size;
 pub mod stats;
 pub mod thresholds;
 pub mod thumbs;
@@ -139,6 +140,8 @@ pub struct Doc {
     pub formulas: Vec<planck_thermogram::formula::Formula>,
     /// Alarm thresholds checked against the measurements (none to start with).
     pub thresholds: Vec<planck_thermogram::threshold::Threshold>,
+    /// The field of view and the distance given by hand for the measurements' size (none to start with).
+    pub size: size::SizeSet,
     /// The emissivity mask ([`masks`]): regions read with their own parameters, under the measurements' local ones,
     /// giving no readings of their own (none to start with). Each is held as a measurement with parameters.
     pub mask: Vec<Measurement>,
@@ -182,6 +185,7 @@ impl Doc {
             differences: Vec::new(),
             formulas: Vec::new(),
             thresholds: Vec::new(),
+            size: size::SizeSet::default(),
             mask: Vec::new(),
             stored_geometry,
             propagation: None,

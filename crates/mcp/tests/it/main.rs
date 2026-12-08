@@ -789,6 +789,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     run(&mut s, "measure.addFormula", json!({ "name": "Spread", "formula": "A - B" })).unwrap();
     run(&mut s, "measure.addThreshold", json!({ "name": "Hot", "above": 60, "only": ["A"] })).unwrap();
     run(&mut s, "measure.addThreshold", json!({ "name": "Cold", "below": 5, "of": "mean" })).unwrap();
+    run(&mut s, "size.set", json!({ "fov": 30 })).unwrap();
     run(&mut s, "mask.add", json!({ "items": [{ "shape": "2,2,4,4", "name": "Glass", "parameters": { "emissivity": 0.5 } }] })).unwrap();
     run(&mut s, "scale.isotherm", json!({ "from": 20, "to": 30 })).unwrap();
     run(&mut s, "scale.transparent", json!({ "below": 10, "above": 40 })).unwrap();
@@ -798,6 +799,13 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     assert_eq!(report["alignment_stored"], true, "the premise: a photo whose alignment is saved");
     assert_eq!(report["breaks_placed"], true, "the premise: breaks placed by hand");
     assert_eq!(report["breaks_celsius"], json!([15.0, 25.0]), "the breaks as placed");
+    // Each measurement's size on the object: A (its own distance, 2 m) an area, B a spot's pixel.
+    assert!(
+        report["measurements"][0]["size"]["area"].is_f64() && report["measurements"][0]["size"]["distanceFrom"] == "measurement",
+        "{}",
+        report["measurements"][0]
+    );
+    assert!(report["measurements"][1]["size"]["pixel"].is_f64(), "{}", report["measurements"][1]);
 
     // Where inspect shows each key (a JSON pointer into its report), or why it needn't.
     // Each level of the analysis: its name, the keys it may hold, and for each key its place or why it has none.
@@ -818,6 +826,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("differences", Ok("/differences")),
                 ("formulas", Ok("/formulas")),
                 ("thresholds", Ok("/thresholds")),
+                ("size", Ok("/size/byHand")),
                 ("mask", Ok("/mask")),
             ],
         ),
@@ -913,6 +922,16 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("below", Ok("/thresholds/1/below")),
                 ("of", Ok("/thresholds/1/of")),
                 ("only", Ok("/thresholds/0/only")),
+            ],
+        ),
+        (
+            "size",
+            keys::SIZE,
+            &[
+                ("fov", Ok("/size/byHand/fov")),
+                // This file's distance is one of its parameters, so none is given by hand here; where one is (a file
+                // without an atmosphere model), it is at /size/byHand/distance and /size/distance.
+                ("distance", Err("given by hand only where the distance is not a parameter, as it is in this file")),
             ],
         ),
         ("mask region", keys::MASK, &[("name", Ok("/mask/0/name")), ("shape", Ok("/mask/0/shape")), ("parameters", Ok("/mask/0/parameters"))]),
