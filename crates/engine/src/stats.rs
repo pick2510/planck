@@ -49,6 +49,8 @@ impl StatsFormat {
 
 /// One measurement's row.
 struct Row<'a> {
+    /// Its place in the list.
+    index: usize,
     m: &'a Measurement,
     /// As the camera stored it (one moved or renamed here is one's own), as a saved analysis tells.
     camera: bool,
@@ -69,7 +71,9 @@ impl Session {
             .measurements
             .iter()
             .zip(readings.iter())
-            .map(|(m, (reading, budget))| Row {
+            .enumerate()
+            .map(|(index, (m, (reading, budget)))| Row {
+                index,
                 m,
                 camera: t.measurements.iter().any(|f| f.shape == m.shape && f.display_label() == m.display_label()),
                 reading: *reading,
@@ -128,6 +132,15 @@ impl Session {
                 // Its own parameters, which it was read with instead of the image's (only when it has any).
                 if let Some(p) = &r.m.parameters {
                     o.insert("parameters".to_owned(), Value::Object(crate::analysis::region_params_json(p)));
+                }
+                // The parameters it was read with, each with where it comes from (not for finished temperatures).
+                if let Some(p) = self.provenance(r.index) {
+                    let mut w = Map::new();
+                    w.insert("parameters".to_owned(), serde_json::to_value(&p.parameters).unwrap_or(Value::Null));
+                    if !p.partly_local.is_empty() {
+                        w.insert("partlyLocal".to_owned(), json!(p.partly_local));
+                    }
+                    o.insert("readWith".to_owned(), Value::Object(w));
                 }
                 if uncertain {
                     o.insert(
