@@ -37,9 +37,10 @@ name holding " - " or ending in a statistic's word) is refused. The saved analys
 export's JSON holds them (CSV does not); copying measurements to another image leaves them behind
 (`crates/thermogram/src/difference.rs`).
 
-A **formula** is a named number computed from the measurements' statistics, the file's parameters and the
-formulas above it: a thermal index `(Sp1 - reflected) / (Bx1.max - reflected)`, the mean of several spots
-`avg(Sp1, Sp2, Sp3)`, a spread in per cent `100 * (Bx1.max - Bx1.min) / Bx1.mean`. See [Formulas](#formulas)
+A **formula** is a named number computed from the measurements' statistics and sizes, the file's parameters and
+the formulas above it: a thermal index `(Sp1 - reflected) / (Bx1.max - reflected)`, the mean of several spots
+`avg(Sp1, Sp2, Sp3)`, a spread in per cent `100 * (Bx1.max - Bx1.min) / Bx1.mean`, an area in square metres
+`Bx1.area`. See [Formulas](#formulas)
 below.
 
 Coordinates are thermal pixels, with (0, 0) at the top-left corner of the first pixel. Pixel (i, j) covers
@@ -202,7 +203,7 @@ are clicked.
 
 ## Formulas
 
-A formula's value is computed each time the readings change, with **temperatures in the unit shown**: the
+A formula's value is computed each time the readings or sizes change, with **temperatures in the unit shown**: the
 viewer's unit (Home › Colours), `planck-cli inspect --unit c|f|k` (default `c`), and in the measurements export
 the viewer's unit, named in `unit.formula`. So `Bx1 / Sp1` differs between °C and K, while `Bx1 - Sp1` is a span
 (×1.8 in °F). The value has no unit of its own.
@@ -213,6 +214,10 @@ What a formula reads:
   - `max`, `min`, `mean`, `median`, `p5`, `p95`: temperatures, as above;
   - `std`: the standard deviation, a span (×1.8 in °F); `var`: the variance, a span squared (×3.24 in °F);
   - `pixels`: how many temperatures were read;
+  - `length`: a line's or polyline's length on the object, in metres; `area`: a region's area on the object (a box,
+    ellipse or polygon), in square metres. Both come from its [size](#size), whatever the unit shown, and have no
+    value without one (no field of view or distance) or for another shape (a spot has neither). A measurement with
+    its own distance is sized at that distance. They need no temperature;
   - a measurement without `.STAT` is its `max` (a spot's every temperature statistic is its one temperature).
 - **a parameter of the file**: `emissivity`, `distance` (m), `reflected`, `air` and `windowTemperature`
   (temperatures, as above), `humidity` (%), `window` (the window's transmission, 0 to 1). A file of temperatures
@@ -242,7 +247,7 @@ formulaRef  = ( "f" | "F" ) , "[" , index , "]" ;
 name        = identifier | quoted ;
 identifier  = ( letter | "_" ) , { letter | digit | "_" } ;    (* letter: any Unicode letter; digit: 0-9 *)
 quoted      = '"' , { character - '"' | '""' } , '"' ;          (* "" stands for one " *)
-statistic   = "max" | "min" | "mean" | "median" | "p5" | "p95" | "std" | "var" | "pixels" ;
+statistic   = "max" | "min" | "mean" | "median" | "p5" | "p95" | "std" | "var" | "pixels" | "length" | "area" ;
 function    = "abs" | "sqrt" | "pow" | "min" | "max" | "avg" ;
 number      = digits , [ "." , [ digits ] ] , [ exponent ]
             | "." , digits , [ exponent ] ;
@@ -263,7 +268,8 @@ Rules that the grammar does not express:
   identifier (`Box 1`, `Pipe - in`) is written in quotes.
 - At most 1000 tokens (numbers, names, operators, brackets, commas: a count that is the same however the formula is
   shown or saved), nested at most 64 deep (brackets, function calls, signs, powers), and at most 500 formulas.
-- A formula has **no value** where something it reads has none: a measurement without a temperature, a parameter
+- A formula has **no value** where something it reads has none: a measurement without a temperature (or, for
+  `length` and `area`, without a size of that kind), a parameter
   the file does not have, a formula above without a value, a division by zero, the root of a negative number, or a result
   too large for a number. It is computed in double precision.
 
@@ -335,7 +341,8 @@ as the measurements export writes them (`crates/thermogram/src/threshold.rs`).
 
 A measurement's **size on the object** is given in metres: a line's or polyline's length, a region's area (box,
 ellipse, polygon, and the regions the magic wand and hot and cold spots give), and for a spot the width of the one
-pixel under it. It is worked out from the lens's horizontal field of view θ and the distance d to the object: one
+pixel under it (a formula reads a length or area as `NAME.length` or `NAME.area`, see [Formulas](#formulas)). It
+is worked out from the lens's horizontal field of view θ and the distance d to the object: one
 pixel covers
 
     p = 2 · d · tan(θ / 2) / width

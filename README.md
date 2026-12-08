@@ -50,7 +50,8 @@ file, and hovering it says why).*
   shows how the selected measurement's temperatures (or the whole image's) are spread. **+ Difference** (or Measure ›
   **Difference**) adds the temperature difference between two measurements, each side's maximum, minimum, mean or
   median picked below it. **+ Formula** (or Measure › **Formula**) adds a named formula over the measurements, the
-  parameters and other formulas, such as `(Sp1 - reflected) / (Bx1.max - reflected)`, in the unit shown
+  parameters, the measurements' sizes (`Bx1.area`, `Li1.length`) and other formulas, such as
+  `(Sp1 - reflected) / (Bx1.max - reflected)`, in the unit shown
   ([grammar](docs/measurements.md#formulas)). **+ Alarm** (or Measure › **Alarm**) adds an alarm threshold: a limit
   above or below which a measurement's maximum, minimum, mean or median raises it, marked on the measurement and the
   colour bar, and undecided where the limit lies within the reading's uncertainty
