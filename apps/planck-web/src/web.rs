@@ -107,6 +107,8 @@ struct Inbox {
     problems: Vec<String>,
     /// An emissivity image picked for the file shown, by name, read and waiting to be imported.
     emissivity: Option<(String, Vec<u8>)>,
+    /// The newest emissivity pick: an older one's read, finishing after it, is dropped.
+    emissivity_latest: u64,
 }
 
 /// The viewer, with the files the browser has read for it.
@@ -373,6 +375,13 @@ impl WebApp {
         let input: web_sys::HtmlInputElement = document.create_element("input").map_err(js)?.dyn_into().map_err(|_| "not an input".to_owned())?;
         input.set_type("file");
         input.set_accept(".tif,.tiff,.png,.csv,.txt");
+        // This pick is the newest: what an older one still reads, or read and left, is not imported.
+        let ticket = {
+            let mut inbox = self.inbox.borrow_mut();
+            inbox.emissivity_latest += 1;
+            inbox.emissivity = None;
+            inbox.emissivity_latest
+        };
         let (inbox, ctx, input_) = (Rc::clone(&self.inbox), self.ctx.clone(), input.clone());
         // One handler for a choice and for cancelling; it is freed with the next pick.
         let handler = Handler::new(move |event: web_sys::Event| {
@@ -388,6 +397,7 @@ impl WebApp {
                     inbox.borrow_mut().problems.push(format!("{name} is larger than {} MB", MAX_FILE_LEN / (1024 * 1024)));
                 } else {
                     match wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await {
+                        Ok(_) if inbox.borrow().emissivity_latest != ticket => {}
                         Ok(buffer) => inbox.borrow_mut().emissivity = Some((name, js_sys::Uint8Array::new(&buffer).to_vec())),
                         Err(e) => inbox.borrow_mut().problems.push(format!("{name}: could not be read ({})", js(e))),
                     }

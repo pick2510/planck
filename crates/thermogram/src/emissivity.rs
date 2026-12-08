@@ -160,17 +160,30 @@ impl Thermogram {
             return None;
         }
         let mut t = self.clone();
-        // One converter per distinct emissivity: an image of a few surfaces has a few.
+        // One converter per distinct emissivity, kept for the next pixel with it: an image of a few surfaces has a
+        // few. At most CONVERTERS are kept (an image of many distinct values would keep one per pixel); past that, a
+        // new one is made for its pixel and let go of.
+        const CONVERTERS: usize = 4096;
+        let make = |eps: f32| {
+            let mut p = r;
+            p.emissivity = f64::from(eps);
+            p.is_usable().then(|| p.converter())
+        };
         let mut converters: HashMap<u32, Option<Converter>> = HashMap::new();
         for ((c, &s), &eps) in t.celsius.iter_mut().zip(raw).zip(&e.values) {
             if !eps.is_finite() {
                 continue;
             }
-            let conv = converters.entry(eps.to_bits()).or_insert_with(|| {
-                let mut p = r;
-                p.emissivity = f64::from(eps);
-                p.is_usable().then(|| p.converter())
-            });
+            let conv = match converters.get(&eps.to_bits()) {
+                Some(k) => *k,
+                None => {
+                    let k = make(eps);
+                    if converters.len() < CONVERTERS {
+                        converters.insert(eps.to_bits(), k);
+                    }
+                    k
+                }
+            };
             #[allow(clippy::cast_possible_truncation)] // temperatures fit f32
             let v = conv.map_or(f32::NAN, |k| k.celsius(f64::from(s)) as f32);
             // A temperature too large for f32 is none, not infinite.

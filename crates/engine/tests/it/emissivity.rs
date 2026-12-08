@@ -178,3 +178,17 @@ fn the_image_is_saved_whole_and_applied_with_the_analysis() {
     std::fs::write(&sidecar, serde_json::to_vec(&v).unwrap()).unwrap();
     assert!(opened(&path).doc().unwrap().emissivity.is_none(), "another size");
 }
+
+#[test]
+fn pixels_left_without_a_temperature_are_said() {
+    let dir = temp_dir("emissivity-lost");
+    let mut s = opened(&file(&dir, "wall.jpg"));
+    // A hot surrounding reflected by an object that emits little: its own radiation can't be told from the reflection.
+    s.run("params.set", &json!({ "reflected": 300 })).unwrap();
+    let msg = s.run("mask.importEmissivity", &json!({ "path": csv(&dir, "low.csv", |_, _| 0.01) })).unwrap();
+    assert!(msg.contains("of them have no temperature with their emissivity"), "{msg}");
+    assert_eq!(s.temperature_at(5, 5), None);
+    // Ones that keep theirs: nothing to say.
+    let msg = s.run("mask.importEmissivity", &json!({ "path": csv(&dir, "high.csv", |_, _| 0.95) })).unwrap();
+    assert!(!msg.contains("no temperature"), "{msg}");
+}

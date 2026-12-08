@@ -60,7 +60,24 @@ impl Session {
         radiometric(doc)?;
         let image = emissivity::read(data, name, (doc.t.width(), doc.t.height())).map_err(|e| format!("{name}: {e}"))?;
         let e = fits(doc, Emissivities::new(name.to_owned(), image))?;
-        let text = describe(&e);
+        let mut text = describe(&e);
+        // Pixels with a temperature under the image's emissivity and none under their own: said, not left silent.
+        if let Some(by) = doc.t.with_emissivity_image(&e.image) {
+            let lost = doc
+                .t
+                .celsius()
+                .iter()
+                .zip(by.celsius())
+                .zip(&e.image.values)
+                .filter(|((before, after), eps)| eps.is_finite() && before.is_finite() && !after.is_finite())
+                .count();
+            if lost > 0 {
+                text.push_str(&format!(
+                    "; {lost} of them have no temperature with their emissivity (too little of the object's radiation \
+                     reaches the camera, or the calibration has no solution)"
+                ));
+            }
+        }
         self.doc_mut()?.emissivity = Some(Arc::new(e));
         self.follow_picture();
         Ok(text)

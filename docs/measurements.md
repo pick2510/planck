@@ -193,8 +193,9 @@ an 8- or 16-bit grayscale PNG (a fraction, as for TIFF), or a CSV file (one imag
 compare` reads temperatures). `docs/formats.md` ("Emissivity image") has the details. A pixel without one (`NaN`, an
 empty field, or 0) is read with the image's emissivity; any other value must be from 0.01 to 1, as a local
 emissivity, and an image with a value outside that, of another size (told before its pixels are decoded), or giving
-no pixel one, is refused, saying why. Only radiometric files can have one; importing another replaces it, and
-`mask.removeEmissivity` removes it.
+no pixel one, is refused, saying why. The import says how many pixels it gives one and their range, and how many of
+those have no temperature with their emissivity, if any (too little of the object's radiation reaching the camera).
+Only radiometric files can have one; importing another replaces it, and `mask.removeEmissivity` removes it.
 
 Each pixel it gives one is read with that emissivity and the image's other parameters. It lies under the mask: a
 mask region wins over it, and a measurement's local parameters over both. Like the mask's regions it gives no
