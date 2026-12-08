@@ -182,7 +182,7 @@ image.
   "file": { "name": "IR_0001.jpg", "width": 320, "height": 240, "fingerprint": "fnv1a64:6fb444d5ec0f21c5" },
   "measurements": [
     { "name": "Sp1", "shape": [160.0, 120.0], "camera": true },
-    { "name": "Door", "shape": [10.0, 10.0, 20.0, 15.0] },
+    { "name": "Door", "shape": [10.0, 10.0, 20.0, 15.0], "parameters": { "emissivity": 0.3, "reflected": 15.0 } },
     { "name": "Li1", "shape": [[1.0, 1.0], [30.0, 20.0]] },
     { "name": "El1", "shape": { "ellipse": [5.0, 5.0, 25.0, 15.0] }, "camera": true },
     { "name": "Roof", "shape": { "polygon": [[30.0, 4.0], [60.0, 6.0], [45.0, 25.0]] } }
@@ -211,6 +211,10 @@ pixel.
 
     Which pixels each shape reads: [`measurements.md`](measurements.md).
   - `camera`: `true` while the measurement is exactly as the camera stored it (the file's own name and shape).
+  - `parameters`, only when it has some: the parameters it is read with instead of the image's, as the command
+    `measure.setParameters` takes them: `emissivity`, `reflected` (°C) and `distance` (m, files with an atmosphere
+    model only). Those it leaves out follow the image's. Refused for files that hold finished temperatures. An older
+    planck refuses an analysis with them as a key it doesn't know; one without them is as before.
 
   At most 500 measurements. Names are unique, ignoring case, except a name the file itself uses more than once (a
   camera may name two alike), which may be used as often. Each shape must touch the image, unless it is the camera's
@@ -247,7 +251,7 @@ pixel.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that isn't finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that
-isn't finite or reaches 10⁶ °C; parameters that `params.set` refuses; a sidecar over 16 MiB, or a sidecar that is no
+isn't finite or reaches 10⁶ °C; parameters that `params.set` or `measure.setParameters` refuses; a sidecar over 16 MiB, or a sidecar that is no
 plain file (a pipe, a device). A refusal quotes at most 40 characters of any text or value from the sidecar (a
 parameter's number is shown as `params.set` shows it). A later version that changes the meaning of a key gets a new
 `version`. This planck refuses a version it doesn't know, rather than guessing.

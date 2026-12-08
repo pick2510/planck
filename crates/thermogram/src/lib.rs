@@ -39,7 +39,7 @@ use std::path::Path;
 use serde::Serialize;
 
 pub use compose::Mode;
-pub use measure::{Measurement, Shape};
+pub use measure::{Measurement, RegionParameters, Shape};
 pub use palette::Palette;
 pub use radiometry::{Calibration, Radiometry};
 pub use units::Unit;
@@ -191,6 +191,16 @@ impl Thermogram {
             *t = if c.is_finite() { c } else { f32::NAN };
         }
         self.metadata.radiometry = Some(radiometry);
+    }
+
+    /// The thermogram with `p` in place of its parameters (the image's for those `p` doesn't give): what a
+    /// measurement with its own parameters reads. `None` where temperatures can't be recomputed (no raw values or
+    /// no parameters).
+    pub fn with_parameters(&self, p: &RegionParameters) -> Option<Thermogram> {
+        let r = self.metadata.radiometry.filter(|_| self.is_radiometric())?;
+        let mut t = self.clone();
+        t.set_radiometry(p.applied_to(r));
+        Some(t)
     }
 
     /// Identifies the image's sensor data: 64-bit FNV-1a over the width, height and the raw values (radiometric

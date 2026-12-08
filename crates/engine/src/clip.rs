@@ -84,10 +84,10 @@ impl Session {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let t = &doc.t;
         let unit = self.view.unit;
-        let pick = |index: Option<usize>| -> Result<Vec<&Measurement>, String> {
+        let pick = |index: Option<usize>| -> Result<Vec<(usize, &Measurement)>, String> {
             match index {
-                None => Ok(doc.measurements.iter().collect()),
-                Some(i) => doc.measurements.get(i).map(|m| vec![m]).ok_or_else(|| format!("no measurement {}", i.saturating_add(1))),
+                None => Ok(doc.measurements.iter().enumerate().collect()),
+                Some(i) => doc.measurements.get(i).map(|m| vec![(i, m)]).ok_or_else(|| format!("no measurement {}", i.saturating_add(1))),
             }
         };
         match what {
@@ -114,7 +114,17 @@ impl Session {
                 if ms.is_empty() {
                     return Err("there are no measurements".to_owned());
                 }
-                let items: Vec<Value> = ms.iter().map(|m| json!({ "shape": shape_json(&m.shape), "name": m.display_label() })).collect();
+                let items: Vec<Value> = ms
+                    .iter()
+                    .map(|(_, m)| {
+                        let mut item = json!({ "shape": shape_json(&m.shape), "name": m.display_label() });
+                        // Its own parameters go with it (a paste onto a file that can't take them says so).
+                        if let (Some(p), Value::Object(o)) = (&m.parameters, &mut item) {
+                            o.insert("parameters".to_owned(), Value::Object(crate::analysis::region_params_json(p)));
+                        }
+                        item
+                    })
+                    .collect();
                 Ok(json!({ "cmd": "measure.add", "params": { "items": items } }).to_string())
             }
             CopyWhat::Range => {
@@ -151,8 +161,10 @@ impl Session {
                     None => String::new(),
                 };
                 let mut out = format!("Name\tKind\tMin ({s})\tMax ({s})\tMean ({s})\tMedian ({s})\tStd dev ({s})\n");
-                for m in ms {
-                    let r = m.read(t);
+                // As shown: a measurement with its own parameters read with those.
+                let readings = self.readings();
+                for (i, m) in ms {
+                    let r = readings.get(i).and_then(|r| r.0);
                     // Tabs and line breaks in a name would split its row; one starting like a formula (a file's name
                     // can be anything) gets an apostrophe first, so a spreadsheet takes it as text, not a formula.
                     let name: String = m.display_label().chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
@@ -222,8 +234,11 @@ impl Session {
                     // Only items measure.add would take: any other is refused with its reason when added.
                     let well_formed = |item: &Value| {
                         item.as_object().is_some_and(|o| {
-                            o.keys().all(|k| k == "shape" || k == "name")
+                            o.keys().all(|k| k == "shape" || k == "name" || k == "parameters")
                                 && o.get("name").is_none_or(|n| n.as_str().is_some_and(|n| measure::check_name(n).is_ok()))
+                                // Its local parameters too: one in the place of another but with bad parameters is
+                                // refused, not left out as a repeat.
+                                && crate::cmd::item_parameters(o).is_ok()
                         })
                     };
                     items.retain(|item| {

@@ -270,8 +270,9 @@ are written only when the parameters' uncertainties are given.
 
 - **CSV:** a header row, then one row per measurement, lines ending in `\r\n` (as RFC 4180 has it):
   `name,kind,camera,pixels,min_celsius,max_celsius,mean_celsius,`
-  `median_celsius,p5_celsius,p95_celsius,std_dev_k,variance_k2`, then `u_min_k,u_max_k,u_mean_k` with uncertainties
-  (`docs/measurements.md` says how each is worked out). Separated as the temperature CSV (comma, semicolon with a
+  `median_celsius,p5_celsius,p95_celsius,std_dev_k,variance_k2`, then `u_min_k,u_max_k,u_mean_k` with uncertainties,
+  then `local_emissivity,local_reflected_celsius,local_distance_m` when any measurement has local parameters (empty
+  where it follows the image's) (`docs/measurements.md` says how each is worked out). Separated as the temperature CSV (comma, semicolon with a
   decimal comma, or tab). `kind` is
   `spot`, `box`, `ellipse`, `polygon`, `line` or `polyline`; `camera` is `true` for a measurement as the camera stored it (one
   moved or renamed in planck is one's own); `pixels` is how many temperatures were read (an area's pixels with a
@@ -284,7 +285,8 @@ are written only when the parameters' uncertainties are given.
   with `name` (as it is), `kind`, `camera`, `shape` (as a saved analysis holds it), `pixels`, `min`, `max`, `mean`,
   `median`, `p5`, `p95` (°C), `stdDev` (kelvin), `variance` (K²) (`null` where there is none; `unit` names each
   unit), `histogram` (`lo` and `hi` in °C and `counts`, 32 equal bins between them, one where they are the same, as
-  `docs/measurements.md` describes; `null` where there is none) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`). When
+  `docs/measurements.md` describes; `null` where there is none), `parameters` when it has local ones (as a saved analysis
+  holds them; its numbers are read with them) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`). When
   there are temperature differences, `differences` too, each with `a` and `b` (the measurements' names), `ofA` and
   `ofB` (`max`, `min`, `mean` or `median`) and `difference` (kelvin, `null` where there is none; `unit` then has
   `difference` too). When there are formulas, `formulas` too, each with `name`, `formula` (its text with the

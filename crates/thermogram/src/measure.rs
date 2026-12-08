@@ -8,7 +8,7 @@
 use serde::Serialize;
 
 use crate::bytes::{Order, Reader};
-use crate::{Error, Result, Thermogram};
+use crate::{Error, Radiometry, Result, Thermogram};
 
 /// Where a measurement is, in thermal pixels.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -178,6 +178,67 @@ impl Shape {
 pub struct Measurement {
     pub label: String,
     pub shape: Shape,
+    /// Parameters this measurement's temperatures are read with instead of the image's, for an object that differs
+    /// from the rest of the scene (another emissivity, say); `None`: the image's. Only radiometric files can
+    /// recompute temperatures, see [`Thermogram::with_parameters`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<RegionParameters>,
+}
+
+/// A measurement's own parameters: each one given replaces the image's, the others follow the image's. Serialized as
+/// the commands and a saved analysis name them: `emissivity`, `reflected` (°C), `distance` (m).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+pub struct RegionParameters {
+    /// Object emissivity, 0.01..1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emissivity: Option<f64>,
+    /// Reflected apparent temperature, °C.
+    #[serde(rename = "reflected", skip_serializing_if = "Option::is_none")]
+    pub reflected_c: Option<f64>,
+    /// Distance to the object, metres (files with an atmosphere model only).
+    #[serde(rename = "distance", skip_serializing_if = "Option::is_none")]
+    pub distance_m: Option<f64>,
+}
+
+impl RegionParameters {
+    /// Whether none is given (then the image's apply).
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The image's parameters `r` with these in their place.
+    pub fn applied_to(&self, mut r: Radiometry) -> Radiometry {
+        if let Some(e) = self.emissivity {
+            r.emissivity = e;
+        }
+        if let Some(v) = self.reflected_c {
+            r.reflected_c = v;
+        }
+        if let Some(d) = self.distance_m {
+            r.distance_m = d;
+        }
+        r
+    }
+
+    /// What is wrong with these parameters for a file with parameters `r`, as `params.set` refuses it: a value out
+    /// of its range, or a distance where the file has no atmosphere model.
+    pub fn problem(&self, r: &Radiometry) -> Option<String> {
+        self.range_problem().or_else(|| {
+            (self.distance_m.is_some() && !r.models_atmosphere())
+                .then(|| "this file has no atmosphere model: a distance would change nothing".to_owned())
+        })
+    }
+
+    /// A value out of its range, whatever the file: what no file can take.
+    pub fn range_problem(&self) -> Option<String> {
+        if let Some(e) = self.emissivity.filter(|e| !(0.01..=1.0).contains(e)) {
+            return Some(format!("emissivity {e} is outside 0.01..1"));
+        }
+        if let Some(v) = self.reflected_c.filter(|v| !(*v > -273.15 && v.is_finite())) {
+            return Some(format!("{v} °C is not above absolute zero"));
+        }
+        self.distance_m.filter(|d| !(*d >= 0.0 && d.is_finite())).map(|d| format!("distance {d} is negative"))
+    }
 }
 
 /// Temperatures inside a measurement, °C.
@@ -449,7 +510,7 @@ pub fn check_name(name: &str) -> std::result::Result<String, String> {
 pub fn rename(existing: &[Measurement], index: usize, name: &str) -> std::result::Result<String, String> {
     let shape = existing.get(index).ok_or("no such measurement")?.shape.clone();
     let label = check_name(name)?;
-    let shown = Measurement { label: label.clone(), shape }.display_label();
+    let shown = Measurement { label: label.clone(), shape, parameters: None }.display_label();
     let taken = existing.iter().enumerate().any(|(i, m)| i != index && m.display_label().to_lowercase() == shown.to_lowercase());
     if taken {
         return Err(format!("{shown} is already in use"));
@@ -756,7 +817,7 @@ pub(crate) fn read_record(record: &[u8]) -> Result<Vec<Measurement>> {
             _ => None,
         };
         if shown && let Some(shape) = shape {
-            out.push(Measurement { label: file_label(&label, &shape), shape });
+            out.push(Measurement { label: file_label(&label, &shape), shape, parameters: None });
         }
         at = at.saturating_add(len);
     }

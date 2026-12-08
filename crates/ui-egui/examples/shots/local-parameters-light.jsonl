@@ -1,0 +1,15 @@
+# A measurement with a local emissivity and reflected temperature on the FLIR sample, light theme: the Parameters card
+# with the selected measurement's local parameters, and its reading beside one read with the image's; then Wall
+# selected, which has none: the section one line.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "light"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "measure.add", "params": {"items": [{"shape": [10, 35, 25, 15], "name": "Pipe"}, {"shape": [45, 20, 20, 15], "name": "Wall"}]}}
+{"cmd": "measure.setParameters", "params": {"name": "Pipe", "emissivity": 0.3, "reflected": 18}}
+{"click": "Measure", "role": "tab"}
+{"click": "Pipe"}
+{"cmd": "ui.parameters"}
+{"steps": 3}
+{"shot": "local-parameters-light.png"}
+{"clickAt": [562, 390]}
+{"steps": 3}
+{"shot": "local-parameters-closed-light.png"}

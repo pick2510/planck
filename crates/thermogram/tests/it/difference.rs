@@ -16,8 +16,8 @@ fn a_difference_is_one_reading_less_the_other_and_reads_as_it_is_taken() {
     let celsius = (0..w * h).map(|i| 10.0 + 3.0 * (i % w) as f32 + (i / w) as f32).collect();
     let t = Thermogram::new(w, h, celsius, SourceFormat::Tiff).unwrap();
     let ms = vec![
-        Measurement { label: "Bx1".into(), shape: Shape::Area { x: 0.0, y: 0.0, w: 3.0, h: 2.0 } },
-        Measurement { label: "Sp1".into(), shape: Shape::Spot { x: 5.5, y: 3.5 } },
+        Measurement { label: "Bx1".into(), shape: Shape::Area { x: 0.0, y: 0.0, w: 3.0, h: 2.0 }, parameters: None },
+        Measurement { label: "Sp1".into(), shape: Shape::Spot { x: 5.5, y: 3.5 }, parameters: None },
     ];
     let readings: Vec<_> = ms.iter().map(|m| m.read(&t)).collect();
     let (bx, sp) = (readings[0].unwrap(), readings[1].unwrap());

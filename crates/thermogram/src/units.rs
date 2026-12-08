@@ -39,6 +39,24 @@ impl Unit {
         }
     }
 
+    /// [`Unit::from_celsius`] in double precision, for a value kept as typed (a parameter).
+    pub fn from_celsius_f64(self, c: f64) -> f64 {
+        match self {
+            Unit::Celsius => c,
+            Unit::Fahrenheit => c * 9.0 / 5.0 + 32.0,
+            Unit::Kelvin => c + 273.15,
+        }
+    }
+
+    /// [`Unit::to_celsius`] in double precision.
+    pub fn to_celsius_f64(self, v: f64) -> f64 {
+        match self {
+            Unit::Celsius => v,
+            Unit::Fahrenheit => (v - 32.0) * 5.0 / 9.0,
+            Unit::Kelvin => v - 273.15,
+        }
+    }
+
     /// Converts a temperature difference (a span, not a point) from °C to this unit.
     pub fn span_from_celsius(self, c: f32) -> f32 {
         match self {

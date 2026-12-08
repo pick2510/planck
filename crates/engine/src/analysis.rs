@@ -13,7 +13,7 @@ use planck_thermogram::difference::Difference;
 use planck_thermogram::formula::Formula;
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::palette::Isotherm;
-use planck_thermogram::{Palette, Radiometry};
+use planck_thermogram::{Palette, Radiometry, RegionParameters};
 use serde_json::{Map, Value, json};
 
 use crate::{MAX_MEASUREMENTS, ParamsChange, Session, View, file_name};
@@ -227,6 +227,21 @@ fn touches(shape: &Shape, w: f32, h: f32) -> bool {
     }
 }
 
+/// A measurement's own parameters as an analysis holds them: only those it gives.
+pub(crate) fn region_params_json(p: &RegionParameters) -> Map<String, Value> {
+    let mut o = Map::new();
+    if let Some(e) = p.emissivity {
+        o.insert("emissivity".to_owned(), json!(e));
+    }
+    if let Some(v) = p.reflected_c {
+        o.insert("reflected".to_owned(), json!(v));
+    }
+    if let Some(d) = p.distance_m {
+        o.insert("distance".to_owned(), json!(d));
+    }
+    o
+}
+
 /// The parameters as saved (radiometric files only): as `params.set` takes them, humidity in percent.
 pub(crate) fn params_json(r: &Radiometry) -> Map<String, Value> {
     let mut p = Map::new();
@@ -294,6 +309,7 @@ pub mod keys {
         ("measurement", MEASUREMENT),
         ("shape", SHAPE),
         ("parameters", PARAMETERS),
+        ("measurement parameters", MEASUREMENT_PARAMETERS),
         ("scale", SCALE),
         ("alignment", ALIGNMENT),
         ("isotherm", ISOTHERM),
@@ -306,7 +322,9 @@ pub mod keys {
     /// `file`: the thermogram it was made on.
     pub const FILE: &[&str] = &["name", "width", "height", "fingerprint"];
     /// Each of `measurements`.
-    pub const MEASUREMENT: &[&str] = &["name", "shape", "camera"];
+    pub const MEASUREMENT: &[&str] = &["name", "shape", "camera", "parameters"];
+    /// A measurement's own `parameters`, read with instead of the image's.
+    pub const MEASUREMENT_PARAMETERS: &[&str] = &["emissivity", "reflected", "distance"];
     /// A measurement's `shape` given as an object (one key: its kind); a spot, a box or a polyline is a list.
     pub const SHAPE: &[&str] = &["ellipse", "polygon"];
     /// `parameters`: the radiometry.
@@ -355,6 +373,10 @@ impl Session {
                 // As the camera stored it (a camera's measurement moved or renamed here is one's own).
                 if t.measurements.iter().any(|f| f.shape == m.shape && f.display_label() == m.display_label()) {
                     o.insert("camera".to_owned(), Value::Bool(true));
+                }
+                // Only when it has some: an analysis without stays as an older planck reads it.
+                if let Some(p) = &m.parameters {
+                    o.insert("parameters".to_owned(), Value::Object(region_params_json(p)));
                 }
                 Value::Object(o)
             })
@@ -774,7 +796,7 @@ impl Session {
             }
             if matches!(shape, Shape::Ellipse { .. } | Shape::Polygon { .. }) && !t.measurements.iter().any(|m| m.shape == shape) {
                 let mut any = false;
-                Measurement { label: String::new(), shape: shape.clone() }.for_each_pixel(t, |_, _| any = true);
+                Measurement { label: String::new(), shape: shape.clone(), parameters: None }.for_each_pixel(t, |_, _| any = true);
                 if !any {
                     return Err(format!("{} holds no pixel's centre", short(name)));
                 }
@@ -790,7 +812,29 @@ impl Session {
                     Some(f) => f.label.clone(),
                     None => measure::check_name(name)?,
                 };
-            let m = Measurement { label, shape };
+            let parameters = match it.get("parameters") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let p = object(v, "a measurement's parameters")?;
+                    only(p, "a measurement's parameters", keys::MEASUREMENT_PARAMETERS)?;
+                    let Some(r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) else {
+                        return Err(format!("{} has local parameters, but this file holds finished temperatures", short(name)));
+                    };
+                    let number = |key: &str| match p.get(key) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => {
+                            v.as_f64().filter(|v| v.is_finite()).map(Some).ok_or_else(|| format!("{}'s parameters: numbers only", short(name)))
+                        }
+                    };
+                    let own =
+                        RegionParameters { emissivity: number("emissivity")?, reflected_c: number("reflected")?, distance_m: number("distance")? };
+                    if let Some(problem) = own.problem(&r) {
+                        return Err(format!("{}: {problem}", short(name)));
+                    }
+                    (!own.is_empty()).then_some(own)
+                }
+            };
+            let m = Measurement { label, shape, parameters };
             let shown = m.display_label();
             let lower = shown.to_lowercase();
             if measurements.iter().filter(|o| o.display_label().to_lowercase() == lower).count() >= alike(&lower) {

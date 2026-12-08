@@ -785,6 +785,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     // Each optional part in use, so that each of its keys has a place to be found.
     run(&mut s, "measure.add", json!({ "items": [{ "shape": "0,0,4,4", "name": "A" }, { "shape": "1,1", "name": "B" }] })).unwrap();
     run(&mut s, "measure.addDifference", json!({ "a": "A", "ofA": "max", "b": "B", "ofB": "max" })).unwrap();
+    run(&mut s, "measure.setParameters", json!({ "name": "A", "emissivity": 0.9, "reflected": 25, "distance": 2 })).unwrap();
     run(&mut s, "measure.addFormula", json!({ "name": "Spread", "formula": "A - B" })).unwrap();
     run(&mut s, "scale.isotherm", json!({ "from": 20, "to": 30 })).unwrap();
     run(&mut s, "scale.transparent", json!({ "below": 10, "above": 40 })).unwrap();
@@ -828,7 +829,21 @@ fn inspect_shows_everything_an_analysis_can_hold() {
         (
             "measurement",
             keys::MEASUREMENT,
-            &[("name", Ok("/measurements/0/name")), ("shape", Ok("/measurements/0/shape")), ("camera", Ok("/measurements/0/camera"))],
+            &[
+                ("name", Ok("/measurements/0/name")),
+                ("shape", Ok("/measurements/0/shape")),
+                ("camera", Ok("/measurements/0/camera")),
+                ("parameters", Ok("/measurements/0/parameters")),
+            ],
+        ),
+        (
+            "measurement parameters",
+            keys::MEASUREMENT_PARAMETERS,
+            &[
+                ("emissivity", Ok("/measurements/0/parameters/emissivity")),
+                ("reflected", Ok("/measurements/0/parameters/reflected")),
+                ("distance", Ok("/measurements/0/parameters/distance")),
+            ],
         ),
         (
             "shape",
