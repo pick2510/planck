@@ -58,6 +58,8 @@ pub(super) struct Look {
     pub below: Option<f32>,
     pub above: Option<f32>,
     pub isotherm: Option<Isotherm>,
+    /// The alarms' limits (°C), each with its name and rule, marked on the bar where they lie in the range.
+    pub limits: Vec<(f32, String)>,
     /// Changes when another file is opened or an analysis replaces what it set (applied, or back to the file's
     /// own): what the isotherm's switches remember is for one such state.
     pub analysis: u64,
@@ -477,6 +479,27 @@ fn bar(ui: &mut egui::Ui, lut: &Lut, look: &Look, generation: u64) -> Option<Cha
     ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, t.border), egui::StrokeKind::Outside);
     for x in [area.left(), area.right()] {
         ui.painter().rect_filled(Rect::from_center_size(pos2(x, area.center().y), vec2(4.0, area.height())), 2.0, t.text);
+    }
+    // Each alarm's limit: a line across the bar with a notch above it, named on hover.
+    let mut near: Vec<&str> = Vec::new();
+    for (c, name) in &look.limits {
+        let x = x_of(*c);
+        if !(x.is_finite() && x > rect.left() && x < rect.right()) {
+            continue;
+        }
+        ui.painter().vline(x, rect.y_range(), Stroke::new(1.5, t.error));
+        let top = rect.top();
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![pos2(x - 3.5, top - HANDLE), pos2(x + 3.5, top - HANDLE), pos2(x, top)],
+            t.error,
+            Stroke::NONE,
+        ));
+        if r.hover_pos().is_some_and(|p| (p.x - x).abs() <= MARKER) {
+            near.push(name);
+        }
+    }
+    if !near.is_empty() {
+        r.clone().on_hover_text(near.join("\n"));
     }
 
     let markers = if look.colours > 0 { markers(ui, rect, look, generation) } else { None };

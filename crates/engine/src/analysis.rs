@@ -13,6 +13,7 @@ use planck_thermogram::difference::Difference;
 use planck_thermogram::formula::Formula;
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::palette::Isotherm;
+use planck_thermogram::threshold::Threshold;
 use planck_thermogram::{Palette, Radiometry, RegionParameters};
 use serde_json::{Map, Value, json};
 
@@ -68,6 +69,7 @@ pub(crate) struct Snapshot {
     radiometry: Option<Radiometry>,
     differences: Vec<Difference>,
     formulas: Vec<Formula>,
+    thresholds: Vec<Threshold>,
 }
 
 /// A number as JSON, as short as the f32 it is (0.1, not 0.10000000149011612); it reads back as the same f32.
@@ -315,10 +317,11 @@ pub mod keys {
         ("isotherm", ISOTHERM),
         ("difference", DIFFERENCE),
         ("formula", FORMULA),
+        ("threshold", THRESHOLD),
     ];
     /// The analysis itself.
     pub const ANALYSIS: &[&str] =
-        &["planck", "version", "savedBy", "file", "measurements", "parameters", "scale", "alignment", "differences", "formulas"];
+        &["planck", "version", "savedBy", "file", "measurements", "parameters", "scale", "alignment", "differences", "formulas", "thresholds"];
     /// `file`: the thermogram it was made on.
     pub const FILE: &[&str] = &["name", "width", "height", "fingerprint"];
     /// Each of `measurements`.
@@ -337,6 +340,8 @@ pub mod keys {
     pub const DIFFERENCE: &[&str] = &["a", "ofA", "b", "ofB"];
     /// Each of `formulas`.
     pub const FORMULA: &[&str] = &["name", "formula"];
+    /// Each of `thresholds`.
+    pub const THRESHOLD: &[&str] = &["name", "above", "below", "of", "only"];
     /// `scale.isotherm`.
     pub const ISOTHERM: &[&str] = &["from", "to", "colour"];
 }
@@ -356,6 +361,7 @@ struct Parsed {
     alignment: Option<(bool, (f32, f32))>,
     differences: Vec<Difference>,
     formulas: Vec<Formula>,
+    thresholds: Vec<Threshold>,
 }
 
 impl Session {
@@ -430,6 +436,9 @@ impl Session {
         // Only when there are any: an analysis without stays as an older planck reads it.
         if !doc.differences.is_empty() {
             core.insert("differences".to_owned(), crate::differences::to_json(&doc.differences));
+        }
+        if !doc.thresholds.is_empty() {
+            core.insert("thresholds".to_owned(), crate::thresholds::to_json(&doc.thresholds));
         }
         core.insert(
             "alignment".to_owned(),
@@ -696,6 +705,7 @@ impl Session {
             radiometry: doc.t.metadata.radiometry,
             differences: doc.differences.clone(),
             formulas: doc.formulas.clone(),
+            thresholds: doc.thresholds.clone(),
         })
     }
 
@@ -728,6 +738,7 @@ impl Session {
             doc.measurements = s.measurements;
             doc.differences = s.differences;
             doc.formulas = s.formulas;
+            doc.thresholds = s.thresholds;
         }
         if recompute && let Some(r) = s.radiometry {
             let auto = self.view.auto_range;
@@ -917,7 +928,8 @@ impl Session {
         };
         let differences = crate::differences::from_json(o.get("differences"), measurements.len())?;
         let formulas = crate::formulas::from_json(o.get("formulas"), &measurements)?;
-        Ok(Parsed { measurements, params, palette, range, colours, breaks, below, above, isotherm, alignment, differences, formulas })
+        let thresholds = crate::thresholds::from_json(o.get("thresholds"), measurements.len())?;
+        Ok(Parsed { measurements, params, palette, range, colours, breaks, below, above, isotherm, alignment, differences, formulas, thresholds })
     }
 
     fn apply_parsed(&mut self, p: Parsed) -> Result<(), String> {
@@ -971,6 +983,7 @@ impl Session {
             doc.measurements = p.measurements;
             doc.differences = p.differences;
             doc.formulas = p.formulas;
+            doc.thresholds = p.thresholds;
         }
         self.invalidate();
         Ok(())

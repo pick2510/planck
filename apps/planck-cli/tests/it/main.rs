@@ -85,6 +85,34 @@ fn at_reads_the_temperature_of_a_pixel_in_any_unit() {
 }
 
 #[test]
+fn inspect_checks_alarms() {
+    // 20 °C on the left half, 30 °C on the right, 8×4 pixels; spots are added before boxes.
+    let args = ["inspect", &thermal_png(), "--box", "Left=0,0,4,4", "--spot", "Hot=7,0"];
+    let mut json_args = args.to_vec();
+    json_args.extend(["--json", "--alarm", "Warm=above:25", "--alarm", "below:21:mean@Left"]);
+    let v: serde_json::Value = serde_json::from_slice(&cli(&json_args).stdout).unwrap();
+    let t = &v["thresholds"];
+    assert_eq!(t[0], serde_json::json!({ "name": "Warm", "above": 25.0, "of": "max", "verdicts": ["crossed", "clear"] }), "{v}");
+    assert_eq!(t[1], serde_json::json!({ "name": "T1", "below": 21.0, "of": "mean", "only": [1], "verdicts": [null, "crossed"] }), "{v}");
+    // Not asked: none.
+    let none: serde_json::Value = serde_json::from_slice(&cli(&["inspect", &thermal_png(), "--json"]).stdout).unwrap();
+    assert!(none.get("thresholds").is_none());
+    // As text.
+    let mut text_args = args.to_vec();
+    text_args.extend(["--alarm", "Warm=above:25"]);
+    let text = String::from_utf8(cli(&text_args).stdout).unwrap();
+    assert!(text.contains("alarm Warm (max above 25 °C): Hot crossed, Left clear"), "{text}");
+    // Badly given, or naming a measurement there isn't: refused, saying which.
+    for bad in ["over:25", "above", "above:x", "above:25:p95", "above:25:max:1", "above:25@Nobody", "above:1e7"] {
+        let mut a = args.to_vec();
+        a.extend(["--alarm", bad]);
+        let out = cli(&a);
+        assert!(!out.status.success(), "{bad}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("can't check the alarm"), "{bad}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[test]
 fn inspect_gives_formulas_in_the_unit_asked() {
     // 20 °C on the left half, 30 °C on the right, 8×4 pixels.
     let args = ["inspect", &thermal_png(), "--box", "Left=0,0,4,4", "--spot", "Hot=7,0"];
