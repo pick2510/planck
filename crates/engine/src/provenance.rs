@@ -63,7 +63,8 @@ fn same(a: f64, b: f64) -> bool {
 
 impl Session {
     /// Where measurement `index`'s parameters come from; `None` without such a measurement or where the file holds
-    /// finished temperatures (no parameters to read with).
+    /// finished temperatures (no parameters to read with). For many measurements, take [`Session::provenances`] once:
+    /// each call here checks the cache against a copy of the measurements.
     pub fn provenance(&self, index: usize) -> Option<Provenance> {
         self.provenances().get(index).cloned().flatten()
     }

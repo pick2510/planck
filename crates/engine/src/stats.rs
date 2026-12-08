@@ -107,6 +107,7 @@ impl Session {
     fn stats_json(&self, rows: &[Row<'_>], uncertain: bool) -> Result<Value, String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let t = &doc.t;
+        let provenances = self.provenances();
         // As short as the 32-bit float it rounds to: an uncertainty needs no more digits than a temperature.
         #[allow(clippy::cast_possible_truncation)]
         let k = |v: f64| num(v as f32);
@@ -135,7 +136,7 @@ impl Session {
                     o.insert("parameters".to_owned(), Value::Object(crate::analysis::region_params_json(p)));
                 }
                 // The parameters it was read with, each with where it comes from (not for finished temperatures).
-                if let Some(p) = self.provenance(r.index) {
+                if let Some(p) = provenances.get(r.index).and_then(Option::as_ref) {
                     let mut w = Map::new();
                     w.insert("parameters".to_owned(), serde_json::to_value(&p.parameters).unwrap_or(Value::Null));
                     if !p.partly_local.is_empty() {

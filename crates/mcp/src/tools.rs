@@ -487,6 +487,7 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
     let d = doc(s)?;
     let t = &d.t;
     let readings = s.readings();
+    let provenances = s.provenances();
     let measurements: Vec<Value> = d
         .measurements
         .iter()
@@ -498,7 +499,7 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
             // Its own parameters (null: the image's), which its reading and uncertainty are worked out with.
             // And the parameters it is read with, each with where it comes from.
             json!({ "index": i, "name": m.display_label(), "shape": m.shape, "camera": camera, "parameters": m.parameters,
-                    "read_with": s.provenance(i), "celsius": reading, "uncertainty": uncertainty })
+                    "read_with": provenances.get(i).cloned().flatten(), "celsius": reading, "uncertainty": uncertainty })
         })
         .collect();
     // The differences between them, like the measurements export, but each side by its position (as the commands

@@ -260,13 +260,14 @@ pub struct Own {
 /// under the pointer, the image's statistics and the measurements without local parameters read it.
 pub struct Picture {
     pub t: Thermogram,
-    /// Per pixel, row by row: 0 for the image's parameters, `k` for the `k`-th set of local ones in `layers`.
-    layer: Vec<u16>,
+    /// Per pixel, row by row: 0 for the image's parameters, `k` for the `k`-th measurement in `owners` whose local
+    /// parameters it is read with. One buffer serves both the uncertainties and where the parameters come from.
+    owner: Vec<u16>,
+    /// Per measurement taking pixels, in turn: its position in the list and its set of parameters in `layers`.
+    owners: Vec<(usize, usize)>,
     /// Per distinct set of local parameters, the uncertainties propagated with it (where they are given): all a
     /// pixel read with them needs besides its temperature, which the picture holds, and its raw value, the image's.
     layers: Vec<Option<Arc<Propagation>>>,
-    /// Per pixel, row by row: 0 for none, `i + 1` for the measurement `i` whose local parameters it is read with.
-    owner: Vec<u32>,
     pub stats: Option<Stats>,
     /// Pixels of the coldest and hottest temperature.
     pub extremes: Option<((usize, usize), (usize, usize))>,
@@ -278,8 +279,14 @@ impl Picture {
     /// The propagation for the local parameters pixel (`x`, `y`) is read with: `None` for the image's parameters,
     /// `Some(None)` for local ones without uncertainties propagated.
     fn local_at(&self, x: usize, y: usize) -> Option<Option<&Propagation>> {
-        let k = *self.layer.get(y * self.t.width() + x)?;
-        self.layers.get(usize::from(k).checked_sub(1)?).map(|p| p.as_deref())
+        let &(_, set) = self.owner_at(x, y)?;
+        self.layers.get(set).map(|p| p.as_deref())
+    }
+
+    /// The measurement (its position and set of parameters) whose local parameters pixel (`x`, `y`) is read with.
+    fn owner_at(&self, x: usize, y: usize) -> Option<&(usize, usize)> {
+        let k = *self.owner.get(y * self.t.width() + x)?;
+        self.owners.get(usize::from(k).checked_sub(1)?)
     }
 }
 
@@ -1501,8 +1508,8 @@ impl Session {
         // Each in turn, so where several cover a pixel the last one's is taken. Only each set's propagation is kept,
         // one per distinct set: the recomputed images are let go of once their pixels are taken.
         let mut t = doc.t.clone();
-        let mut layer = vec![0u16; doc.t.celsius().len()];
-        let mut owner = vec![0u32; doc.t.celsius().len()];
+        let mut owner = vec![0u16; doc.t.celsius().len()];
+        let mut owners: Vec<(usize, usize)> = Vec::new();
         let mut sets: Vec<String> = Vec::new();
         let mut layers: Vec<Option<Arc<Propagation>>> = Vec::new();
         let w = doc.t.width();
@@ -1510,26 +1517,23 @@ impl Session {
         // Taken from the key: positions in the list, so a measurement added or removed ahead makes another picture.
         for &(i, ref m) in &key.2 {
             let Some(o) = self.own_for(m) else { continue };
-            let Ok(by) = u32::try_from(i + 1) else { break };
+            let Ok(by) = u16::try_from(owners.len() + 1) else { break };
             let set = m.parameters.map(|p| format!("{p:?}")).unwrap_or_default();
             let k = match sets.iter().position(|s| *s == set) {
-                Some(at) => at + 1,
+                Some(at) => at,
                 None => {
                     sets.push(set);
                     layers.push(o.propagation.clone());
-                    layers.len()
+                    layers.len() - 1
                 }
             };
-            let Ok(k) = u16::try_from(k) else { break };
+            owners.push((i, k));
             m.for_each_pixel(&doc.t, |x, y| {
                 // A camera's spot or line may reach past the image: those points have no pixel.
                 if x >= w || y >= h {
                     return;
                 }
                 t.take_pixel(&o.t, x, y);
-                if let Some(l) = layer.get_mut(y * w + x) {
-                    *l = k;
-                }
                 if let Some(b) = owner.get_mut(y * w + x) {
                     *b = by;
                 }
@@ -1537,7 +1541,7 @@ impl Session {
         }
         let picture = (!layers.is_empty()).then(|| {
             let (stats, extremes) = (t.stats(), extremes_of(&t));
-            Arc::new(Picture { t, layer, layers, owner, stats, extremes, uncertainty: std::sync::OnceLock::new() })
+            Arc::new(Picture { t, owner, owners, layers, stats, extremes, uncertainty: std::sync::OnceLock::new() })
         });
         *self.picture.borrow_mut() = Some((key, picture.clone()));
         Some(picture.map_or(ReadBy::Image(&doc.t), ReadBy::Picture))
@@ -1569,10 +1573,8 @@ impl Session {
             if x >= w || y >= h {
                 return;
             }
-            if let Some(&o) = pic.owner.get(y * w + x)
-                && o > 0
-            {
-                by.insert(o as usize - 1);
+            if let Some(&(i, _)) = pic.owner_at(x, y) {
+                by.insert(i);
             }
         });
         by.into_iter().collect()

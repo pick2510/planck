@@ -1041,6 +1041,7 @@ fn run(command: Command) -> Result<String, String> {
             let d = doc(&s)?;
             let t = &d.t;
             let readings = s.readings();
+            let provenances = s.provenances();
             let uncertain = d.propagation.is_some() || readings.iter().any(|r| r.1.is_some());
             let report = Inspect {
                 format: t.format,
@@ -1061,7 +1062,7 @@ fn run(command: Command) -> Result<String, String> {
                         shape: m.shape.clone(),
                         celsius: *celsius,
                         parameters: m.parameters,
-                        read_with: s.provenance(i),
+                        read_with: provenances.get(i).cloned().flatten(),
                         // Where uncertainties are propagated (the image's, or this measurement's own): its budget,
                         // `null` where it has none.
                         uncertainty: (uncertain && celsius.is_some()).then(|| budget.clone()),
@@ -1436,6 +1437,7 @@ const _: () = assert!(histogram::DEFAULT_BINS == 32);
 fn inspect_text(s: &Session, bins: Option<usize>) -> String {
     let Some(d) = s.doc() else { return String::new() };
     let (t, measurements) = (&d.t, &d.measurements);
+    let provenances = s.provenances();
     let mut lines = vec![format!("format: {}", t.format.label()), format!("size: {} × {} px", t.width(), t.height())];
     let c = |v: f32| Unit::Celsius.format(Some(v));
     match s.picture_stats() {
@@ -1506,10 +1508,12 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
         };
         lines.push(format!("measurement {}: {v}", meas.display_label()));
         // Where its parameters come from, where any isn't the file's.
-        if let Some(p) =
-            s.provenance(i).filter(|p| !p.partly_local.is_empty() || p.parameters.iter().any(|q| q.source != planck_engine::provenance::Source::File))
+        if let Some(p) = provenances
+            .get(i)
+            .and_then(Option::as_ref)
+            .filter(|p| !p.partly_local.is_empty() || p.parameters.iter().any(|q| q.source != planck_engine::provenance::Source::File))
         {
-            lines.push(format!("  {}", planck_engine::provenance::text(&p, Unit::Celsius)));
+            lines.push(format!("  {}", planck_engine::provenance::text(p, Unit::Celsius)));
         }
         // Where the mean's uncertainty comes from (the shares of the minimum and maximum are in --json).
         if let (Some(u), Some(_)) = (&u, r) {
