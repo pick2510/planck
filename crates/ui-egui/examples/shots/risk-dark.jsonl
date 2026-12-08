@@ -1,0 +1,19 @@
+# Mould and condensation risk on the FLIR sample, dark theme: the inside climate (20 °C, 55 %) and the outside air
+# (0 °C) given in the Climate card, with the minimum fRsi and the critical temperature; the surfaces at risk shown in
+# cyan on the picture and the colour bar; a box Roof edge across the sky with its share at risk
+# in its row (the Image card hidden, to show the Climate card); the pointer giving a pixel's surface humidity and
+# fRsi in the status bar; the Export tab shows fRsi….
+{"width": 1366, "height": 860, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "climate.set", "params": {"air": 20, "humidity": 55, "outside": 0}}
+{"cmd": "risk.set", "params": {"show": true}}
+{"cmd": "scale.set", "params": {"low": 10, "high": 50}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [30, 8, 30, 16], "name": "Roof edge"}]}}
+{"cmd": "ui.card", "params": {"card": "image", "on": false}}
+{"cmd": "ui.card", "params": {"card": "histogram", "on": false}}
+{"cmd": "ui.card", "params": {"card": "parameters", "on": false}}
+{"click": "Export", "role": "tab"}
+{"steps": 3}
+{"hover": [400, 200]}
+{"steps": 3}
+{"shot": "risk-dark.png"}

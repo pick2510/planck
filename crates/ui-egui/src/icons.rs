@@ -57,6 +57,7 @@ pub enum Icon {
     Uncertainty,
     ExportUncertainty,
     ExportHumidity,
+    ExportFrsi,
     ExportMeasurements,
     SaveAnalysis,
     ApplyAnalysis,
@@ -77,7 +78,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 58] = [
+    pub const ALL: [Icon; 59] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -120,6 +121,7 @@ impl Icon {
         Icon::Uncertainty,
         Icon::ExportUncertainty,
         Icon::ExportHumidity,
+        Icon::ExportFrsi,
         Icon::ExportMeasurements,
         Icon::SaveAnalysis,
         Icon::ApplyAnalysis,
@@ -902,6 +904,16 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             drop.extend(Grid::arc_points(3.8, 15.0, 2.8, -0.3, PI + 0.3));
             drop.reverse();
             g.face(&drop, g.cold());
+            g.arrow((12.5, 7.0), (18.8, 0.8));
+        }
+        Icon::ExportFrsi => {
+            // The temperature factor, leaving: a wall in front of a sheet, cold on its outside and warm inside, and
+            // on the sheet the temperature rising from the outside's to the inside's.
+            g.page(5.0, 3.5, 16.0, 18.0);
+            g.line(&[(8.0, 15.0), (10.0, 15.0), (12.5, 9.0), (13.5, 9.0)], OUTLINE * 1.4, c.ink);
+            g.block(2.2, 5.5, 5.4, 17.5, 0.4, p1);
+            g.disc(1.6, 15.5, 1.3, g.cold(), true);
+            g.disc(6.2, 8.0, 1.3, g.hot(), true);
             g.arrow((12.5, 7.0), (18.8, 0.8));
         }
         Icon::ExportMeasurements => {

@@ -1,8 +1,8 @@
 # Building physics
 
-What planck works out for a building's inside surfaces from a thermogram and the inside air. For now these are the
-dew point and each surface's relative humidity; the condensation and mould risk overlay and the surface temperature
-factor (fRsi) follow (roadmap P2, #67).
+What planck works out for a building's inside surfaces from a thermogram, the inside air and the outside air: the dew
+point, each surface's relative humidity, its temperature factor fRsi, and the surfaces at risk of mould or
+condensation (roadmap P2, #67).
 
 ## The inside climate
 
@@ -16,6 +16,12 @@ dew point and no surface humidity.
 
 The air temperature must be from −40 to 50 °C (the formula's range, below) and the humidity above 0 and at most
 100 %.
+
+The **outside air's temperature** is given with it, also by hand: `climate.set`'s `outside` (°C; left out, the one
+given is kept; `null` removes it). It must be from −40 to 50 °C and at least 1 K below the inside air's: fRsi divides by
+the difference. A small difference makes fRsi uncertain (a 0.5 K error in a surface temperature is 0.05 in fRsi at
+10 K, 0.025 at 20 K); thermographic surveys of buildings are usually made with a large one. `climate.clear` removes the
+outside temperature and the risk settings with the climate.
 
 ## Dew point and surface humidity
 
@@ -46,19 +52,67 @@ coefficients (within the 0.4 % above).
 
 The surface temperature is the temperature planck shows at the pixel: read with the file's parameters, the
 emissivity mask and image, and the measurements' local parameters, as everywhere. A wrong emissivity gives a wrong
-surface humidity. No uncertainty is propagated into these yet (roadmap P2).
+surface humidity. No uncertainty is propagated into these yet (roadmap P2). Nor do alarms check fRsi yet; a formula's value can be
+read instead (`m[0].frsi`, `m[0].atRisk`).
+
+## The temperature factor fRsi
+
+EN ISO 13788 (and EN ISO 10211) define the temperature factor of an inside surface as
+
+    fRsi = (θsi − θe) / (θi − θe)
+
+θsi the surface temperature, θi the inside air's and θe the outside air's. It is 1 for a surface at the inside air's
+temperature and 0 for one at the outside's, and does not depend on the day's temperatures as a surface temperature
+does (in steady state). planck works it out per pixel from the temperature shown, with the inside and outside air
+temperatures given; none without the outside temperature.
+
+EN ISO 13788 also gives the **minimum fRsi** for a climate: the fRsi of a surface at the critical surface humidity
+(below). planck shows it with the outside temperature ("Minimum fRsi 0.63" for 20 °C, 50 % and 0 °C outside).
+
+## Surfaces at risk of mould or condensation
+
+A surface is at risk where its temperature is at or below the **critical surface temperature**, the higher of:
+
+- the temperature at which the inside air reaches the **surface humidity limit** there: 80 % by default, EN ISO
+  13788's criterion for mould growth; 100 % is the dew point, condensation. From 50 to 100 % (`risk.set`'s
+  `humidity`). It is the surface humidity's formula solved for the surface temperature: `e_s(θ) = 100 · e / limit`,
+  inverted as the dew point is. For 20 °C and 50 % at 80 % it is 12.6 °C.
+- with an **fRsi limit** (`risk.set`'s `frsi`, above 0 and below 1; none by default) and the outside temperature, the
+  temperature at which fRsi falls to it: `θe + fRsi · (θi − θe)`. Some national rules set such a fixed limit; give the
+  one that applies.
+
+The humidity criterion alone is the same as EN ISO 13788's minimum fRsi: a surface below the critical temperature is
+one whose fRsi is below that minimum.
+
+Since each criterion is a surface temperature, the risk is one threshold on the temperatures shown:
+
+- **On the picture** (`risk.set`'s `show`; in the viewer "Show surfaces at risk" in the Climate card): the pixels at
+  or below the critical temperature in cyan, over the palette, the isotherm and the transparency. The colour bar shows
+  the band in cyan too. Off by default.
+- **Each measurement's share at risk**: the share (%) of the temperatures it reads (`.pixels`) at or below the
+  critical temperature, read with its own local parameters if it has them. Shown in its row in the Measurements card
+  ("at risk 12 %"), and read by formulas as `.atRisk`.
+
+The risk settings are saved in the analysis as `risk` (`humidity`, `frsi`, `show`), only when they are not the
+defaults.
 
 ## Where they are
 
-- **Under the pointer**: the status bar adds "· surface RH 78 %".
-- **Formulas** (`docs/measurements.md`, Formulas): `insideAir`, `insideHumidity` and `dewPoint`, and a measurement's
-  `.surfaceRh`, its coldest pixel's surface humidity (the highest it reaches in the measurement; none where that pixel
-  is outside −40 to 50 °C).
+- **Under the pointer**: the status bar adds "· surface RH 78 %", and with the outside temperature "· fRsi 0.62".
+- **Formulas** (`docs/measurements.md`, Formulas): `insideAir`, `insideHumidity`, `dewPoint` and `outsideAir`, and a
+  measurement's `.surfaceRh`, its coldest pixel's surface humidity (the highest it reaches in the measurement; none
+  where that pixel is outside −40 to 50 °C), `.frsi`, its coldest pixel's fRsi (its lowest), and `.atRisk`, its share
+  at risk in per cent.
 - **The surface humidity map**: `export.surfaceHumidity` (Export › Surface humidity…), each pixel's surface humidity in
   per cent, `NaN` where there is none: a 32-bit float TIFF marked as planck's surface humidity map (never opened as
   temperatures, `docs/formats.md`), or CSV text as the temperatures' (one image row per line, no header). The CSV is
   plain numbers, unmarked: what reads a CSV of temperatures (`planck-cli compare`) would take it for one.
-- **MCP**: `inspect` gives `climate` (`air`, `humidity`, `dewPoint`); `temperature_at` gives `surface_humidity`.
-- **`planck-cli`**: `inspect` and `at` give them from the file's saved analysis; `planck-cli run FILE --cmd
+- **The fRsi map**: `export.frsi` (Export › fRsi…, with the outside temperature), each pixel's fRsi as the surface
+  humidity map is written: a TIFF marked as planck's fRsi map, or CSV.
+- **MCP**: `inspect` gives `climate` (`air`, `humidity`, `dewPoint`, `outside`, `frsiMin`, and `risk`: the limits,
+  the `critical` temperature and whether those at risk are `show`n) and each measurement's `at_risk`;
+  `temperature_at` gives `surface_humidity` and `frsi`.
+- **`planck-cli`**: `inspect` (with the outside air, the minimum fRsi, the critical temperature and each
+  measurement's share at risk) and `at` (with fRsi) give them from the file's saved analysis; `planck-cli run FILE --cmd
   'climate.set={"air":20,"humidity":50}' --cmd analysis.save` gives one and saves it (without `analysis.save`, it
   ends with the command).

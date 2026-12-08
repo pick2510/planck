@@ -122,6 +122,10 @@ fn need_climate(s: &Session) -> Option<&'static str> {
     need_file(s).or_else(|| s.climate().is_none().then_some("No inside climate is given"))
 }
 
+fn need_outside(s: &Session) -> Option<&'static str> {
+    need_climate(s).or_else(|| s.building().and_then(|b| b.outside_c).is_none().then_some("No outside air temperature is given"))
+}
+
 fn need_emissivity_image(s: &Session) -> Option<&'static str> {
     need_radiometric(s).or_else(|| s.doc().is_some_and(|d| d.emissivity.is_none()).then_some("There is no emissivity image"))
 }
@@ -1077,16 +1081,28 @@ static COMMANDS: &[CommandSpec] = &[
         "Inside climate",
         "Inspector › Climate",
         "air: number (the inside air temperature, °C, from -40 to 50), humidity: number (its relative humidity, %, above 0 \
-         and at most 100): given by hand for the dew point and each pixel's surface humidity",
-        &["air", "humidity"],
+         and at most 100), outside?: number | null (the outside air temperature, °C, at least 1 K below the inside air's, \
+         for fRsi; left out: kept; null: none): given by hand for the dew point, each pixel's surface humidity and fRsi",
+        &["air", "humidity", "outside"],
         need_file,
         |s, p| {
             let air = p.get("air").and_then(Value::as_f64).ok_or("air is required: the inside air temperature (°C)")?;
             let humidity = p.get("humidity").and_then(Value::as_f64).ok_or("humidity is required: the inside relative humidity (%)")?;
-            s.set_climate(air, humidity)
+            s.set_climate(air, humidity, number_or_null(p, "outside")?)
         },
     ),
     spec("climate.clear", "Remove inside climate", "Inspector › Climate", "", &[], need_climate, |s, _| s.clear_climate()),
+    spec(
+        "risk.set",
+        "Mould and condensation risk",
+        "Inspector › Climate",
+        "humidity?: number (the surface humidity limit, %, from 50 to 100; 100: the dew point; default 80), frsi?: number | \
+         null (an fRsi limit, above 0 and below 1, with the outside temperature; null: none), show?: bool (the surfaces at \
+         risk shown on the picture): a surface at or below the critical temperature these give is at risk",
+        &["humidity", "frsi", "show"],
+        need_climate,
+        |s, p| s.set_risk(crate::climate::RiskChange { humidity: number(p, "humidity")?, frsi: number_or_null(p, "frsi")?, show: flag(p, "show")? }),
+    ),
     spec(
         "notes.set",
         "Notes",
@@ -1328,6 +1344,19 @@ static COMMANDS: &[CommandSpec] = &[
         |s, p| {
             let separator = csv_separator(p)?;
             s.export_surface_humidity(&path(p)?, separator)
+        },
+    ),
+    spec(
+        "export.frsi",
+        "Save fRsi map…",
+        "Export › fRsi",
+        "path: string (.tif or .tiff: 32-bit float, marked as planck's fRsi map; .csv: text), separator?: \"comma\" \
+         (decimal point, default) | \"semicolon\" (decimal comma) | \"tab\" (CSV only)",
+        &["path", "separator"],
+        need_outside,
+        |s, p| {
+            let separator = csv_separator(p)?;
+            s.export_frsi(&path(p)?, separator)
         },
     ),
     spec(

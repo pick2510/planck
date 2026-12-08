@@ -266,7 +266,10 @@ Not used yet: `FileInfo/DateTime` (seconds since 1970 of the camera's local time
   - the surface humidity map (`docs/building.md`), each pixel's surface relative humidity in per cent, `NaN` where
     there is none: "planck surface humidity map: the inside air's relative humidity at each surface in per cent,
     not temperatures". Its CSV form is plain text as the temperatures' above, in per cent. planck 0.2 and earlier
-    know only the uncertainty map's marker: they would read a surface humidity map as temperatures.
+    know only the uncertainty map's marker: they would read a surface humidity map as temperatures;
+  - the fRsi map (`docs/building.md`), each pixel's temperature factor (a ratio), `NaN` where there is none: "planck
+    fRsi map: each surface's temperature factor (0 at the outside air's temperature, 1 at the inside's), not
+    temperatures". Its CSV form is plain text as the temperatures' above. planck 0.2 would read it as temperatures too.
 
 These are planck's own conventions, documented here so other tools can read the files.
 
@@ -277,7 +280,7 @@ thermal image, rows from the top.
 
 - **TIFF:** one sample per pixel. Floating-point samples (32- or 64-bit) are the emissivity; 8- and 16-bit unsigned
   integer samples are a fraction of their largest value (255 or 65 535 is 1). planck's other maps (uncertainty,
-  surface humidity) are refused.
+  surface humidity, fRsi) are refused.
 - **PNG:** 8- or 16-bit grayscale without alpha, a fraction of the largest value as for TIFF.
 - **CSV** (a `.csv` or `.txt` name): as `planck-cli compare` reads temperatures (separators, a header, a decimal
   comma), the values taken as they are. A line of empty fields only is skipped, as there: write `NaN` or 0 for a row

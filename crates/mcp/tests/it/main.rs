@@ -790,7 +790,8 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     run(&mut s, "measure.addThreshold", json!({ "name": "Hot", "above": 60, "only": ["A"] })).unwrap();
     run(&mut s, "measure.addThreshold", json!({ "name": "Cold", "below": 5, "of": "mean" })).unwrap();
     run(&mut s, "size.set", json!({ "fov": 30 })).unwrap();
-    run(&mut s, "climate.set", json!({ "air": 20, "humidity": 50 })).unwrap();
+    run(&mut s, "climate.set", json!({ "air": 20, "humidity": 50, "outside": 0 })).unwrap();
+    run(&mut s, "risk.set", json!({ "humidity": 75, "frsi": 0.7, "show": true })).unwrap();
     run(&mut s, "mask.add", json!({ "items": [{ "shape": "2,2,4,4", "name": "Glass", "parameters": { "emissivity": 0.5 } }] })).unwrap();
     run(&mut s, "notes.set", json!({ "text": "Checked after the repair" })).unwrap();
     let blocks = json!([{ "kind": "thermal", "at": [10, 10, 100, 80], "labels": false }, { "kind": "histogram", "at": [10, 95, 90, 60], "measurement": "A" },
@@ -838,6 +839,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("thresholds", Ok("/thresholds")),
                 ("size", Ok("/size/byHand")),
                 ("climate", Ok("/climate")),
+                ("risk", Ok("/climate/risk")),
                 ("mask", Ok("/mask")),
                 ("notes", Ok("/notes")),
                 ("report", Ok("/report")),
@@ -948,7 +950,8 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("distance", Err("given by hand only where the distance is not a parameter, as it is in this file")),
             ],
         ),
-        ("climate", keys::CLIMATE, &[("air", Ok("/climate/air")), ("humidity", Ok("/climate/humidity"))]),
+        ("climate", keys::CLIMATE, &[("air", Ok("/climate/air")), ("humidity", Ok("/climate/humidity")), ("outside", Ok("/climate/outside"))]),
+        ("risk", keys::RISK, &[("humidity", Ok("/climate/risk/humidity")), ("frsi", Ok("/climate/risk/frsi")), ("show", Ok("/climate/risk/show"))]),
         ("mask region", keys::MASK, &[("name", Ok("/mask/0/name")), ("shape", Ok("/mask/0/shape")), ("parameters", Ok("/mask/0/parameters"))]),
         ("report", keys::REPORT, &[("paper", Ok("/report/paper")), ("orientation", Ok("/report/orientation")), ("blocks", Ok("/report/blocks"))]),
         (

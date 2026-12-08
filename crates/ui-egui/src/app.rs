@@ -91,6 +91,8 @@ enum Export {
     Uncertainty,
     /// Each pixel's surface humidity with the inside climate (TIFF or CSV, per cent).
     Humidity,
+    /// Each pixel's temperature factor with the inside and outside air (TIFF or CSV).
+    Frsi,
     /// The measurements' statistics (CSV or JSON).
     Measurements,
 }
@@ -174,6 +176,7 @@ pub struct App {
     temperature_format: ExportFormat,
     measurements_format: ExportFormat,
     humidity_format: ExportFormat,
+    frsi_format: ExportFormat,
     csv_separator: CsvSeparator,
     /// Leaving a file whose analysis has changes not saved: what was asked, held while the window asks what to do.
     leave: Option<Leave>,
@@ -280,6 +283,8 @@ enum ExportFormat {
     Uncertainty,
     /// The surface humidity map: TIFF, or CSV with its separator.
     Humidity(Option<CsvSeparator>),
+    /// The fRsi map: TIFF, or CSV with its separator.
+    Frsi(Option<CsvSeparator>),
     Measurements(StatsFormat),
 }
 
@@ -295,6 +300,8 @@ impl ExportFormat {
             ExportFormat::Uncertainty => (format!("{stem}-uncertainty.tiff"), &["tiff", "tif"]),
             ExportFormat::Humidity(None) => (format!("{stem}-surface-humidity.tiff"), &["tiff", "tif"]),
             ExportFormat::Humidity(Some(_)) => (format!("{stem}-surface-humidity.csv"), &["csv"]),
+            ExportFormat::Frsi(None) => (format!("{stem}-frsi.tiff"), &["tiff", "tif"]),
+            ExportFormat::Frsi(Some(_)) => (format!("{stem}-frsi.csv"), &["csv"]),
             ExportFormat::Measurements(StatsFormat::Csv(_)) => (format!("{stem}-measurements.csv"), &["csv"]),
             ExportFormat::Measurements(StatsFormat::Json) => (format!("{stem}-measurements.json"), &["json"]),
         }
@@ -309,8 +316,8 @@ impl ExportFormat {
             ExportFormat::Temperatures(TemperatureFormat::Png16) => "0.01 K steps, up to 382 °C; small files",
             ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => "Exact; one image row per line, no header",
             ExportFormat::Uncertainty => "Each pixel's standard uncertainty (k = 1); never opened as temperatures",
-            ExportFormat::Humidity(None) => "Exact; never opened as temperatures",
-            ExportFormat::Humidity(Some(_)) => "Exact; one image row per line, no header",
+            ExportFormat::Humidity(None) | ExportFormat::Frsi(None) => "Exact; never opened as temperatures",
+            ExportFormat::Humidity(Some(_)) | ExportFormat::Frsi(Some(_)) => "Exact; one image row per line, no header",
             ExportFormat::Measurements(StatsFormat::Csv(_)) => "One row per measurement: pixels, min, max, mean",
             ExportFormat::Measurements(StatsFormat::Json) => "The same, with shapes and parameters; for programs",
         }
@@ -342,6 +349,8 @@ impl ExportFormat {
             ExportFormat::Uncertainty => "TIFF, kelvin (32-bit float)",
             ExportFormat::Humidity(None) => "TIFF, per cent (32-bit float)",
             ExportFormat::Humidity(Some(_)) => "CSV, per cent (text, for spreadsheets)",
+            ExportFormat::Frsi(None) => "TIFF, fRsi (32-bit float)",
+            ExportFormat::Frsi(Some(_)) => "CSV, fRsi (text, for spreadsheets)",
             ExportFormat::Measurements(StatsFormat::Csv(_)) => "CSV, °C (text, for spreadsheets)",
             ExportFormat::Measurements(StatsFormat::Json) => "JSON, °C",
         }
@@ -351,7 +360,10 @@ impl ExportFormat {
     fn is_csv(self) -> bool {
         matches!(
             self,
-            ExportFormat::Temperatures(TemperatureFormat::Csv(_)) | ExportFormat::Measurements(StatsFormat::Csv(_)) | ExportFormat::Humidity(Some(_))
+            ExportFormat::Temperatures(TemperatureFormat::Csv(_))
+                | ExportFormat::Measurements(StatsFormat::Csv(_))
+                | ExportFormat::Humidity(Some(_))
+                | ExportFormat::Frsi(Some(_))
         )
     }
 
@@ -361,6 +373,7 @@ impl ExportFormat {
             ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => ExportFormat::Temperatures(TemperatureFormat::Csv(sep)),
             ExportFormat::Measurements(StatsFormat::Csv(_)) => ExportFormat::Measurements(StatsFormat::Csv(sep)),
             ExportFormat::Humidity(Some(_)) => ExportFormat::Humidity(Some(sep)),
+            ExportFormat::Frsi(Some(_)) => ExportFormat::Frsi(Some(sep)),
             f => f,
         }
     }
@@ -384,6 +397,7 @@ fn export_formats(what: Export) -> &'static [ExportFormat] {
         ],
         Export::Uncertainty => &[ExportFormat::Uncertainty],
         Export::Humidity => &[ExportFormat::Humidity(None), ExportFormat::Humidity(Some(CsvSeparator::Comma))],
+        Export::Frsi => &[ExportFormat::Frsi(None), ExportFormat::Frsi(Some(CsvSeparator::Comma))],
         Export::Measurements => &[ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)), ExportFormat::Measurements(StatsFormat::Json)],
     }
 }
@@ -615,6 +629,7 @@ impl App {
             temperature_format: ExportFormat::Temperatures(TemperatureFormat::Tiff),
             measurements_format: ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)),
             humidity_format: ExportFormat::Humidity(None),
+            frsi_format: ExportFormat::Frsi(None),
             csv_separator: CsvSeparator::default(),
             leave: None,
             leaving: false,
@@ -1597,6 +1612,7 @@ impl App {
             ExportFormat::Temperatures(f) => self.session.export_temperatures(path, Some(f)),
             ExportFormat::Uncertainty => self.session.export_uncertainty(path),
             ExportFormat::Humidity(sep) => self.session.export_surface_humidity(path, sep),
+            ExportFormat::Frsi(sep) => self.session.export_frsi(path, sep),
             ExportFormat::Measurements(f) => self.session.export_measurements(path, Some(f)),
         };
         self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
@@ -1971,6 +1987,7 @@ impl App {
             ExportFormat::Temperatures(f) => self.session.temperatures_bytes(f),
             ExportFormat::Uncertainty => self.session.uncertainty_bytes(),
             ExportFormat::Humidity(sep) => self.session.surface_humidity_bytes(sep),
+            ExportFormat::Frsi(sep) => self.session.frsi_bytes(sep),
             ExportFormat::Measurements(f) => self.session.measurements_bytes(f),
         };
         match bytes {
@@ -2524,6 +2541,10 @@ impl App {
                 };
                 // The inside air's humidity at this surface, with a climate given.
                 let humidity = self.session.surface_humidity_at(px, py).map(|h| format!(" · surface RH {h:.0} %")).unwrap_or_default();
+                let humidity = match self.session.frsi_at(px, py) {
+                    Some(f) => format!("{humidity} · fRsi {f:.2}"),
+                    None => humidity,
+                };
                 self.cursor_reading = Some(format!("{label} at {px}, {py}{local}{humidity}"));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }

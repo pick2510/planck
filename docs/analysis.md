@@ -195,7 +195,8 @@ image.
   "formulas": [{ "name": "Index", "formula": "(m[0] - reflected) / (m[1].max - reflected)" }],
   "thresholds": [{ "name": "Hot", "above": 60.0, "of": "max", "only": [1] }, { "name": "T1", "below": 5.0, "of": "min" }],
   "size": { "fov": 24.0 },
-  "climate": { "air": 20.0, "humidity": 50.0 },
+  "climate": { "air": 20.0, "humidity": 50.0, "outside": 0.0 },
+  "risk": { "humidity": 80.0, "frsi": 0.7, "show": true },
   "mask": [{ "name": "Glass", "shape": [40.0, 5.0, 12.0, 8.0], "parameters": { "emissivity": 0.85 } }],
   "emissivityImage": { "name": "walls.tif", "width": 320, "height": 240, "values": "eJzt…" },
   "notes": "Seen from the street after the repair.",
@@ -268,7 +269,13 @@ pixel.
   or a distance for a file whose distance is one of its parameters (it is in `parameters` then) is refused.
 - **`climate`**: the inside air given by hand (`docs/building.md`), its temperature (`air`, °C) and relative
   humidity (`humidity`, %), both always; written only when there is one. Read back, an air temperature outside −40 to
-  50 °C or a humidity not above 0 and at most 100 is refused.
+  50 °C or a humidity not above 0 and at most 100 is refused. The outside air's temperature (`outside`, °C) only when
+  one is given; read back, one outside −40 to 50 °C or less than 1 K below the inside air's is refused.
+- **`risk`**: when a surface is at risk of mould or condensation (`docs/building.md`): the surface humidity limit
+  (`humidity`, %), an fRsi limit (`frsi`, `null` for none) and whether the surfaces at risk are shown (`show`);
+  written only with a climate, and only when they are not the defaults (80 %, none, not shown). Read back, each left
+  out is the default; a humidity limit outside 50 to 100 %, an fRsi limit not above 0 and below 1, a `show` that isn't
+  true or false, or a `risk` without a `climate` is refused.
 - **`mask`**: the emissivity mask's regions, in order, written only when there are any. Each has its `name`, `shape`
   (as a measurement's: a box, an ellipse or a polygon) and `parameters` (as a measurement's local ones), as
   `docs/measurements.md` ("Emissivity mask") describes. Read back, each is checked as `mask.add` checks it: a name

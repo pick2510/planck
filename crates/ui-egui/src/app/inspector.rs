@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, Sense, vec2};
 use planck_thermogram::Radiometry;
+use planck_thermogram::building::Building;
 use planck_thermogram::histogram::{self, Histogram};
 use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::threshold::{Threshold, Verdict, When};
@@ -73,6 +74,7 @@ impl App {
                 below: view.below,
                 above: view.above,
                 isotherm: view.isotherm,
+                risk: self.session.shown_risk(),
                 #[allow(clippy::cast_possible_truncation)] // a limit is below 10⁶ °C
                 limits: doc.thresholds.iter().map(|a| (a.limit_c as f32, format!("Alarm {}: {} {} {}", a.name, a.of.id(), a.when.id(), unit.format(Some(a.limit_c as f32))))).collect(),
                 analysis: self.session.measurements_generation(),
@@ -118,6 +120,8 @@ impl App {
             // One row per measurement at the pane's width: long values are cut (whole on hover) rather than
             // widening the pane, which would re-fit the picture under the pointer while a box is dragged.
             let readings = self.session.readings();
+            // Each one's share at risk of mould or condensation, with the inside climate.
+            let at_risk = self.session.risk_shares();
             // The measurements' size on the object: each one's, and the field of view and distance it comes from.
             // Worked out only while the card shows (a large polygon's pixel count is not free).
             let sizes = self.session.sizes();
@@ -178,6 +182,9 @@ impl App {
                             unit.symbol()
                         );
                         spreads = format!("median {}  σ {} {}", bare(r.median), spread(r.std_dev), unit.symbol());
+                        if let Some(p) = at_risk.get(i).copied().flatten() {
+                            spreads += &format!("  at risk {p:.0} %");
+                        }
                         let full = format!(
                             "max {}{}  min {}{}  mean {}{}{}",
                             unit.format(Some(r.max)),
@@ -922,6 +929,7 @@ impl App {
 
         // The inside climate, given by hand: closed until one is given (it is for buildings), then open.
         let mut set_climate: Option<Value> = None;
+        let mut set_risk: Option<Value> = None;
         let mut clear_climate = false;
         if !hidden.contains(&Card::Climate) {
             let climate = doc.climate;
@@ -940,9 +948,15 @@ impl App {
                 .id_salt("climate")
                 .default_open(climate.is_some())
                 .open(open)
-                .show(ui, |ui| climate_card(ui, climate, unit, &mut set_climate, &mut clear_climate, &tk))
+                .show(ui, |ui| {
+                    let out = ClimateOut { set: &mut set_climate, risk: &mut set_risk, clear: &mut clear_climate };
+                    climate_card(ui, self.session.building(), self.session.risk_shown(), unit, out, &tk);
+                })
                 .header_response
-                .on_hover_text("The inside air for building physics: its dew point, and the relative humidity it has at each surface");
+                .on_hover_text(
+                    "The inside air for building physics: its dew point, the relative humidity it has at each surface, fRsi with the \
+                     outside air, and the surfaces at risk of mould or condensation",
+                );
         }
 
         // Camera and file.
@@ -1111,6 +1125,9 @@ impl App {
         }
         if let Some(p) = set_climate {
             self.run("climate.set", &p);
+        }
+        if let Some(p) = set_risk {
+            self.run("risk.set", &p);
         }
         if clear_climate {
             self.run("climate.clear", &Value::Null);
@@ -1498,32 +1515,36 @@ fn size_line(
     });
 }
 
-/// The Climate card: the inside air's temperature (°C) and relative humidity (%), each a field, and the dew point.
-/// Given both at once. Without one, the fields start at 20 °C and 50 %: a field changed, or Set, gives what they show.
-fn climate_card(
-    ui: &mut egui::Ui,
-    climate: Option<planck_thermogram::humidity::Climate>,
-    unit: Unit,
-    set: &mut Option<Value>,
-    clear: &mut bool,
-    tk: &theme::Tokens,
-) {
+/// What the Climate card asks for: `climate.set`'s parameters, `risk.set`'s, or `climate.clear`.
+struct ClimateOut<'a> {
+    set: &'a mut Option<Value>,
+    risk: &'a mut Option<Value>,
+    clear: &'a mut bool,
+}
+
+/// The Climate card: the inside air's temperature and relative humidity (%), each a field, and the dew point. Given
+/// both at once. Without one, the fields start at 20 °C and 50 %: a field changed, or Set, gives what they show. With
+/// one, the outside air's temperature (for fRsi), and when a surface is at risk of mould or condensation: whether those
+/// are shown, the surface humidity limit, an fRsi limit, and the critical temperature they give.
+fn climate_card(ui: &mut egui::Ui, building: Option<Building>, show: bool, unit: Unit, out: ClimateOut<'_>, tk: &theme::Tokens) {
     use planck_thermogram::humidity::{HIGHEST_C, LOWEST_C};
+    let climate = building.map(|b| b.climate);
     let (air_c, mut rh) = climate.map_or((20.0, 50.0), |c| (c.air_c, c.humidity_pct));
+    let outside_c = building.and_then(|b| b.outside_c);
     // In the unit shown; given in °C.
     let mut air = unit.from_celsius_f64(air_c);
     let range = unit.from_celsius_f64(LOWEST_C)..=unit.from_celsius_f64(HIGHEST_C);
+    let round = |v: f64| (v * 1e6).round() / 1e6;
     // What the fields show, in °C and %, if it is a climate.
     let valid = |air: f64, rh: f64| {
-        ((LOWEST_C..=HIGHEST_C).contains(&air) && rh > 0.0 && rh <= 100.0)
-            .then(|| json!({ "air": (air * 1e6).round() / 1e6, "humidity": (rh * 1e6).round() / 1e6 }))
+        ((LOWEST_C..=HIGHEST_C).contains(&air) && rh > 0.0 && rh <= 100.0).then(|| json!({ "air": round(air), "humidity": round(rh) }))
     };
     let shown = egui::Grid::new("climate").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
         ui.label("Inside air");
         let r = ui.add(
             egui::DragValue::new(&mut air)
                 .speed(0.1)
-                .range(range)
+                .range(range.clone())
                 .clamp_existing_to_range(false)
                 .max_decimals(2)
                 .suffix(format!(" {}", unit.symbol())),
@@ -1543,41 +1564,137 @@ fn climate_card(
         if (changed_air || r.changed())
             && let Some(v) = &shown
         {
-            *set = Some(v.clone());
+            // The outside temperature kept, unless it is no longer below the inside air's: then let go of.
+            let mut v = v.clone();
+            if outside_c.is_some_and(|e| air - e < planck_thermogram::building::MIN_DIFFERENCE_K)
+                && let Some(o) = v.as_object_mut()
+            {
+                o.insert("outside".to_owned(), Value::Null);
+            }
+            *out.set = Some(v);
         }
         ui.end_row();
+        // The outside air: only with an inside climate, off until switched on.
+        if let Some(c) = climate {
+            ui.label("Outside air");
+            ui.horizontal(|ui| {
+                let mut on = outside_c.is_some();
+                if named(ui.checkbox(&mut on, ""), "Give the outside air temperature")
+                    .on_hover_text("The outside air's temperature, for each surface's temperature factor fRsi")
+                    .changed()
+                {
+                    // Switched on at 0 °C, or below the inside air's where that is colder.
+                    let e = on.then(|| 0.0_f64.min(c.air_c - 10.0).max(LOWEST_C));
+                    *out.set = Some(json!({ "air": c.air_c, "humidity": c.humidity_pct, "outside": e }));
+                }
+                if let Some(e) = outside_c {
+                    let mut v = unit.from_celsius_f64(e);
+                    let r = ui.add(
+                        egui::DragValue::new(&mut v)
+                            .speed(0.1)
+                            .range(range.clone())
+                            .clamp_existing_to_range(false)
+                            .max_decimals(2)
+                            .suffix(format!(" {}", unit.symbol())),
+                    );
+                    let r = named(r, "Outside air temperature").on_hover_text("The outside air's temperature, at least 1 K below the inside air's");
+                    let e = unit.to_celsius_f64(v);
+                    if r.changed() && c.air_c - e >= planck_thermogram::building::MIN_DIFFERENCE_K && e >= LOWEST_C {
+                        *out.set = Some(json!({ "air": c.air_c, "humidity": c.humidity_pct, "outside": round(e) }));
+                    }
+                }
+            });
+            ui.end_row();
+        }
         shown
     });
-    match climate {
-        Some(c) => {
-            ui.horizontal(|ui| {
-                let text = match c.dew_point_c() {
-                    #[allow(clippy::cast_possible_truncation)] // shown as a temperature is
-                    Some(d) => format!("Dew point {}", unit.format(Some(d as f32))),
-                    None => planck_engine::climate::dew_point_text(&c).replacen("dew point", "Dew point", 1),
-                };
-                ui.label(text);
-                if named(ui.small_button("✕"), "Remove the inside climate").on_hover_text("Remove the inside climate").clicked() {
-                    *clear = true;
-                }
-            });
-            ui.label(
-                egui::RichText::new("The surface humidity under the pointer is shown in the status bar; formulas read dewPoint and .surfaceRh")
-                    .color(tk.muted)
-                    .size(11.0),
-            );
+    let Some(b) = building else {
+        ui.horizontal(|ui| {
+            let given = ui.add_enabled(shown.inner.is_some(), egui::Button::new("Set")).on_hover_text("Give the inside air as the fields show it");
+            if named(given, "Set the inside climate").clicked() {
+                *out.set = shown.inner.clone();
+            }
+            ui.label(egui::RichText::new("the inside air, to see the dew point and each surface's humidity").color(tk.muted).size(11.0));
+        });
+        return;
+    };
+    let c = b.climate;
+    ui.horizontal(|ui| {
+        let text = match c.dew_point_c() {
+            #[allow(clippy::cast_possible_truncation)] // shown as a temperature is
+            Some(d) => format!("Dew point {}", unit.format(Some(d as f32))),
+            None => planck_engine::climate::dew_point_text(&c).replacen("dew point", "Dew point", 1),
+        };
+        ui.label(text);
+        if named(ui.small_button("✕"), "Remove the inside climate").on_hover_text("Remove the inside climate").clicked() {
+            *out.clear = true;
         }
-        None => {
-            ui.horizontal(|ui| {
-                let given =
-                    ui.add_enabled(shown.inner.is_some(), egui::Button::new("Set")).on_hover_text("Give the inside air as the fields show it");
-                if named(given, "Set the inside climate").clicked() {
-                    *set = shown.inner.clone();
-                }
-                ui.label(egui::RichText::new("the inside air, to see the dew point and each surface's humidity").color(tk.muted).size(11.0));
-            });
-        }
+    });
+    if let Some(f) = b.frsi_min() {
+        ui.label(format!("Minimum fRsi {f:.2}")).on_hover_text(format!(
+            "EN ISO 13788's minimum temperature factor for this climate: the fRsi of a surface at {} % surface humidity",
+            b.limits.humidity_pct
+        ));
     }
+    // When a surface is at risk.
+    ui.add_space(4.0);
+    let mut on = show;
+    let r = ui.horizontal(|ui| {
+        let r = named(ui.checkbox(&mut on, "Show surfaces at risk"), "Show the surfaces at risk");
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        let [cr, cg, cb] = planck_thermogram::palette::RISK_COLOUR;
+        ui.painter().rect_filled(dot, 2.0, egui::Color32::from_rgb(cr, cg, cb));
+        r
+    });
+    if r.inner.on_hover_text("Mark the surfaces at or below the critical temperature on the picture, in cyan").changed() {
+        *out.risk = Some(json!({ "show": on }));
+    }
+    egui::Grid::new("risk").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+        ui.label("Humidity limit");
+        let mut h = b.limits.humidity_pct;
+        let r = ui.add(egui::DragValue::new(&mut h).speed(0.5).range(50.0..=100.0).max_decimals(1).suffix(" %"));
+        if named(r, "Surface humidity limit")
+            .on_hover_text(
+                "A surface where the inside air reaches this relative humidity is at risk: 80 % for mould (EN ISO 13788), 100 % the dew point",
+            )
+            .changed()
+        {
+            *out.risk = Some(json!({ "humidity": round(h) }));
+        }
+        ui.end_row();
+        ui.label("fRsi limit");
+        ui.horizontal(|ui| {
+            let mut on = b.limits.frsi.is_some();
+            let r = ui.add_enabled(outside_c.is_some(), egui::Checkbox::new(&mut on, ""));
+            if named(r, "Give an fRsi limit")
+                .on_hover_text("A surface whose fRsi is at or below this is at risk too (needs the outside air)")
+                .changed()
+            {
+                *out.risk = Some(json!({ "frsi": on.then_some(0.7) }));
+            }
+            if let Some(mut f) = b.limits.frsi {
+                let r = ui.add_enabled(outside_c.is_some(), egui::DragValue::new(&mut f).speed(0.005).range(0.01..=0.99).max_decimals(3));
+                if named(r, "fRsi limit").changed() {
+                    *out.risk = Some(json!({ "frsi": round(f) }));
+                }
+            }
+        });
+        ui.end_row();
+    });
+    let text = match b.critical_c() {
+        #[allow(clippy::cast_possible_truncation)] // shown as a temperature is
+        Some(t) => format!("At risk at or below {} ({})", unit.format(Some(t as f32)), planck_engine::climate::criteria_text(&b)),
+        None => "No surface temperature is at risk with these limits".to_owned(),
+    };
+    ui.label(text);
+    ui.label(
+        egui::RichText::new(
+            "The surface humidity and fRsi under the pointer are shown in the status bar, each measurement's share at risk in its \
+             row; formulas read dewPoint, outsideAir, .surfaceRh, .frsi and .atRisk",
+        )
+        .color(tk.muted)
+        .size(11.0),
+    );
 }
 
 impl App {

@@ -147,6 +147,12 @@ pub struct Doc {
     pub size: size::SizeSet,
     /// The inside air given by hand: its dew point and surface humidity (`docs/building.md`).
     pub climate: Option<planck_thermogram::humidity::Climate>,
+    /// The outside air's temperature given by hand, °C, for fRsi (only with a climate).
+    pub outside_c: Option<f64>,
+    /// When a surface is at risk of mould or condensation (only meaningful with a climate).
+    pub limits: planck_thermogram::building::Limits,
+    /// The surfaces at risk shown on the picture.
+    pub show_risk: bool,
     /// The emissivity mask ([`masks`]): regions read with their own parameters, under the measurements' local ones,
     /// giving no readings of their own (none to start with). Each is held as a measurement with parameters.
     pub mask: Vec<Measurement>,
@@ -203,6 +209,9 @@ impl Doc {
             thresholds: Vec::new(),
             size: size::SizeSet::default(),
             climate: None,
+            outside_c: None,
+            limits: planck_thermogram::building::Limits::default(),
+            show_risk: false,
             mask: Vec::new(),
             notes: String::new(),
             report: None,
@@ -448,6 +457,8 @@ pub struct Session {
     /// The measurements' readings and their uncertainties, kept until what they depend on changes (the viewer asks
     /// for them every frame; a large polygon costs a scan of its edges).
     readings: std::cell::RefCell<ReadingsCache>,
+    /// Each measurement's share at risk ([`Session::risk_shares`]), with what it was worked out for.
+    risk: std::cell::RefCell<Option<climate::RiskCache>>,
     /// Where each measurement's parameters come from ([`Session::provenances`]), with what it depends on.
     pub(crate) provenance: std::cell::RefCell<Option<(ReadingsKey, Provenances)>>,
     /// The images recomputed with measurements' own parameters, kept so moving a measurement or drawing a profile
@@ -501,6 +512,7 @@ impl Session {
             replaced: 0,
             status: String::new(),
             readings: std::cell::RefCell::default(),
+            risk: std::cell::RefCell::default(),
             provenance: std::cell::RefCell::default(),
             own: std::cell::RefCell::default(),
             picture: std::cell::RefCell::default(),
@@ -1838,6 +1850,7 @@ impl Session {
             below: self.view.below,
             above: self.view.above,
             isotherm: self.view.isotherm,
+            risk: self.shown_risk(),
             edges: 0.0,
             geometry: None,
             edge_plane: None,
@@ -1862,6 +1875,7 @@ impl Session {
         };
         let geometry = self.geometry();
         let breaks = self.breaks();
+        let risk = self.shown_risk();
         let View { mode, edges, palette, range, interpolate, .. } = self.view;
         let Some(doc) = self.doc.as_mut() else { return Ok(false) };
         if !doc.stale && doc.composite.is_some() {
@@ -1891,6 +1905,7 @@ impl Session {
                 below: None,
                 above: None,
                 isotherm: None,
+                risk: None,
                 edges: 0.0,
                 geometry: None,
                 edge_plane: None,
@@ -1905,6 +1920,7 @@ impl Session {
                 below: self.view.below,
                 above: self.view.above,
                 isotherm: self.view.isotherm,
+                risk,
                 edges: if mode == Mode::Visible { 0.0 } else { edges },
                 geometry,
                 edge_plane: doc.edge_plane.as_ref(),

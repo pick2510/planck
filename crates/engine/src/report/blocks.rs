@@ -340,7 +340,7 @@ fn colour_bar(s: &Session, c: &mut Canvas, r: Rect) {
     let lut = v.palette.lut_for(&doc.t);
     let (lo, hi) = v.range;
     let breaks = s.breaks();
-    let scale = Scale::new(&lut, lo, hi, &breaks).with_transparent(v.below, v.above).with_isotherm(v.isotherm);
+    let scale = Scale::new(&lut, lo, hi, &breaks).with_transparent(v.below, v.above).with_isotherm(v.isotherm).with_risk(s.shown_risk());
     // Placed coldest to hottest (left to right, bottom to top) even for a range set high to low: the colours then
     // run the other way, as the reversed palette gives them.
     let (lo, hi) = (lo.min(hi), lo.max(hi));
