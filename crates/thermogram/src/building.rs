@@ -113,8 +113,10 @@ impl Building {
 
     /// The minimum temperature factor, worked out as EN ISO 13788 does: the fRsi of a surface at the humidity limit,
     /// with these inside and outside temperatures (above 1 where the inside air is more humid than the limit); `None`
-    /// without the outside temperature, or a temperature at the limit.
+    /// without the outside temperature, or a temperature at the limit in the formula's range (one past its top is
+    /// only known to be at least 50 °C).
     pub fn frsi_min(&self) -> Option<f64> {
-        self.frsi(self.humidity_critical_c()?)
+        let t = self.humidity_critical_c().filter(|&t| t < HIGHEST_C)?;
+        self.frsi(t)
     }
 }

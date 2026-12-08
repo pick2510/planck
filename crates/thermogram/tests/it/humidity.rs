@@ -128,6 +128,9 @@ fn frsi_and_the_critical_temperature() {
     // Without the outside temperature, no fRsi, and the fRsi limit gives nothing.
     let inside = Building { outside_c: None, ..high };
     assert_eq!((inside.frsi(10.0), inside.frsi_min(), inside.critical_c()), (None, None, Some(crit)));
+    // Saturated hot air past the formula's top: everything at risk, no minimum fRsi to tell.
+    let sauna = Building { climate: Climate::new(40.0, 100.0).unwrap(), outside_c: Some(0.0), limits: Limits::new(50.0, None).unwrap() };
+    assert_eq!((sauna.critical_c(), sauna.frsi_min()), (Some(HIGHEST_C), None));
     // Refused.
     assert!(Limits::new(49.0, None).is_err() && Limits::new(100.5, None).is_err() && Limits::new(f64::NAN, None).is_err());
     assert!(Limits::new(80.0, Some(1.0)).is_err() && Limits::new(80.0, Some(0.0)).is_err() && Limits::new(80.0, Some(f64::NAN)).is_err());
