@@ -3462,3 +3462,33 @@ fn an_imported_emissivity_image_is_shown_in_the_mask_section_and_removed_there()
     h.run_steps(3);
     h.get_by_label("Import emissivity image…");
 }
+
+#[test]
+fn in_a_browser_an_emissivity_image_comes_from_the_page_s_picker() {
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.state_mut().open_files(vec![("flir_c2.jpg".to_owned(), std::fs::read(testfile("flir_c2.jpg")).unwrap())]);
+    settle(&mut h);
+    for card in ["image", "histogram", "measurements"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    h.run_steps(2);
+    h.get_by_label("Emissivity mask").click();
+    h.run_steps(3);
+    // The same control as on the desktop: it asks the page for its picker, nothing imported by itself.
+    h.get_by_label("Import emissivity image…").click();
+    h.run_steps(2);
+    assert!(h.state_mut().take_emissivity_request());
+    assert!(!h.state_mut().take_emissivity_request(), "asked once");
+    let (w, ht) = {
+        let t = &h.state().session().doc().unwrap().t;
+        (t.width(), t.height())
+    };
+    let rows: Vec<String> = (0..ht).map(|_| vec!["0.5"; w].join(";")).collect();
+    h.state_mut().import_emissivity("walls.csv", rows.join("\n").as_bytes());
+    h.run_steps(3);
+    assert_eq!(h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.as_str()), Some("walls.csv"));
+    // A file of another size: said so, nothing changed.
+    h.state_mut().import_emissivity("small.csv", b"0.5;0.5\n0.5;0.5");
+    assert!(h.state().session().status.contains("2×2 pixels"), "{}", h.state().session().status);
+    assert_eq!(h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.as_str()), Some("walls.csv"));
+}

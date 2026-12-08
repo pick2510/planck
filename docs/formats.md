@@ -272,8 +272,9 @@ thermal image, rows from the top.
   comma), the values taken as they are. A line of empty fields only is skipped, as there: write `NaN` or 0 for a row
   without emissivities.
 
-`NaN`, an empty field and 0 are pixels without an emissivity (the image's is taken); any other value must be above 0
-and at most 1. These are planck's conventions.
+`NaN`, an empty field and 0 are pixels without an emissivity (the image's is taken); any other value must be from 0.01
+to 1, as a local emissivity (in an 8-bit image, 3 is the lowest: 0.012). An image of another size than the thermal
+image is refused before its pixels are decoded. These are planck's conventions.
 
 ## Measurement statistics
 

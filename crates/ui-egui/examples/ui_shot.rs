@@ -14,7 +14,7 @@
 //! | Step | Does |
 //! |---|---|
 //! | `{"open": "path"}` | opens a file as the Open dialog does (relative to the script's folder); in browser mode, that one file as the page's picker gives it (by name and bytes, no folder to browse) |
-//! | `{"cmd": "id", "params": {…}}` | runs a command by id: the engine's (`planck-cli commands`) or the window's (`ui.*`); a relative `path` among its parameters that names a file beside the script is taken from there (one it writes stays relative to the current folder) |
+//! | `{"cmd": "id", "params": {…}}` | runs a command by id: the engine's (`planck-cli commands`) or the window's (`ui.*`); for a command that reads a file (`file.open`, `analysis.apply`, `measure.compare`, `mask.importEmissivity`), a relative `path` is taken from the script's folder (one a command writes stays relative to the current folder) |
 //! | `{"settle": true}` | draws frames until the folder search, the parallax fit and the strip's thumbnails are done |
 //! | `{"steps": n}` | draws `n` frames |
 //! | `{"click": "label", "role": "button", "right": false}` | clicks the control with that accessible label (role optional: `button` or `tab`), with the primary button or the right one (in its middle) |
@@ -218,9 +218,10 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
         let id = id.as_str().ok_or_else(|| Failure::Script("cmd takes a command id".to_owned()))?;
         let mut params = step.get("params").cloned().unwrap_or(Value::Null);
         // A file the script reads, beside the script wherever it is run from; one it writes stays where it was.
-        if let Some(Value::String(p)) = params.get_mut("path")
+        let reads = matches!(id, "file.open" | "analysis.apply" | "measure.compare" | "mask.importEmissivity");
+        if reads
+            && let Some(Value::String(p)) = params.get_mut("path")
             && Path::new(p.as_str()).is_relative()
-            && base.join(p.as_str()).is_file()
         {
             *p = base.join(p.as_str()).to_string_lossy().into_owned();
         }

@@ -951,6 +951,13 @@ fn hostile_input_sweep_never_panics() {
         enc.write_image::<tiff::encoder::colortype::Gray32Float>(3, 2, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
     }
     inputs.push(tiff);
+    // Emissivity images: an 8-bit PNG and a CSV (the TIFF above too).
+    let mut png = Vec::new();
+    image::GrayImage::from_fn(3, 2, |x, _| image::Luma([100 + x as u8]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    inputs.push(png);
+    inputs.push(b"0.5;0.6;NaN\n0.7;0;0.9\n".to_vec());
     let mut seed = 0x2545_f491_4f6c_dd1du64;
     let mut next = || {
         seed ^= seed << 13;
@@ -970,6 +977,8 @@ fn hostile_input_sweep_never_panics() {
         }
         for case in cases {
             let result = catch_unwind(AssertUnwindSafe(|| {
+                let _ = planck_thermogram::emissivity::read(&case, "e", (3, 2));
+                let _ = planck_thermogram::emissivity::read(&case, "e.csv", (3, 2));
                 if let Ok(t) = Thermogram::from_bytes(&case) {
                     let _ = t.stats();
                     for m in &t.measurements {

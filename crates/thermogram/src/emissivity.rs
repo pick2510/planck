@@ -9,7 +9,8 @@
 //!   lines, a decimal comma).
 //!
 //! A pixel without an emissivity (an empty field or `NaN`, or 0) is read with the image's. Any other value must be
-//! above 0 and at most 1; an image with a value outside that is refused, saying how many and where the first is.
+//! from [`LOWEST`] to 1, as a local emissivity; an image with a value outside that is refused, saying how many and
+//! where the first is. An image of a size other than the one asked for is refused before its pixels are decoded.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -18,6 +19,9 @@ use tiff::decoder::{Decoder, DecodingResult, Limits};
 
 use crate::radiometry::Converter;
 use crate::{Error, MAX_FILE_LEN, Result, Thermogram, Unit, checked_pixels};
+
+/// The lowest emissivity a pixel may have, as for a measurement's local one.
+pub const LOWEST: f32 = 0.01;
 
 /// One emissivity per pixel, row by row; `NaN` where the image's is taken.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,8 +32,8 @@ pub struct EmissivityImage {
 }
 
 impl EmissivityImage {
-    /// An emissivity image of `values`, row by row: each `NaN` (the image's emissivity) or above 0 and at most 1. A
-    /// 0 is taken as `NaN`.
+    /// An emissivity image of `values`, row by row: each `NaN` (the image's emissivity) or from [`LOWEST`] to 1. A 0 is
+    /// taken as `NaN`.
     pub fn new(width: usize, height: usize, mut values: Vec<f32>) -> Result<Self> {
         let n = checked_pixels(width, height)?;
         if values.len() != n {
@@ -40,7 +44,7 @@ impl EmissivityImage {
         for (i, v) in values.iter_mut().enumerate() {
             if *v == 0.0 {
                 *v = f32::NAN;
-            } else if !v.is_nan() && !(*v > 0.0 && *v <= 1.0) {
+            } else if !v.is_nan() && !(LOWEST..=1.0).contains(v) {
                 bad += 1;
                 first.get_or_insert((i, *v));
             }
@@ -48,7 +52,7 @@ impl EmissivityImage {
         if let Some((i, v)) = first {
             let w = width.max(1);
             return Err(Error::Malformed(format!(
-                "{bad} pixel{} with an emissivity that is not above 0 and at most 1 (the first at x {}, y {}: {v})",
+                "{bad} pixel{} with an emissivity outside {LOWEST}–1 (the first at x {}, y {}: {v})",
                 if bad == 1 { "" } else { "s" },
                 i % w,
                 i / w
@@ -72,26 +76,32 @@ impl EmissivityImage {
         if x >= self.width || y >= self.height {
             return None;
         }
-        self.values.get(y * self.width + x).copied().filter(|v| v.is_finite())
+        self.values.get(y.checked_mul(self.width)?.checked_add(x)?).copied().filter(|v| v.is_finite())
     }
 }
 
-/// Reads an emissivity image; `name` (the file's name) tells CSV from an image by its extension (`.csv`, `.txt`),
-/// else the content tells TIFF from PNG.
-pub fn read(data: &[u8], name: &str) -> Result<EmissivityImage> {
+/// Reads an emissivity image of `size` (width, height: the thermogram's); `name` (the file's name) tells CSV from an
+/// image by its extension (`.csv`, `.txt`), else the content tells TIFF from PNG.
+pub fn read(data: &[u8], name: &str, size: (usize, usize)) -> Result<EmissivityImage> {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".csv") || lower.ends_with(".txt") {
         let r = crate::compare::read_csv(data, Unit::Celsius)?;
+        sized((r.width, r.height), size)?;
         return EmissivityImage::new(r.width, r.height, r.celsius);
     }
     match data.get(..4) {
-        Some(b"II*\0" | b"MM\0*") => read_tiff(data),
-        Some([0x89, b'P', b'N', b'G']) => read_png(data),
+        Some(b"II*\0" | b"MM\0*") => read_tiff(data, size),
+        Some([0x89, b'P', b'N', b'G']) => read_png(data, size),
         _ => Err(Error::NotThermal("not an emissivity image: use a single-band TIFF, a grayscale PNG or a CSV file".to_owned())),
     }
 }
 
-fn read_tiff(data: &[u8]) -> Result<EmissivityImage> {
+/// An image of `found` pixels is the `wanted` size.
+fn sized(found: (usize, usize), wanted: (usize, usize)) -> Result<()> {
+    if found == wanted { Ok(()) } else { Err(Error::Malformed(format!("{}×{} pixels; the image is {}×{}", found.0, found.1, wanted.0, wanted.1))) }
+}
+
+fn read_tiff(data: &[u8], size: (usize, usize)) -> Result<EmissivityImage> {
     let err = |e: tiff::TiffError| Error::Image(format!("TIFF: {e}"));
     if crate::plain::is_uncertainty_map(Cursor::new(data)) {
         return Err(Error::NotThermal("this TIFF is planck's uncertainty map, not emissivities".to_owned()));
@@ -101,6 +111,8 @@ fn read_tiff(data: &[u8]) -> Result<EmissivityImage> {
     let mut decoder = Decoder::new(Cursor::new(data)).map_err(err)?.with_limits(limits);
     let (w, h) = decoder.dimensions().map_err(err)?;
     let (width, height) = (crate::bytes::us(w), crate::bytes::us(h));
+    // Before its pixels are decoded: a small file may declare a huge image.
+    sized((width, height), size)?;
     checked_pixels(width, height)?;
     match decoder.colortype().map_err(err)? {
         tiff::ColorType::Gray(_) => {}
@@ -117,7 +129,14 @@ fn read_tiff(data: &[u8]) -> Result<EmissivityImage> {
     EmissivityImage::new(width, height, values)
 }
 
-fn read_png(data: &[u8]) -> Result<EmissivityImage> {
+fn read_png(data: &[u8], size: (usize, usize)) -> Result<EmissivityImage> {
+    // The size its header declares (IHDR, first), before its pixels are decoded.
+    let be = |at: usize| data.get(at..at + 4).and_then(|b| <[u8; 4]>::try_from(b).ok()).map(u32::from_be_bytes);
+    if data.get(12..16) == Some(b"IHDR")
+        && let (Some(w), Some(h)) = (be(16), be(20))
+    {
+        sized((crate::bytes::us(w), crate::bytes::us(h)), size)?;
+    }
     let (width, height, values): (u32, u32, Vec<f32>) = match crate::flir::decode_image(data)? {
         image::DynamicImage::ImageLuma8(g) => (g.width(), g.height(), g.into_raw().into_iter().map(|e| f32::from(e) / f32::from(u8::MAX)).collect()),
         image::DynamicImage::ImageLuma16(g) => {
@@ -125,7 +144,9 @@ fn read_png(data: &[u8]) -> Result<EmissivityImage> {
         }
         _ => return Err(Error::NotThermal("PNG is not grayscale (8 or 16 bits, without alpha)".to_owned())),
     };
-    EmissivityImage::new(crate::bytes::us(width), crate::bytes::us(height), values)
+    let (width, height) = (crate::bytes::us(width), crate::bytes::us(height));
+    sized((width, height), size)?;
+    EmissivityImage::new(width, height, values)
 }
 
 impl Thermogram {

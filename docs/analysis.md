@@ -272,8 +272,8 @@ pixel.
   and `values`, each pixel's emissivity row by row from the top as a 32-bit float, little-endian (`NaN` where the
   image's is taken), the whole compressed with zlib (RFC 1950) and written in base64 (RFC 4648, with padding). The
   analysis holds it whole, so it reopens on another machine without the file it came from. Read back, it is checked
-  as an import is: the image's size, values that are `NaN` or above 0 and at most 1, at least one pixel with one, and
-  a radiometric file; anything else, or values that don't unpack to exactly one per pixel, is refused.
+  as an import is: the image's size, values that are `NaN`, 0 (taken as `NaN`) or from 0.01 to 1, at least one pixel
+  with one, and a radiometric file; anything else, or values that don't unpack to exactly one per pixel, is refused.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that is not finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that

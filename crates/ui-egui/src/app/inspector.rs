@@ -593,7 +593,7 @@ impl App {
         let mut own_edit: Option<Value> = None;
         // A command for the emissivity mask: its id and parameters.
         let mut mask_edit: Option<(&str, Value)> = None;
-        // Import an emissivity image (the desktop's file dialog, after the frame's drawing).
+        // Import an emissivity image (a file dialog or the page's picker, after the frame's drawing).
         let mut import_emissivity = false;
         if let Some(r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) {
             let shown = card(ui, "Parameters", hidden, focus_params, |ui| {
@@ -815,20 +815,18 @@ impl App {
                                     Some((lo, hi)) => format!("ε {lo:.3} – {hi:.3}"),
                                     None => String::new(),
                                 };
-                                let n = e.image.width * e.image.height;
+                                let n = e.image.width.saturating_mul(e.image.height);
                                 ui.label(egui::RichText::new(format!("{} of {n} pixels, {range}", e.image.given())).color(tk.muted).size(11.0));
                             }
-                            // The desktop's file dialog: the browser has none.
                             None => {
-                                import_emissivity = !cfg!(target_arch = "wasm32")
-                                    && ui
-                                        .button("Import emissivity image…")
-                                        .on_hover_text(
-                                            "One emissivity per pixel, from a single-band TIFF, a grayscale PNG or a CSV file \
+                                import_emissivity = ui
+                                    .button("Import emissivity image…")
+                                    .on_hover_text(
+                                        "One emissivity per pixel, from a single-band TIFF, a grayscale PNG or a CSV file \
                                              of the image's size; under the mask's regions and the measurements' local \
                                              parameters",
-                                        )
-                                        .clicked();
+                                    )
+                                    .clicked();
                             }
                         }
                         egui::Grid::new("mask").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
@@ -1089,12 +1087,9 @@ impl App {
         if let Some((id, p)) = mask_edit {
             self.run(id, &p);
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if import_emissivity {
             self.import_emissivity_dialog();
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = import_emissivity;
         if let Some(i) = remove {
             self.remove_measurement(i);
         }

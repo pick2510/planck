@@ -120,7 +120,7 @@ fn an_image_that_does_not_fit_is_refused() {
     // A value out of range, with where.
     let bad = csv(&dir, "bad.csv", |x, y| if (x, y) == (7, 3) || (x, y) == (9, 4) { 1.5 } else { 0.9 });
     let e = import(&mut s, bad).unwrap_err();
-    assert!(e.contains("2 pixels with an emissivity that is not above 0 and at most 1 (the first at x 7, y 3: 1.5)"), "{e}");
+    assert!(e.contains("2 pixels with an emissivity outside 0.01–1 (the first at x 7, y 3: 1.5)"), "{e}");
     // Nothing given.
     assert!(import(&mut s, csv(&dir, "none.csv", |_, _| 0.0)).unwrap_err().contains("gives no pixel an emissivity"));
     assert!(s.doc().unwrap().emissivity.is_none());

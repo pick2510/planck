@@ -48,12 +48,18 @@ impl Session {
     /// Imports the emissivity image at `path` (a single-band TIFF, a grayscale PNG or a CSV file) for the open file,
     /// in place of one imported before. It must be the image's size, and the file radiometric.
     pub fn import_emissivity(&mut self, path: &Path) -> Result<String, String> {
+        radiometric(self.doc.as_ref().ok_or("no file is open")?)?;
+        let data = crate::read_regular_capped(path)?;
+        self.import_emissivity_bytes(&crate::file_name(path), &data)
+    }
+
+    /// Imports an emissivity image from its bytes, as [`Session::import_emissivity`] does from a file: `name` (the
+    /// file's) tells a CSV file by its extension. The browser's page hands a picked file over so.
+    pub fn import_emissivity_bytes(&mut self, name: &str, data: &[u8]) -> Result<String, String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         radiometric(doc)?;
-        let data = crate::read_regular_capped(path)?;
-        let name = crate::file_name(path);
-        let image = emissivity::read(&data, &name).map_err(|e| format!("{name}: {e}"))?;
-        let e = fits(doc, Emissivities::new(name, image))?;
+        let image = emissivity::read(data, name, (doc.t.width(), doc.t.height())).map_err(|e| format!("{name}: {e}"))?;
+        let e = fits(doc, Emissivities::new(name.to_owned(), image))?;
         let text = describe(&e);
         self.doc_mut()?.emissivity = Some(Arc::new(e));
         self.follow_picture();
@@ -71,7 +77,7 @@ impl Session {
 
 /// What an emissivity image gives, for a status: "Emissivity image walls.tif: 1 200 of 4 800 pixels, 0.30 to 0.95".
 pub fn describe(e: &Emissivities) -> String {
-    let n = e.image.width * e.image.height;
+    let n = e.image.width.saturating_mul(e.image.height);
     let range = match e.image.range() {
         Some((lo, hi)) if lo == hi => format!(", {lo:.3}"),
         Some((lo, hi)) => format!(", {lo:.3} to {hi:.3}"),

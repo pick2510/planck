@@ -105,6 +105,8 @@ struct Inbox {
     reading: Vec<(String, Vec<u8>)>,
     /// Files that couldn't be read, and why.
     problems: Vec<String>,
+    /// An emissivity image picked for the file shown, by name, read and waiting to be imported.
+    emissivity: Option<(String, Vec<u8>)>,
 }
 
 /// The viewer, with the files the browser has read for it.
@@ -166,12 +168,15 @@ impl eframe::App for WebApp {
                 ctx.request_repaint();
             });
         }
-        let (files, problems) = {
+        let (files, problems, emissivity) = {
             let mut inbox = self.inbox.borrow_mut();
-            (inbox.files.take(), std::mem::take(&mut inbox.problems))
+            (inbox.files.take(), std::mem::take(&mut inbox.problems), inbox.emissivity.take())
         };
         if let Some(files) = files {
             self.app.open_files(files);
+        }
+        if let Some((name, bytes)) = emissivity {
+            self.app.import_emissivity(&name, &bytes);
         }
         if !problems.is_empty() {
             self.app.report(format!("error: {}", problems.join("; ")));
@@ -181,6 +186,11 @@ impl eframe::App for WebApp {
         self.unsaved.set(self.app.session().unsaved());
         if self.app.take_open_request()
             && let Err(e) = self.pick()
+        {
+            self.app.report(format!("error: the file picker didn't open: {e}"));
+        }
+        if self.app.take_emissivity_request()
+            && let Err(e) = self.pick_emissivity()
         {
             self.app.report(format!("error: the file picker didn't open: {e}"));
         }
@@ -338,6 +348,50 @@ impl WebApp {
                     }
                 }
                 deliver(&inbox, ticket, problems, thermogram);
+                ctx.request_repaint();
+            });
+        });
+        input.add_event_listener_with_callback("change", handler.as_ref().unchecked_ref()).map_err(js)?;
+        input.add_event_listener_with_callback("cancel", handler.as_ref().unchecked_ref()).map_err(js)?;
+        // Hidden in the page until a choice is made (some browsers drop a detached input's choice).
+        input.set_hidden(true);
+        document.body().ok_or("no page body")?.append_child(&input).map_err(js)?;
+        input.click();
+        self.picker = Some((input, handler));
+        Ok(())
+    }
+}
+
+impl WebApp {
+    /// Shows the browser's file picker for one emissivity image (a TIFF, PNG or CSV file); the file chosen is read and
+    /// imported for the file shown (`App::import_emissivity`).
+    fn pick_emissivity(&mut self) -> Result<(), String> {
+        let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
+        if let Some((old, _)) = self.picker.take() {
+            old.remove();
+        }
+        let input: web_sys::HtmlInputElement = document.create_element("input").map_err(js)?.dyn_into().map_err(|_| "not an input".to_owned())?;
+        input.set_type("file");
+        input.set_accept(".tif,.tiff,.png,.csv,.txt");
+        let (inbox, ctx, input_) = (Rc::clone(&self.inbox), self.ctx.clone(), input.clone());
+        // One handler for a choice and for cancelling; it is freed with the next pick.
+        let handler = Handler::new(move |event: web_sys::Event| {
+            input_.remove();
+            if event.type_() != "change" {
+                return;
+            }
+            let Some(f) = input_.files().and_then(|l| l.get(0)) else { return };
+            let (inbox, ctx) = (Rc::clone(&inbox), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let name = f.name();
+                if f.size() > MAX_FILE_LEN as f64 {
+                    inbox.borrow_mut().problems.push(format!("{name} is larger than {} MB", MAX_FILE_LEN / (1024 * 1024)));
+                } else {
+                    match wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await {
+                        Ok(buffer) => inbox.borrow_mut().emissivity = Some((name, js_sys::Uint8Array::new(&buffer).to_vec())),
+                        Err(e) => inbox.borrow_mut().problems.push(format!("{name}: could not be read ({})", js(e))),
+                    }
+                }
                 ctx.request_repaint();
             });
         });

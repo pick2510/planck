@@ -333,6 +333,9 @@ impl std::ops::Deref for ReadBy<'_> {
 /// What an [`Own`] depends on: the file opened, its parameters, the measurement's own, and the uncertainties given.
 type OwnKey = (u64, Option<String>, String, Vec<(uncertainty::Input, f64)>);
 
+/// What the image read with the emissivity image depends on: the file opened, its parameters and the image's id.
+type ByEmissivityKey = (u64, Option<String>, u64);
+
 /// What the [`Picture`] depends on: the file opened, its parameters, the measurements whose local parameters act
 /// (with their places in the list, in order), the uncertainties given, and the emissivity image (its values'
 /// fingerprint).
@@ -437,6 +440,9 @@ pub struct Session {
     /// The picture last worked out, with what it depends on; `None` inside while no measurement has local
     /// parameters (the picture is the image).
     picture: std::cell::RefCell<Option<(PictureKey, Option<Arc<Picture>>)>>,
+    /// The image read with the emissivity image, for the file, its parameters and the image's values (its id): made
+    /// again only when one of those changes, not as measurements move.
+    by_emissivity: std::cell::RefCell<Option<(ByEmissivityKey, Arc<Thermogram>)>>,
     /// What the picture shown was composed from ([`Session::update_picture`]).
     drawn: Option<PictureKey>,
     /// The histogram last asked for ([`Session::histogram`]), with what it depends on.
@@ -482,6 +488,7 @@ impl Session {
             provenance: std::cell::RefCell::default(),
             own: std::cell::RefCell::default(),
             picture: std::cell::RefCell::default(),
+            by_emissivity: std::cell::RefCell::default(),
             drawn: None,
             histogram: std::cell::RefCell::default(),
             saved_lens: std::cell::RefCell::default(),
@@ -1549,9 +1556,9 @@ impl Session {
         // No uncertainties are propagated for them (one set of parameters per pixel).
         if key.4.is_some()
             && let Some(e) = doc.emissivity.as_deref()
-            && let Some(by_image) = doc.t.with_emissivity_image(&e.image)
+            && let Some(by_image) = self.by_emissivity(doc, e)
         {
-            t = by_image;
+            t = (*by_image).clone();
             sets.push(String::new());
             layers.push(None);
             owners.push((Layer::EmissivityImage, 0));
@@ -1594,6 +1601,19 @@ impl Session {
         });
         *self.picture.borrow_mut() = Some((key, picture.clone()));
         Some(picture.map_or(ReadBy::Image(&doc.t), ReadBy::Picture))
+    }
+
+    /// The image read with emissivity image `e`, kept while the file, its parameters and `e` stay ([`Session::picture`]).
+    fn by_emissivity(&self, doc: &Doc, e: &emissivity::Emissivities) -> Option<Arc<Thermogram>> {
+        let key = (self.generation, radiometry_key(doc.t.metadata.radiometry), e.id);
+        if let Some((k, t)) = self.by_emissivity.borrow().as_ref()
+            && *k == key
+        {
+            return Some(Arc::clone(t));
+        }
+        let t = Arc::new(doc.t.with_emissivity_image(&e.image)?);
+        *self.by_emissivity.borrow_mut() = Some((key, Arc::clone(&t)));
+        Some(t)
     }
 
     /// Measurement `m` is read with its local parameters (it has some, and they give an image).

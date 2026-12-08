@@ -516,7 +516,17 @@ impl Session {
             text = serde_json::to_string(&v).map_err(|e| e.to_string())?;
         }
         if text.len() as u64 >= MAX_LEN {
-            return Err(format!("the analysis is too large to save (over {} MiB): remove some measurements or formulas", MAX_LEN >> 20));
+            let image = v.get("emissivityImage").and_then(|e| e.get("values")).and_then(Value::as_str).map_or(0, str::len);
+            let mib = MAX_LEN >> 20;
+            return Err(if image as u64 * 2 >= MAX_LEN {
+                format!(
+                    "the analysis is too large to save (over {mib} MiB): its emissivity image alone takes {:.1} MiB; \
+                     import one with fewer distinct values, or remove it",
+                    image as f64 / f64::from(1u32 << 20)
+                )
+            } else {
+                format!("the analysis is too large to save (over {mib} MiB): remove some measurements or formulas")
+            });
         }
         // Saved only as it would be read back: a value the reader refuses (a range end past its bounds, a shape off
         // the image) or parameters that give no temperatures would make the whole sidecar refused.

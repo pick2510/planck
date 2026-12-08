@@ -158,6 +158,8 @@ pub struct App {
     browser: bool,
     /// In a browser: Open was asked for; the page shows its file picker.
     open_requested: bool,
+    /// In a browser: an emissivity image was asked for; the page shows its file picker for one.
+    emissivity_requested: bool,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
     /// The export whose format is being chosen, and the file it was asked for (another file closes it).
@@ -584,6 +586,7 @@ impl App {
             store,
             browser: start.browser,
             open_requested: false,
+            emissivity_requested: false,
             downloads: Vec::new(),
             export_choice: None,
             picture_format: ExportFormat::Render(RenderFormat::Png),
@@ -1437,10 +1440,33 @@ impl App {
         }
     }
 
-    /// Asks for an emissivity image for the open file and imports it (`mask.importEmissivity`); the desktop's file
-    /// dialog only.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Asks for an emissivity image for the open file and imports it: a file dialog (`mask.importEmissivity`), or in
+    /// a browser the page's picker ([`App::take_emissivity_request`], then [`App::import_emissivity`]).
     pub(super) fn import_emissivity_dialog(&mut self) {
+        if self.browser {
+            self.emissivity_requested = true;
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.import_emissivity_dialog_native();
+        }
+    }
+
+    /// In a browser: an emissivity image was asked for since the last call (the page then shows its file picker).
+    pub fn take_emissivity_request(&mut self) -> bool {
+        std::mem::take(&mut self.emissivity_requested)
+    }
+
+    /// In a browser: imports the emissivity image the page's picker read, as `mask.importEmissivity` imports a file.
+    pub fn import_emissivity(&mut self, name: &str, bytes: &[u8]) {
+        self.session.status = match self.session.import_emissivity_bytes(name, bytes) {
+            Ok(msg) => msg,
+            Err(e) => format!("error: {e}"),
+        };
+        self.follow_session();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn import_emissivity_dialog_native(&mut self) {
         let mut dialog =
             rfd::FileDialog::new().add_filter("Emissivity image", &["tif", "tiff", "png", "csv", "txt", "TIF", "TIFF", "PNG", "CSV", "TXT"]);
         if let Some(dir) = self.session.doc().and_then(|d| d.path.parent()) {
