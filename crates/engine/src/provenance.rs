@@ -160,7 +160,8 @@ pub fn text(p: &Provenance, unit: Unit) -> String {
         (false, false) => format!("Read with {}", parts.join(", ")),
     };
     if !p.partly_local.is_empty() {
-        s.push_str(&format!("; partly with the local parameters of {}", p.partly_local.join(", ")));
+        let joint = if parts.is_empty() || !any_file { ", except" } else { ", and" };
+        s.push_str(&format!("{joint} where the local parameters of {} cover it", p.partly_local.join(", ")));
     }
     s
 }

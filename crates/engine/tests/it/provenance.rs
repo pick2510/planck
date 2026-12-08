@@ -82,7 +82,10 @@ fn a_measurement_without_local_parameters_names_those_it_is_partly_read_with() {
     // Patch covers all of Pipe's pixels it shares; a measurement inside Patch only names Patch.
     s.run("measure.add", &json!({ "items": [{ "shape": "9,7,2,2", "name": "Inner" }] })).unwrap();
     assert_eq!(s.provenance(4).unwrap().partly_local, ["Patch"]);
-    assert!(text(&s.provenance(4).unwrap(), Unit::Celsius).ends_with("; partly with the local parameters of Patch"));
+    assert!(
+        text(&s.provenance(4).unwrap(), Unit::Celsius)
+            .ends_with("Read with the file's parameters, except where the local parameters of Patch cover it")
+    );
 }
 
 #[test]
