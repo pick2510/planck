@@ -993,3 +993,279 @@ fn inspect_shows_everything_an_analysis_can_hold() {
         }
     }
 }
+
+mod http {
+    //! The Streamable HTTP transport: who may talk to the server, and the session of the one that does.
+
+    use super::*;
+    use planck_mcp::http::{Http, Request, read_head, read_request};
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    const HOST: &str = "127.0.0.1:8765";
+
+    fn server(d: &Dir) -> Http {
+        let access = Access::new(&d.0.join("in"), &d.0.join("out")).unwrap();
+        Http::new(TOKEN.to_owned(), Some(vec![HOST.to_owned()]), Box::new(move || Ok(Server::new(access.clone())))).unwrap()
+    }
+
+    fn auth() -> String {
+        format!("Bearer {TOKEN}")
+    }
+
+    /// A POST of `body` with the token, the host, JSON, and `session` when given.
+    fn post(h: &mut Http, body: &Value, session: Option<&str>) -> planck_mcp::http::Response {
+        let auth = auth();
+        let mut headers = vec![("Host", HOST), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+        if let Some(id) = session {
+            headers.push(("Mcp-Session-Id", id));
+        }
+        h.handle(&Request::new("POST", "/mcp", &headers, body.to_string().as_bytes()))
+    }
+
+    fn initialize(h: &mut Http) -> String {
+        let r = post(h, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }), None);
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        r.header("Mcp-Session-Id").unwrap().to_owned()
+    }
+
+    #[test]
+    fn a_session_starts_with_initialize_and_every_request_names_it() {
+        let d = dir("http-session");
+        std::fs::create_dir_all(d.0.join("in")).unwrap();
+        std::fs::create_dir_all(d.0.join("out")).unwrap();
+        let mut h = server(&d);
+        let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+        // Before initialize, and without the session's id: refused.
+        assert_eq!(post(&mut h, &list, None).status, 400);
+        let id = initialize(&mut h);
+        let r = post(&mut h, &list, Some(&id));
+        assert_eq!(r.status, 200);
+        let reply: Value = serde_json::from_slice(&r.body).unwrap();
+        assert_eq!(reply["id"], 2);
+        assert!(reply["result"]["tools"].as_array().is_some_and(|t| !t.is_empty()));
+        // A notification: accepted, no body.
+        let n = post(&mut h, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), Some(&id));
+        assert_eq!((n.status, n.body.len()), (202, 0));
+        // A message the server can't take: an HTTP error too; an unknown method's error is the request's reply.
+        // What a message is decides its status: a request 200, a notification or a response 202, anything else
+        // 400 (with a JSON-RPC error, never reaching the session).
+        for (m, want) in [
+            (json!({ "jsonrpc": "2.0", "id": "s", "method": "ping" }), 200),
+            (json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), 202),
+            (json!({ "jsonrpc": "2.0", "id": 5, "result": {} }), 202),
+            (json!({ "jsonrpc": "2.0", "id": 5, "error": { "code": 1, "message": "x" } }), 202),
+            (json!({ "jsonrpc": "2.0", "id": null, "error": { "code": 1, "message": "x" } }), 202),
+            (json!([list]), 400),
+            (json!(5), 400),
+            (json!({}), 400),
+            (json!({ "jsonrpc": "2.0" }), 400),
+            (json!({ "jsonrpc": "2.0", "id": 5 }), 400),
+            (json!({ "jsonrpc": "2.0", "method": 5 }), 400),
+            (json!({ "jsonrpc": "2.0", "id": 1, "method": null }), 400),
+            (json!({ "jsonrpc": "2.0", "id": true, "method": "ping" }), 400),
+            (json!({ "jsonrpc": "2.0", "id": null, "method": "ping" }), 400),
+            (json!({ "jsonrpc": "2.0", "result": 1 }), 400),
+            (json!({ "jsonrpc": "2.0", "id": [1], "result": {} }), 400),
+            (json!({ "jsonrpc": "2.0", "id": 1, "result": {}, "error": {} }), 400),
+            (json!({ "jsonrpc": "2.0", "id": 5, "error": null }), 400),
+            (json!({ "jsonrpc": "2.0", "id": 5, "error": { "code": 1.5, "message": "x" } }), 400),
+            (json!({ "jsonrpc": "2.0", "id": 5, "error": { "code": 1 } }), 400),
+            (json!({ "jsonrpc": "1.0", "id": 1, "method": "ping" }), 400),
+            (json!({ "id": 1, "method": "ping" }), 400),
+        ] {
+            assert_eq!(post(&mut h, &m, Some(&id)).status, want, "{m}");
+        }
+        let r = post(&mut h, &json!({}), Some(&id));
+        let reply: Value = serde_json::from_slice(&r.body).unwrap();
+        assert!(reply["id"].is_null() && reply["error"]["code"].is_number(), "{reply}");
+        assert_eq!(post(&mut h, &json!({ "jsonrpc": "2.0", "id": 3, "method": "no/such" }), Some(&id)).status, 200);
+        // Another id: no such session.
+        assert_eq!(post(&mut h, &list, Some("other")).status, 404);
+        // initialize again: a new session, and the old one ends.
+        let again = initialize(&mut h);
+        assert_ne!(again, id);
+        assert_eq!(post(&mut h, &list, Some(&id)).status, 404);
+        assert_eq!(post(&mut h, &list, Some(&again)).status, 200);
+        // An initialize that isn't a request (an invalid id, no "jsonrpc") is refused, one the server answers with
+        // an error (params not an object) is that error, and one sent as a notification (in the session) is
+        // accepted and passed over: none starts a session, and the one there goes on.
+        for (refused, session, status) in [
+            (json!({ "jsonrpc": "2.0", "id": null, "method": "initialize", "params": {} }), None, 400),
+            (json!({ "id": 1, "method": "initialize", "params": {} }), None, 400),
+            (json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": 5 }), None, 200),
+            (json!({ "jsonrpc": "2.0", "method": "initialize", "params": {} }), Some(again.as_str()), 202),
+        ] {
+            let r = post(&mut h, &refused, session);
+            assert_eq!(r.status, status, "{refused}");
+            if status == 200 {
+                let reply: Value = serde_json::from_slice(&r.body).unwrap();
+                assert!(reply["error"]["code"].is_number(), "{reply}");
+            }
+            assert!(r.header("Mcp-Session-Id").is_none());
+            assert_eq!(h.session_id(), Some(again.as_str()));
+        }
+        assert_eq!(post(&mut h, &list, Some(&again)).status, 200);
+        // DELETE ends it: no content, and so no length.
+        let auth = auth();
+        let delete = |h: &mut Http, sid: &str| {
+            h.handle(&Request::new("DELETE", "/mcp", &[("Host", HOST), ("Authorization", &auth), ("Mcp-Session-Id", sid)], b""))
+        };
+        // A protocol version not spoken: refused for a DELETE too, and the session goes on.
+        let bad = h.handle(&Request::new(
+            "DELETE",
+            "/mcp",
+            &[("Host", HOST), ("Authorization", &auth), ("Mcp-Session-Id", &again), ("MCP-Protocol-Version", "1999-01-01")],
+            b"",
+        ));
+        assert_eq!(bad.status, 400);
+        assert_eq!(h.session_id(), Some(again.as_str()));
+        // An initialize naming a session that has ended: 404, and the one there goes on; naming the one there (or
+        // none) starts afresh.
+        let init = json!({ "jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {} });
+        assert_eq!(post(&mut h, &init, Some(&id)).status, 404);
+        assert_eq!(h.session_id(), Some(again.as_str()));
+        let r = post(&mut h, &init, Some(&again));
+        assert_eq!(r.status, 200);
+        let again = r.header("Mcp-Session-Id").unwrap().to_owned();
+        let r = delete(&mut h, &again);
+        let mut wire = Vec::new();
+        r.write_to(&mut wire).unwrap();
+        assert_eq!(r.status, 204);
+        assert!(!String::from_utf8(wire).unwrap().to_ascii_lowercase().contains("content-length"));
+        let del = |h: &mut Http, sid: &str| delete(h, sid).status;
+        assert_eq!(post(&mut h, &list, Some(&again)).status, 404);
+        assert_eq!(del(&mut h, &again), 404);
+    }
+
+    #[test]
+    fn only_the_token_holder_on_this_machine_is_answered() {
+        let d = dir("http-guard");
+        std::fs::create_dir_all(d.0.join("in")).unwrap();
+        std::fs::create_dir_all(d.0.join("out")).unwrap();
+        let mut h = server(&d);
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }).to_string();
+        let auth = auth();
+        let send = |h: &mut Http, method: &str, path: &str, headers: &[(&str, &str)]| h.handle(&Request::new(method, path, headers, body.as_bytes()));
+        let good = [("Host", HOST), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+        // No token, or another one (of the same length too): 401, and nothing starts.
+        let r = send(&mut h, "POST", "/mcp", &good[..1]);
+        assert_eq!((r.status, r.header("WWW-Authenticate")), (401, Some("Bearer")));
+        let wrong = format!("Bearer {}", TOKEN.replace('0', "1"));
+        assert_eq!(send(&mut h, "POST", "/mcp", &[("Host", HOST), ("Authorization", &wrong), ("Content-Type", "application/json")]).status, 401);
+        assert!(h.session_id().is_none());
+        // A web page (Origin), or another host name (DNS rebinding): 403, token or not.
+        assert_eq!(send(&mut h, "POST", "/mcp", &[good[0], good[1], good[2], ("Origin", "http://127.0.0.1:8765")]).status, 403);
+        assert_eq!(send(&mut h, "POST", "/mcp", &[("Host", "evil.example:8765"), good[1], good[2]]).status, 403);
+        assert_eq!(send(&mut h, "POST", "/mcp", &good[1..]).status, 403);
+        assert!(h.session_id().is_none());
+        // Elsewhere than /mcp, another method, another type, a version not spoken.
+        assert_eq!(send(&mut h, "POST", "/other", &good).status, 404);
+        assert_eq!(send(&mut h, "GET", "/mcp", &good).status, 405);
+        assert_eq!(send(&mut h, "POST", "/mcp", &[good[0], good[1], ("Content-Type", "text/plain")]).status, 415);
+        assert_eq!(send(&mut h, "POST", "/mcp", &[good[0], good[1], good[2], ("MCP-Protocol-Version", "1999-01-01")]).status, 400);
+        // All right: a session; the scheme in any case.
+        let lower = format!("bearer {TOKEN}");
+        assert_eq!(send(&mut h, "POST", "/mcp", &[good[0], ("Authorization", &lower), good[2]]).status, 200);
+        assert!(h.session_id().is_some());
+        // A short token, or one a header can't carry as given, can't guard the server.
+        assert!(planck_mcp::http::check_token(TOKEN).is_ok());
+        assert!(planck_mcp::http::check_token("short").is_err());
+        assert!(planck_mcp::http::check_token(&format!("{TOKEN} x")).is_err());
+        assert!(planck_mcp::http::check_token(&"é".repeat(planck_mcp::http::MIN_TOKEN)).is_err());
+        // Any white space after the scheme.
+        let tab = format!("Bearer\t{TOKEN}");
+        assert_eq!(send(&mut h, "POST", "/mcp", &[good[0], ("Authorization", &tab), good[2]]).status, 200);
+    }
+
+    #[test]
+    fn requests_are_read_within_their_limits() {
+        let read = |bytes: &[u8]| read_request(&mut std::io::BufReader::new(bytes));
+        let ok = read(b"POST /mcp?x=1 HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\n{}").unwrap().unwrap();
+        assert_eq!((ok.method.as_str(), ok.path.as_str(), ok.header("host"), ok.body.as_slice()), ("POST", "/mcp", Some("a"), &b"{}"[..]));
+        // Nothing sent: no request.
+        assert!(read(b"").unwrap().is_none());
+        let status = |bytes: &[u8]| read(bytes).unwrap_err().status;
+        assert_eq!(status(b"POST /mcp HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"), 411);
+        assert_eq!(status(format!("POST /mcp HTTP/1.1\r\nContent-Length: {}\r\n\r\n", planck_mcp::MAX_MESSAGE + 1).as_bytes()), 413);
+        assert_eq!(status(b"POST /mcp HTTP/1.1\r\nContent-Length: 5\r\n\r\n{}"), 400);
+        assert_eq!(status(b"not http\r\n\r\n"), 400);
+        let long = format!("POST /mcp HTTP/1.1\r\nX: {}\r\n\r\n", "a".repeat(planck_mcp::http::MAX_HEAD));
+        assert_eq!(status(long.as_bytes()), 431);
+        let many = format!("POST /mcp HTTP/1.1\r\n{}\r\n", "X: a\r\n".repeat(101));
+        assert_eq!(status(many.as_bytes()), 431);
+        // A length a proxy in front might read otherwise: not digits alone, or given twice.
+        assert_eq!(status(b"POST /mcp HTTP/1.1\r\nContent-Length: +2\r\n\r\n{}"), 400);
+        assert_eq!(status(b"POST /mcp HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}"), 400);
+        // The head alone first (checked before the body is read), then the body.
+        let mut r = std::io::BufReader::new(&b"POST /mcp HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}"[..]);
+        let mut req = planck_mcp::http::read_head(&mut r).unwrap().unwrap();
+        assert!(req.body.is_empty());
+        planck_mcp::http::read_body(&mut r, &mut req).unwrap();
+        assert_eq!(req.body, b"{}");
+        // A client too slow: 408.
+        struct Slow;
+        impl std::io::Read for Slow {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::TimedOut.into())
+            }
+        }
+        assert_eq!(read_request(&mut std::io::BufReader::new(Slow)).unwrap_err().status, 408);
+    }
+
+    #[test]
+    fn on_loopback_the_host_names_this_machine_or_the_address() {
+        use planck_mcp::http::local_hosts;
+        let hosts = local_hosts("127.0.0.2:8765".parse().unwrap()).unwrap();
+        for h in ["localhost:8765", "127.0.0.1:8765", "[::1]:8765", "127.0.0.2:8765"] {
+            assert!(hosts.iter().any(|a| a == h), "{h}: {hosts:?}");
+        }
+        assert!(!hosts.iter().any(|a| a == "localhost"), "the port is part of the name: {hosts:?}");
+        assert!(local_hosts("[::1]:8765".parse().unwrap()).unwrap().iter().any(|a| a == "[::1]:8765"));
+        // On port 80 clients leave the port out.
+        assert!(local_hosts("127.0.0.1:80".parse().unwrap()).unwrap().iter().any(|a| a == "localhost"));
+        // Elsewhere (--allow-remote) any.
+        assert!(local_hosts("192.0.2.1:8765".parse().unwrap()).is_none());
+    }
+
+    #[test]
+    fn an_initialize_with_bad_params_is_answered_before_a_session_is_made() {
+        // A session that can't be made (--open's file gone since the start).
+        let mut h = Http::new(TOKEN.to_owned(), Some(vec![HOST.to_owned()]), Box::new(|| Err("t.png is gone".to_owned()))).unwrap();
+        let r = post(&mut h, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": 5 }), None);
+        let reply: Value = serde_json::from_slice(&r.body).unwrap();
+        assert_eq!((r.status, reply["id"].clone()), (200, json!(1)));
+        assert!(reply["error"]["code"].is_number(), "{reply}");
+        // A valid one meets the failure.
+        assert_eq!(post(&mut h, &json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {} }), None).status, 500);
+        assert!(h.session_id().is_none());
+    }
+
+    #[test]
+    fn a_reply_that_never_arrived_is_said_again() {
+        let (d, _) = setup("http-undelivered");
+        let access = Access::new(&d.0.join("in"), &d.0.join("out")).unwrap();
+        let mut h = Http::new(TOKEN.to_owned(), Some(vec![HOST.to_owned()]), Box::new(move || Ok(Server::new(access.clone())))).unwrap();
+        let id = initialize(&mut h);
+        let call = |h: &mut Http, n: u64, name: &str, arguments: Value| -> String {
+            let r =
+                post(h, &json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": name, "arguments": arguments } }), Some(&id));
+            String::from_utf8(r.body).unwrap()
+        };
+        let named = |reply: &str| reply.contains("the open file is now t.png");
+        assert!(named(&call(&mut h, 2, "run_command", json!({ "id": "file.open", "params": { "path": "t.png" } }))));
+        assert!(!named(&call(&mut h, 3, "inspect", json!({}))));
+        // That reply was lost on its way: the next one names the file again; another session's loss changes nothing.
+        h.undelivered("another");
+        assert!(!named(&call(&mut h, 4, "inspect", json!({}))));
+        h.undelivered(&id);
+        assert!(named(&call(&mut h, 5, "inspect", json!({}))));
+    }
+
+    #[test]
+    fn only_an_http_1_1_client_asking_for_it_is_told_to_continue() {
+        let head = |bytes: &[u8]| read_head(&mut std::io::BufReader::new(bytes)).unwrap().unwrap();
+        assert!(head(b"POST /mcp HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n").expects_continue());
+        assert!(!head(b"POST /mcp HTTP/1.1\r\nContent-Length: 2\r\n\r\n").expects_continue());
+        assert!(!head(b"POST /mcp HTTP/1.0\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n").expects_continue());
+    }
+}

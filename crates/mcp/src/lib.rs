@@ -2,7 +2,8 @@
 //! through the engine's commands, reads temperatures and measurements, and looks at the picture.
 //!
 //! Sans I/O: [`Server::handle_line`] takes one JSON-RPC message (one line of the stdio transport) and gives back
-//! the reply, so `planck-cli mcp` and the tests drive the same code. The design follows RustGIS's MCP server
+//! the reply, and [`http`] does the same for one HTTP request (`planck-cli mcp --listen`), so `planck-cli mcp` and
+//! the tests drive the same code. The design follows RustGIS's MCP server
 //! (Apache-2.0) and the Craft apps' `<app>-cli mcp` (`--automation-read-root`, `--automation-write-root`); no
 //! code was taken from either.
 //!
@@ -14,6 +15,7 @@
 
 pub mod access;
 mod base64;
+pub mod http;
 mod tools;
 
 use planck_engine::Session;
