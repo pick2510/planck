@@ -442,11 +442,14 @@ impl Session {
 
     /// Sets the open file's layout, `None` for the built-in one.
     pub fn set_report(&mut self, layout: Option<Layout>) -> Result<String, String> {
-        let doc = self.doc_mut()?;
+        self.doc_mut()?;
         let msg = match &layout {
             Some(l) => format!("Report laid out with {} blocks on {} {}", l.blocks.len(), l.paper.id(), l.orientation.id()),
             None => "Report laid out as built in".to_owned(),
         };
+        // Checked as a layout read back is (an engine caller may build one by hand), so it saves and loads again.
+        let layout = layout.map(|l| Layout::from_json(&l.to_json())).transpose()?;
+        let doc = self.doc_mut()?;
         // The built-in layout of A4 upright is the one an analysis without `report` has: not written.
         doc.report = layout.filter(|l| *l != Layout::default_for(Paper::A4, Orientation::Portrait));
         Ok(msg)

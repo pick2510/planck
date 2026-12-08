@@ -654,8 +654,13 @@ impl Session {
         write_replacing(&target, text.as_bytes()).map_err(|e| format!("cannot save {}: {e}", file_name(&target)))?;
         // Written where it is read from (also when that place was chosen by name): what the folder holds now.
         let beside = path.is_none_or(|p| p == sidecar_path(&doc.path) || planck_thermogram::same_file(p, &sidecar_path(&doc.path)));
-        if beside && let Some(doc) = self.doc.as_mut() {
-            doc.sidecar = SidecarState::Applied;
+        if let Some(doc) = self.doc.as_mut() {
+            if beside {
+                doc.sidecar = SidecarState::Applied;
+                doc.analysis_from = None;
+            } else {
+                doc.analysis_from = Some(file_name(&target));
+            }
         }
         self.mark_saved();
         Ok(format!("Saved the analysis to {}", file_name(&target)))
@@ -665,7 +670,12 @@ impl Session {
     pub fn analysis_download(&mut self) -> Result<(String, Vec<u8>), String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let name = file_name(&sidecar_path(&doc.path));
+        // Saved by download, under the sidecar's name: what the report names as its source.
+        let from = name.clone();
         let text = self.analysis_text()?;
+        if let Some(doc) = self.doc.as_mut() {
+            doc.analysis_from = Some(from);
+        }
         self.mark_saved();
         Ok((name, text.into_bytes()))
     }
@@ -692,6 +702,11 @@ impl Session {
             doc.applied = Some((first, after));
         }
         self.replaced = self.replaced.wrapping_add(1);
+        // Its source is named by the callers that know it (a file applied, a file given); a sidecar or project
+        // applied on opening is told by the sidecar state and the project.
+        if let Some(doc) = self.doc.as_mut() {
+            doc.analysis_from = None;
+        }
         self.mark_saved();
         Ok(String::new())
     }
@@ -701,10 +716,13 @@ impl Session {
         let text = read_capped(path)?.ok_or_else(|| format!("{} does not exist", file_name(path)))?;
         self.apply_analysis(&text).map_err(|e| format!("{}: {e}", file_name(path)))?;
         // The file's own sidecar, applied by hand: read now, so a plain save may write over it.
-        if let Some(doc) = self.doc.as_mut()
-            && planck_thermogram::same_file(path, &sidecar_path(&doc.path))
-        {
-            doc.sidecar = SidecarState::Applied;
+        if let Some(doc) = self.doc.as_mut() {
+            if planck_thermogram::same_file(path, &sidecar_path(&doc.path)) {
+                doc.sidecar = SidecarState::Applied;
+                doc.analysis_from = None;
+            } else {
+                doc.analysis_from = Some(file_name(path));
+            }
         }
         Ok(format!("Applied the analysis from {}{}", file_name(path), self.uncertainty_note()))
     }
@@ -716,6 +734,7 @@ impl Session {
         self.restore(s);
         if let Some(doc) = self.doc.as_mut() {
             doc.applied = None;
+            doc.analysis_from = None;
         }
         self.follow_picture();
         self.replaced = self.replaced.wrapping_add(1);

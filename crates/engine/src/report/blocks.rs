@@ -97,8 +97,21 @@ fn lines_sized(c: &mut Canvas, r: Rect, lines: &[String], what: &str, size: f32,
         c.text_fit(text, r.x, r.y + size + line * i as f32, size, r.w, BLACK);
     }
     if fits < lines.len() {
-        c.text_fit(&format!("… {} more {what}", lines.len() - fits), r.x, r.y + size + line * fits as f32, size, r.w, GREY);
+        notice(c, r, r.y + size + line * fits as f32, &format!("… {} more {what}", lines.len() - fits), size);
     }
+}
+
+/// A line saying what was left out, its baseline at `y`, or at the bottom of `r` (over what is there) when `r` is
+/// too low to have it there: what does not fit is always said, in a block at least a line high.
+fn notice(c: &mut Canvas, r: Rect, y: f32, text: &str, size: f32) {
+    let low = r.bottom() - size * 0.25;
+    let y = if y > low {
+        c.fill_rect(Rect::new(r.x, low - size, r.w, size * 1.25), WHITE);
+        low
+    } else {
+        y
+    };
+    c.text_fit(text, r.x, y, size, r.w, GREY);
 }
 
 /// How many of `n` lines, text `size` high and `line` apart, fit in `h` millimetres, a line kept for "… more" when
@@ -111,7 +124,7 @@ fn fitting(h: f32, n: usize, size: f32, line: f32) -> usize {
 
 /// The "… N more" line at line `at`.
 fn more(c: &mut Canvas, r: Rect, at: usize, n: usize, what: &str) {
-    c.text_fit(&format!("… {n} more {what}"), r.x, r.y + BODY + LINE * at as f32, BODY, r.w, GREY);
+    notice(c, r, r.y + BODY + LINE * at as f32, &format!("… {n} more {what}"), BODY);
 }
 
 fn title(s: &Session, c: &mut Canvas, r: Rect, text: Option<&str>) {
@@ -457,7 +470,8 @@ fn table(c: &mut Canvas, r: Rect, header: &[&str], widths: &[f32], rows: &[Vec<(
         }
     }
     if fits < rows.len() {
-        more(c, body, fits, rows.len() - fits, what);
+        // In the block: the rows' part of it, or the whole block when that has no room for a line.
+        more(c, if body.h >= BODY * 1.25 { body } else { r }, fits, rows.len() - fits, what);
     }
 }
 
@@ -573,9 +587,8 @@ fn target(s: &Session, t: &Target) -> Result<usize, String> {
     match t {
         Target::Index(i) if *i < doc.measurements.len() => Ok(*i),
         Target::Index(i) => Err(format!("no measurement {i} (from 0)")),
-        Target::Name(n) => {
-            doc.measurements.iter().position(|m| m.display_label().eq_ignore_ascii_case(n)).ok_or_else(|| format!("no measurement named {n}"))
-        }
+        // As commands find one: case ignored, refused when two have the name.
+        Target::Name(n) => s.find_measurement(n),
     }
 }
 
@@ -623,8 +636,16 @@ fn profile(s: &Session, c: &mut Canvas, r: Rect, t: Option<&Target>) {
             .position(|m| matches!(m.shape, Shape::Line { .. } | Shape::Polyline { .. }))
             .ok_or_else(|| "no line or polyline to show".to_owned()),
     };
-    let name = index.as_ref().ok().and_then(|i| doc.measurements.get(*i)).map(Measurement::display_label);
-    let body = heading(c, r, &name.map_or("Profile".to_owned(), |n| format!("Profile: {n}")));
+    let m = index.as_ref().ok().and_then(|i| doc.measurements.get(*i));
+    // A path too long for the samples taken (planck_thermogram::measure::MAX_SAMPLES) is shown as far as they reach.
+    let cut = m.and_then(|m| m.shape.path()).is_some_and(|p| !planck_thermogram::measure::profile_complete(&p));
+    let title = match m.map(Measurement::display_label) {
+        // First, so a long name cut to fit never hides it.
+        Some(n) if cut => format!("Profile, its start only (too long to sample whole): {n}"),
+        Some(n) => format!("Profile: {n}"),
+        None => "Profile".to_owned(),
+    };
+    let body = heading(c, r, &title);
     let samples = match index.and_then(|i| s.profile(i)) {
         Ok(v) => v,
         Err(e) => {
@@ -778,6 +799,7 @@ fn provenance(s: &Session, c: &mut Canvas, r: Rect) {
     let changed = if s.unsaved() { ", with changes not saved" } else { "" };
     lines.push(match (s.project(), s.sidecar_state()) {
         (Some(p), _) => format!("Analysis: in the project {}{changed}", crate::file_name(p)),
+        (None, _) if doc.analysis_from.is_some() => format!("Analysis: from {}{changed}", doc.analysis_from.as_deref().unwrap_or_default()),
         (None, crate::analysis::SidecarState::Applied) => format!("Analysis: saved beside the file{changed}"),
         (None, _) if s.unsaved() => "Analysis: not saved".to_owned(),
         (None, _) => "Analysis: none (the file's own)".to_owned(),

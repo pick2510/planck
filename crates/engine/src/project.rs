@@ -537,6 +537,7 @@ impl Session {
         self.mark_saved();
         if let Some(doc) = self.doc.as_mut() {
             doc.sidecar = analysis::SidecarState::Applied;
+            doc.analysis_from = None;
             // As the project names it, so it is found among the files listed.
             doc.path = open;
         }
@@ -688,6 +689,8 @@ impl Session {
         self.project_refused = None;
         if let Some(doc) = self.doc.as_mut() {
             doc.sidecar = analysis::SidecarState::None;
+            // The analysis shown is the one the project holds (or changes since): named as from it.
+            doc.analysis_from = Some(file_name(&project.path));
             let path = doc.path.clone();
             let folder = crate::folder::list_or_self(&path);
             let folder = folder.into_iter().filter(|p| *p == path || crate::folder::admitted(&self.read_guard, p)).collect();
@@ -738,6 +741,7 @@ impl Session {
         self.project = Some(project);
         if let Some(doc) = self.doc.as_mut() {
             doc.sidecar = analysis::SidecarState::Applied;
+            doc.analysis_from = None;
         }
         self.project_refused = None;
         self.mark_saved();

@@ -376,3 +376,46 @@ fn a_template_is_saved_only_over_one_marked_as_version_1() {
     let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("planck-tmp")).collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+#[test]
+fn provenance_follows_where_the_analysis_came_from() {
+    let dir = temp_dir("report-from");
+    let _cleanup = Cleanup(dir.clone());
+    let file = dir.join("a.jpg");
+    std::fs::copy(flir(), &file).unwrap();
+    let mut s = opened(&file);
+    s.run("measure.add", &json!({ "items": [{ "shape": [2, 2, 4, 4], "name": "Box" }] })).unwrap();
+    let elsewhere = dir.join("other.planck.json");
+    s.run("analysis.save", &json!({ "path": elsewhere })).unwrap();
+    assert_eq!(s.doc().unwrap().analysis_from.as_deref(), Some("other.planck.json"));
+    // Applied to the file afresh: named as where it came from, not as "none".
+    let mut t = opened(&file);
+    t.apply_analysis_file(&elsewhere).unwrap();
+    assert_eq!(t.doc().unwrap().analysis_from.as_deref(), Some("other.planck.json"));
+    // Saved beside the file, or back to the file's own: no other file to name.
+    t.run("analysis.save", &Value::Null).unwrap();
+    assert_eq!(t.doc().unwrap().analysis_from, None);
+    // Opened again with that sidecar beside it: beside the file, nothing else named.
+    assert_eq!(opened(&file).doc().unwrap().analysis_from, None);
+    // Saved into a project: the project is what holds it; closed, the project is named.
+    t.apply_analysis_file(&elsewhere).unwrap();
+    let project = dir.join("p.planck-project.json");
+    t.run("project.new", &json!({ "path": project, "files": [file] })).unwrap();
+    assert_eq!(t.doc().unwrap().analysis_from, None);
+    t.run("project.close", &Value::Null).unwrap();
+    assert_eq!(t.doc().unwrap().analysis_from.as_deref(), Some("p.planck-project.json"));
+    s.run("analysis.revert", &Value::Null).unwrap();
+    assert_eq!(s.doc().unwrap().analysis_from, None);
+}
+
+#[test]
+fn blocks_name_measurements_as_commands_do_and_layouts_are_checked_however_set() {
+    let mut s = opened(&flir());
+    s.run("measure.add", &json!({ "items": [{ "shape": [2, 2, 4, 4], "name": "Étage" }, { "shape": [8, 8, 4, 4], "name": "Twin" }] })).unwrap();
+    // Unicode case ignored, as in commands.
+    assert_eq!(s.find_measurement("étage"), Ok(0));
+    // A layout built in code is checked as one given as JSON.
+    let mut l = Layout::default_for(Paper::A4, Orientation::Portrait);
+    l.blocks[0].at = [500.0, 0.0, 10.0, 10.0];
+    assert!(s.set_report(Some(l)).unwrap_err().contains("not on the page"));
+}

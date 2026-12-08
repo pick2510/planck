@@ -151,6 +151,10 @@ pub struct Doc {
     pub notes: String,
     /// The report page's layout ([`report`]); `None`: the built-in one.
     pub report: Option<report::Layout>,
+    /// The file the analysis in use was last applied from or saved to, when that is not the sidecar beside the
+    /// thermogram (nor the open project's; a project closed is named): what the report's provenance names. `None`
+    /// otherwise.
+    pub analysis_from: Option<String>,
     /// The emissivity image ([`emissivity`]): one emissivity per pixel, under the mask and the measurements' local
     /// parameters (none to start with).
     pub emissivity: Option<Arc<emissivity::Emissivities>>,
@@ -198,6 +202,7 @@ impl Doc {
             mask: Vec::new(),
             notes: String::new(),
             report: None,
+            analysis_from: None,
             emissivity: None,
             stored_geometry,
             propagation: None,
@@ -744,6 +749,14 @@ impl Session {
             }
             let text = std::str::from_utf8(data).map_err(|_| format!("{}: not a planck analysis (not UTF-8 text)", file_name(name)))?;
             self.apply_analysis(text).map_err(|e| format!("{}: {e}", file_name(name)))?;
+            if let Some(doc) = self.doc.as_mut() {
+                // The open file's own sidecar, picked: as beside the file, as on the desktop.
+                let own = file_name(name) == file_name(&analysis::sidecar_path(&doc.path));
+                doc.analysis_from = (!own).then(|| file_name(name));
+                if own {
+                    doc.sidecar = analysis::SidecarState::Applied;
+                }
+            }
             return Ok(format!("Applied the analysis from {}{}", file_name(name), self.uncertainty_note()));
         }
         let names: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
