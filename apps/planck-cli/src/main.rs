@@ -280,6 +280,15 @@ enum Command {
         /// first message.
         #[arg(long, value_name = "FILE")]
         open: Option<PathBuf>,
+        /// Serve over HTTP at this address (`127.0.0.1:8765`; port 0 picks one) instead of standard input and
+        /// output: MCP's Streamable HTTP on /mcp. Needs the token in the environment variable PLANCK_MCP_TOKEN
+        /// (at least 32 characters), sent as `Authorization: Bearer <token>`.
+        #[arg(long, value_name = "ADDR:PORT")]
+        listen: Option<std::net::SocketAddr>,
+        /// With --listen: also accept connections from other machines (an address that isn't loopback). The token
+        /// then crosses the network unencrypted: put TLS in front (a reverse proxy) or use an SSH tunnel.
+        #[arg(long, requires = "listen")]
+        allow_remote: bool,
     },
 }
 
@@ -818,25 +827,8 @@ fn main() -> ExitCode {
 fn mcp(read_root: &Path, write_root: &Path, open: Option<&Path>) -> Result<(), String> {
     use std::io::{BufRead, Read, Write};
     let access = planck_mcp::Access::new(read_root, write_root)?;
-    let mut server = planck_mcp::Server::new(access);
-    if let Some(file) = open {
-        // From the current folder, as every other file argument (a path given to the server is from its root).
-        let file = std::path::absolute(file).map_err(|e| format!("{}: {e}", file.display()))?;
-        // As it is: a name that isn't UTF-8 can't go through JSON, and a lossy one could name another file.
-        let file = file.to_str().ok_or_else(|| format!("{}: --open takes a path that is UTF-8", file.display()))?.to_owned();
-        // As a tool call through the protocol, so it runs under the same last-resort guard as the agent's calls.
-        let call = serde_json::json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": { "name": "run_command",
-            "arguments": { "id": "file.open", "params": { "path": file } } } });
-        let reply = server.handle(&call).unwrap_or_default();
-        if let Some(e) = reply["error"]["message"].as_str() {
-            return Err(e.to_owned());
-        }
-        if reply["result"]["isError"] == true {
-            return Err(reply["result"]["content"][0]["text"].as_str().unwrap_or("--open failed").to_owned());
-        }
-        // The agent never sees that reply: its first one names the file.
-        server.forget_told();
-    }
+    let open = open.map(open_path).transpose()?;
+    let mut server = mcp_server(&access, open.as_deref())?;
     eprintln!("planck MCP server: reading from {}, writing to {}", server.access().read_root().display(), server.access().write_root().display());
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
@@ -870,6 +862,276 @@ fn mcp(read_root: &Path, write_root: &Path, open: Option<&Path>) -> Result<(), S
         if let Some(reply) = reply {
             writeln!(stdout, "{reply}").and_then(|()| stdout.flush()).map_err(|e| format!("writing output: {e}"))?;
         }
+    }
+}
+
+/// `--open`'s file, as the server is given it: from the current folder, as every other file argument (a path given
+/// to the server is from its root), and as it is (a name that isn't UTF-8 can't go through JSON, and a lossy one
+/// could name another file).
+fn open_path(file: &Path) -> Result<String, String> {
+    let file = std::path::absolute(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(file.to_str().ok_or_else(|| format!("{}: --open takes a path that is UTF-8", file.display()))?.to_owned())
+}
+
+/// A new MCP session within the roots, with `open` opened in it: as a tool call through the protocol, so it runs
+/// under the same last-resort guard as the agent's calls.
+fn mcp_server(access: &planck_mcp::Access, open: Option<&str>) -> Result<planck_mcp::Server, String> {
+    let mut server = planck_mcp::Server::new(access.clone());
+    if let Some(file) = open {
+        let call = serde_json::json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": { "name": "run_command",
+            "arguments": { "id": "file.open", "params": { "path": file } } } });
+        let reply = server.handle(&call).unwrap_or_default();
+        if let Some(e) = reply["error"]["message"].as_str() {
+            return Err(e.to_owned());
+        }
+        if reply["result"]["isError"] == true {
+            return Err(reply["result"]["content"][0]["text"].as_str().unwrap_or("--open failed").to_owned());
+        }
+        // The agent never sees that reply: its first one names the file.
+        server.forget_told();
+    }
+    Ok(server)
+}
+
+/// `mcp --listen`: MCP's Streamable HTTP, one connection after another, each carrying one request
+/// ([`planck_mcp::http`]). A client's `initialize` starts a new session, with `--open`'s file opened in it.
+fn mcp_http(read_root: &Path, write_root: &Path, open: Option<&Path>, addr: std::net::SocketAddr, allow_remote: bool) -> Result<(), String> {
+    if !addr.ip().is_loopback() && !allow_remote {
+        return Err(format!(
+            "{USAGE}{addr} is reachable from other machines, and the token would cross the network unencrypted; listen on 127.0.0.1 (an SSH tunnel reaches it), or add --allow-remote with TLS in front"
+        ));
+    }
+    let token = std::env::var("PLANCK_MCP_TOKEN").map_err(|_| {
+        format!(
+            "{USAGE}--listen needs a token in the environment variable PLANCK_MCP_TOKEN (at least {} characters: openssl rand -hex 32)",
+            planck_mcp::http::MIN_TOKEN
+        )
+    })?;
+    planck_mcp::http::check_token(&token).map_err(|e| format!("{USAGE}PLANCK_MCP_TOKEN: {e}"))?;
+    let access = planck_mcp::Access::new(read_root, write_root)?;
+    let open = open.map(open_path).transpose()?;
+    // Checked now, so a file that doesn't open stops the start, as without --listen.
+    mcp_server(&access, open.as_deref())?;
+    let listener = std::net::TcpListener::bind(addr).map_err(|e| format!("listening on {addr}: {e}"))?;
+    let bound = listener.local_addr().map_err(|e| format!("listening on {addr}: {e}"))?;
+    // On a loopback address only this machine's names (a page can't reach the server through DNS rebinding).
+    let hosts = planck_mcp::http::local_hosts(bound);
+    let roots = access.clone();
+    let new_server: planck_mcp::http::NewServer = Box::new(move || mcp_server(&roots, open.as_deref()));
+    let mut http = planck_mcp::http::Http::new(token, hosts, new_server).map_err(|e| format!("{USAGE}PLANCK_MCP_TOKEN: {e}"))?;
+    eprintln!(
+        "planck MCP server: listening on http://{bound}{}, reading from {}, writing to {}",
+        planck_mcp::http::PATH,
+        access.read_root().display(),
+        access.write_root().display()
+    );
+    // Each connection is read and written on a thread of its own, within deadlines, and the requests handled here,
+    // one after another, as the session is one.
+    let gate = http.gate();
+    let (requests, handled) = std::sync::mpsc::channel::<Handled>();
+    std::thread::Builder::new()
+        .name("mcp-accept".to_owned())
+        .spawn(move || accept(&listener, &gate, &requests))
+        .map_err(|e| format!("starting the server's thread: {e}"))?;
+    for (req, reply) in handled {
+        let _ = reply.send(http.handle(&req));
+    }
+    Ok(())
+}
+
+/// A request read, and where its response goes.
+type Handled = (planck_mcp::http::Request, std::sync::mpsc::Sender<planck_mcp::http::Response>);
+
+/// The most connections `mcp --listen` holds open at once. When all are taken, a new one closes the oldest that
+/// hasn't shown the token yet, so a client without it can't keep one with it out; only when every one has, the new
+/// one is refused (`503`).
+const MAX_CONNECTIONS: usize = 16;
+
+/// How long a client has to send a request's head; checked (`Host`, `Origin`, the token) before the body is read.
+const HEAD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a client with the token has to send the body, and then to read the answer.
+const CONNECTION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The connections open, and those of them that haven't shown the token (oldest first).
+#[derive(Default)]
+struct Connections {
+    open: usize,
+    unproven: std::collections::VecDeque<(u64, std::net::TcpStream)>,
+}
+
+/// A connection's place among [`Connections`], given back however its thread ends.
+struct Slot {
+    id: u64,
+    all: std::sync::Arc<std::sync::Mutex<Connections>>,
+}
+
+impl Slot {
+    /// The connection showed the token: no newcomer closes it any more. `false` when one already has (it was
+    /// still among those that hadn't), so the request isn't run with no one to answer.
+    fn proven(&self) -> bool {
+        let mut c = self.all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = c.unproven.len();
+        c.unproven.retain(|(id, _)| *id != self.id);
+        c.unproven.len() < before
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut c = self.all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        c.open = c.open.saturating_sub(1);
+        c.unproven.retain(|(id, _)| *id != self.id);
+    }
+}
+
+/// `mcp --listen`'s connections, each on a thread of its own ([`connection`]), at most [`MAX_CONNECTIONS`].
+fn accept(listener: &std::net::TcpListener, gate: &planck_mcp::http::Gate, requests: &std::sync::mpsc::Sender<Handled>) {
+    use std::time::{Duration, Instant};
+    let all = std::sync::Arc::new(std::sync::Mutex::new(Connections::default()));
+    // The threads telling newcomers the server is busy, at most MAX_CONNECTIONS (more are closed unanswered).
+    let refusing = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut next = 0u64;
+    for stream in listener.incoming() {
+        let stream = match stream {
+            Ok(stream) => stream,
+            Err(e) => {
+                // An error that repeats (out of file handles) doesn't spin.
+                eprintln!("planck MCP server: accepting a connection: {e}");
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        };
+        next = next.wrapping_add(1);
+        let admitted = {
+            // Nothing under the lock can panic; were it poisoned, the counts in it are still whole.
+            let mut c = all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let room = if c.open < MAX_CONNECTIONS {
+                true
+            } else if c.open >= MAX_CONNECTIONS.saturating_mul(2) {
+                // Connections closed just now whose threads haven't ended yet: wait for them.
+                false
+            } else if let Some((_, oldest)) = c.unproven.pop_front() {
+                // Its thread finds the connection closed and ends at once, giving its place back.
+                let _ = oldest.shutdown(std::net::Shutdown::Both);
+                true
+            } else {
+                false
+            };
+            match stream.try_clone() {
+                Ok(clone) if room => {
+                    c.open = c.open.saturating_add(1);
+                    c.unproven.push_back((next, clone));
+                    true
+                }
+                _ => false,
+            }
+        };
+        if !admitted {
+            use std::sync::atomic::Ordering;
+            // On a thread of its own, as the refusal waits for what the client still sends.
+            if refusing.fetch_add(1, Ordering::SeqCst) < MAX_CONNECTIONS {
+                let mine = refusing.clone();
+                let started = std::thread::Builder::new().name("mcp-busy".to_owned()).spawn(move || {
+                    refuse(stream, &planck_mcp::http::Response::busy(), Instant::now() + Duration::from_secs(1));
+                    mine.fetch_sub(1, Ordering::SeqCst);
+                });
+                if started.is_ok() {
+                    continue;
+                }
+            }
+            refusing.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        }
+        let slot = Slot { id: next, all: all.clone() };
+        let (gate, requests) = (gate.clone(), requests.clone());
+        // A thread that can't start drops its slot, and with it the connection.
+        let _ = std::thread::Builder::new().name("mcp-connection".to_owned()).spawn(move || connection(stream, &slot, &gate, &requests));
+    }
+}
+
+/// One connection of `mcp --listen`: its head read within [`HEAD_DEADLINE`] and checked, the body and the answer
+/// each within [`CONNECTION_DEADLINE`], the request handled on the session's thread.
+fn connection(stream: std::net::TcpStream, slot: &Slot, gate: &planck_mcp::http::Gate, requests: &std::sync::mpsc::Sender<Handled>) {
+    use std::time::Instant;
+    let Ok(write) = stream.try_clone() else { return };
+    let mut read = std::io::BufReader::new(Deadline { stream, until: Instant::now() + HEAD_DEADLINE });
+    let request = match planck_mcp::http::read_head(&mut read) {
+        Ok(None) => return,
+        Ok(Some(req)) => gate.admit(&req).map(|()| req),
+        Err(refused) => Err(refused),
+    };
+    let request = request.and_then(|mut req| {
+        if !slot.proven() {
+            // Closed by a newcomer just before: no one is there to answer.
+            return Err(planck_mcp::http::Response::busy());
+        }
+        read.get_mut().until = Instant::now() + CONNECTION_DEADLINE;
+        planck_mcp::http::read_body(&mut read, &mut req).map(|()| req)
+    });
+    let (response, refused) = match request {
+        Ok(req) => {
+            let (reply, answer) = std::sync::mpsc::channel();
+            if requests.send((req, reply)).is_err() {
+                return;
+            }
+            let Ok(response) = answer.recv() else { return };
+            (response, false)
+        }
+        Err(refused) => (refused, true),
+    };
+    if refused {
+        refuse(write, &response, Instant::now() + std::time::Duration::from_secs(2));
+        return;
+    }
+    let mut out = std::io::BufWriter::new(Deadline { stream: write, until: Instant::now() + CONNECTION_DEADLINE });
+    if let Err(e) = response.write_to(&mut out) {
+        eprintln!("planck MCP server: writing a response: {e}");
+    }
+}
+
+/// Writes a refusal, then reads and passes over what the client still sends until `until`, so closing doesn't
+/// reset the connection before the client has read the refusal.
+fn refuse(stream: std::net::TcpStream, response: &planck_mcp::http::Response, until: std::time::Instant) {
+    use std::io::Read;
+    let mut out = std::io::BufWriter::new(Deadline { stream, until });
+    if response.write_to(&mut out).is_err() {
+        return;
+    }
+    let Ok(out) = out.into_inner() else { return };
+    let _ = out.stream.shutdown(std::net::Shutdown::Write);
+    let mut rest = out;
+    let _ = std::io::copy(&mut (&mut rest).take(u64::try_from(planck_mcp::MAX_MESSAGE).unwrap_or(u64::MAX).saturating_mul(2)), &mut std::io::sink());
+}
+
+/// A connection whose reads and writes all end by `until`: each waits at most for what time is left.
+struct Deadline {
+    stream: std::net::TcpStream,
+    until: std::time::Instant,
+}
+
+impl Deadline {
+    fn left(&self) -> std::io::Result<std::time::Duration> {
+        let left = self.until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() { Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the connection's time is up")) } else { Ok(left) }
+    }
+}
+
+impl std::io::Read for Deadline {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.left()?))?;
+        self.stream.read(buf)
+    }
+}
+
+impl std::io::Write for Deadline {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.left()?))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
     }
 }
 
@@ -1455,7 +1717,10 @@ fn run(command: Command) -> Result<String, String> {
             }
             report(&done)
         }
-        Command::Mcp { read_root, write_root, open } => mcp(&read_root, &write_root, open.as_deref()).map(|()| String::new()),
+        Command::Mcp { read_root, write_root, open, listen: None, .. } => mcp(&read_root, &write_root, open.as_deref()).map(|()| String::new()),
+        Command::Mcp { read_root, write_root, open, listen: Some(addr), allow_remote } => {
+            mcp_http(&read_root, &write_root, open.as_deref(), addr, allow_remote).map(|()| String::new())
+        }
         Command::Commands { json: as_json } => {
             #[derive(Serialize)]
             struct Spec {

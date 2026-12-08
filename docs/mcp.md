@@ -1,7 +1,7 @@
 # planck for AI agents (MCP)
 
 `planck-cli mcp` runs planck as a [Model Context Protocol](https://modelcontextprotocol.io) server on standard
-input and output. An agent (Claude Code, Claude Desktop, Cursor, VS Code, …) can then open thermograms, run any of
+input and output, or over HTTP with `--listen` ([Over HTTP](#over-http)). An agent (Claude Code, Claude Desktop, Cursor, VS Code, …) can then open thermograms, run any of
 the viewer's commands, read temperatures and measurements, and look at the picture. The agent's client supplies
 the model; planck calls no model and needs no key.
 
@@ -33,6 +33,50 @@ For clients that read an `mcpServers` object (Claude Desktop, Cursor):
 ```
 
 Use absolute paths: clients may start the server in another working folder.
+
+## Over HTTP
+
+With `--listen`, the server speaks MCP's Streamable HTTP on `/mcp` instead of standard input and output, for a
+client that connects to a running server rather than starting one. It needs a token, taken from the environment
+(not the command line, where other users of the machine could read it):
+
+```sh
+export PLANCK_MCP_TOKEN=$(openssl rand -hex 32)
+planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms/out --listen 127.0.0.1:8765
+claude mcp add --transport http planck http://127.0.0.1:8765/mcp --header "Authorization: Bearer $PLANCK_MCP_TOKEN"
+```
+
+- **The token** is at least 32 characters of visible ASCII, and every request carries it
+  (`Authorization: Bearer …`); without it the reply is `401`. Anyone holding it can use the folders as the agent
+  can. The client keeps it too: `claude mcp add --header` stores it in its configuration as plain text (a project's
+  `.mcp.json` can write `${PLANCK_MCP_TOKEN}` instead, read from the environment).
+- **This machine only**, unless `--allow-remote` is given: an address other machines reach is refused, as plain
+  HTTP sends the token unencrypted. To reach the server from elsewhere, use an SSH tunnel
+  (`ssh -L 8765:127.0.0.1:8765 host`), or put TLS in front (a reverse proxy) and add `--allow-remote`.
+- **Not from web pages:** a request with an `Origin` header is refused (`403`), and on a loopback address the
+  `Host` must be `localhost`, `127.0.0.1`, `[::1]` or the address listened on, with the port (on port 80 also
+  without it), so a page can't reach
+  the server through DNS rebinding. A client that runs inside a browser engine and sends an `Origin` (some desktop
+  apps' web views) is refused too; use the stdio transport there.
+- **One client at a time:** `initialize` starts a new planck session (with `--open`'s file opened in it) and gives
+  it an `Mcp-Session-Id`, which every later request carries; the previous session ends. A request without the id is
+  refused (`400`), one with another id gets `404` (initialize again). `DELETE /mcp` ends the session.
+- **One request per connection.** Connections are read side by side, and the requests handled one after another:
+  a tool call that waits for background work (up to 10 seconds) holds the next request until it is answered. A
+  request is answered as `application/json`; a notification, or a response to the server, gets `202`; anything
+  else (such as a batch, no `"jsonrpc": "2.0"`, an id or method of the wrong type, a response without an id) gets
+  `400` with a JSON-RPC error, and never reaches the session; the server sends nothing unasked, so
+  `GET /mcp` is `405`. A body is at most 1 MiB, sent with `Content-Length` (given once, in digits).
+- **Slow clients:** a client has 10 seconds to send a request's head, which is checked (`Host`, `Origin`, the
+  token) before the body is read; then 30 seconds for the body and 30 to read the answer. A client too slow gets
+  `408`. Up to 16 connections are kept: when all are taken, a new one closes the oldest that hasn't shown the token,
+  so clients without it that hold connections open can't keep one with it out. When all have shown it, or while 32
+  are still counted (those just closed, whose threads haven't ended), the new one gets `503` (or, while 16 others
+  are being told so, is closed unanswered). A program that opens
+  connections without end, faster than a client sends its head, can still crowd that client out: no number of
+  places withstands a flood. On this machine such a program can as well use up the processor or memory; from
+  elsewhere, keep the server behind a tunnel or proxy that limits connections.
+- stdout stays empty; the start-up line (with the address, also when port 0 picked one) goes to stderr.
 
 ## Folders it may use
 
@@ -116,7 +160,7 @@ a project lists files that are read and written later, past the checks the roots
 
 ## Protocol
 
-- **Transport:** newline-delimited JSON-RPC 2.0, one message per line.
+- **Transport:** newline-delimited JSON-RPC 2.0, one message per line; with `--listen`, Streamable HTTP (above).
 - **Versions:** 2025-06-18, 2025-03-26 and 2024-11-05. A client asking for another gets the newest.
 - **Message size:** at most 1 MiB, not counting the line end. A longer line is skipped unread and answered with a
   parse error.
