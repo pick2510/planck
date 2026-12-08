@@ -218,6 +218,7 @@ planck-cli inspect IR_0001.jpg --box Door=10,10,20,15 --formula "Index=(Sp1 - re
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
 planck-cli mcp --read-root ~/thermograms --write-root ~/out   # serve planck to an AI agent (docs/mcp.md)
+planck-cli mcp --read-root ~/thermograms --write-root ~/out --listen 127.0.0.1:8765   # the same over HTTP (token in PLANCK_MCP_TOKEN)
 ```
 
 Exit status: 0 success, 1 failure, 2 usage error. With `--json`, stdout holds only JSON.

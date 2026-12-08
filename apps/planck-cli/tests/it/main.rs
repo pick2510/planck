@@ -1186,3 +1186,194 @@ fn mcp_needs_both_roots_and_speaks_only_the_protocol_on_stdout() {
     // The file --open opened: its right half is the warm one.
     assert!(at["celsius"].as_f64().unwrap() > 25.0, "{at}");
 }
+
+#[test]
+fn mcp_listens_over_http_only_with_a_token_and_on_this_machine() {
+    use std::io::{BufRead, Read, Write};
+    let root = dir().join("mcp-http");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::copy(thermal_png(), root.join("t.png")).unwrap();
+    let r = root.to_str().unwrap();
+    let token = "0123456789abcdef0123456789abcdef";
+    let start = |listen: &str, token: Option<&str>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_planck-cli"));
+        c.current_dir(&root).args(["mcp", "--read-root", r, "--write-root", r, "--open", "t.png", "--listen", listen]);
+        c.env_remove("PLANCK_MCP_TOKEN");
+        if let Some(t) = token {
+            c.env("PLANCK_MCP_TOKEN", t);
+        }
+        c
+    };
+    // Without a token, with a short one, or on an address other machines reach: usage errors, nothing listens.
+    assert_eq!(start("127.0.0.1:0", None).output().unwrap().status.code(), Some(2));
+    assert_eq!(start("127.0.0.1:0", Some("short")).output().unwrap().status.code(), Some(2));
+    assert_eq!(start("0.0.0.0:0", Some(token)).output().unwrap().status.code(), Some(2));
+    /// The server, ended however the test ends.
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut child =
+        Server(start("127.0.0.1:0", Some(token)).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap());
+    // The address it listens on, from its first line on stderr.
+    let mut err = std::io::BufReader::new(child.0.stderr.take().unwrap());
+    let mut line = String::new();
+    err.read_line(&mut line).unwrap();
+    let url = line.split_whitespace().find(|w| w.starts_with("http://")).unwrap_or_else(|| panic!("{line}")).trim_end_matches(',').to_owned();
+    let addr = url.trim_start_matches("http://").trim_end_matches("/mcp").to_owned();
+    // The rest of stderr, line by line, as the server goes.
+    let (tell, said) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in err.lines() {
+            let Ok(line) = line else { break };
+            if tell.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let port = addr.rsplit(':').next().unwrap().to_owned();
+    let post_as = |host: &str, body: &str, auth: Option<&str>, session: Option<&str>| -> (u16, String, String) {
+        let mut s = std::net::TcpStream::connect(&addr).unwrap();
+        let mut req = format!("POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n", body.len());
+        if let Some(a) = auth {
+            req += &format!("Authorization: Bearer {a}\r\n");
+        }
+        if let Some(id) = session {
+            req += &format!("Mcp-Session-Id: {id}\r\n");
+        }
+        s.write_all(format!("{req}\r\n{body}").as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        let (head, body) = out.split_once("\r\n\r\n").unwrap();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, head.to_owned(), body.to_owned())
+    };
+    let post = |body: &str, auth: Option<&str>, session: Option<&str>| post_as(&addr, body, auth, session);
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#;
+    assert_eq!(post(init, None, None).0, 401);
+    // A client with the token whose head is in (its body not yet sent) keeps its connection whatever comes after.
+    let ping = r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#;
+    // A connection with the token whose head the server has checked: it asks for 100 Continue, which comes only
+    // once the token is shown, and holds back its body.
+    let hold = || {
+        let mut s = std::net::TcpStream::connect(&addr).unwrap();
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n",
+            ping.len()
+        );
+        s.write_all(head.as_bytes()).unwrap();
+        let mut go = [0u8; 25];
+        s.read_exact(&mut go).unwrap();
+        assert_eq!(&go, b"HTTP/1.1 100 Continue\r\n\r\n");
+        s
+    };
+    let mut proven = hold();
+    // Without the token, asking to continue gets the refusal, not 100 Continue.
+    {
+        let mut s = std::net::TcpStream::connect(&addr).unwrap();
+        s.write_all(format!("POST /mcp HTTP/1.1\r\nHost: {addr}\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n").as_bytes()).unwrap();
+        let mut first = [0u8; 12];
+        s.read_exact(&mut first).unwrap();
+        assert_eq!(String::from_utf8_lossy(&first), "HTTP/1.1 401");
+    }
+    // Clients without the token that take every connection, more than twice over, and send nothing (or part of a
+    // head) don't keep one with the token out: it closes the oldest of them.
+    let stalled: Vec<_> = (0..40)
+        .map(|_| {
+            let mut s = std::net::TcpStream::connect(&addr).unwrap();
+            s.write_all(b"POST /mcp HTTP/1.1\r\nHost: ").unwrap();
+            s
+        })
+        .collect();
+    let asked = std::time::Instant::now();
+    let (status, head, _) = post(init, Some(token), None);
+    assert_eq!(status, 200, "{head}");
+    assert!(asked.elapsed() < std::time::Duration::from_secs(10), "{:?}", asked.elapsed());
+    drop(stalled);
+    proven.write_all(ping.as_bytes()).unwrap();
+    let mut answer = String::new();
+    proven.read_to_string(&mut answer).unwrap();
+    // Answered (without a session id: 400), not closed.
+    assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+    // One that stays silent is closed when its time for the head is up, and told so.
+    let mut silent = std::net::TcpStream::connect(&addr).unwrap();
+    let silent_since = std::time::Instant::now();
+    silent.set_read_timeout(Some(std::time::Duration::from_secs(25))).unwrap();
+    // The machine's name is this machine too (no session id: 400, past the Host check); another name is not.
+    assert_eq!(post_as(&format!("localhost:{port}"), r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#, Some(token), None).0, 400);
+    assert_eq!(post_as(&format!("example.com:{port}"), r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#, Some(token), None).0, 403);
+    // A body too large is refused, and the client reads the refusal (the connection isn't reset under it).
+    {
+        let mut s = std::net::TcpStream::connect(&addr).unwrap();
+        let big = vec![b' '; planck_mcp::MAX_MESSAGE + 1];
+        let _ = s.write_all(format!("POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n", big.len()).as_bytes());
+        let _ = s.write_all(&big);
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 413"), "{out}");
+    }
+    let session = head.lines().find_map(|l| l.strip_prefix("Mcp-Session-Id: ")).unwrap().to_owned();
+    // --open's file is open in the session, and a tool reads it.
+    let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"temperature_at","arguments":{"x":7,"y":0}}}"#;
+    // A reply that names the file (opening it again does) to a client that leaves before reading it: the next
+    // reply names it again. The client only ends its sending side and reads on, so it sees which came first (its
+    // leaving, or the reply): when the reply came first, it is tried again. A reply not sent is followed by the
+    // connection's close only after the session has been told, so nothing sent after it overtakes that.
+    let reopen =
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_command","arguments":{"id":"file.open","params":{"path":"t.png"}}}}"#;
+    let mut left = false;
+    for _ in 0..20 {
+        let mut s = std::net::TcpStream::connect(&addr).unwrap();
+        s.write_all(
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nMcp-Session-Id: {session}\r\nContent-Length: {}\r\n\r\n{reopen}",
+                reopen.len()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        s.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut rest = String::new();
+        s.read_to_string(&mut rest).unwrap();
+        if rest.is_empty() {
+            left = true;
+            break;
+        }
+        // The reply came first, and said what it had to.
+        assert!(rest.contains("the open file is now t.png"), "{rest}");
+    }
+    assert!(left, "the server never saw a client leave");
+    let (status, _, body) = post(call, Some(token), Some(&session));
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("the open file is now t.png"), "{body}");
+    // And it said so on stderr.
+    loop {
+        let line = said.recv_timeout(std::time::Duration::from_secs(20)).expect("no word of the reply lost");
+        if line.contains("a reply never reached its client") {
+            break;
+        }
+    }
+    let (_, _, body) = post(call, Some(token), Some(&session));
+    assert!(!body.contains("the open file is now"), "{body}");
+    let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let mut told = String::new();
+    silent.read_to_string(&mut told).unwrap();
+    assert!(told.starts_with("HTTP/1.1 408"), "{told}");
+    assert!(silent_since.elapsed() < std::time::Duration::from_secs(20), "{:?}", silent_since.elapsed());
+    // Every connection taken by clients with the token (their bodies still to come): a newcomer reads that the
+    // server is busy, whole.
+    let held: Vec<_> = (0..16).map(|_| hold()).collect();
+    let (status, head, _) = post(ping, Some(token), None);
+    assert_eq!(status, 503, "{head}");
+    assert!(head.contains("Retry-After: 1"), "{head}");
+    drop(held);
+    child.0.kill().unwrap();
+    let mut stdout = Vec::new();
+    child.0.stdout.take().unwrap().read_to_end(&mut stdout).unwrap();
+    // Nothing on stdout: the protocol goes over HTTP.
+    assert!(stdout.is_empty(), "{}", String::from_utf8_lossy(&stdout));
+}
