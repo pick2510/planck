@@ -3559,6 +3559,20 @@ fn the_climate_card_gives_the_dew_point_and_the_surface_humidity_map_downloads()
     // Opened: it asks for the inside air.
     h.get_by_label("Climate").click();
     h.run_steps(2);
+    // Typed into a field with none given: the first character gives one, and the field keeps its focus for the rest.
+    h.get_by_label("Inside air temperature").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Inside air temperature").type_text("2");
+    h.run_steps(2);
+    h.get_by_label("Inside air temperature").type_text("5");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().session().climate().map(|c| c.air_c), Some(25.0), "{}", h.state().session().status);
+    h.state_mut().command("climate.clear", &json!(null)).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Climate").click();
+    h.run_steps(2);
     // Set gives what the fields show: 20 °C and 50 %, without a field changed.
     h.get_by_label("Set the inside climate").click();
     h.run_steps(3);

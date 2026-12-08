@@ -34,7 +34,7 @@ fn saturation_pressure_is_within_the_papers_error_of_the_references() {
     assert!((wagner_pruss(20.0) - murphy_koop(20.0)).abs() < 0.01);
 }
 
-/// The textbook case (EN ISO 13788's inside climate of 20 °C and 50 %): dew point 9.3 °C, and 80 % at the surface
+/// The textbook case (an inside climate of 20 °C and 50 %): dew point 9.3 °C, and 80 % at the surface
 /// (the mould criterion) at 12.6 °C.
 #[test]
 fn twenty_degrees_and_fifty_percent() {

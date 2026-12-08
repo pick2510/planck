@@ -926,9 +926,20 @@ impl App {
         if !hidden.contains(&Card::Climate) {
             let climate = doc.climate;
             ui.add_space(4.0);
+            // One id whether or not a climate is given, so a field keeps its focus as its first edit gives one. Opened
+            // as one comes (an edit, Set, a command, a saved analysis), closed as it goes; else left to the user.
+            let given = egui::Id::unique("climate card given");
+            let was = ui.data(|d| d.get_temp::<bool>(given));
+            ui.data_mut(|d| d.insert_temp(given, climate.is_some()));
+            let open = match (was, climate.is_some()) {
+                (Some(false) | None, true) => Some(true),
+                (Some(true), false) => Some(false),
+                _ => None,
+            };
             egui::CollapsingHeader::new(egui::RichText::new("Climate").strong().color(tk.accent))
-                .id_salt(("climate", climate.is_some()))
+                .id_salt("climate")
                 .default_open(climate.is_some())
+                .open(open)
                 .show(ui, |ui| climate_card(ui, climate, unit, &mut set_climate, &mut clear_climate, &tk))
                 .header_response
                 .on_hover_text("The inside air for building physics: its dew point, and the relative humidity it has at each surface");

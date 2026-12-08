@@ -7,8 +7,8 @@
 //! 50 °C, where it is within 0.4 % of the reference values. Every temperature here, given or worked out, is in that
 //! range or there is no result: outside it the formula is not claimed to hold.
 //!
-//! Over water also below 0 °C (as for a surface's dew, not frost): the building physics standards (EN ISO 13788) do
-//! the same for the surface humidity criteria this serves.
+//! Over water also below 0 °C (a surface's dew, not frost). EN ISO 13788 differs there: it takes the saturation
+//! pressure over ice below 0 °C (its other Magnus branch), so below 0 °C these values are not that standard's.
 
 /// The Magnus coefficients (Alduchov and Eskridge 1996, AERK).
 const A: f64 = 17.625;

@@ -265,7 +265,8 @@ Not used yet: `FileInfo/DateTime` (seconds since 1970 of the camera's local time
     uncertainty (k = 1) in kelvin, not temperatures";
   - the surface humidity map (`docs/building.md`), each pixel's surface relative humidity in per cent, `NaN` where
     there is none: "planck surface humidity map: the inside air's relative humidity at each surface in per cent,
-    not temperatures". Its CSV form is plain text as the temperatures' above, in per cent.
+    not temperatures". Its CSV form is plain text as the temperatures' above, in per cent. planck 0.2 and earlier
+    know only the uncertainty map's marker: they would read a surface humidity map as temperatures.
 
 These are planck's own conventions, documented here so other tools can read the files.
 

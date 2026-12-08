@@ -39,8 +39,10 @@ below), every 0.5 °C over the whole range.
   would condense: the value is not capped, so how far below shows. None for a surface temperature outside −40 to
   50 °C.
 
-Over water also below 0 °C: dew, not frost. EN ISO 13788 does the same for the surface humidity criteria these serve
-(for example 80 % for mould growth).
+Over water also below 0 °C: dew, not frost. EN ISO 13788 differs there: below 0 °C it takes the saturation pressure
+over ice (a second Magnus branch), which is lower. So below 0 °C planck's dew point and surface humidity are not that
+standard's (its surface humidity, over ice, is higher); from 0 °C up both are over water, with slightly different
+coefficients (within the 0.4 % above).
 
 The surface temperature is the temperature planck shows at the pixel: read with the file's parameters, the
 emissivity mask and image, and the measurements' local parameters, as everywhere. A wrong emissivity gives a wrong
@@ -58,4 +60,5 @@ surface humidity. No uncertainty is propagated into these yet (roadmap P2).
   plain numbers, unmarked: what reads a CSV of temperatures (`planck-cli compare`) would take it for one.
 - **MCP**: `inspect` gives `climate` (`air`, `humidity`, `dewPoint`); `temperature_at` gives `surface_humidity`.
 - **`planck-cli`**: `inspect` and `at` give them from the file's saved analysis; `planck-cli run FILE --cmd
-  'climate.set={"air":20,"humidity":50}'` gives one.
+  'climate.set={"air":20,"humidity":50}' --cmd analysis.save` gives one and saves it (without `analysis.save`, it
+  ends with the command).
