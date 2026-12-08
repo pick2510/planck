@@ -82,6 +82,20 @@ pub fn dew_point_text(c: &Climate) -> String {
     }
 }
 
+/// The report's line for the climate, its temperatures in `unit`: "Inside climate: 20.0 °C, 50 % (given by hand),
+/// dew point 9.3 °C".
+pub fn report_text(c: &Climate, unit: planck_thermogram::Unit) -> String {
+    #[allow(clippy::cast_possible_truncation)]
+    let t = |v: f64| unit.format(Some(v as f32));
+    let dew = match c.dew_point_c() {
+        Some(d) => format!("dew point {}", t(d)),
+        None => format!("dew point below {}, outside the formula's range", t(planck_thermogram::humidity::LOWEST_C)),
+    };
+    let rh = format!("{:.1}", c.humidity_pct);
+    let rh = rh.trim_end_matches('0').trim_end_matches('.');
+    format!("Inside climate: {}, {rh} % (given by hand), {dew}", t(c.air_c))
+}
+
 /// As an analysis saves it, and as `inspect` writes it with the dew point (`dewPoint`, null where none).
 pub fn to_json(c: &Climate) -> Value {
     json!({ "air": c.air_c, "humidity": c.humidity_pct })

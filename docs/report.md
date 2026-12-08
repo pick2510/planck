@@ -73,7 +73,7 @@ A layout is JSON. The saved analysis keeps it as `report` (see `docs/analysis.md
 | `formulas` | Each formula's name, value and text | |
 | `profile` | The temperatures along a line or polyline, against the distance in pixels | `measurement`: its place (from 0) or name (case ignored; refused when two have it); by default the first line or polyline |
 | `histogram` | How the temperatures are spread, in 32 bins | `measurement`: by default the whole image |
-| `parameters` | Each measurement parameter and where it comes from: the file's, or set here with the file's value. Also each measurement's own parameters, the emissivity image (its file, how many pixels it gives and their range), the emissivity mask, and the size's field of view and distance | |
+| `parameters` | Each measurement parameter and where it comes from: the file's, or set here with the file's value. Also each measurement's own parameters, the emissivity image (its file, how many pixels it gives and their range), the emissivity mask, the inside climate given for the dew point (its air temperature and relative humidity, and the dew point, in the unit shown) and the size's field of view and distance | |
 | `provenance` | The file's name and format, the SHA-256 of the file as it was read when opened, the thermal image's size, the camera (with its serial number), when it was taken, its GPS position, the palette and range, where the analysis is kept (in a project, the file it was applied from or saved to, beside the file, not saved, or none; with "changes not saved" when there are) and planck's version | |
 | `notes` | The analysis's notes | |
 | `text` | Free text | `text` (required) |

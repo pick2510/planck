@@ -739,3 +739,25 @@ fn a_saved_page_waits_for_the_automatic_alignment() {
     t.report_bytes(RenderFormat::Png).unwrap();
     assert_eq!(t.fit_status(), planck_engine::FitStatus::NotNeeded);
 }
+
+#[test]
+fn the_parameters_block_names_the_inside_climate_in_the_unit_shown() {
+    use planck_engine::climate::report_text;
+    use planck_thermogram::Unit;
+    use planck_thermogram::humidity::Climate;
+    let c = Climate::new(20.0, 50.0).unwrap();
+    assert_eq!(report_text(&c, Unit::Celsius), "Inside climate: 20.0 °C, 50 % (given by hand), dew point 9.3 °C");
+    assert_eq!(report_text(&c, Unit::Fahrenheit), "Inside climate: 68.0 °F, 50 % (given by hand), dew point 48.7 °F");
+    assert_eq!(report_text(&c, Unit::Kelvin), "Inside climate: 293.1 K, 50 % (given by hand), dew point 282.4 K");
+    assert!(report_text(&Climate::new(20.0, 55.5).unwrap(), Unit::Celsius).contains(" 55.5 % "));
+    // On the page: the Parameters block draws something more with a climate, and the same again without it.
+    let mut s = opened(&flir());
+    let layout = json!({ "blocks": [{ "kind": "parameters", "at": [10, 10, 190, 80] }] });
+    s.run("report.set", &json!({ "layout": layout })).unwrap();
+    let without = page(&mut s);
+    s.run("climate.set", &json!({ "air": 20.0, "humidity": 50.0 })).unwrap();
+    let with = page(&mut s);
+    assert_ne!(without, with, "the climate shows on the page");
+    s.run("climate.clear", &Value::Null).unwrap();
+    assert_eq!(page(&mut s), without);
+}
