@@ -1020,6 +1020,7 @@ impl App {
             ui.label(egui::RichText::new(format!("planck {}", env!("CARGO_PKG_VERSION"))).strong().size(16.0));
             ui.label("A viewer for thermograms.");
             ui.add_space(6.0);
+            ui.label("© 2026 Dominik Strebel and planck contributors");
             ui.label(egui::RichText::new("MIT OR Apache-2.0").color(t.muted));
             ui.label(egui::RichText::new("Credits and licences of everything used: ATTRIBUTION.md").color(t.muted));
             ui.hyperlink_to("github.com/pick2510/planck", "https://github.com/pick2510/planck");
