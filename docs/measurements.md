@@ -271,7 +271,9 @@ says one of:
 - **no reading**: the measurement reads no temperature.
 
 A measurement read with local parameters is checked as it is read, with them. The reading and the limit are
-compared as readings are kept (32-bit floats), so a limit typed as a reading shows is at it, not past it. Removing a
+compared as readings are kept (32-bit floats), so a limit given with a reading's full digits (as the exports and
+`inspect --json` write it) is at that reading, not past it. What is shown is rounded (one decimal) and is not what is
+compared: a reading of 22.04 °C shows as 22.0 °C, and is above a limit of 22. Removing a
 measurement removes the alarms that checked only it; the others keep checking the measurements left (none, after
 the last one). Names are checked as a measurement's
 are, and unique among the alarms (ignoring case); the default is `T1`, `T2`, …. A limit is finite and below 10⁶ °C
@@ -288,6 +290,8 @@ Commands `measure.addThreshold` (`above` or `below`, `of`, `only`, `name`), `mea
 then what changes; `only: null` for every measurement) and `measure.removeThreshold` (`index`, `alarm`). `alarm`, the
 alarm's name now, is optional: given, the call is refused unless the alarm at `index` has that name, as `of` for
 formulas. `planck-cli inspect --alarm "[NAME=]above|below:TEMP[:STAT][@A,B,…]"` (repeatable; the limit in °C,
-measurements by name), whose text output has an `alarm NAME (RULE °C): …` line and whose `--json` has `thresholds`,
+measurements by name after the first `@`, the alarm's name before the first `=` ahead of it, so the alarm's name
+cannot hold `@` or `=` there and the measurements' names cannot hold `,`; a malformed one, an empty or invalid name
+included, is a usage error, exit 2), whose text output has an `alarm NAME (RULE °C): …` line and whose `--json` has `thresholds`,
 as the measurements export writes them (`crates/thermogram/src/threshold.rs`).
 

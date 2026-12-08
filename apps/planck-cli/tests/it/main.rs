@@ -102,13 +102,29 @@ fn inspect_checks_alarms() {
     text_args.extend(["--alarm", "Warm=above:25"]);
     let text = String::from_utf8(cli(&text_args).stdout).unwrap();
     assert!(text.contains("alarm Warm (max above 25 °C): Hot crossed, Left clear"), "{text}");
-    // Badly given, or naming a measurement there isn't: refused, saying which.
-    for bad in ["over:25", "above", "above:x", "above:25:p95", "above:25:max:1", "above:25@Nobody", "above:1e7"] {
+    // Badly given: a usage error (exit 2), before the file is read.
+    for bad in ["over:25", "above", "above:x", "above:25:p95", "above:25:max:1", "above:1e7", "=above:1", "\t=above:1", "above:1@", "above:1@Hot,"] {
         let mut a = args.to_vec();
         a.extend(["--alarm", bad]);
         let out = cli(&a);
-        assert!(!out.status.success(), "{bad}");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("can't check the alarm"), "{bad}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(2), "{bad}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("invalid value"), "{bad}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    // Naming a measurement there isn't: refused once the file is open (exit 1), saying which.
+    let mut a = args.to_vec();
+    a.extend(["--alarm", "Warm=above:25@Nobody"]);
+    let out = cli(&a);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("can't check the alarm \"Warm=above:25@Nobody\""),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A measurement whose name holds "=", the alarm named or not.
+    for given in ["above:25@x=y", "Warm=above:25@x=y"] {
+        let named = ["inspect", &thermal_png(), "--spot", "x=y=7,0", "--json", "--alarm", given];
+        let v: serde_json::Value = serde_json::from_slice(&cli(&named).stdout).unwrap();
+        assert_eq!(v["thresholds"][0]["verdicts"], serde_json::json!(["crossed"]), "{given}: {v}");
     }
 }
 
