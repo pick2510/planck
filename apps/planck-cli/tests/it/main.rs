@@ -1277,7 +1277,7 @@ fn mcp_listens_over_http_only_with_a_token_and_on_this_machine() {
         s.write_all(format!("POST /mcp HTTP/1.1\r\nHost: {addr}\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n").as_bytes()).unwrap();
         let mut first = [0u8; 12];
         s.read_exact(&mut first).unwrap();
-        assert_eq!(&first, b"HTTP/1.1 401");
+        assert_eq!(String::from_utf8_lossy(&first), "HTTP/1.1 401");
     }
     // Clients without the token that take every connection, more than twice over, and send nothing (or part of a
     // head) don't keep one with the token out: it closes the oldest of them.
@@ -1338,7 +1338,7 @@ fn mcp_listens_over_http_only_with_a_token_and_on_this_machine() {
             break;
         }
     }
-    assert!(seen.elapsed() < std::time::Duration::from_secs(10));
+    assert!(seen.elapsed() < std::time::Duration::from_secs(10), "{:?}", seen.elapsed());
     let (status, _, body) = post(call, Some(token), Some(&session));
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("the open file is now t.png"), "{body}");

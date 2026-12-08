@@ -1138,8 +1138,8 @@ fn gone(stream: &std::net::TcpStream) -> bool {
         Ok(n) => n == 0,
         Err(e) => matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::BrokenPipe),
     };
-    let _ = stream.set_nonblocking(false);
-    gone
+    // Left waiting without blocking, a larger reply would be cut off: counted as one that can't be delivered.
+    gone || stream.set_nonblocking(false).is_err()
 }
 
 /// Writes a refusal, then reads and passes over what the client still sends until `until`, so closing doesn't
