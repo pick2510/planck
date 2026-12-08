@@ -41,8 +41,10 @@ client that connects to a running server rather than starting one. It needs a to
 (not the command line, where other users of the machine could read it):
 
 ```sh
-# Once, in your shell's profile or a file only you can read:
-export PLANCK_MCP_TOKEN=$(openssl rand -hex 32)
+# Once: a token in a file only you can read.
+(umask 077 && openssl rand -hex 32 > ~/.planck-mcp-token)
+# In your shell's profile, so the server's terminal and the client's share it:
+export PLANCK_MCP_TOKEN=$(cat ~/.planck-mcp-token)
 # The server keeps running (Ctrl-C ends it): start it in a terminal of its own, or in the background.
 planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms/out --listen 127.0.0.1:8765
 ```
@@ -82,8 +84,9 @@ as plain text.
 - **One client at a time:** `initialize` starts a new planck session (with `--open`'s file opened in it) and gives
   it an `Mcp-Session-Id`, which every later request carries; the previous session ends. A request without the id is
   refused (`400`), one with another id gets `404` (initialize again, without an id). `DELETE /mcp` ends the
-  session. A reply that never reaches the client (the connection broke) is said again where it matters: the next
-  reply names the open file.
+  session. A reply that never reaches the client (it closed the connection, or ended its sending side, before the reply
+  was ready; or the connection broke) is said again where it matters: the next reply names the open file, if one
+  is open. A client that ends its sending side and still waits gets no reply.
 - **One request per connection.** Connections are read side by side, and the requests handled one after another:
   a tool call that waits for background work (up to 10 seconds) holds the next request until it is answered. A
   request is answered as `application/json`; a notification, or a response to the server, gets `202`; anything

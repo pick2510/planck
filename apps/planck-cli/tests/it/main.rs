@@ -1224,6 +1224,16 @@ fn mcp_listens_over_http_only_with_a_token_and_on_this_machine() {
     err.read_line(&mut line).unwrap();
     let url = line.split_whitespace().find(|w| w.starts_with("http://")).unwrap_or_else(|| panic!("{line}")).trim_end_matches(',').to_owned();
     let addr = url.trim_start_matches("http://").trim_end_matches("/mcp").to_owned();
+    // The rest of stderr, line by line, as the server goes.
+    let (tell, said) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in err.lines() {
+            let Ok(line) = line else { break };
+            if tell.send(line).is_err() {
+                break;
+            }
+        }
+    });
     let port = addr.rsplit(':').next().unwrap().to_owned();
     let post_as = |host: &str, body: &str, auth: Option<&str>, session: Option<&str>| -> (u16, String, String) {
         let mut s = std::net::TcpStream::connect(&addr).unwrap();
@@ -1261,6 +1271,14 @@ fn mcp_listens_over_http_only_with_a_token_and_on_this_machine() {
         s
     };
     let mut proven = hold();
+    // Without the token, asking to continue gets the refusal, not 100 Continue.
+    {
+        let mut s = std::net::TcpStream::connect(&addr).unwrap();
+        s.write_all(format!("POST /mcp HTTP/1.1\r\nHost: {addr}\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n").as_bytes()).unwrap();
+        let mut first = [0u8; 12];
+        s.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"HTTP/1.1 401");
+    }
     // Clients without the token that take every connection, more than twice over, and send nothing (or part of a
     // head) don't keep one with the token out: it closes the oldest of them.
     let stalled: Vec<_> = (0..40)
@@ -1300,8 +1318,32 @@ fn mcp_listens_over_http_only_with_a_token_and_on_this_machine() {
     let session = head.lines().find_map(|l| l.strip_prefix("Mcp-Session-Id: ")).unwrap().to_owned();
     // --open's file is open in the session, and a tool reads it.
     let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"temperature_at","arguments":{"x":7,"y":0}}}"#;
+    // The first reply names the file; a client that leaves before reading it never learns that, so the next
+    // reply names it again (once the server has seen it leave, which it says on stderr).
+    {
+        let mut s = std::net::TcpStream::connect(&addr).unwrap();
+        s.write_all(
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nMcp-Session-Id: {session}\r\nContent-Length: {}\r\n\r\n{call}",
+                call.len()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    }
+    let seen = std::time::Instant::now();
+    loop {
+        let line = said.recv_timeout(std::time::Duration::from_secs(20)).expect("the server never saw the client leave");
+        if line.contains("a reply never reached its client") {
+            break;
+        }
+    }
+    assert!(seen.elapsed() < std::time::Duration::from_secs(10));
     let (status, _, body) = post(call, Some(token), Some(&session));
     assert_eq!(status, 200, "{body}");
+    assert!(body.contains("the open file is now t.png"), "{body}");
+    let (_, _, body) = post(call, Some(token), Some(&session));
+    assert!(!body.contains("the open file is now"), "{body}");
     let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(reply["result"]["isError"], false, "{reply}");
     let mut told = String::new();

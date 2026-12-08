@@ -1111,14 +1111,35 @@ fn connection(stream: std::net::TcpStream, slot: &Slot, gate: &planck_mcp::http:
         refuse(write, &response, Instant::now() + std::time::Duration::from_secs(2));
         return;
     }
-    let mut out = std::io::BufWriter::new(Deadline { stream: write, until: Instant::now() + CONNECTION_DEADLINE });
-    if let Err(e) = response.write_to(&mut out) {
-        eprintln!("planck MCP server: writing a response: {e}");
-        // What the reply said (the open file it named) didn't reach the agent: the next one says it again.
-        if let Some(session) = session {
-            let _ = requests.send(Job::Undelivered(session));
-        }
+    // A client that has left (closed the connection, or ended its sending side: it no longer waits, as a server
+    // in front such as nginx takes it) would never read the reply, though writing it would seem to work (into
+    // the system's buffer): looked for first.
+    let lost = if gone(&write) {
+        true
+    } else {
+        let mut out = std::io::BufWriter::new(Deadline { stream: write, until: Instant::now() + CONNECTION_DEADLINE });
+        response.write_to(&mut out).inspect_err(|e| eprintln!("planck MCP server: writing a response: {e}")).is_err()
+    };
+    // What the reply said (the open file it named) didn't reach the agent: the next one says it again.
+    if lost && let Some(session) = session {
+        eprintln!("planck MCP server: a reply never reached its client; the next one names the open file again");
+        let _ = requests.send(Job::Undelivered(session));
     }
+}
+
+/// The client has closed its side or reset the connection (its whole request has been read, so an end of input
+/// now means it left), looked for without waiting.
+fn gone(stream: &std::net::TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut byte = [0u8; 1];
+    let gone = match stream.peek(&mut byte) {
+        Ok(n) => n == 0,
+        Err(e) => matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::BrokenPipe),
+    };
+    let _ = stream.set_nonblocking(false);
+    gone
 }
 
 /// Writes a refusal, then reads and passes over what the client still sends until `until`, so closing doesn't
