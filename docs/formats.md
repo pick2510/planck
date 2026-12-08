@@ -1,7 +1,7 @@
 # File formats and where the knowledge comes from
 
 planck is a clean-room implementation: every fact below comes from public documentation, from physics, or from
-our own camera files. Each fact names its source:
+the maintainer's own camera files. Each fact names its source:
 
 - **[tags]**: the ExifTool FLIR tag documentation, <https://exiftool.org/TagNames/FLIR.html> (page revision of
   2025-03-24). Only the documentation page, not ExifTool's source.
@@ -73,7 +73,7 @@ The documentation names the tool types (1 spot, 2 area, 3 ellipse, 4 line, 5 end
 - Each tool: 36 bytes, then its parameters (16-bit signed, thermal pixels), then its label (NUL-padded text).
   In the tool: u16 at 0 is non-zero for a tool that is shown; u16 at 4 is the parameter length in bytes; u16 at
   6 the label length; u16 at 12 the tool type.
-- Our Edge Pro files hold one shown spot (label `1`) and one hidden full-frame area; exiftool reports only the
+- The maintainer's Edge Pro files hold one shown spot (label `1`) and one hidden full-frame area; exiftool reports only the
   spot, which matches "shown" for the first field.
 
 **Partly confirmed:** spots match exiftool exactly. Areas, ellipses and lines follow the documented parameter
@@ -91,7 +91,7 @@ converted ramp runs from dark blue to white as expected.
 X1 4, X2 5, Y1 6, Y2 7 [tags]. The crop end is inclusive: a full 480×640 frame is stored as 0..479 × 0..639
 [corpus].
 
-How these place the thermal image on the photo was worked out on [corpus], by scoring how well the edges of both
+How these place the thermal image on the photo was determined from [corpus], by scoring how well the edges of both
 images agree (see `align.rs`):
 
 - `Real2IR` is the photo's field of view divided by the thermal one: the thermal image is
@@ -127,7 +127,7 @@ Atmospheric transmission uses the two-band model whose coefficients (X, α1, α2
 `τ(d) = X·exp(−√d·(α1 + β1·√h)) + (1−X)·exp(−√d·(α2 + β2·√h))`, with `h` the water-vapour content from humidity
 and air temperature. Printed in Aubrecht et al. 2016, eq. 6 and 7 (see
 [radiometry.md](radiometry.md)); the camera maker does not publish the model (Minkina and Dudzik 2009, eq. 3.15),
-so it is not confirmed for a given camera. Size of the effect in our files
+so it is not confirmed for a given camera. Size of the effect in the maintainer's files
 (object about 5 °C, air set to 20 °C): 5.1 °C at 0 m, 4.9 °C at 1 m, 4.6 °C at 10 m.
 
 ## InfraTec IRB
@@ -144,7 +144,7 @@ Files written by VarioSCAN cameras and by IRBIS of that generation. All numbers 
 Index entries are 32 bytes: kind (i32), two small numbers, offset (u32 at 12), size (u32 at 16) [irb-notes,
 irb-own]. Kind 1 is the thermal image, kind 2 a preview. Some files list stale entries after the real ones
 [irb-samples]; planck uses the first kind-1 entry. In camera files the entry's size covers header and pixels; in
-the samples it covers only the header, the pixels follow it anyway [irb-samples].
+the samples it covers only the header, although the pixels still follow it [irb-samples].
 
 The image block is a 744-byte header, then one 16-bit raw value per pixel, row by row from the top left [irb-own;
 the pixels form the recognisable scene, and IRBIS's point coordinates count from 0 at the top left]. Header fields
@@ -251,12 +251,12 @@ Not used yet: `FileInfo/DateTime` (seconds since 1970 of the camera's local time
   lines ending in `\n`. The values are separated by `,` with a decimal point (the default), by `;` with a decimal
   comma, or by a tab with a decimal point (`planck-cli export --separator comma|semicolon|tab`, the command's
   `"separator"`, the viewer's Separator box beside CSV); in an image one pixel wide, a value with a decimal comma is
-  quoted (`"12,5"`), so that its comma isn't read as a separator. Each value is the shortest decimal that reads back as the
+  quoted (`"12,5"`), so that its comma is not read as a separator. Each value is the shortest decimal that reads back as the
   same 32-bit float, so the file holds the temperatures exactly; `NaN` is a pixel without a temperature (an empty
   field would make a first row without temperatures look like a header). `planck-cli compare` reads all three back
   (up to its 512 MiB limit; an export larger than that is refused). Excel opens a file by double-click with the
   separator of its language: `,` in English, `;` in German, French or Swiss settings; a file with the other one
-  puts each row in one cell (import it with Data › From Text/CSV instead). LibreOffice asks on opening.
+  puts each row in one cell (import it with Data › From Text/CSV instead). LibreOffice asks for the separator when opening the file.
 
 These are planck's own conventions, documented here so other tools can read the files.
 
@@ -272,7 +272,7 @@ are written only when the parameters' uncertainties are given.
   `name,kind,camera,pixels,min_celsius,max_celsius,mean_celsius,`
   `median_celsius,p5_celsius,p95_celsius,std_dev_k,variance_k2`, then `u_min_k,u_max_k,u_mean_k` with uncertainties,
   then `local_emissivity,local_reflected_celsius,local_distance_m` when any measurement has local parameters (empty
-  where it follows the image's) (`docs/measurements.md` says how each is worked out). Separated as the temperature CSV (comma, semicolon with a
+  where it follows the image's) (`docs/measurements.md` says how each is computed). Separated as the temperature CSV (comma, semicolon with a
   decimal comma, or tab). `kind` is
   `spot`, `box`, `ellipse`, `polygon`, `line` or `polyline`; `camera` is `true` for a measurement as the camera stored it (one
   moved or renamed in planck is one's own); `pixels` is how many temperatures were read (an area's pixels with a
@@ -290,7 +290,7 @@ are written only when the parameters' uncertainties are given.
   there are temperature differences, `differences` too, each with `a` and `b` (the measurements' names), `ofA` and
   `ofB` (`max`, `min`, `mean` or `median`) and `difference` (kelvin, `null` where there is none; `unit` then has
   `difference` too). When there are formulas, `formulas` too, each with `name`, `formula` (its text with the
-  measurements' names) and `value` (`null` where there is none), worked out with temperatures in the viewer's unit,
+  measurements' names) and `value` (`null` where there is none), computed with temperatures in the viewer's unit,
   which `unit.formula` names (`celsius`, `fahrenheit` or `kelvin`). Indented, or
   without spaces when that would be 16 MiB or more (traced regions with thousands of corners).
 

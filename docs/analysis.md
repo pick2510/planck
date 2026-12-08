@@ -24,21 +24,21 @@ file back as the camera wrote it.
   analysis is applied over them, the viewer asks: Save, Save as…, Don't save, or Cancel. The header shows *●
   unsaved* while there are such changes. The sidecar is first written under a temporary name, then renamed over the
   old one, so a failed save leaves the old sidecar whole. A large analysis is written without spaces; one that would
-  still be over 16 MiB is not saved, and the changes stay unsaved. So that it doesn't come to that, adding
+  still be over 16 MiB is not saved, and the changes stay unsaved. To prevent this, adding
   measurements (a traced region, hot and cold spots, a drawn shape, Measure › Spot, Box or Ellipse, a paste,
   `measure.add`) and making one larger when saved (a drag, `measure.setShape`) are refused when the analysis would
   then be over 16 MiB, counting the formulas as saved and the rest as 256 KiB; making one smaller is always taken.
   Adding a formula or making one longer (`measure.addFormula`, `measure.setFormula`) is refused likewise; making one
   shorter is always taken.
-  (`planck-cli inspect` and `profile`, which only read, don't check it.)
+  (`planck-cli inspect` and `profile`, which only read, do not check it.)
 - **In a browser** there is no folder planck can write to, so saving (and *Save analysis as…*) downloads the
-  sidecar under its usual name. The page can't tell whether the browser's own save dialog was cancelled, so a
+  sidecar under its usual name. The page cannot tell whether the browser's own save dialog was cancelled, so a
   download counts as saved, and the status bar says to save again if it was. Closing or reloading the tab with
   changes not saved makes the browser ask first.
-- **A folder that can't be written** (a camera card, a read-only share): the save fails with the reason in the
+- **A folder that cannot be written** (a camera card, a read-only share): the save fails with the reason in the
   status bar (`planck-cli` exits with 1), nothing is written, and the changes stay on screen. *Save analysis as…*
   (File menu, Ctrl+Shift+S / Cmd+Shift+S, or *Save as…* when the viewer asks before leaving a file) saves it
-  elsewhere; on the command line, `analysis.save` with `"path"`. A sidecar saved elsewhere isn't found when the file
+  elsewhere; on the command line, `analysis.save` with `"path"`. A sidecar saved elsewhere is not found when the file
   opens: apply it with *Apply analysis…*, or `--analysis PATH`.
 - **Opening.** When a thermogram opens, its sidecar is applied, and the status bar says so.
   - *File's own* (Home › File; command `analysis.revert`) goes back to what the file holds. The sidecar stays until
@@ -54,33 +54,33 @@ file back as the camera wrote it.
     later takes its own); `--no-analysis` ignores them. `render`
     keeps the analysis's palette, fixed range, thresholds and alignment where no option is given (both
     thresholds when neither is; `--stored-alignment` turns the fit off and keeps the shift saved).
-  - The colour scale and the alignment setting an analysis brings belong to its file. Going on to the next file,
-    each that wasn't changed since returns to what it was before the analysis was applied; one chosen after it goes
+  - The colour scale and the alignment setting an analysis brings belong to its file. When the next file is opened,
+    each that was not changed since returns to what it was before the analysis was applied; one chosen after it goes
     on with the folder's next file, as any choice does.
   - A file asked for is read in the background. If the analysis shown changes after the file was asked for (also
-    while another file is still read before it), the file read is not shown, so the change isn't lost; the status
+    while another file is still read before it), the file read is not shown, so the change is not lost; the status
     bar says so.
-- **Refused sidecars.** A sidecar is applied whole or not at all. One that can't be applied is reported (status
-  bar; `planck-cli` exits with an error naming `--no-analysis`, except `run`, which says so on stderr and goes on
+- **Refused sidecars.** A sidecar is applied whole or not at all. One that cannot be applied is reported (status
+  bar; `planck-cli` exits with an error naming `--no-analysis`, except `run`, which reports this on stderr and continues
   without it, also for one given by `--analysis`, so a script can write over it), and the file shows as it is.
   This happens when the sidecar:
   - was saved for another image;
   - comes from a newer planck;
   - is damaged;
-  - holds anything planck doesn't take.
+  - holds anything planck does not take.
 
   Such a sidecar is not written over by a plain save. *Save analysis as…* to its name, or the command
   `analysis.save` with `"replace": true`, replaces it.
-- **Never a thermogram.** planck refuses to save an analysis to the open file, to any name with a thermogram's
-  extension, or over any file that begins as a thermogram or an image does, whatever its name (also with
-  `"replace": true`). Nor over a planck project, or a file over 16 MiB (larger than any analysis, so planck can't
-  tell what it is: a damaged one that large is deleted by hand). The temporary file it writes first has a new name of its own, so no file already there is
+- **Never a thermogram.** Even with `"replace": true`, planck refuses to save an analysis to the open file, to any
+  name with a thermogram's extension, over any file that begins as a thermogram or an image does (whatever its
+  name), over a planck project, or over a file larger than 16 MiB. A file that large is larger than any analysis,
+  so planck cannot tell what it is: a damaged one must be deleted by hand. The temporary file it writes first has a new name of its own, so no file already there is
   touched.
 - **Only what reads back.** An analysis the reader would refuse (a range end past 10⁶ °C, a shape outside the
   image, parameters that give no temperatures) is not saved; the status bar says
   why, and the changes stay unsaved.
 - **A sidecar not read.** When the file was opened without its sidecar (`--no-analysis`, or `--analysis` with
-  another file) and it wasn't applied since, or one was written beside it since, a plain save keeps it; *Save
+  another file) and it was not applied since, or one was written beside it since, a plain save keeps it; *Save
   analysis as…* to its name, or `"replace": true`, writes over it. *File's own* asks first too when there are
   changes not saved.
 
@@ -104,33 +104,33 @@ it belongs to, what is refused) holds for it.
   path) writes the analysis into the project, rewriting the project file (under a temporary name first, as a
   sidecar). *Save analysis as…* still writes a sidecar where asked; to the project's own name it saves into the
   project. An analysis is never saved over a project (also one named as a sidecar, also with `"replace": true`),
-  nor over a file larger than any analysis (16 MiB), which planck can't tell from one. The thermograms and their
+  nor over a file larger than any analysis (16 MiB), which planck cannot tell from one. The thermograms and their
   sidecars are never written. A project opened through a link to it is saved to the file the link led to when it was opened (pointing the link
-  elsewhere later doesn't move it); if a link in its path is pointed elsewhere
+  elsewhere later does not move it); if a link in its path is pointed elsewhere
   after it was opened, a save writes nothing and says so (open it again; where planck can resolve links, so not in a
   WebAssembly build).
 - **Kept, not written over.** An analysis the project holds that this file refuses (another image's, a newer
   planck's) is reported as a refused sidecar is, and the file opens as it is. A plain save keeps it; *Save analysis
   as…* to the project's name, or `analysis.save` with `"replace": true`, replaces it; saving or applying a sidecar
-  meanwhile doesn't. A project changed since this
+  meanwhile does not. A project changed since this
   planck read or wrote it (by another window, `planck-cli`, a sync or a restore: its bytes are compared, not its
   time) is not written over: the save, *Add* or `remove`
   fails and says so, and the changes stay on screen, unsaved. Opening the project again reads what the other wrote
-  (the viewer asks first, and the changes are let go of); to keep them, *Save analysis as…* to a file of their own,
-  open the project again, and apply it with *Apply analysis…*. (Two planck windows saving the same project within
-  the same moment can still both pass this check; one of their writes then wins.)
-- *Open project…* (`project.open`) shows its first file that opens (after as many files there that don't open as
-  ←/→ would read, 20, it gives up and says so); the viewer asks first about changes not saved.
+  (the viewer asks first, and the changes are discarded); to keep them, *Save analysis as…* to a file of their own,
+  open the project again, and apply it with *Apply analysis…*. (Two planck windows saving the same project at
+  the same moment can still both pass this check; only one of the two writes is then kept.)
+- *Open project…* (`project.open`) shows its first file that opens (after as many files there that do not open as
+  ←/→ would read, 20, it stops and reports this); the viewer asks first about changes not saved.
   *Add files to the project…* (`project.add` with `paths`; a file listed already is left as it is) and
   `project.remove` (`path`; not the open file) change it and save it at once. *Close the project*
   (`project.close`) keeps the open file, lists its folder again, and makes saving write the sidecar (one already
-  there is kept unless replaced, as for a file opened without its sidecar). Opening a file the project doesn't list
+  there is kept unless replaced, as for a file opened without its sidecar). Opening a file the project does not list
   (File › Open, a drop) closes it too.
 - `planck-cli`: `--project PATH` takes the named file's analysis from the project instead of its sidecar (an error
-  when the project doesn't list the file); `run … --cmd analysis.save` saves into it. Not with `--analysis` or
+  when the project does not list the file); `run … --cmd analysis.save` saves into it. Not with `--analysis` or
   `--no-analysis`.
-- **In a browser** there are no folders to name, so there are no projects. Nor over MCP, or wherever reading is
-  limited to a folder: a project lists files past it.
+- **In a browser** there are no folders to name, so there are no projects. Projects are also unavailable over MCP and wherever
+  reading is limited to a folder, because a project can list files outside that folder.
 
 ```json
 {
@@ -146,15 +146,15 @@ it belongs to, what is refused) holds for it.
 
 - `files`: in order, at most 10 000, each `path` named once. A `path` is relative to the project's folder, with `/`
   between its parts, when the two share a folder below the root; else it is absolute (as is one on another drive),
-  also with `/` on Windows. A path that climbs (`..`) is written absolute where read back it wouldn't name the same
-  file (a folder reached through a link, or a file missing, which can't be checked). A folder is not an entry.
+  also with `/` on Windows. A path that climbs (`..`) is written absolute where read back it would not name the same
+  file (a folder reached through a link, or a file missing, which cannot be checked). A folder is not an entry.
   Either form is read. A `..` in a file's name, or the project's own, is resolved as the folders are on disk
   (`link/..` is where the link points; past a folder not there yet, by name), so a file is one entry however it is
-  named. A path through a dangling link is kept as given; in a WebAssembly build, which can't follow links,
+  named. A path through a dangling link is kept as given; in a WebAssembly build, which cannot follow links,
   `..` is taken by name. `analysis` is a saved analysis
   (checked when its file opens) or `null`: the file as it is.
-- Refused: another `planck` value, a version this planck doesn't know, any other key, a path given twice, an
-  analysis that isn't an object or `null`, a project over 256 MiB or one that is no plain file; one whose files
+- Refused: another `planck` value, a version this planck does not know, any other key, a path given twice, an
+  analysis that is not an object or `null`, a project over 256 MiB or one that is no plain file; one whose files
   none open.
 
 ## Which image a sidecar belongs to
@@ -167,8 +167,8 @@ width and the height (each as a little-endian u64), then over the sensor data:
 
 The fingerprint is written as `fnv1a64:` and 16 hex digits. A copy or a renamed file keeps its analysis when its
 sidecar is copied or renamed with it (on the desktop, a sidecar is found only by its name beside the file). A
-different image, or one whose sensor data changed, doesn't, even with the same name. The visible photo and the
-metadata are not part of the fingerprint: a change to them alone isn't noticed. The name is stored only to say whose
+different image, or one whose sensor data changed, does not, even with the same name. The visible photo and the
+metadata are not part of the fingerprint: a change to them alone is not noticed. The name is stored only to say whose
 sidecar it was. The fingerprint is no protection against a deliberately forged sidecar; it only recognises the right
 image.
 
@@ -214,12 +214,12 @@ pixel.
   - `parameters`, only when it has some: the parameters it is read with instead of the image's, as the command
     `measure.setParameters` takes them: `emissivity`, `reflected` (°C) and `distance` (m, files with an atmosphere
     model only). Those it leaves out follow the image's. Refused for files that hold finished temperatures. An older
-    planck refuses an analysis with them as a key it doesn't know; one without them is as before.
+    planck refuses an analysis with them as a key it does not know; one without them is as before.
 
   At most 500 measurements. Names are unique, ignoring case, except a name the file itself uses more than once (a
   camera may name two alike), which may be used as often. Each shape must touch the image, unless it is the camera's
   own: a spot lies on it, a box or an ellipse overlaps it, a line or polyline has one of its points on it, and the box
-  around a polygon's corners overlaps it. An ellipse or polygon that isn't the file's own must hold a pixel's centre,
+  around a polygon's corners overlaps it. An ellipse or polygon that is not the file's own must hold a pixel's centre,
   and an ellipse needs a width and a height (unless the file holds an ellipse without one).
 - **`parameters`**: as the command `params.set` takes them, humidity in percent. `null` for files that hold finished
   temperatures. Only parameters that differ from the file's are applied, so unchanged temperatures stay bit for bit
@@ -241,17 +241,17 @@ pixel.
   pixels, not thermal ones). `null` for files without a photo alignment.
 - **`differences`**: the temperature differences between the measurements, written only when there are any (an
   analysis without them is as before, and an older planck reads it; one with them, an older planck refuses as a key
-  it doesn't know). Each is measurement `a`'s `ofA` less `b`'s `ofB`: `a` and `b` a measurement's place in
+  it does not know). Each is measurement `a`'s `ofA` less `b`'s `ofB`: `a` and `b` a measurement's place in
   `measurements`, from 0; `ofA` and `ofB` one of `max`, `min`, `mean`, `median`. At most 500.
 - **`formulas`**: the custom formulas, in order, written only when there are any (as `differences`). Each has its
   `name` and its `formula`, as `docs/measurements.md` ("Formulas") describes, written with measurements as `m[i]`
   (their place in `measurements`) and formulas as `f[i]` (one above it), so renames change nothing here. Read
-  back, a name is checked as one typed in the viewer (but may be a measurement's); a formula that doesn't read, or
-  uses a measurement or formula that isn't there, is refused. At most 500.
+  back, a name is checked as one typed in the viewer (but may be a measurement's); a formula that does not read, or
+  uses a measurement or formula that is not there, is refused. At most 500.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
-coordinate or shift that isn't finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that
-isn't finite or reaches 10⁶ °C; parameters that `params.set` or `measure.setParameters` refuses; a sidecar over 16 MiB, or a sidecar that is no
+coordinate or shift that is not finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that
+is not finite or reaches 10⁶ °C; parameters that `params.set` or `measure.setParameters` refuses; a sidecar over 16 MiB, or a sidecar that is no
 plain file (a pipe, a device). A refusal quotes at most 40 characters of any text or value from the sidecar (a
 parameter's number is shown as `params.set` shows it). A later version that changes the meaning of a key gets a new
-`version`. This planck refuses a version it doesn't know, rather than guessing.
+`version`. This planck refuses a version it does not know, rather than guessing.

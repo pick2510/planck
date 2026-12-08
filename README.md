@@ -93,14 +93,14 @@ file, and hovering it says why).*
 - **Copy and paste values:** right-click the image, a measurement, or the inspector's Measurements or Parameters
   card. Copy a temperature or readings (maximum, minimum, mean, median, standard deviation) as text for a
   spreadsheet; copy measurements, the measurement parameters or the colour scale (the range with its colours, breaks, transparency and isotherm), and paste them
-  onto another image (the next file in the folder, say;
+  onto another image (for example the next file in the folder;
   measurements must fit on it). Ctrl+V pastes them from the clipboard, also when copied in another planck window. A
   pasted measurement in the very place of one already there (or pasted with it) is left out; one whose name is taken
   gets a number after it. Every kind of measurement can be copied, the camera's ellipses too.
 - **Save the analysis:** *Save analysis* (Home tab, File menu, Ctrl+S) keeps the measurements, measurement
   parameters, colour scale and photo alignment beside the thermogram, in `<file>.planck.json`. The thermogram is
   never written. When the file opens again, its analysis comes back, and *File's own* returns to what the file holds.
-  Leaving a file with changes not saved asks first. Where the folder can't be written, *Save analysis as…*
+  Leaving a file with changes not saved asks first. Where the folder cannot be written, *Save analysis as…*
   (Ctrl+Shift+S) keeps it elsewhere, to apply with *Apply analysis…*. A sidecar saved for another image is reported, not applied. In
   a browser the analysis downloads; pick or drop it with its thermogram. Format:
   [docs/analysis.md](docs/analysis.md)
@@ -114,7 +114,7 @@ file, and hovering it says why).*
   thermograms, made in the background, the open one marked; click one to open it, scroll with the wheel, drag the
   strip's top edge to make it taller (View › **Folder strip** hides it). Zoom with the scroll wheel, pan by dragging
 - **Ribbon:** the controls in tabs (Home, Measure, Photo, Export, View, Help) with planck's own icons; hover a
-  ribbon button for its shortcut, or why it can't be used now. Ctrl+F1 (Cmd+F1 on macOS) or a double-click on a tab
+  ribbon button for its shortcut, or why it cannot be used now. Ctrl+F1 (Cmd+F1 on macOS) or a double-click on a tab
   minimises the ribbon; F1 lists every shortcut. The inspector pane on the right holds the file's details,
   measurements and parameters; the View tab chooses which of its cards show. When minimised, a click on a tab opens
   the ribbon over the picture. On macOS the menu bar has planck's menus too (File, View, Window, Help), with the
@@ -162,7 +162,7 @@ hottest and coldest pixels marked.*
 
 Tested with files from a FLIR Edge Pro, a testo 883 and an InfraTec VarioSCAN hr (temperatures spot-checked against
 InfraTec's IRBIS: 8 points on one long-wave file). IRB files saved by IRBIS are compressed in a way planck cannot
-read yet. Other cameras that write the same formats should work; please report files that don't. More formats,
+read yet. Other cameras that write the same formats should work; please report files that do not. More formats,
 such as IS2 and IRG, are planned ([ROADMAP.md](ROADMAP.md)).
 
 ## Install
@@ -177,7 +177,7 @@ cargo run --release -p planck -- path/to/thermogram.jpg
 
 **In the browser:** <https://pick2510.github.io/planck/>, the same viewer. Open files with the picker or drop them
 on the page (Previous and Next go through the files given together); saving downloads the file; settings stay in
-the browser. Releases also carry `planck-VERSION-web.zip` to host it yourself: any static web server will do
+the browser. Releases also carry `planck-VERSION-web.zip` to host it yourself: any static web server can host it
 (`python3 -m http.server` in the unpacked folder). To build it: `rustup target add wasm32-unknown-unknown`, then
 `trunk build --release` in `apps/planck-web` (the site goes to `dist/web`).
 

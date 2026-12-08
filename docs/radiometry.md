@@ -113,7 +113,7 @@ distance.
 `β`), `τ` falls with distance and stays within 0..1 up to 500 m from −20 to 40 °C at any humidity. Further away
 in warm, humid air it eventually falls below zero (from about 870 m in saturated air at 40 °C, 1 700 m at 30 °C,
 3 800 m at 20 °C). planck keeps `τ` within 0..1 and refuses parameters once almost nothing reaches the camera
-(section 5); just short of that, temperatures are still computed but mean little.
+(section 5); close to that limit, temperatures are still computed but mean little.
 
 ## 5. Numerical behaviour and bounds
 
@@ -198,7 +198,7 @@ Comparisons with camera makers' software and physical validation are separate st
 ## 8. Uncertainty propagated from assumed input uncertainties
 
 The parameters of the measurement equation are rarely known exactly: an emissivity from a table, a reflected
-temperature guessed. When the user states a **standard uncertainty** (k = 1) for some of them, planck propagates
+temperature estimated. When the user states a **standard uncertainty** (k = 1) for some of them, planck propagates
 these to every temperature. Nothing is propagated when none is given (the default).
 
 **Method.** First-order propagation for uncorrelated inputs, the GUM's law of propagation of uncertainty [8, eq.
@@ -241,7 +241,7 @@ is first order: a moved input may make another pixel the coldest or hottest.
   publish none, the camera's noise, the detector's non-uniformity, and the reading of the raw value.
 - Inputs are taken as uncorrelated. Minkina and Dudzik show by simulation that correlations between the inputs,
   for example between the reflected and the air temperature, change the combined uncertainty [7, chapter 5].
-  Where they matter, this estimate is not enough.
+  Where they matter, this estimate is not sufficient.
 - It is first order. Uncertainties large enough to bend the measurement equation (very low emissivity, very long
   distances) are where it is least exact; the one-sided differences at the ends of a range are only an
   approximation there.
