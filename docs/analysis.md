@@ -194,7 +194,8 @@ image.
   "differences": [{ "a": 1, "ofA": "max", "b": 0, "ofB": "max" }],
   "formulas": [{ "name": "Index", "formula": "(m[0] - reflected) / (m[1].max - reflected)" }],
   "thresholds": [{ "name": "Hot", "above": 60.0, "of": "max", "only": [1] }, { "name": "T1", "below": 5.0, "of": "min" }],
-  "size": { "fov": 24.0 }
+  "size": { "fov": 24.0 },
+  "mask": [{ "name": "Glass", "shape": [40.0, 5.0, 12.0, 8.0], "parameters": { "emissivity": 0.85 } }]
 }
 ```
 
@@ -260,6 +261,11 @@ pixel.
   measurements' size, written only when either is (each left out when it is the file's), as `docs/measurements.md`
   ("Size") describes. Read back, a field of view outside 0–180° (exclusive), a distance below 0 or reaching 10⁶ m,
   or a distance for a file whose distance is one of its parameters (it is in `parameters` then) is refused.
+- **`mask`**: the emissivity mask's regions, in order, written only when there are any. Each has its `name`, `shape`
+  (as a measurement's: a box, an ellipse or a polygon) and `parameters` (as a measurement's local ones), as
+  `docs/measurements.md` ("Emissivity mask") describes. Read back, each is checked as `mask.add` checks it: a name
+  unique among the regions, a shape on the image holding a pixel's centre, and parameters in range of which one acts
+  on the file (a file of finished temperatures has no mask). At most 100.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that is not finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that

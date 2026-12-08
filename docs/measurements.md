@@ -152,7 +152,36 @@ last) is taken. The picture's temperatures are used throughout:
   Its uncertainties come from each pixel's parameters.
 
 A measurement with local parameters that act reads with its own throughout its shape, also where a later one covers
-part of it. While no measurement has local parameters that act, the picture is the image.
+part of it. While no measurement has local parameters that act, and the mask has no regions, the picture is the image.
+
+## Emissivity mask
+
+The emissivity mask holds regions of the image read with their own parameters: an emissivity, and a reflected
+temperature or distance where given (as a measurement's local parameters; at least one that acts). They give no
+readings of their own; they make the picture, as measurements' local parameters do, so the picture, its colour scale,
+the pointer and every measurement without local parameters read them. A region is a box, an ellipse or a polygon on
+the image (a magic wand's region is a polygon). Only radiometric files can have a mask. At most 100 regions.
+
+Where both cover a pixel, a measurement's local parameters win over the mask: the mask lies under the measurements,
+whatever the order they were added in. Where mask regions overlap, the one listed last is taken. A measurement with
+local parameters reads with its own throughout its shape, as above; the image's parameters fill in those it leaves
+out, not the mask's.
+
+- `mask.add` adds regions: each a `shape` (as `measure.add` takes one), a `name` (`M1`, `M2`, … when left out;
+  unique among the mask's regions, ignoring case) and its `parameters`.
+- `mask.fromMeasurement` makes a measurement a region: its shape and name, its local parameters with those given over
+  them (without any, the image's emissivity, to be changed). The measurement goes, with what goes with it as
+  `measure.remove` says, unless `keep` is true.
+- `mask.set` changes a region's name (`to`), shape or parameters (`null` for one follows the image's again);
+  `mask.remove` removes it.
+
+In the viewer, the Parameters card's Emissivity mask section lists the regions, each with its emissivity to type and
+✕ to remove it, and makes the selected box, ellipse or polygon a region. The image shows each region's outline
+dashed, with its name and emissivity. Readings tell where the mask reads part of them: their provenance names the
+regions ("… where the mask's region Glass covers it"; `partlyMasked` in the measurements export's JSON,
+`partly_masked` in MCP and `planck-cli inspect --json`), the status bar names the region under the pointer ("· mask
+Glass"), and MCP `temperature_at` and `planck-cli at` give it as `mask`. MCP `inspect` and `planck-cli inspect` list
+the regions. The mask is saved with the analysis (`docs/analysis.md`).
 
 ### Where a reading's parameters come from
 

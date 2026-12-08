@@ -147,6 +147,9 @@ impl Session {
                     if !p.partly_local.is_empty() {
                         w.insert("partlyLocal".to_owned(), json!(p.partly_local));
                     }
+                    if !p.partly_masked.is_empty() {
+                        w.insert("partlyMasked".to_owned(), json!(p.partly_masked));
+                    }
                     o.insert("readWith".to_owned(), Value::Object(w));
                 }
                 if uncertain {

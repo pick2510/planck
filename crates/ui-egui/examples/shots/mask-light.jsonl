@@ -1,0 +1,17 @@
+# The emissivity mask on the FLIR sample, light theme: the measurement Pipe made a mask region (emissivity 0.3), and a
+# box Glass (0.85); Wall over both reads the mask, the Parameters card lists it (scrolled to), and the pointer on the
+# pipe names its region.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "light"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "measure.add", "params": {"items": [{"shape": [10, 35, 25, 15], "name": "Pipe"}]}}
+{"cmd": "mask.fromMeasurement", "params": {"name": "Pipe", "emissivity": 0.3}}
+{"cmd": "mask.add", "params": {"items": [{"shape": [56, 8, 16, 12], "name": "Glass", "parameters": {"emissivity": 0.85}}]}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [4, 28, 50, 28], "name": "Wall"}]}}
+{"cmd": "ui.card", "params": {"card": "image", "on": false}}
+{"cmd": "ui.card", "params": {"card": "histogram", "on": false}}
+{"steps": 3}
+{"scroll": [1200, 400], "dy": -280}
+{"steps": 3}
+{"hover": [330, 500]}
+{"steps": 3}
+{"shot": "mask-light.png"}

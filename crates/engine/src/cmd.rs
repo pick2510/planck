@@ -114,6 +114,37 @@ fn need_radiometric_measurement(s: &Session) -> Option<&'static str> {
     need_radiometric(s).or_else(|| need_measurement(s))
 }
 
+fn need_mask(s: &Session) -> Option<&'static str> {
+    need_radiometric(s).or_else(|| s.doc().is_some_and(|d| d.mask.is_empty()).then_some("The mask has no regions"))
+}
+
+/// The mask region a command's `index` (from 0) or `name` picks.
+fn mask_target(s: &Session, p: &Map<String, Value>) -> Result<usize, String> {
+    match (p.get("index"), text(p, "name")?) {
+        (Some(v), None) => whole_index(v).ok_or_else(|| format!("index: a whole number from 0, not {}", crate::analysis::short(v))),
+        (None, Some(name)) => s.find_mask(name),
+        _ => Err("give the mask region's index or its name".to_owned()),
+    }
+}
+
+/// The parameters a mask command gives (`emissivity`, `reflected`, `distance`; each null to follow the image's).
+fn mask_change(p: &Map<String, Value>) -> Result<RegionChange, String> {
+    let change = RegionChange {
+        emissivity: number_or_null(p, "emissivity")?,
+        reflected: number_or_null(p, "reflected")?,
+        distance: number_or_null(p, "distance")?,
+    };
+    let given = planck_thermogram::RegionParameters {
+        emissivity: change.emissivity.flatten(),
+        reflected_c: change.reflected.flatten(),
+        distance_m: change.distance.flatten(),
+    };
+    if let Some(problem) = given.range_problem() {
+        return Err(problem);
+    }
+    Ok(change)
+}
+
 fn need_propagation(s: &Session) -> Option<&'static str> {
     need_radiometric(s).or_else(|| {
         s.doc().filter(|d| d.propagation.is_none()).map(|d| match d.uncertainty_problem {
@@ -800,6 +831,81 @@ static COMMANDS: &[CommandSpec] = &[
         |s, p| {
             let i = target(s, p)?;
             s.set_region_params(i, &RegionChange::IMAGE)
+        },
+    ),
+    spec(
+        "mask.add",
+        "Add mask regions",
+        "Inspector › Parameters › Mask",
+        "items: [{shape: a box, ellipse or polygon as measure.add's, name?: string (default M1, M2, …), parameters: \
+         {emissivity?, reflected? (°C), distance? (m)} (at least one that changes something)}]",
+        &["items"],
+        need_radiometric,
+        |s, p| {
+            let items = p.get("items").and_then(Value::as_array).ok_or("items is required: a list")?;
+            let items = items
+                .iter()
+                .map(|it| {
+                    let it = it.as_object().ok_or("each item is an object: {shape, name?, parameters}")?;
+                    if let Some(k) = it.keys().find(|k| !matches!(k.as_str(), "shape" | "name" | "parameters")) {
+                        return Err(format!("unknown item key {k:?} (an item takes shape, name and parameters)"));
+                    }
+                    let change = item_parameters(it)?.ok_or("each mask region needs its parameters: emissivity, reflected or distance")?;
+                    let name = match it.get("name") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(n)) => Some(n.clone()),
+                        Some(v) => return Err(format!("name: a string, not {v}")),
+                    };
+                    Ok(crate::masks::MaskItem { name, shape: shape(it.get("shape").ok_or("each item needs a shape")?)?, change })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            s.add_mask(items)
+        },
+    ),
+    spec(
+        "mask.fromMeasurement",
+        "Make mask",
+        "Inspector › Parameters › Mask",
+        "index?: number | name?: string (a box, ellipse or polygon measurement), emissivity?, reflected? (°C), distance? \
+         (m) (over its local parameters; without any, the image's emissivity), keep?: boolean (default false: the \
+         measurement becomes the mask region)",
+        &["index", "name", "emissivity", "reflected", "distance", "keep"],
+        need_radiometric_measurement,
+        |s, p| {
+            let i = target(s, p)?;
+            let change = mask_change(p)?;
+            s.mask_from_measurement(i, &change, flag(p, "keep")?.unwrap_or(false))
+        },
+    ),
+    spec(
+        "mask.set",
+        "Change mask region",
+        "Inspector › Parameters › Mask",
+        "index?: number | name?: string, to?: string (a new name), shape?: as mask.add's, emissivity?, reflected? (°C), \
+         distance? (m): numbers, each null to follow the image's again (what is left out stays)",
+        &["index", "name", "to", "shape", "emissivity", "reflected", "distance"],
+        need_mask,
+        |s, p| {
+            let i = mask_target(s, p)?;
+            let shape = p.get("shape").map(shape).transpose()?;
+            let change = mask_change(p)?;
+            let to = text(p, "to")?;
+            if to.is_none() && shape.is_none() && change.is_empty() {
+                return Err("give to, shape, emissivity, reflected or distance".to_owned());
+            }
+            s.set_mask(i, to, shape, &change)
+        },
+    ),
+    spec(
+        "mask.remove",
+        "Remove mask region",
+        "Inspector › Parameters › Mask",
+        "index?: number | name?: string",
+        &["index", "name"],
+        need_mask,
+        |s, p| {
+            let i = mask_target(s, p)?;
+            s.remove_mask(i)
         },
     ),
     spec(

@@ -790,6 +790,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     run(&mut s, "measure.addThreshold", json!({ "name": "Hot", "above": 60, "only": ["A"] })).unwrap();
     run(&mut s, "measure.addThreshold", json!({ "name": "Cold", "below": 5, "of": "mean" })).unwrap();
     run(&mut s, "size.set", json!({ "fov": 30 })).unwrap();
+    run(&mut s, "mask.add", json!({ "items": [{ "shape": "2,2,4,4", "name": "Glass", "parameters": { "emissivity": 0.5 } }] })).unwrap();
     run(&mut s, "scale.isotherm", json!({ "from": 20, "to": 30 })).unwrap();
     run(&mut s, "scale.transparent", json!({ "below": 10, "above": 40 })).unwrap();
     run(&mut s, "scale.breaks", json!({ "breaks": [15, 25] })).unwrap();
@@ -826,6 +827,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("formulas", Ok("/formulas")),
                 ("thresholds", Ok("/thresholds")),
                 ("size", Ok("/size/byHand")),
+                ("mask", Ok("/mask")),
             ],
         ),
         (
@@ -932,6 +934,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("distance", Err("given by hand only where the distance is not a parameter, as it is in this file")),
             ],
         ),
+        ("mask region", keys::MASK, &[("name", Ok("/mask/0/name")), ("shape", Ok("/mask/0/shape")), ("parameters", Ok("/mask/0/parameters"))]),
     ];
     // Each level the analysis has is here, and no other.
     for (level, saved) in keys::ALL {

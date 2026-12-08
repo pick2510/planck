@@ -286,27 +286,27 @@ are written only when the parameters' uncertainties are given.
 - **JSON:** one object: `"planck": "measurements"`, `"version": 1`, `savedBy`, `file` (`name`, `width`, `height`),
   `unit`, `parameters` (as a saved analysis holds them; `null` for a file of temperatures) and `measurements`, each
   with `name` (as it is), `kind`, `camera`, `shape` (as a saved analysis holds it), `pixels`, `min`, `max`, `mean`,
-  `median`, `p5`, `p95` (°C), `stdDev` (kelvin), `variance` (K²) (`null` where there is none; `unit` names each
-  unit), `histogram` (`lo` and `hi` in °C and `counts`, 32 equal bins between them, one where they are the same, as
-  `docs/measurements.md` describes; `null` where there is none), `parameters` when it has local ones (as a saved analysis
-  holds them; its numbers are read with them), `readWith` for a radiometric file (`parameters`: each one it was read
-  with, as `params.set` names and takes it, with `name`, `value`, `source` (`file`, `changed` or `local`) and, where
-  changed, `file` (the file's value); `partlyLocal`: the measurements whose local parameters part of it was read with,
-  when there are any) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`). When
-  there are temperature differences, `differences` too, each with `a` and `b` (the measurements' names), `ofA` and
-  `ofB` (`max`, `min`, `mean` or `median`) and `difference` (kelvin, `null` where there is none; `unit` then has
-  `difference` too). When there are formulas, `formulas` too, each with `name`, `formula` (its text with the
-  measurements' names) and `value` (`null` where there is none), computed with temperatures in the viewer's unit,
-  which `unit.formula` names (`celsius`, `fahrenheit` or `kelvin`). When there are alarm thresholds,
-  `thresholds` too, each as a saved analysis holds it (`name`, `above` or `below` in °C, `of`, `only`) with
-  `verdicts`, one per measurement: `crossed`, `clear`, `undecided`, `no reading`, or `null` where it does not check
-  that measurement (`unit.threshold` is then `celsius`). When any measurement has a size on the object, each has
-  `size` (`null` where it has none): `area` (m²) or `length` (m), with `pixel` (the pixel's width, m; for a spot,
-  its only size), `distance` (m) and `distanceFrom` (`parameter`, `measurement`, `hand` or `file`); and the top
-  level has `size`, the image's scale: `fieldOfView` (degrees), `fieldOfViewFrom` (`file` or `hand`), `distance`,
-  `distanceFrom` and `pixel`, or `reason` where there is none, and `byHand` (`fov`, `distance`) with what was given
-  by hand (`unit.size` names the units). Indented, or
-  without spaces when that would be 16 MiB or more (traced regions with thousands of corners).
+  `median`, `p5`, `p95` (°C), `stdDev` (kelvin), `variance` (K²) (`null` where there is none; `unit` names each unit),
+  `histogram` (`lo` and `hi` in °C and `counts`, 32 equal bins between them, one where they are the same, as
+  `docs/measurements.md` describes; `null` where there is none), `parameters` when it has local ones (as a saved
+  analysis holds them; its numbers are read with them), `readWith` for a radiometric file (`parameters`: each one it
+  was read with, as `params.set` names and takes it, with `name`, `value`, `source` (`file`, `changed` or `local`)
+  and, where changed, `file` (the file's value); `partlyLocal`: the measurements whose local parameters part of it was
+  read with, when there are any; `partlyMasked`: the emissivity mask's regions part of it was read with, when there
+  are any) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`). When there are temperature differences,
+  `differences` too, each with `a` and `b` (the measurements' names), `ofA` and `ofB` (`max`, `min`, `mean` or
+  `median`) and `difference` (kelvin, `null` where there is none; `unit` then has `difference` too). When there are
+  formulas, `formulas` too, each with `name`, `formula` (its text with the measurements' names) and `value` (`null`
+  where there is none), computed with temperatures in the viewer's unit, which `unit.formula` names (`celsius`,
+  `fahrenheit` or `kelvin`). When there are alarm thresholds, `thresholds` too, each as a saved analysis holds it
+  (`name`, `above` or `below` in °C, `of`, `only`) with `verdicts`, one per measurement: `crossed`, `clear`,
+  `undecided`, `no reading`, or `null` where it does not check that measurement (`unit.threshold` is then `celsius`).
+  When any measurement has a size on the object, each has `size` (`null` where it has none): `area` (m²) or `length`
+  (m), with `pixel` (the pixel's width, m; for a spot, its only size), `distance` (m) and `distanceFrom` (`parameter`,
+  `measurement`, `hand` or `file`); and the top level has `size`, the image's scale: `fieldOfView` (degrees),
+  `fieldOfViewFrom` (`file` or `hand`), `distance`, `distanceFrom` and `pixel`, or `reason` where there is none, and
+  `byHand` (`fov`, `distance`) with what was given by hand (`unit.size` names the units). Indented, or without spaces
+  when that would be 16 MiB or more (traced regions with thousands of corners).
 
 A JSON export never writes over a saved analysis: not the open file's, nor any `….planck.json`, nor through a link
 to one. An existing `.json` file is replaced only if it is such an export already; any other (a saved analysis

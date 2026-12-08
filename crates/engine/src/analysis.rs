@@ -71,6 +71,7 @@ pub(crate) struct Snapshot {
     formulas: Vec<Formula>,
     thresholds: Vec<Threshold>,
     size: crate::size::SizeSet,
+    mask: Vec<Measurement>,
 }
 
 /// A number as JSON, as short as the f32 it is (0.1, not 0.10000000149011612); it reads back as the same f32.
@@ -160,7 +161,7 @@ fn coord(v: &Value) -> Result<f32, String> {
     v.as_f64().filter(|v| v.is_finite() && v.abs() < 1e9).map(|v| v as f32).ok_or_else(|| format!("{} is not a coordinate", short(v)))
 }
 
-fn parse_shape(v: &Value) -> Result<Shape, String> {
+pub(crate) fn parse_shape(v: &Value) -> Result<Shape, String> {
     match v {
         Value::Array(a) if a.first().is_some_and(Value::is_array) => {
             if a.len() > measure::MAX_POINTS {
@@ -320,6 +321,7 @@ pub mod keys {
         ("formula", FORMULA),
         ("threshold", THRESHOLD),
         ("size", SIZE),
+        ("mask region", MASK),
     ];
     /// The analysis itself.
     pub const ANALYSIS: &[&str] = &[
@@ -335,6 +337,7 @@ pub mod keys {
         "formulas",
         "thresholds",
         "size",
+        "mask",
     ];
     /// `file`: the thermogram it was made on.
     pub const FILE: &[&str] = &["name", "width", "height", "fingerprint"];
@@ -358,6 +361,8 @@ pub mod keys {
     pub const THRESHOLD: &[&str] = &["name", "above", "below", "of", "only"];
     /// `size`: the field of view (°) and the object distance (m) given by hand for the measurements' size.
     pub const SIZE: &[&str] = &["fov", "distance"];
+    /// Each of `mask` (its `parameters` as a measurement's).
+    pub const MASK: &[&str] = &["name", "shape", "parameters"];
     /// `scale.isotherm`.
     pub const ISOTHERM: &[&str] = &["from", "to", "colour"];
 }
@@ -379,6 +384,7 @@ struct Parsed {
     formulas: Vec<Formula>,
     thresholds: Vec<Threshold>,
     size: crate::size::SizeSet,
+    mask: Vec<Measurement>,
 }
 
 impl Session {
@@ -459,6 +465,9 @@ impl Session {
         }
         if let Some(size) = crate::size::to_json(&doc.size) {
             core.insert("size".to_owned(), size);
+        }
+        if !doc.mask.is_empty() {
+            core.insert("mask".to_owned(), crate::masks::to_json(&doc.mask));
         }
         core.insert(
             "alignment".to_owned(),
@@ -728,6 +737,7 @@ impl Session {
             formulas: doc.formulas.clone(),
             thresholds: doc.thresholds.clone(),
             size: doc.size,
+            mask: doc.mask.clone(),
         })
     }
 
@@ -762,6 +772,7 @@ impl Session {
             doc.formulas = s.formulas;
             doc.thresholds = s.thresholds;
             doc.size = s.size;
+            doc.mask = s.mask;
         }
         if recompute && let Some(r) = s.radiometry {
             let auto = self.view.auto_range;
@@ -953,6 +964,7 @@ impl Session {
         let formulas = crate::formulas::from_json(o.get("formulas"), &measurements)?;
         let thresholds = crate::thresholds::from_json(o.get("thresholds"), measurements.len())?;
         let size = crate::size::from_json(o.get("size"), doc)?;
+        let mask = crate::masks::from_json(self, o.get("mask"))?;
         Ok(Parsed {
             measurements,
             params,
@@ -968,6 +980,7 @@ impl Session {
             formulas,
             thresholds,
             size,
+            mask,
         })
     }
 
@@ -1024,6 +1037,7 @@ impl Session {
             doc.formulas = p.formulas;
             doc.thresholds = p.thresholds;
             doc.size = p.size;
+            doc.mask = p.mask;
         }
         self.invalidate();
         // Its measurements' local parameters make the picture: a range following the image follows that.

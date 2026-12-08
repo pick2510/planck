@@ -3383,3 +3383,50 @@ fn a_new_alarm_starts_above_the_pictures_hottest_with_local_parameters() {
     assert_eq!(alarms[0].0.limit_c, f64::from(picture_max).ceil() + 1.0);
     assert_eq!(alarms[0].1[0], Some(planck_thermogram::threshold::Verdict::Clear), "the pipe starts clear");
 }
+
+#[test]
+fn a_selected_measurement_is_made_a_mask_region_and_its_emissivity_typed() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("ui.card", &json!({ "card": "image", "on": false })).unwrap();
+    h.state_mut().command("ui.card", &json!({ "card": "histogram", "on": false })).unwrap();
+    h.state_mut()
+        .command("measure.add", &json!({ "items": [{ "shape": [10, 35, 25, 15], "name": "Pipe" }, { "shape": [50, 5, 8, 8], "name": "Wall" }] }))
+        .unwrap();
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    h.get_by_label("Pipe").click();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().selected(), Some(0));
+    // The mask's section in view.
+    h.state_mut().command("ui.card", &json!({ "card": "measurements", "on": false })).unwrap();
+    h.run_steps(2);
+    let file_e = h.state().session().doc().unwrap().t.metadata.radiometry.unwrap().emissivity;
+    // Closed while the mask is empty: opened, the selected box offered.
+    h.get_by_label("Emissivity mask").click();
+    h.run_steps(3);
+    h.get_by_label("Make Pipe a mask region").click();
+    h.run_steps(3);
+    let doc = h.state().session().doc().unwrap();
+    assert_eq!(doc.measurements.len(), 1, "the measurement became the region: {}", h.state().session().status);
+    assert_eq!(h.state().selected(), None, "nothing selected, not Wall in its place");
+    assert_eq!((doc.mask[0].label.as_str(), doc.mask[0].parameters.unwrap().emissivity), ("Pipe", Some(file_e)));
+    // Typed: the picture under it read with it.
+    let before = h.state().session().temperature_at(20, 40).unwrap();
+    let field = "Emissivity of the mask's Pipe";
+    h.get_by_label(field).click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label(field).type_text("0.3");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session().doc().unwrap().mask[0].parameters.unwrap().emissivity, Some(0.3));
+    assert!(h.state().session().temperature_at(20, 40).unwrap() > before + 1.0);
+    // Removed: the image again.
+    h.get_by_label("Remove Pipe from the mask").click();
+    h.run_steps(3);
+    assert!(h.state().session().doc().unwrap().mask.is_empty());
+    assert_eq!(h.state().session().temperature_at(20, 40), Some(before));
+}
