@@ -14,6 +14,7 @@ chrono.workspace = true
 image.workspace = true
 tiff = { version = "0.11", default-features = false }
 colorous = "1"
+sha2.workspace = true
 
 [lints]
 workspace = true

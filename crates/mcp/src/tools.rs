@@ -18,7 +18,7 @@ pub(crate) const SETTLE: Duration = Duration::from_secs(10);
 /// The least time left for which a paused folder search is taken up again within a call.
 const MIN_STEP: Duration = Duration::from_millis(200);
 
-const NAMES: &[&str] = &["list_commands", "run_command", "inspect", "temperature_at", "profile", "histogram", "view"];
+const NAMES: &[&str] = &["list_commands", "run_command", "inspect", "temperature_at", "profile", "histogram", "view", "report"];
 
 pub(crate) fn exists(name: &str) -> bool {
     NAMES.contains(&name)
@@ -62,7 +62,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "inspect",
             "title": "Inspect the open thermogram",
-            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation) and where the parameters it is read with come from (read_with: the file's, changed or local, and the measurements whose local parameters, the mask regions, and the emissivity image, part of it is read with), the differences between them, the formulas with their values (temperatures in formula_unit, the unit shown), the alarm thresholds (°C) with each measurement's verdict (crossed, clear, undecided, no reading), each measurement's size on the object (length in m, area in m², a spot's pixel width) and the scale it comes from (field of view, object distance; set with size.set), the emissivity mask (mask: regions with their shape and parameters), the emissivity image (emissivity_image: the file it came from, its size, how many pixels it gives an emissivity and their range; null without one), the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i (give its name too, as `name`, to have the index checked against the folder now); folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
+            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation) and where the parameters it is read with come from (read_with: the file's, changed or local, and the measurements whose local parameters, the mask regions, and the emissivity image, part of it is read with), the differences between them, the formulas with their values (temperatures in formula_unit, the unit shown), the alarm thresholds (°C) with each measurement's verdict (crossed, clear, undecided, no reading), each measurement's size on the object (length in m, area in m², a spot's pixel width) and the scale it comes from (field of view, object distance; set with size.set), the emissivity mask (mask: regions with their shape and parameters), the emissivity image (emissivity_image: the file it came from, its size, how many pixels it gives an emissivity and their range; null without one), the notes and the report page's layout (report: null for the built-in one; docs/report.md), the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i (give its name too, as `name`, to have the index checked against the folder now); folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         },
@@ -96,6 +96,15 @@ pub(crate) fn list() -> Value {
             "description": "The picture as the viewer composes it with the current view mode, palette, range, edges and alignment, as an image.",
             "inputSchema": { "type": "object", "properties": {
                 "format": { "type": "string", "enum": ["png", "jpeg"], "description": "png (default; keeps transparency) or jpeg (smaller)." }
+            } },
+            "annotations": read_only,
+        },
+        {
+            "name": "report",
+            "title": "Look at the report page",
+            "description": "The open file's report page as an image (docs/report.md): the layout inspect's report gives (null: the built-in one), on A4 or US Letter at 300 dpi, with the measurements, plots, parameters, provenance and notes. report.set, report.paper and notes.set change it; export.report saves it.",
+            "inputSchema": { "type": "object", "properties": {
+                "format": { "type": "string", "enum": ["png", "jpeg"], "description": "png (default) or jpeg (smaller)." }
             } },
             "annotations": read_only,
         },
@@ -137,6 +146,7 @@ pub(crate) fn call(server: &mut Server, name: &str, args: &Map<String, Value>) -
                 c
             })
         }
+        "report" => report(&server.session, args),
         // `exists` above admits only the names listed.
         _ => Err(format!("unknown tool {name:?}")),
     };
@@ -568,6 +578,9 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
         "size": s.scale().map_or(Value::Null, |sc| planck_engine::size::scale_json(&sc, &d.size)),
         // The emissivity mask: each region's name, shape and parameters, as saved.
         "mask": d.mask.iter().map(|m| json!({ "name": m.label, "shape": m.shape, "parameters": m.parameters })).collect::<Vec<_>>(),
+        // Notes about the image, and the report page's layout as saved (null: the built-in one).
+        "notes": d.notes,
+        "report": d.report.as_ref().map_or(Value::Null, planck_engine::report::Layout::to_json),
         // The emissivity image: what it gives, without its values (one per pixel; the saved analysis holds them).
         "emissivity_image": d.emissivity.as_ref().map_or(Value::Null, |e| {
             let range = e.image.range();
@@ -636,6 +649,14 @@ fn view_format(args: &Map<String, Value>) -> Result<(RenderFormat, &'static str)
         Some("jpeg" | "jpg") => Ok((RenderFormat::Jpeg, "image/jpeg")),
         Some(f) => Err(format!("format: png or jpeg, not {f:?}")),
     }
+}
+
+/// The report page; its errors, as every tool's, are returned for the reply to pass on with the news (`call`).
+fn report(s: &Session, args: &Map<String, Value>) -> Result<Vec<Value>, String> {
+    let (format, mime) = view_format(args)?;
+    doc(s)?;
+    let bytes = s.report_bytes(format)?;
+    Ok(vec![json!({ "type": "image", "data": base64::encode(&bytes), "mimeType": mime })])
 }
 
 fn view(s: &mut Session, args: &Map<String, Value>) -> Result<Vec<Value>, String> {

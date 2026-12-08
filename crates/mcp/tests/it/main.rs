@@ -791,6 +791,10 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     run(&mut s, "measure.addThreshold", json!({ "name": "Cold", "below": 5, "of": "mean" })).unwrap();
     run(&mut s, "size.set", json!({ "fov": 30 })).unwrap();
     run(&mut s, "mask.add", json!({ "items": [{ "shape": "2,2,4,4", "name": "Glass", "parameters": { "emissivity": 0.5 } }] })).unwrap();
+    run(&mut s, "notes.set", json!({ "text": "Checked after the repair" })).unwrap();
+    let blocks = json!([{ "kind": "thermal", "at": [10, 10, 100, 80], "labels": false }, { "kind": "histogram", "at": [10, 95, 90, 60], "measurement": "A" },
+        { "kind": "text", "at": [10, 160, 90, 20], "text": "Seen from the street" }]);
+    run(&mut s, "report.set", json!({ "layout": { "paper": "letter", "orientation": "portrait", "blocks": blocks } })).unwrap();
     // An emissivity image of the image's size: 0.8 in the first row, the image's elsewhere.
     let (w, h) = (s.session().doc().unwrap().t.width(), s.session().doc().unwrap().t.height());
     let rows: Vec<String> = (0..h).map(|y| vec![if y == 0 { "0.8" } else { "0" }; w].join(";")).collect();
@@ -833,6 +837,8 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("thresholds", Ok("/thresholds")),
                 ("size", Ok("/size/byHand")),
                 ("mask", Ok("/mask")),
+                ("notes", Ok("/notes")),
+                ("report", Ok("/report")),
                 ("emissivityImage", Ok("/emissivity_image")),
             ],
         ),
@@ -941,6 +947,18 @@ fn inspect_shows_everything_an_analysis_can_hold() {
             ],
         ),
         ("mask region", keys::MASK, &[("name", Ok("/mask/0/name")), ("shape", Ok("/mask/0/shape")), ("parameters", Ok("/mask/0/parameters"))]),
+        ("report", keys::REPORT, &[("paper", Ok("/report/paper")), ("orientation", Ok("/report/orientation")), ("blocks", Ok("/report/blocks"))]),
+        (
+            "report block",
+            keys::REPORT_BLOCK,
+            &[
+                ("kind", Ok("/report/blocks/0/kind")),
+                ("at", Ok("/report/blocks/0/at")),
+                ("labels", Ok("/report/blocks/0/labels")),
+                ("measurement", Ok("/report/blocks/1/measurement")),
+                ("text", Ok("/report/blocks/2/text")),
+            ],
+        ),
         (
             "emissivity image",
             keys::EMISSIVITY_IMAGE,
