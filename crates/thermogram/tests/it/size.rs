@@ -65,6 +65,12 @@ fn each_shape_has_its_length_or_area_from_its_geometry() {
         vec![(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0), (0.0, 0.0), (10.0, 0.0), (30.0, 0.0), (30.0, 20.0), (10.0, 20.0), (10.0, 0.0)];
     let Size::Area(o) = Size::of(&Shape::Polygon { points: overlap }, W, H) else { panic!() };
     assert!((380.0..=420.0).contains(&o), "{o}");
+    // A corner given twice, or the path closed by its first corner again: no edges touch, the area is exact.
+    let twice = vec![(0.2, 0.2), (10.7, 0.2), (10.7, 0.2), (0.2, 8.9)];
+    let Size::Area(a) = Size::of(&Shape::Polygon { points: twice }, W, H) else { panic!() };
+    assert!((a - 45.675).abs() < 1e-3, "{a}");
+    let closed = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)];
+    assert_eq!(Size::of(&Shape::Polygon { points: closed }, W, H), Size::Area(100.0));
     // In metres: a pixel's width, a length in metres, an area in square metres.
     assert!(close(Size::Pixel.metres(0.04), 0.04));
     assert!(close(Size::Length(50.0).metres(0.04), 2.0));

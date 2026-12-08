@@ -80,8 +80,15 @@ impl Size {
             Shape::Area { w, h, .. } => Size::Area(f64::from(w.abs()) * f64::from(h.abs())),
             Shape::Ellipse { x1, y1, x2, y2 } => Size::Area(std::f64::consts::PI / 4.0 * f64::from((x2 - x1).abs()) * f64::from((y2 - y1).abs())),
             Shape::Polygon { points } => {
-                if points.len() <= MAX_CHECKED_CORNERS && !crosses_itself(points) {
-                    Size::Area(shoelace(points))
+                // A corner given twice in a row (or the first again at the end) adds no edge: left out, so it is not
+                // taken for edges that touch.
+                let mut corners: Vec<(f32, f32)> = points.clone();
+                corners.dedup();
+                while corners.len() > 1 && corners.first() == corners.last() {
+                    corners.pop();
+                }
+                if corners.len() <= MAX_CHECKED_CORNERS && !crosses_itself(&corners) {
+                    Size::Area(shoelace(&corners))
                 } else {
                     // Even-odd, as its temperatures are read: the pixels whose centre is inside.
                     let mut n = 0usize;
