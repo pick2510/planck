@@ -295,9 +295,15 @@ impl std::ops::Deref for ReadBy<'_> {
 /// What an [`Own`] depends on: the file opened, its parameters, the measurement's own, and the uncertainties given.
 type OwnKey = (u64, Option<String>, String, Vec<(uncertainty::Input, f64)>);
 
-/// What the [`Picture`] depends on: the file opened, its parameters, the measurements with local parameters (in
-/// order), and the uncertainties given.
-type PictureKey = (u64, Option<String>, Vec<Measurement>, Vec<(uncertainty::Input, f64)>);
+/// What the [`Picture`] depends on: the file opened, its parameters, the measurements whose local parameters act
+/// (with their places in the list, in order), and the uncertainties given.
+type PictureKey = (u64, Option<String>, Vec<(usize, Measurement)>, Vec<(uncertainty::Input, f64)>);
+
+/// Local parameters `p` change what a file with parameters `r` reads: an emissivity or reflected temperature, or a
+/// distance where the file has an atmosphere model (without one, a distance changes nothing).
+fn acts(p: &RegionParameters, r: &Radiometry) -> bool {
+    p.emissivity.is_some() || p.reflected_c.is_some() || (p.distance_m.is_some() && r.models_atmosphere())
+}
 
 /// The coldest and hottest pixel of `t`.
 fn extremes_of(t: &Thermogram) -> Option<((usize, usize), (usize, usize))> {
@@ -1436,6 +1442,10 @@ impl Session {
         // Another file's are of no more use: let go of at the first read after it is opened, whatever is read.
         self.own.borrow_mut().retain(|(k, _)| k.0 == self.generation);
         let p = m.parameters.filter(|p| !p.is_empty())?;
+        // Those that change nothing (a distance without an atmosphere model) read the picture, as none would.
+        if !doc.t.metadata.radiometry.is_some_and(|r| acts(&p, &r)) {
+            return None;
+        }
         let given = self.uncertainties.given();
         let key: OwnKey = (self.generation, radiometry_key(doc.t.metadata.radiometry), format!("{p:?}"), given.clone());
         let mut kept = self.own.borrow_mut();
@@ -1458,7 +1468,14 @@ impl Session {
     }
 
     fn picture_key(&self, doc: &Doc) -> PictureKey {
-        let local: Vec<Measurement> = doc.measurements.iter().filter(|m| m.parameters.is_some_and(|p| !p.is_empty())).cloned().collect();
+        let r = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric());
+        let local: Vec<(usize, Measurement)> = doc
+            .measurements
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.parameters.zip(r).is_some_and(|(p, r)| acts(&p, &r)))
+            .map(|(i, m)| (i, m.clone()))
+            .collect();
         (self.generation, radiometry_key(doc.t.metadata.radiometry), local, self.uncertainties.given())
     }
 
@@ -1481,7 +1498,8 @@ impl Session {
         let mut sets: Vec<String> = Vec::new();
         let mut layers: Vec<Option<Arc<Propagation>>> = Vec::new();
         let w = doc.t.width();
-        for m in &key.2 {
+        let h = doc.t.height();
+        for (_, m) in &key.2 {
             let Some(o) = self.own_for(m) else { continue };
             let set = m.parameters.map(|p| format!("{p:?}")).unwrap_or_default();
             let k = match sets.iter().position(|s| *s == set) {
@@ -1494,6 +1512,10 @@ impl Session {
             };
             let Ok(k) = u16::try_from(k) else { break };
             m.for_each_pixel(&doc.t, |x, y| {
+                // A camera's spot or line may reach past the image: those points have no pixel.
+                if x >= w || y >= h {
+                    return;
+                }
                 t.take_pixel(&o.t, x, y);
                 if let Some(l) = layer.get_mut(y * w + x) {
                     *l = k;
@@ -1584,7 +1606,8 @@ impl Session {
             None => None,
         };
         // The whole image's and a measurement's without local parameters are the picture's.
-        let picture = m.as_ref().is_none_or(|m| m.parameters.is_none_or(|p| p.is_empty())).then(|| self.picture_key(doc));
+        // What it reads may be the picture (the whole image's, or a measurement's without acting local parameters).
+        let picture = Some(self.picture_key(doc));
         let key: HistogramKey = (self.generation, radiometry_key(doc.t.metadata.radiometry), m, bins, picture);
         let mut cache = self.histogram.borrow_mut();
         if let Some((k, h)) = cache.as_ref()

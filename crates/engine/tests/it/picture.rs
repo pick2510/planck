@@ -262,3 +262,17 @@ fn many_measurements_with_the_same_local_parameters_share_one_set() {
         assert_eq!(s.temperature_at(i, 0), want.at(i, 0));
     }
 }
+
+#[test]
+fn local_parameters_that_change_nothing_leave_the_picture_the_image() {
+    let dir = temp_dir("picture-no-effect");
+    // No atmosphere model: a distance changes nothing.
+    let b = fixture::Builder::gradient(40, 30, 20.0, 60.0);
+    let path = dir.join("plain.jpg");
+    std::fs::write(&path, b.jpeg()).unwrap();
+    let mut s = opened(&path);
+    s.run("measure.add", &json!({ "items": [{ "shape": "0,0,40,30", "name": "Wall" }, { "shape": "5,5,10,8", "name": "A" }] })).unwrap();
+    s.run("measure.add", &json!({ "items": [{ "shape": "6,6,4,4", "name": "D", "parameters": { "distance": 5 } }] })).unwrap();
+    assert!(matches!(s.picture(), Some(ReadBy::Image(_))), "the distance acts on nothing");
+    assert!(matches!(s.read_by(&s.doc().unwrap().measurements[2].clone()), Some(ReadBy::Image(_))));
+}
