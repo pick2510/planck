@@ -1246,18 +1246,21 @@ fn mcp_listens_over_http_only_with_a_token_and_on_this_machine() {
     assert_eq!(post(init, None, None).0, 401);
     // A client with the token whose head is in (its body not yet sent) keeps its connection whatever comes after.
     let ping = r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#;
-    let mut proven = std::net::TcpStream::connect(&addr).unwrap();
-    proven
-        .write_all(
-            format!(
-                "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-                ping.len()
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-    // Time for the server to read and check that head.
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    // A connection with the token whose head the server has checked: it asks for 100 Continue, which comes only
+    // once the token is shown, and holds back its body.
+    let hold = || {
+        let mut s = std::net::TcpStream::connect(&addr).unwrap();
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n",
+            ping.len()
+        );
+        s.write_all(head.as_bytes()).unwrap();
+        let mut go = [0u8; 25];
+        s.read_exact(&mut go).unwrap();
+        assert_eq!(&go, b"HTTP/1.1 100 Continue\r\n\r\n");
+        s
+    };
+    let mut proven = hold();
     // Clients without the token that take every connection, more than twice over, and send nothing (or part of a
     // head) don't keep one with the token out: it closes the oldest of them.
     let stalled: Vec<_> = (0..40)
@@ -1307,15 +1310,7 @@ fn mcp_listens_over_http_only_with_a_token_and_on_this_machine() {
     assert!(silent_since.elapsed() < std::time::Duration::from_secs(20), "{:?}", silent_since.elapsed());
     // Every connection taken by clients with the token (their bodies still to come): a newcomer reads that the
     // server is busy, whole.
-    let held: Vec<_> = (0..16)
-        .map(|_| {
-            let mut s = std::net::TcpStream::connect(&addr).unwrap();
-            s.write_all(format!("POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", ping.len()).as_bytes())
-                .unwrap();
-            s
-        })
-        .collect();
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    let held: Vec<_> = (0..16).map(|_| hold()).collect();
     let (status, head, _) = post(ping, Some(token), None);
     assert_eq!(status, 503, "{head}");
     assert!(head.contains("Retry-After: 1"), "{head}");

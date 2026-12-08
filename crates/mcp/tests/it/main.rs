@@ -964,7 +964,7 @@ mod http {
     //! The Streamable HTTP transport: who may talk to the server, and the session of the one that does.
 
     use super::*;
-    use planck_mcp::http::{Http, Request, read_request};
+    use planck_mcp::http::{Http, Request, read_head, read_request};
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
     const HOST: &str = "127.0.0.1:8765";
@@ -1033,6 +1033,9 @@ mod http {
             (json!({ "jsonrpc": "2.0", "result": 1 }), 400),
             (json!({ "jsonrpc": "2.0", "id": [1], "result": {} }), 400),
             (json!({ "jsonrpc": "2.0", "id": 1, "result": {}, "error": {} }), 400),
+            (json!({ "jsonrpc": "2.0", "id": 5, "error": null }), 400),
+            (json!({ "jsonrpc": "2.0", "id": 5, "error": { "code": 1.5, "message": "x" } }), 400),
+            (json!({ "jsonrpc": "2.0", "id": 5, "error": { "code": 1 } }), 400),
             (json!({ "jsonrpc": "1.0", "id": 1, "method": "ping" }), 400),
             (json!({ "id": 1, "method": "ping" }), 400),
         ] {
@@ -1073,6 +1076,23 @@ mod http {
         let delete = |h: &mut Http, sid: &str| {
             h.handle(&Request::new("DELETE", "/mcp", &[("Host", HOST), ("Authorization", &auth), ("Mcp-Session-Id", sid)], b""))
         };
+        // A protocol version not spoken: refused for a DELETE too, and the session goes on.
+        let bad = h.handle(&Request::new(
+            "DELETE",
+            "/mcp",
+            &[("Host", HOST), ("Authorization", &auth), ("Mcp-Session-Id", &again), ("MCP-Protocol-Version", "1999-01-01")],
+            b"",
+        ));
+        assert_eq!(bad.status, 400);
+        assert_eq!(h.session_id(), Some(again.as_str()));
+        // An initialize naming a session that has ended: 404, and the one there goes on; naming the one there (or
+        // none) starts afresh.
+        let init = json!({ "jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {} });
+        assert_eq!(post(&mut h, &init, Some(&id)).status, 404);
+        assert_eq!(h.session_id(), Some(again.as_str()));
+        let r = post(&mut h, &init, Some(&again));
+        assert_eq!(r.status, 200);
+        let again = r.header("Mcp-Session-Id").unwrap().to_owned();
         let r = delete(&mut h, &again);
         let mut wire = Vec::new();
         r.write_to(&mut wire).unwrap();
@@ -1171,5 +1191,47 @@ mod http {
         assert!(local_hosts("127.0.0.1:80".parse().unwrap()).unwrap().iter().any(|a| a == "localhost"));
         // Elsewhere (--allow-remote) any.
         assert!(local_hosts("192.0.2.1:8765".parse().unwrap()).is_none());
+    }
+
+    #[test]
+    fn an_initialize_with_bad_params_is_answered_before_a_session_is_made() {
+        // A session that can't be made (--open's file gone since the start).
+        let mut h = Http::new(TOKEN.to_owned(), Some(vec![HOST.to_owned()]), Box::new(|| Err("t.png is gone".to_owned()))).unwrap();
+        let r = post(&mut h, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": 5 }), None);
+        let reply: Value = serde_json::from_slice(&r.body).unwrap();
+        assert_eq!((r.status, reply["id"].clone()), (200, json!(1)));
+        assert!(reply["error"]["code"].is_number(), "{reply}");
+        // A valid one meets the failure.
+        assert_eq!(post(&mut h, &json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {} }), None).status, 500);
+        assert!(h.session_id().is_none());
+    }
+
+    #[test]
+    fn a_reply_that_never_arrived_is_said_again() {
+        let (d, _) = setup("http-undelivered");
+        let access = Access::new(&d.0.join("in"), &d.0.join("out")).unwrap();
+        let mut h = Http::new(TOKEN.to_owned(), Some(vec![HOST.to_owned()]), Box::new(move || Ok(Server::new(access.clone())))).unwrap();
+        let id = initialize(&mut h);
+        let call = |h: &mut Http, n: u64, name: &str, arguments: Value| -> String {
+            let r =
+                post(h, &json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": name, "arguments": arguments } }), Some(&id));
+            String::from_utf8(r.body).unwrap()
+        };
+        let named = |reply: &str| reply.contains("the open file is now t.png");
+        assert!(named(&call(&mut h, 2, "run_command", json!({ "id": "file.open", "params": { "path": "t.png" } }))));
+        assert!(!named(&call(&mut h, 3, "inspect", json!({}))));
+        // That reply was lost on its way: the next one names the file again; another session's loss changes nothing.
+        h.undelivered("another");
+        assert!(!named(&call(&mut h, 4, "inspect", json!({}))));
+        h.undelivered(&id);
+        assert!(named(&call(&mut h, 5, "inspect", json!({}))));
+    }
+
+    #[test]
+    fn only_an_http_1_1_client_asking_for_it_is_told_to_continue() {
+        let head = |bytes: &[u8]| read_head(&mut std::io::BufReader::new(bytes)).unwrap().unwrap();
+        assert!(head(b"POST /mcp HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n").expects_continue());
+        assert!(!head(b"POST /mcp HTTP/1.1\r\nContent-Length: 2\r\n\r\n").expects_continue());
+        assert!(!head(b"POST /mcp HTTP/1.0\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n").expects_continue());
     }
 }

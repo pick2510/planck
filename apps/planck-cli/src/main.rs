@@ -928,19 +928,29 @@ fn mcp_http(read_root: &Path, write_root: &Path, open: Option<&Path>, addr: std:
     // Each connection is read and written on a thread of its own, within deadlines, and the requests handled here,
     // one after another, as the session is one.
     let gate = http.gate();
-    let (requests, handled) = std::sync::mpsc::channel::<Handled>();
+    let (requests, handled) = std::sync::mpsc::channel::<Job>();
     std::thread::Builder::new()
         .name("mcp-accept".to_owned())
         .spawn(move || accept(&listener, &gate, &requests))
         .map_err(|e| format!("starting the server's thread: {e}"))?;
-    for (req, reply) in handled {
-        let _ = reply.send(http.handle(&req));
+    for job in handled {
+        match job {
+            Job::Request(req, reply) => {
+                let _ = reply.send(http.handle(&req));
+            }
+            Job::Undelivered(session) => http.undelivered(&session),
+        }
     }
     Ok(())
 }
 
 /// A request read, and where its response goes.
-type Handled = (planck_mcp::http::Request, std::sync::mpsc::Sender<planck_mcp::http::Response>);
+/// What a connection's thread hands the session's: a request read, and where its response goes; or the session
+/// whose reply never reached its client.
+enum Job {
+    Request(planck_mcp::http::Request, std::sync::mpsc::Sender<planck_mcp::http::Response>),
+    Undelivered(String),
+}
 
 /// The most connections `mcp --listen` holds open at once. When all are taken, a new one closes the oldest that
 /// hasn't shown the token yet, so a client without it can't keep one with it out; only when every one has, the new
@@ -953,10 +963,12 @@ const HEAD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long a client with the token has to send the body, and then to read the answer.
 const CONNECTION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The connections open, and those of them that haven't shown the token (oldest first).
+/// The connections: those live (not closed by a newcomer), the threads still running (live or closed and ending),
+/// and those live that haven't shown the token (oldest first).
 #[derive(Default)]
 struct Connections {
-    open: usize,
+    live: std::collections::HashSet<u64>,
+    threads: usize,
     unproven: std::collections::VecDeque<(u64, std::net::TcpStream)>,
 }
 
@@ -980,13 +992,14 @@ impl Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         let mut c = self.all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        c.open = c.open.saturating_sub(1);
+        c.threads = c.threads.saturating_sub(1);
+        c.live.remove(&self.id);
         c.unproven.retain(|(id, _)| *id != self.id);
     }
 }
 
 /// `mcp --listen`'s connections, each on a thread of its own ([`connection`]), at most [`MAX_CONNECTIONS`].
-fn accept(listener: &std::net::TcpListener, gate: &planck_mcp::http::Gate, requests: &std::sync::mpsc::Sender<Handled>) {
+fn accept(listener: &std::net::TcpListener, gate: &planck_mcp::http::Gate, requests: &std::sync::mpsc::Sender<Job>) {
     use std::time::{Duration, Instant};
     let all = std::sync::Arc::new(std::sync::Mutex::new(Connections::default()));
     // The threads telling newcomers the server is busy, at most MAX_CONNECTIONS (more are closed unanswered).
@@ -1006,21 +1019,23 @@ fn accept(listener: &std::net::TcpListener, gate: &planck_mcp::http::Gate, reque
         let admitted = {
             // Nothing under the lock can panic; were it poisoned, the counts in it are still whole.
             let mut c = all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let room = if c.open < MAX_CONNECTIONS {
-                true
-            } else if c.open >= MAX_CONNECTIONS.saturating_mul(2) {
+            let room = if c.threads >= MAX_CONNECTIONS.saturating_mul(2) {
                 // Connections closed just now whose threads haven't ended yet: wait for them.
                 false
-            } else if let Some((_, oldest)) = c.unproven.pop_front() {
-                // Its thread finds the connection closed and ends at once, giving its place back.
+            } else if c.live.len() < MAX_CONNECTIONS {
+                true
+            } else if let Some((oldest_id, oldest)) = c.unproven.pop_front() {
+                // No longer live; its thread finds the connection closed and ends at once.
                 let _ = oldest.shutdown(std::net::Shutdown::Both);
+                c.live.remove(&oldest_id);
                 true
             } else {
                 false
             };
             match stream.try_clone() {
                 Ok(clone) if room => {
-                    c.open = c.open.saturating_add(1);
+                    c.threads = c.threads.saturating_add(1);
+                    c.live.insert(next);
                     c.unproven.push_back((next, clone));
                     true
                 }
@@ -1052,7 +1067,7 @@ fn accept(listener: &std::net::TcpListener, gate: &planck_mcp::http::Gate, reque
 
 /// One connection of `mcp --listen`: its head read within [`HEAD_DEADLINE`] and checked, the body and the answer
 /// each within [`CONNECTION_DEADLINE`], the request handled on the session's thread.
-fn connection(stream: std::net::TcpStream, slot: &Slot, gate: &planck_mcp::http::Gate, requests: &std::sync::mpsc::Sender<Handled>) {
+fn connection(stream: std::net::TcpStream, slot: &Slot, gate: &planck_mcp::http::Gate, requests: &std::sync::mpsc::Sender<Job>) {
     use std::time::Instant;
     let Ok(write) = stream.try_clone() else { return };
     let mut read = std::io::BufReader::new(Deadline { stream, until: Instant::now() + HEAD_DEADLINE });
@@ -1067,12 +1082,24 @@ fn connection(stream: std::net::TcpStream, slot: &Slot, gate: &planck_mcp::http:
             return Err(planck_mcp::http::Response::busy());
         }
         read.get_mut().until = Instant::now() + CONNECTION_DEADLINE;
+        if req.expects_continue() {
+            use std::io::Write;
+            let sent = write.try_clone().and_then(|stream| {
+                let mut out = Deadline { stream, until: Instant::now() + CONNECTION_DEADLINE };
+                out.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").and_then(|()| out.flush())
+            });
+            if sent.is_err() {
+                return Err(planck_mcp::http::Response::busy());
+            }
+        }
         planck_mcp::http::read_body(&mut read, &mut req).map(|()| req)
     });
+    let mut session = None;
     let (response, refused) = match request {
         Ok(req) => {
+            session = req.header("Mcp-Session-Id").map(str::to_owned);
             let (reply, answer) = std::sync::mpsc::channel();
-            if requests.send((req, reply)).is_err() {
+            if requests.send(Job::Request(req, reply)).is_err() {
                 return;
             }
             let Ok(response) = answer.recv() else { return };
@@ -1087,6 +1114,10 @@ fn connection(stream: std::net::TcpStream, slot: &Slot, gate: &planck_mcp::http:
     let mut out = std::io::BufWriter::new(Deadline { stream: write, until: Instant::now() + CONNECTION_DEADLINE });
     if let Err(e) = response.write_to(&mut out) {
         eprintln!("planck MCP server: writing a response: {e}");
+        // What the reply said (the open file it named) didn't reach the agent: the next one says it again.
+        if let Some(session) = session {
+            let _ = requests.send(Job::Undelivered(session));
+        }
     }
 }
 

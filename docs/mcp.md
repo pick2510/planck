@@ -41,18 +41,39 @@ client that connects to a running server rather than starting one. It needs a to
 (not the command line, where other users of the machine could read it):
 
 ```sh
+# Once, in your shell's profile or a file only you can read:
 export PLANCK_MCP_TOKEN=$(openssl rand -hex 32)
+# The server keeps running (Ctrl-C ends it): start it in a terminal of its own, or in the background.
 planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms/out --listen 127.0.0.1:8765
-claude mcp add --transport http planck http://127.0.0.1:8765/mcp --header "Authorization: Bearer $PLANCK_MCP_TOKEN"
 ```
+
+The client then reads the token from the same environment. In a project's `.mcp.json` (Claude Code expands
+`${…}` from its environment when it starts):
+
+```json
+{
+  "mcpServers": {
+    "planck": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": { "Authorization": "Bearer ${PLANCK_MCP_TOKEN}" }
+    }
+  }
+}
+```
+
+`claude mcp add --transport http planck http://127.0.0.1:8765/mcp --header "Authorization: Bearer $PLANCK_MCP_TOKEN"`
+works too, but it puts the token on that command's line for a moment and stores it in the client's configuration
+as plain text.
 
 - **The token** is at least 32 characters of visible ASCII, and every request carries it
   (`Authorization: Bearer …`); without it the reply is `401`. Anyone holding it can use the folders as the agent
-  can. The client keeps it too: `claude mcp add --header` stores it in its configuration as plain text (a project's
-  `.mcp.json` can write `${PLANCK_MCP_TOKEN}` instead, read from the environment).
+  can.
 - **This machine only**, unless `--allow-remote` is given: an address other machines reach is refused, as plain
   HTTP sends the token unencrypted. To reach the server from elsewhere, use an SSH tunnel
-  (`ssh -L 8765:127.0.0.1:8765 host`), or put TLS in front (a reverse proxy) and add `--allow-remote`.
+  (`ssh -L 8765:127.0.0.1:8765 host`), or a reverse proxy with TLS **on the same machine**, forwarding to the
+  listener on `127.0.0.1` (no `--allow-remote`) with a `Host` it accepts (below). `--allow-remote` exposes the
+  plain-HTTP listener itself: use it only where the path to it is encrypted otherwise (a VPN, a tunnel).
 - **Not from web pages:** a request with an `Origin` header is refused (`403`), and on a loopback address the
   `Host` must be `localhost`, `127.0.0.1`, `[::1]` or the address listened on, with the port (on port 80 also
   without it), so a page can't reach
@@ -60,7 +81,9 @@ claude mcp add --transport http planck http://127.0.0.1:8765/mcp --header "Autho
   apps' web views) is refused too; use the stdio transport there.
 - **One client at a time:** `initialize` starts a new planck session (with `--open`'s file opened in it) and gives
   it an `Mcp-Session-Id`, which every later request carries; the previous session ends. A request without the id is
-  refused (`400`), one with another id gets `404` (initialize again). `DELETE /mcp` ends the session.
+  refused (`400`), one with another id gets `404` (initialize again, without an id). `DELETE /mcp` ends the
+  session. A reply that never reaches the client (the connection broke) is said again where it matters: the next
+  reply names the open file.
 - **One request per connection.** Connections are read side by side, and the requests handled one after another:
   a tool call that waits for background work (up to 10 seconds) holds the next request until it is answered. A
   request is answered as `application/json`; a notification, or a response to the server, gets `202`; anything
@@ -68,10 +91,11 @@ claude mcp add --transport http planck http://127.0.0.1:8765/mcp --header "Autho
   `400` with a JSON-RPC error, and never reaches the session; the server sends nothing unasked, so
   `GET /mcp` is `405`. A body is at most 1 MiB, sent with `Content-Length` (given once, in digits).
 - **Slow clients:** a client has 10 seconds to send a request's head, which is checked (`Host`, `Origin`, the
-  token) before the body is read; then 30 seconds for the body and 30 to read the answer. A client too slow gets
+  token) before the body is read (a client that asks for `100 Continue` gets it then); then 30 seconds for the
+  body and 30 to read the answer. A client too slow gets
   `408`. Up to 16 connections are kept: when all are taken, a new one closes the oldest that hasn't shown the token,
   so clients without it that hold connections open can't keep one with it out. When all have shown it, or while 32
-  are still counted (those just closed, whose threads haven't ended), the new one gets `503` (or, while 16 others
+  connections' threads still run (those just closed end at once), the new one gets `503` (or, while 16 others
   are being told so, is closed unanswered). A program that opens
   connections without end, faster than a client sends its head, can still crowd that client out: no number of
   places withstands a flood. On this machine such a program can as well use up the processor or memory; from
@@ -167,7 +191,8 @@ a project lists files that are read and written later, past the checks the roots
 - **Ids:** a request with a null id is refused as invalid, and nothing runs.
 - **Batches:** not accepted.
 - **Output:** stdout carries only replies. The start-up line and any warnings go to stderr.
-- **End:** the server ends when its input closes.
+- **End:** over standard input and output, the server ends when its input closes; with `--listen`, when it is
+  stopped (Ctrl-C, or a signal such as `kill`).
 
 Background work can outlive its call: a browse or an open past its wait ends between calls. Two rules keep
 the agent's view of the session accurate. They are about tool replies (`tools/call` answered with a result): other replies (`initialize`, `ping`, the

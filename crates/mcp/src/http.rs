@@ -41,6 +41,8 @@ pub struct Request {
     pub path: String,
     headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// HTTP/1.1 (not 1.0): it may ask for `100 Continue`.
+    http11: bool,
 }
 
 impl Request {
@@ -51,7 +53,14 @@ impl Request {
             path: path.to_owned(),
             headers: headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect(),
             body: body.to_vec(),
+            http11: true,
         }
+    }
+
+    /// The client waits for `100 Continue` before it sends the body (RFC 9110, 10.1.1): the transport sends one
+    /// once the head is accepted, never before a refusal.
+    pub fn expects_continue(&self) -> bool {
+        self.http11 && self.header("Expect").is_some_and(|e| e.eq_ignore_ascii_case("100-continue"))
     }
 
     /// The value of header `name` (any case), the first if it is given more than once.
@@ -207,7 +216,7 @@ pub fn read_head(r: &mut impl BufRead) -> Result<Option<Request>, Response> {
         }
         headers.push((name.to_owned(), value.trim().to_owned()));
     }
-    let req = Request { method: method.to_owned(), path, headers, body: Vec::new() };
+    let req = Request { method: method.to_owned(), path, headers, body: Vec::new(), http11: version == "HTTP/1.1" };
     if req.header("Transfer-Encoding").is_some() {
         return Err(Response::text(411, "send the body with Content-Length, not in chunks"));
     }
@@ -347,6 +356,16 @@ impl Http {
         self.gate.clone()
     }
 
+    /// The reply to a request in session `session` never reached the client: the open file it named isn't known
+    /// to the agent, so the next reply names it again.
+    pub fn undelivered(&mut self, session: &str) {
+        if let Some((id, server)) = &mut self.session
+            && id == session
+        {
+            server.forget_told();
+        }
+    }
+
     /// The session's id, while a client has one.
     pub fn session_id(&self) -> Option<&str> {
         self.session.as_ref().map(|(id, _)| id.as_str())
@@ -356,6 +375,12 @@ impl Http {
     pub fn handle(&mut self, req: &Request) -> Response {
         if let Err(refused) = self.gate.admit(req) {
             return refused;
+        }
+        // For every method, before anything changes (a DELETE too).
+        if let Some(v) = req.header("MCP-Protocol-Version")
+            && !VERSIONS.contains(&v)
+        {
+            return Response::text(400, &format!("protocol version {v} is not one this server speaks ({})", VERSIONS.join(", ")));
         }
         match req.method.as_str() {
             "POST" => self.post(req),
@@ -375,11 +400,6 @@ impl Http {
         if !req.header("Content-Type").is_some_and(|t| t.split(';').next().is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))) {
             return Response::text(415, "a message is sent as application/json");
         }
-        if let Some(v) = req.header("MCP-Protocol-Version")
-            && !VERSIONS.contains(&v)
-        {
-            return Response::text(400, &format!("protocol version {v} is not one this server speaks ({})", VERSIONS.join(", ")));
-        }
         let Ok(text) = std::str::from_utf8(&req.body) else {
             return Response::json(400, crate::not_utf8());
         };
@@ -394,6 +414,19 @@ impl Http {
         };
         let initialize = kind == Kind::Request && msg.get("method").and_then(Value::as_str) == Some("initialize");
         if initialize {
+            // Naming a session that has ended: 404, as for any request (one without an id starts afresh).
+            if let Some(asked) = req.header("Mcp-Session-Id")
+                && self.session_id() != Some(asked)
+            {
+                return Response::text(404, "no such session (initialize again, without it)");
+            }
+            // Its params, before a session is made (which opens --open's file, and could fail for its own reasons).
+            if msg.get("params").is_some_and(|p| !(p.is_null() || p.is_object())) {
+                return Response::json(
+                    200,
+                    error(msg.get("id").cloned().unwrap_or_default(), crate::INVALID_PARAMS, "params is an object").to_string(),
+                );
+            }
             // A new client, or the same one starting again: a new planck session, and the old one ends.
             let server = match (self.new_server)() {
                 Ok(server) => server,
@@ -453,11 +486,18 @@ fn kind(msg: &Value) -> Result<Kind, &'static str> {
         (Some(_), ..) => Err("method must be a string, alone"),
         // A response names the request it answers (an error may say null: the request couldn't be read).
         (None, true, false) if id.is_some() && id_ok(false) => Ok(Kind::Response),
-        (None, false, true) if id.is_some() && id_ok(true) => Ok(Kind::Response),
+        (None, false, true) if id.is_some() && id_ok(true) && error_ok(obj.get("error")) => Ok(Kind::Response),
+        (None, false, true) if id.is_some() && id_ok(true) => Err("an error has an integer code and a message"),
         (None, true, false) | (None, false, true) => Err("a response has the id of the request it answers"),
         (None, true, true) => Err("a response has a result or an error, not both"),
         (None, false, false) => Err("a message has a method, a result or an error"),
     }
+}
+
+/// A JSON-RPC error object: an integer `code` and a string `message` (JSON-RPC 2.0, 5.1).
+fn error_ok(e: Option<&Value>) -> bool {
+    e.and_then(Value::as_object)
+        .is_some_and(|e| e.get("code").is_some_and(|c| c.is_i64() || c.is_u64()) && e.get("message").is_some_and(Value::is_string))
 }
 
 /// A session id no one can guess: hashed with the secret keys the standard library draws from the system for its
