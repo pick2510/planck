@@ -132,9 +132,26 @@ parameters in the Parameters card). Its pixels' temperatures are then recomputed
 image's parameters, but with each one it gives in their place; those it leaves out follow the image's, also when
 they change later. Everything about the measurement uses them: its reading and percentiles, its histogram, a line's
 profile, the uncertainties propagated, its differences, the formulas that name it, its copied readings, and the
-statistics saved. The image, the colour scale and the temperature under the pointer stay the image's. Only
-radiometric files can do this; a distance needs a file with an atmosphere model. `measure.clearParameters`, or
-`null` for one of them, goes back to the image's.
+statistics saved. Only radiometric files can do this. A distance acts only in a file with an atmosphere model:
+without one, a measurement whose only local parameter is a distance reads as one without local parameters.
+`measure.clearParameters`, or `null` for one of them, goes back to the image's.
+
+The picture reads them too. Each pixel inside a measurement with local parameters is read with those, so the picture
+shows the pipe with its own emissivity. Where several such measurements cover a pixel, the one listed last (added
+last) is taken. The picture's temperatures are used throughout:
+
+- what is shown, and the colour scale's range while it follows the image (Fit to image included);
+- the temperature under the pointer and its uncertainty, a copied temperature, MCP `temperature_at` and
+  `planck-cli at`;
+- the Image card's minimum, maximum and mean, the hottest and coldest pixel, the whole image's histogram, hot and
+  cold spots and the magic wand;
+- the temperatures saved (`export.temperatures`), a comparison with a reference, and the uncertainty map (each
+  pixel's uncertainty propagated with the parameters it is read with);
+- every measurement without local parameters: a wall box drawn around the pipe reads the pipe's pixels as the pipe's.
+  Its uncertainties come from each pixel's parameters.
+
+A measurement with local parameters that act reads with its own throughout its shape, also where a later one covers
+part of it. While no measurement has local parameters that act, the picture is the image.
 
 ## Placing
 

@@ -545,7 +545,7 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
         "width": t.width(),
         "height": t.height(),
         "radiometric": t.is_radiometric(),
-        "stats_celsius": t.stats(),
+        "stats_celsius": s.picture_stats(),
         "visible_photo": t.visible.as_ref().map(|p| (p.width(), p.height())),
         "metadata": t.metadata,
         // The whole view, as the engine keeps it, so a setting added there shows here without a change; the breaks
@@ -574,8 +574,15 @@ fn temperature_at(s: &Session, args: &Map<String, Value>) -> Result<Vec<Value>, 
     if x >= t.width() || y >= t.height() {
         return Err(format!("pixel ({x}, {y}) is outside the {}×{} image", t.width(), t.height()));
     }
-    let c = t.at(x, y).ok_or_else(|| format!("no temperature at ({x}, {y})"))?;
-    let budget = d.propagation.as_ref().map(|p| p.at(t, x, y));
+    // What is shown there: read with a measurement's local parameters inside it.
+    let c = s.temperature_at(x, y).ok_or_else(|| format!("no temperature at ({x}, {y})"))?;
+    // A local one's even where the image's parameters take none; `null` where the image's do but this pixel's is
+    // unknown.
+    let budget = match (s.uncertainty_at(x, y), d.propagation.is_some()) {
+        (Some(b), _) => Some(Some(b)),
+        (None, true) => Some(None),
+        (None, false) => None,
+    };
     pretty(&json!({ "x": x, "y": y, "celsius": c, "raw": t.raw_at(x, y), "uncertainty": budget }))
 }
 

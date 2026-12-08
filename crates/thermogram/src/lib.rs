@@ -205,6 +205,19 @@ impl Thermogram {
         Some(t)
     }
 
+    /// Takes the temperature of pixel (`x`, `y`) from `from`, a thermogram of the same size (this image recomputed
+    /// with other parameters, [`Thermogram::with_parameters`]): a picture made of several. Nothing happens outside
+    /// either image.
+    pub fn take_pixel(&mut self, from: &Thermogram, x: usize, y: usize) {
+        if (from.width, from.height) != (self.width, self.height) || x >= self.width || y >= self.height {
+            return;
+        }
+        let i = y * self.width + x;
+        if let (Some(to), Some(&c)) = (self.celsius.get_mut(i), from.celsius.get(i)) {
+            *to = c;
+        }
+    }
+
     /// Identifies the image's sensor data: 64-bit FNV-1a over the width, height and the raw values (radiometric
     /// files) or the temperatures as read (others), all little-endian. Parameters set later don't change it, as
     /// they leave the raw values alone; metadata and the visible photo don't count. Not a security hash: it tells a

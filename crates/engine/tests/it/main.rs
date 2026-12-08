@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 mod alarms;
 mod analysis;
+mod picture;
 mod project;
 mod region;
 mod size;

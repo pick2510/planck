@@ -57,7 +57,8 @@ impl App {
             egui::Grid::new("image").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                 row(ui, "Format", t.format.label());
                 row(ui, "Size", &format!("{} × {} px", t.width(), t.height()));
-                if let Some(s) = doc.stats {
+                // The picture's: local parameters where measurements have them.
+                if let Some(s) = self.session.picture_stats() {
                     row(ui, "Minimum", &unit.format(Some(s.min)));
                     row(ui, "Maximum", &unit.format(Some(s.max)));
                     row(ui, "Mean", &unit.format(Some(s.mean)));
@@ -1345,10 +1346,11 @@ fn size_line(
 }
 
 impl App {
-    /// Adds an alarm checking every measurement, above the image's hottest temperature to start with (so the image's
-    /// own temperatures start clear), to be set in the Measurements card.
+    /// Adds an alarm checking every measurement, above the picture's hottest temperature to start with (so the
+    /// temperatures shown start clear, local parameters included), to be set in the Measurements card.
     pub(super) fn add_alarm(&mut self) {
-        let limit = self.session.doc().and_then(|d| d.stats).map_or(100.0, |s| f64::from(s.max).ceil() + 1.0);
+        // Above the picture's hottest (local parameters where measurements have them), so it starts clear.
+        let limit = self.session.picture_stats().map_or(100.0, |s| f64::from(s.max).ceil() + 1.0);
         self.run("measure.addThreshold", &json!({ "above": limit }));
     }
 }

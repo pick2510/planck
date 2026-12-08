@@ -313,6 +313,12 @@ impl Propagation {
         out
     }
 
+    /// The combined standard uncertainty of one pixel of `t` (the thermogram this was propagated for), kelvin;
+    /// `None` outside the image, where it has no temperature, or where its uncertainty is unknown.
+    pub fn combined_at(&self, t: &Thermogram, x: usize, y: usize) -> Option<f32> {
+        self.combined.get(Self::raw(t, x, y)?).copied().filter(|v| v.is_finite())
+    }
+
     /// The budget of one pixel of `t` (the thermogram this was propagated for); `None` outside the image, where
     /// it has no temperature, or where its uncertainty is unknown (a moved input leaves it without a temperature
     /// both ways).
@@ -335,33 +341,67 @@ impl Propagation {
     /// (signed) contributions; the minimum's and maximum's are those of the coldest and hottest pixel. `None`
     /// where the measurement reads no temperature, or a pixel it reads has no known uncertainty.
     pub fn reading(&self, m: &Measurement, t: &Thermogram) -> Option<ReadingBudget> {
-        let mut sum = vec![0.0f64; self.tables.len()];
-        let mut n = 0usize;
-        let mut coldest: Option<(f32, usize)> = None;
-        let mut hottest: Option<(f32, usize)> = None;
-        let mut unknown = false;
-        m.for_each_pixel(t, |x, y| {
-            let (Some(c), Some(raw)) = (t.at(x, y), Self::raw(t, x, y)) else { return };
-            for (s, f) in sum.iter_mut().zip(&self.tables) {
-                let v = f.get(raw).map_or(f64::NAN, |&v| f64::from(v));
-                unknown |= !v.is_finite();
-                *s += v;
-            }
-            n += 1;
-            if coldest.is_none_or(|(t, _)| c < t) {
-                coldest = Some((c, raw));
-            }
-            if hottest.is_none_or(|(t, _)| c > t) {
-                hottest = Some((c, raw));
-            }
-        });
-        if n == 0 || unknown {
-            return None;
-        }
-        #[allow(clippy::cast_precision_loss)] // pixel counts are far below 2^52
-        let mean: Vec<f64> = sum.iter().map(|s| s / n as f64).collect();
-        Some(ReadingBudget { min: self.budget(&self.signed(coldest?.1))?, max: self.budget(&self.signed(hottest?.1))?, mean: self.budget(&mean)? })
+        layered_reading(m, t, |_, _| Some((self, t)))
     }
+}
+
+/// The uncertainties of a measurement's reading on `t`, a picture made of several thermograms of one file (the image
+/// with other parameters in places): each pixel's contributions from the propagation `layer` gives for it, with the
+/// thermogram that was propagated for. As [`Propagation::reading`] otherwise; `None` also where `layer` gives none
+/// for a pixel read, or the propagations don't have the same inputs.
+pub fn layered_reading<'a>(
+    m: &Measurement,
+    t: &Thermogram,
+    layer: impl Fn(usize, usize) -> Option<(&'a Propagation, &'a Thermogram)>,
+) -> Option<ReadingBudget> {
+    let mut first: Option<&Propagation> = None;
+    let mut sum: Vec<f64> = Vec::new();
+    let mut n = 0usize;
+    // The coldest and hottest pixel: its temperature, raw value and the propagation it takes its contributions from.
+    let mut coldest: Option<(f32, usize, &Propagation)> = None;
+    let mut hottest: Option<(f32, usize, &Propagation)> = None;
+    let mut unknown = false;
+    m.for_each_pixel(t, |x, y| {
+        let Some(c) = t.at(x, y) else { return };
+        let Some((p, of)) = layer(x, y) else {
+            unknown = true;
+            return;
+        };
+        match first {
+            None => {
+                first = Some(p);
+                sum = vec![0.0; p.tables.len()];
+            }
+            Some(f) if f.inputs != p.inputs => {
+                unknown = true;
+                return;
+            }
+            Some(_) => {}
+        }
+        // A pixel without a raw value is left out, as it has no uncertainty to give.
+        let Some(raw) = Propagation::raw(of, x, y) else { return };
+        for (s, f) in sum.iter_mut().zip(&p.tables) {
+            let v = f.get(raw).map_or(f64::NAN, |&v| f64::from(v));
+            unknown |= !v.is_finite();
+            *s += v;
+        }
+        n += 1;
+        if coldest.is_none_or(|(t, ..)| c < t) {
+            coldest = Some((c, raw, p));
+        }
+        if hottest.is_none_or(|(t, ..)| c > t) {
+            hottest = Some((c, raw, p));
+        }
+    });
+    let p = first?;
+    if n == 0 || unknown {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss)] // pixel counts are far below 2^52
+    let mean: Vec<f64> = sum.iter().map(|s| s / n as f64).collect();
+    let (_, cold_raw, cold_p) = coldest?;
+    let (_, hot_raw, hot_p) = hottest?;
+    Some(ReadingBudget { min: p.budget(&cold_p.signed(cold_raw))?, max: p.budget(&hot_p.signed(hot_raw))?, mean: p.budget(&mean)? })
 }
 
 /// Decimals to show an uncertainty `v` with: two, or as many as give it two significant digits when it is smaller
