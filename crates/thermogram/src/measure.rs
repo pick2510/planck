@@ -335,7 +335,7 @@ impl Measurement {
 /// Calls `f` with each pixel of a `width × height` image whose centre lies inside the polygon through `points`
 /// (even-odd rule: a pixel inside two overlapping loops of a self-crossing polygon is outside), row by row. A centre
 /// exactly on a left edge is inside, on a right edge outside, so polygons sharing an edge share no pixel.
-fn polygon_pixels(points: &[(f32, f32)], width: usize, height: usize, mut f: impl FnMut(usize, usize)) {
+pub(crate) fn polygon_pixels(points: &[(f32, f32)], width: usize, height: usize, mut f: impl FnMut(usize, usize)) {
     if points.len() < 3 || points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
         return;
     }

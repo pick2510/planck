@@ -193,7 +193,8 @@ image.
   "alignment": { "auto": false, "shift": [2.5, -1.0] },
   "differences": [{ "a": 1, "ofA": "max", "b": 0, "ofB": "max" }],
   "formulas": [{ "name": "Index", "formula": "(m[0] - reflected) / (m[1].max - reflected)" }],
-  "thresholds": [{ "name": "Hot", "above": 60.0, "of": "max", "only": [1] }, { "name": "T1", "below": 5.0, "of": "min" }]
+  "thresholds": [{ "name": "Hot", "above": 60.0, "of": "max", "only": [1] }, { "name": "T1", "below": 5.0, "of": "min" }],
+  "size": { "fov": 24.0 }
 }
 ```
 
@@ -255,6 +256,10 @@ pixel.
   measurement), as `docs/measurements.md` ("Alarms") describes. Read back, a name is checked as one typed in the
   viewer; a limit that is not finite or reaches 10⁶ °C, a measurement that is not there, or an empty `only` is
   refused. At most 100.
+- **`size`**: the field of view (`fov`, degrees) and the object distance (`distance`, metres) given by hand for the
+  measurements' size, written only when either is (each left out when it is the file's), as `docs/measurements.md`
+  ("Size") describes. Read back, a field of view outside 0–180° (exclusive), a distance below 0 or reaching 10⁶ m,
+  or a distance for a file whose distance is one of its parameters (it is in `parameters` then) is refused.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that is not finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that

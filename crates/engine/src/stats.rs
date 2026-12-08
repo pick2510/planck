@@ -89,7 +89,7 @@ impl Session {
         // The image's propagated, or a measurement's own (its local parameters may allow it where the image's don't).
         let uncertain = self.doc.as_ref().is_some_and(|d| d.propagation.is_some()) || rows.iter().any(|r| r.uncertainty.is_some());
         Ok(match format {
-            StatsFormat::Csv(sep) => csv(&rows, sep, uncertain, &self.alarms()).into_bytes(),
+            StatsFormat::Csv(sep) => csv(&rows, sep, uncertain, &self.alarms(), &self.sizes()).into_bytes(),
             StatsFormat::Json => {
                 let v = self.stats_json(&rows, uncertain)?;
                 // Without spaces when large (traced regions' corners each take a line of their own otherwise, six
@@ -107,6 +107,8 @@ impl Session {
     fn stats_json(&self, rows: &[Row<'_>], uncertain: bool) -> Result<Value, String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let t = &doc.t;
+        let sizes = self.sizes();
+        let sized = sizes.iter().any(Result::is_ok);
         let provenances = self.provenances();
         // As short as the 32-bit float it rounds to: an uncertainty needs no more digits than a temperature.
         #[allow(clippy::cast_possible_truncation)]
@@ -134,6 +136,9 @@ impl Session {
                 // Its own parameters, which it was read with instead of the image's (only when it has any).
                 if let Some(p) = &r.m.parameters {
                     o.insert("parameters".to_owned(), Value::Object(crate::analysis::region_params_json(p)));
+                }
+                if sized {
+                    o.insert("size".to_owned(), sizes.get(r.index).map_or(Value::Null, crate::size::size_json));
                 }
                 // The parameters it was read with, each with where it comes from (not for finished temperatures).
                 if let Some(p) = provenances.get(r.index).and_then(Option::as_ref) {
@@ -167,6 +172,13 @@ impl Session {
             t.metadata.radiometry.filter(|_| t.is_radiometric()).map_or(Value::Null, |r| Value::Object(params_json(&r))),
         );
         o.insert("measurements".to_owned(), Value::Array(measurements));
+        // The scale the sizes were worked out with (a measurement with its own distance has its own), when any has one.
+        if sized {
+            o.insert("size".to_owned(), self.scale().map_or(Value::Null, |s| crate::size::scale_json(&s, &doc.size)));
+            if let Some(Value::Object(unit)) = o.get_mut("unit") {
+                unit.insert("size".to_owned(), Value::String("metres (area: square metres; field of view: degrees)".to_owned()));
+            }
+        }
         // The differences between them, when there are any: each side by its measurement's name and statistic, and
         // the value in kelvin (null where a side has no temperature).
         let differences = self.differences();
@@ -271,7 +283,13 @@ fn is_export(bytes: &[u8]) -> bool {
 
 /// The table as CSV: a header row, then one row per measurement. Temperatures in °C and uncertainties in kelvin, each
 /// as the shortest text that reads back as the same float (a decimal comma with `;`); empty where there is none.
-fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool, alarms: &[(Threshold, Vec<Option<Verdict>>)]) -> String {
+fn csv(
+    rows: &[Row<'_>],
+    sep: CsvSeparator,
+    uncertain: bool,
+    alarms: &[(Threshold, Vec<Option<Verdict>>)],
+    sizes: &[Result<crate::size::MeasuredSize, String>],
+) -> String {
     let s = match sep {
         CsvSeparator::Comma => ',',
         CsvSeparator::Semicolon => ';',
@@ -306,10 +324,16 @@ fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool, alarms: &[(Threshol
     if !alarms.is_empty() {
         header.push("alarms");
     }
+    // The physical size, when any measurement has one: the pixel's width on the object, and a line's length or a
+    // region's area; empty where it has none (or the measurement no such size).
+    let sized = sizes.iter().any(Result::is_ok);
+    if sized {
+        header.extend(["pixel_m", "length_m", "area_m2"]);
+    }
     let f64_exact = |v: Option<f64>| v.map(|v| decimal(format!("{v}"))).unwrap_or_default();
     let mut out = header.join(&s.to_string());
     out.push_str("\r\n");
-    for (i, r) in rows.iter().enumerate() {
+    for r in rows {
         let mut cells = vec![
             text_cell(&r.m.display_label(), s),
             kind(&r.m.shape).to_owned(),
@@ -333,7 +357,12 @@ fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool, alarms: &[(Threshol
             cells.extend([p.emissivity, p.reflected_c, p.distance_m].map(f64_exact));
         }
         if !alarms.is_empty() {
-            cells.push(text_cell(&alarm_cell(alarms, i), s));
+            cells.push(text_cell(&alarm_cell(alarms, r.index), s));
+        }
+        if sized {
+            let m = sizes.get(r.index).and_then(|m| m.as_ref().ok());
+            let of = |want: &str| m.filter(|m| m.size.id() == want).map(|m| m.metres);
+            cells.extend([m.map(|m| m.scale.pixel_m), of("length"), of("area")].map(f64_exact));
         }
         out.push_str(&cells.join(&s.to_string()));
         out.push_str("\r\n");

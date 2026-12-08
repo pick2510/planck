@@ -15,6 +15,7 @@ pub mod formulas;
 pub mod prefs;
 pub mod project;
 pub mod provenance;
+pub mod size;
 pub mod stats;
 pub mod thresholds;
 pub mod thumbs;
@@ -138,6 +139,8 @@ pub struct Doc {
     pub formulas: Vec<planck_thermogram::formula::Formula>,
     /// Alarm thresholds checked against the measurements (none to start with).
     pub thresholds: Vec<planck_thermogram::threshold::Threshold>,
+    /// The field of view and the distance given by hand for the measurements' size (none to start with).
+    pub size: size::SizeSet,
     pub stored_geometry: Option<Geometry>,
     /// The temperatures' uncertainties from the session's [`Uncertainties`], if any are given.
     pub propagation: Option<Propagation>,
@@ -178,6 +181,7 @@ impl Doc {
             differences: Vec::new(),
             formulas: Vec::new(),
             thresholds: Vec::new(),
+            size: size::SizeSet::default(),
             stored_geometry,
             propagation: None,
             uncertainty_problem: None,

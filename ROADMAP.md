@@ -167,8 +167,9 @@ software.
 - [x] Custom measurement formulas (`docs/measurements.md`, Formulas)
 - [x] Automatic detection of local hot and cold spots as measurement regions
 - [x] Temperature-based magic wand selection (both as polygons: `docs/measurements.md`)
-- [ ] Physical distance measurements using calibrated image geometry
-- [ ] Physical area measurements using calibrated image geometry
+- [x] Physical distance measurements using calibrated image geometry (from the field of view and object distance:
+  `docs/measurements.md`, Size)
+- [x] Physical area measurements using calibrated image geometry
 
 ### Statistical analysis
 
