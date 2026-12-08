@@ -3653,9 +3653,24 @@ fn the_climate_card_gives_frsi_and_shows_the_surfaces_at_risk() {
     let d = h.state_mut().take_downloads();
     assert_eq!(d.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["wall-frsi.tiff"]);
     assert_eq!(d[0].bytes, h.state().session().frsi_bytes(None).unwrap());
-    // Switched off: the outside air goes, the export with it.
+    // A new inside air typed keeps the outside air: "21" is given at Enter, not as 2 °C on the way (which is too cold
+    // for 0 °C outside and would be refused).
+    h.get_by_label("Inside air temperature").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Inside air temperature").type_text("21");
+    h.run_steps(2);
+    assert_eq!(session(&h).climate.air_c, 35.0, "not given while typing");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!((session(&h).climate.air_c, session(&h).outside_c), (21.0, Some(0.0)), "{}", h.state().session().status);
+    // Switched off: the outside air goes, the export with it; the fRsi limit given stays, and can still be removed.
     h.get_by_label("Give the outside air temperature").click();
     h.run_steps(3);
     assert_eq!(session(&h).outside_c, None);
     assert!(h.query_by_label("fRsi\nmap…").is_none());
+    assert_eq!(session(&h).limits.frsi, Some(0.7), "kept");
+    h.get_by_label("Give an fRsi limit").click();
+    h.run_steps(3);
+    assert_eq!(session(&h).limits.frsi, None);
 }

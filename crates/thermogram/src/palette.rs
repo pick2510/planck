@@ -279,7 +279,8 @@ pub struct Scale<'a> {
 }
 
 /// The colour of the surfaces at risk of mould or condensation: a pure cyan, which the iron, grey and hot palettes
-/// don't have, nor the isotherm's green.
+/// don't have, nor the isotherm's green. Rainbow palettes have blues near it at their cold end, where the surfaces at
+/// risk are: with those, it stands out less (`docs/building.md`).
 pub const RISK_COLOUR: [u8; 3] = [0, 255, 255];
 
 /// An isotherm: the temperatures in a band, `from` to `to` °C (both included; `None`: open on that side), shown in

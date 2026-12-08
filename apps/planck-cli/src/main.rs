@@ -1348,8 +1348,8 @@ struct Inspect<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     emissivity_image: Option<EmissivityImageReport>,
     /// The inside climate (from the file's saved analysis): air °C, humidity %, its dew point °C (null below the
-    /// formula's range), the outside air °C, EN ISO 13788's minimum fRsi, when a surface is at risk, and each
-    /// measurement's share at risk (`atRisk`, %).
+    /// formula's range), the outside air °C, the minimum fRsi and when a surface is at risk (each measurement's share
+    /// at risk is its `at_risk`).
     #[serde(skip_serializing_if = "Option::is_none")]
     climate: Option<serde_json::Value>,
     /// The standard uncertainties assumed for the parameters, with --u-….
@@ -1423,6 +1423,9 @@ struct MeasurementReport {
     /// (only where there is a scale).
     #[serde(skip_serializing_if = "Option::is_none")]
     size: Option<serde_json::Value>,
+    /// Its share at risk of mould or condensation, % (only with the saved analysis's inside climate).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at_risk: Option<f64>,
 }
 
 fn run(command: Command) -> Result<String, String> {
@@ -1484,6 +1487,7 @@ fn run(command: Command) -> Result<String, String> {
             let provenances = s.provenances();
             let uncertain = d.propagation.is_some() || readings.iter().any(|r| r.1.is_some());
             let sizes = s.sizes();
+            let at_risk = s.risk_shares();
             let scale = s.scale().ok_or("no file is open")?;
             // As the measurements export: each measurement's (null where it has none) and the scale, when any has one.
             let sized = sizes.iter().any(Result::is_ok);
@@ -1513,6 +1517,7 @@ fn run(command: Command) -> Result<String, String> {
                         uncertainty: (uncertain && celsius.is_some()).then(|| budget.clone()),
                         histogram: bins.map(|b| s.read_by(m).and_then(|t| m.histogram(&t, b))),
                         size: sized.then(|| planck_engine::size::size_json(size)),
+                        at_risk: at_risk.get(i).copied().flatten(),
                     })
                     .collect(),
                 histogram_celsius: bins.map(|b| s.histogram(None, b).map(|h| (*h).clone())),
@@ -1539,20 +1544,7 @@ fn run(command: Command) -> Result<String, String> {
                         max: range.map(|r| r.1),
                     }
                 }),
-                climate: s.building().map(|b| {
-                    let mut v = planck_engine::climate::inspect_json(&b, s.risk_shown());
-                    let shares = s.risk_shares();
-                    let each: Vec<serde_json::Value> = d
-                        .measurements
-                        .iter()
-                        .zip(shares.iter())
-                        .map(|(m, p)| serde_json::json!({ "measurement": m.display_label(), "percent": p }))
-                        .collect();
-                    if let Some(o) = v.as_object_mut() {
-                        o.insert("atRisk".to_owned(), serde_json::Value::Array(each));
-                    }
-                    v
-                }),
+                climate: s.building().map(|b| planck_engine::climate::inspect_json(&b, s.risk_shown())),
                 uncertainties: u.uncertainties(),
                 size: (sized || scale.is_ok() || !d.size.is_empty()).then(|| planck_engine::size::scale_json(&scale, &d.size)),
             };
@@ -2117,7 +2109,7 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
         if let Some(e) = b.outside_c {
             line += &format!("; outside air {e} °C");
             if let Some(f) = b.frsi_min() {
-                line += &format!(", minimum fRsi {f:.2} (EN ISO 13788)");
+                line += &format!(", minimum fRsi {f:.2}");
             }
         }
         lines.push(line);

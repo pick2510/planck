@@ -91,12 +91,9 @@ fn the_surface_at_a_humidity_inverts_the_surface_humidity() {
         let c = Climate::new(air, rh).unwrap();
         for limit in [50.0, 80.0, 95.0, 100.0] {
             let Some(t) = c.surface_at_humidity_c(limit) else { continue };
-            if limit >= rh {
-                assert!((c.surface_humidity_pct(t).unwrap() - limit).abs() < 1e-6, "{air} °C {rh} % at {limit} %: {t}");
-            } else {
-                // The air itself is more humid: any surface no warmer than it is.
-                assert_eq!(t, air);
-            }
+            assert!((c.surface_humidity_pct(t).unwrap() - limit).abs() < 1e-6, "{air} °C {rh} % at {limit} %: {t}");
+            // Above the air's temperature only where the air is more humid than the limit.
+            assert_eq!(t > air + 1e-9, limit < rh, "{air} °C {rh} % at {limit} %: {t}");
         }
         assert!((c.surface_at_humidity_c(100.0).unwrap() - c.dew_point_c().unwrap()).abs() < 1e-9);
     }

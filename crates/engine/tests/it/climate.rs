@@ -168,8 +168,13 @@ fn the_outside_air_gives_frsi_and_the_risk_its_critical_temperature() {
     let critical = b.critical_c().unwrap();
     assert!((critical - 12.6).abs() < 0.05, "{critical}");
     assert!((b.climate.surface_humidity_pct(critical).unwrap() - 80.0).abs() < 1e-9);
-    // EN ISO 13788's minimum fRsi is that surface's.
+    // The minimum fRsi (as EN ISO 13788 works it out) is that surface's.
     assert!((b.frsi_min().unwrap() - critical / 20.0).abs() < 1e-12);
+    // Air more humid than the limit: the critical temperature is above the air's, and the minimum fRsi above 1.
+    s.run("climate.set", &json!({ "air": 20, "humidity": 90, "outside": 0 })).unwrap();
+    let humid = s.building().unwrap();
+    assert!(humid.critical_c().unwrap() > 20.0 && humid.frsi_min().unwrap() > 1.0, "{:?}", humid.critical_c());
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50 })).unwrap();
     // At 100 %, the dew point; with an fRsi limit above, the fRsi's.
     s.run("risk.set", &json!({ "humidity": 100 })).unwrap();
     assert!((s.building().unwrap().critical_c().unwrap() - b.climate.dew_point_c().unwrap()).abs() < 1e-9);
@@ -223,6 +228,11 @@ fn the_outside_air_gives_frsi_and_the_risk_its_critical_temperature() {
     s.apply_analysis(&v.to_string()).unwrap();
     assert_eq!(s.building(), kept);
     assert!(s.risk_shown());
+    // An fRsi limit without the outside air is kept, and said to do nothing yet.
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50, "outside": null })).unwrap();
+    let msg = s.run("risk.set", &json!({ "frsi": 0.8 })).unwrap();
+    assert!(msg.contains("acts only with the outside air"), "{msg}");
+    assert!((s.building().unwrap().critical_c().unwrap() - critical).abs() < 1e-9);
     s.run("climate.clear", &Value::Null).unwrap();
     s.run("climate.set", &json!({ "air": 20, "humidity": 50 })).unwrap();
     let b = s.building().unwrap();

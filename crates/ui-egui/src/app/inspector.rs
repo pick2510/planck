@@ -1541,12 +1541,15 @@ fn climate_card(ui: &mut egui::Ui, building: Option<Building>, show: bool, unit:
     };
     let shown = egui::Grid::new("climate").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
         ui.label("Inside air");
+        // Typed, a value is given once the edit ends (Enter, or the field left), not at each key: "21" doesn't pass
+        // through 2 °C (which the outside temperature may be too warm for).
         let r = ui.add(
             egui::DragValue::new(&mut air)
                 .speed(0.1)
                 .range(range.clone())
                 .clamp_existing_to_range(false)
                 .max_decimals(2)
+                .update_while_editing(false)
                 .suffix(format!(" {}", unit.symbol())),
         );
         let r = named(r, "Inside air temperature").on_hover_text(format!(
@@ -1558,20 +1561,23 @@ fn climate_card(ui: &mut egui::Ui, building: Option<Building>, show: bool, unit:
         let changed_air = r.changed();
         ui.end_row();
         ui.label("Humidity");
-        let r = ui.add(egui::DragValue::new(&mut rh).speed(0.5).range(1.0..=100.0).clamp_existing_to_range(false).max_decimals(1).suffix(" %"));
+        let r = ui.add(
+            egui::DragValue::new(&mut rh)
+                .speed(0.5)
+                .range(1.0..=100.0)
+                .clamp_existing_to_range(false)
+                .max_decimals(1)
+                .update_while_editing(false)
+                .suffix(" %"),
+        );
         let r = named(r, "Inside relative humidity").on_hover_text("The inside air's relative humidity, %");
         let shown = valid(air, rh);
+        // The outside temperature kept as it is: an inside air it no longer fits is refused, saying why, never
+        // taken as a reason to let it go.
         if (changed_air || r.changed())
             && let Some(v) = &shown
         {
-            // The outside temperature kept, unless it is no longer below the inside air's: then let go of.
-            let mut v = v.clone();
-            if outside_c.is_some_and(|e| air - e < planck_thermogram::building::MIN_DIFFERENCE_K)
-                && let Some(o) = v.as_object_mut()
-            {
-                o.insert("outside".to_owned(), Value::Null);
-            }
-            *out.set = Some(v);
+            *out.set = Some(v.clone());
         }
         ui.end_row();
         // The outside air: only with an inside climate, off until switched on.
@@ -1579,12 +1585,14 @@ fn climate_card(ui: &mut egui::Ui, building: Option<Building>, show: bool, unit:
             ui.label("Outside air");
             ui.horizontal(|ui| {
                 let mut on = outside_c.is_some();
-                if named(ui.checkbox(&mut on, ""), "Give the outside air temperature")
+                // Switched on 10 K below the inside air (at most 0 °C): there must be room for it in the range.
+                let room = c.air_c - planck_thermogram::building::MIN_DIFFERENCE_K >= LOWEST_C;
+                if named(ui.add_enabled(room || on, egui::Checkbox::new(&mut on, "")), "Give the outside air temperature")
                     .on_hover_text("The outside air's temperature, for each surface's temperature factor fRsi")
                     .changed()
                 {
                     // Switched on at 0 °C, or below the inside air's where that is colder.
-                    let e = on.then(|| 0.0_f64.min(c.air_c - 10.0).max(LOWEST_C));
+                    let e = on.then(|| 0.0_f64.min(c.air_c - 10.0).max(LOWEST_C).min(c.air_c - planck_thermogram::building::MIN_DIFFERENCE_K));
                     *out.set = Some(json!({ "air": c.air_c, "humidity": c.humidity_pct, "outside": e }));
                 }
                 if let Some(e) = outside_c {
@@ -1595,6 +1603,7 @@ fn climate_card(ui: &mut egui::Ui, building: Option<Building>, show: bool, unit:
                             .range(range.clone())
                             .clamp_existing_to_range(false)
                             .max_decimals(2)
+                            .update_while_editing(false)
                             .suffix(format!(" {}", unit.symbol())),
                     );
                     let r = named(r, "Outside air temperature").on_hover_text("The outside air's temperature, at least 1 K below the inside air's");
@@ -1632,7 +1641,9 @@ fn climate_card(ui: &mut egui::Ui, building: Option<Building>, show: bool, unit:
     });
     if let Some(f) = b.frsi_min() {
         ui.label(format!("Minimum fRsi {f:.2}")).on_hover_text(format!(
-            "EN ISO 13788's minimum temperature factor for this climate: the fRsi of a surface at {} % surface humidity",
+            "The fRsi of a surface at the humidity limit ({} %) with these inside and outside temperatures: as EN ISO 13788 \
+             works out its minimum fRsi (there with monthly means and 80 % for mould); an indicator for this thermogram, not \
+             that standard's assessment",
             b.limits.humidity_pct
         ));
     }
@@ -1655,7 +1666,7 @@ fn climate_card(ui: &mut egui::Ui, building: Option<Building>, show: bool, unit:
         let r = ui.add(egui::DragValue::new(&mut h).speed(0.5).range(50.0..=100.0).max_decimals(1).suffix(" %"));
         if named(r, "Surface humidity limit")
             .on_hover_text(
-                "A surface where the inside air reaches this relative humidity is at risk: 80 % for mould (EN ISO 13788), 100 % the dew point",
+                "A surface where the inside air reaches this relative humidity is at risk: 80 % is EN ISO 13788's for mould, 100 % the dew point",
             )
             .changed()
         {
@@ -1665,7 +1676,8 @@ fn climate_card(ui: &mut egui::Ui, building: Option<Building>, show: bool, unit:
         ui.label("fRsi limit");
         ui.horizontal(|ui| {
             let mut on = b.limits.frsi.is_some();
-            let r = ui.add_enabled(outside_c.is_some(), egui::Checkbox::new(&mut on, ""));
+            // Given only with the outside air; one given stays removable without it.
+            let r = ui.add_enabled(outside_c.is_some() || on, egui::Checkbox::new(&mut on, ""));
             if named(r, "Give an fRsi limit")
                 .on_hover_text("A surface whose fRsi is at or below this is at risk too (needs the outside air)")
                 .changed()

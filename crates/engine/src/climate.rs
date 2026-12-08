@@ -70,10 +70,14 @@ impl Session {
         }
         self.invalidate();
         let b = self.building().ok_or("no inside climate is given")?;
-        Ok(match b.critical_c() {
+        let mut msg = match b.critical_c() {
             Some(t) => format!("At risk at or below {t:.1} °C ({})", criteria_text(&b)),
             None => "No surface temperature is at risk with these limits (outside the formula's range)".to_owned(),
-        })
+        };
+        if b.limits.frsi.is_some() && b.outside_c.is_none() {
+            msg += "; the fRsi limit acts only with the outside air temperature (climate.set's outside)";
+        }
+        Ok(msg)
     }
 
     /// The inside climate given for the open file.
@@ -230,7 +234,7 @@ pub fn risk_to_json(limits: &Limits, show: bool) -> Option<Value> {
     (*limits != Limits::default() || show).then(|| json!({ "humidity": limits.humidity_pct, "frsi": limits.frsi, "show": show }))
 }
 
-/// Everything `inspect` tells: the climate as saved, its dew point, EN ISO 13788's minimum fRsi (with the outside
+/// Everything `inspect` tells: the climate as saved, its dew point, the minimum fRsi as EN ISO 13788 works it out (with the outside
 /// temperature), the limits, the critical temperature and whether the surfaces at risk are shown.
 pub fn inspect_json(b: &Building, show: bool) -> Value {
     json!({

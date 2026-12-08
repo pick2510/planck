@@ -6,14 +6,20 @@
 //! for a surface at the inside air's temperature, 0 for one at the outside's.
 //!
 //! A surface is at risk where its temperature is at or below the critical one: the highest of the temperature at
-//! which the inside air reaches the surface humidity limit there (80 % for mould by default, EN ISO 13788's
-//! criterion; 100 % is the dew point, condensation), and, with an fRsi limit and the outside temperature, the one
-//! where fRsi falls to the limit. The humidity criterion is the same as EN ISO 13788's minimum fRsi for the climate
-//! (the fRsi of the surface at the humidity limit); an fRsi limit given adds a fixed one, as some national rules set.
+//! which the inside air reaches the surface humidity limit there (80 % for mould by default, EN ISO 13788's critical
+//! surface humidity; 100 % is the dew point, condensation), and, with an fRsi limit and the outside temperature, the
+//! one where fRsi falls to the limit. The humidity criterion is the same as comparing fRsi with the minimum fRsi
+//! worked out as EN ISO 13788 does (the fRsi of the surface at the humidity limit); an fRsi limit given adds a fixed
+//! one, as some national rules set.
+//!
+//! EN ISO 13788 applies these to monthly means in steady state, with a design inside humidity and the standard's
+//! surface resistances. From one thermogram, with the air temperatures and humidity at that moment, they are an
+//! indicator for screening the surfaces, not that standard's assessment.
 
 use crate::humidity::{Climate, HIGHEST_C, LOWEST_C};
 
-/// The surface humidity limit unless another is given, per cent: EN ISO 13788's for mould growth.
+/// The surface humidity limit unless another is given, per cent: EN ISO 13788's critical surface humidity for mould
+/// growth.
 pub const HUMIDITY_LIMIT_PCT: f64 = 80.0;
 /// The lowest surface humidity limit, per cent.
 pub const LOWEST_HUMIDITY_LIMIT_PCT: f64 = 50.0;
@@ -105,8 +111,9 @@ impl Building {
         }
     }
 
-    /// EN ISO 13788's minimum temperature factor for this climate: the fRsi of a surface at the humidity limit;
-    /// `None` without the outside temperature, or a temperature at the limit.
+    /// The minimum temperature factor, worked out as EN ISO 13788 does: the fRsi of a surface at the humidity limit,
+    /// with these inside and outside temperatures (above 1 where the inside air is more humid than the limit); `None`
+    /// without the outside temperature, or a temperature at the limit.
     pub fn frsi_min(&self) -> Option<f64> {
         self.frsi(self.humidity_critical_c()?)
     }

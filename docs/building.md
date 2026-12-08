@@ -62,33 +62,44 @@ EN ISO 13788 (and EN ISO 10211) define the temperature factor of an inside surfa
     fRsi = (θsi − θe) / (θi − θe)
 
 θsi the surface temperature, θi the inside air's and θe the outside air's. It is 1 for a surface at the inside air's
-temperature and 0 for one at the outside's, and does not depend on the day's temperatures as a surface temperature
-does (in steady state). planck works it out per pixel from the temperature shown, with the inside and outside air
-temperatures given; none without the outside temperature.
+temperature and 0 for one at the outside's. In steady state it depends little on the day's temperatures, unlike a
+surface temperature; a thermogram, though, is a moment, after hours of changing outside temperatures, sun and
+heating, so its fRsi is that moment's. planck works it out per pixel from the temperature shown, with the inside and
+outside air temperatures given; none without the outside temperature.
 
-EN ISO 13788 also gives the **minimum fRsi** for a climate: the fRsi of a surface at the critical surface humidity
-(below). planck shows it with the outside temperature ("Minimum fRsi 0.63" for 20 °C, 50 % and 0 °C outside).
+EN ISO 13788 also works out a **minimum fRsi** for a climate: the fRsi of a surface at the critical surface humidity
+(below). planck shows the same with the temperatures given ("Minimum fRsi 0.63" for 20 °C, 50 % and 0 °C outside);
+above 1 where the inside air is already more humid than the limit.
+
+**What these are, and what they are not.** EN ISO 13788 applies its criterion to monthly mean conditions in steady
+state: the critical month's outside temperature, a design inside humidity with a safety margin, and a design fRsi
+worked out with its standard inside surface resistance. planck's values are from one thermogram, with the air
+temperatures and humidity given for that moment and the real heat transfer at the surface: an indicator for finding
+the surfaces worth a closer look, not an assessment to that standard.
 
 ## Surfaces at risk of mould or condensation
 
 A surface is at risk where its temperature is at or below the **critical surface temperature**, the higher of:
 
 - the temperature at which the inside air reaches the **surface humidity limit** there: 80 % by default, EN ISO
-  13788's criterion for mould growth; 100 % is the dew point, condensation. From 50 to 100 % (`risk.set`'s
-  `humidity`). It is the surface humidity's formula solved for the surface temperature: `e_s(θ) = 100 · e / limit`,
-  inverted as the dew point is. For 20 °C and 50 % at 80 % it is 12.6 °C.
+  13788's critical surface humidity for mould growth; 100 % is the dew point, condensation. From 50 to 100 %
+  (`risk.set`'s `humidity`). It is the surface humidity's formula solved for the surface temperature:
+  `e_s(θ) = 100 · e / limit`, inverted as the dew point is. For 20 °C and 50 % at 80 % it is 12.6 °C. Where the inside
+  air is more humid than the limit (90 % with an 80 % limit), it is above the air's temperature: surfaces somewhat
+  warmer than the air are at risk too.
 - with an **fRsi limit** (`risk.set`'s `frsi`, above 0 and below 1; none by default) and the outside temperature, the
   temperature at which fRsi falls to it: `θe + fRsi · (θi − θe)`. Some national rules set such a fixed limit; give the
   one that applies.
 
-The humidity criterion alone is the same as EN ISO 13788's minimum fRsi: a surface below the critical temperature is
-one whose fRsi is below that minimum.
+The humidity criterion alone is the same as comparing with the minimum fRsi above: a surface below the critical
+temperature is one whose fRsi is below that minimum.
 
 Since each criterion is a surface temperature, the risk is one threshold on the temperatures shown:
 
 - **On the picture** (`risk.set`'s `show`; in the viewer "Show surfaces at risk" in the Climate card): the pixels at
   or below the critical temperature in cyan, over the palette, the isotherm and the transparency. The colour bar shows
-  the band in cyan too. Off by default.
+  the band in cyan too. Off by default. With a rainbow palette, whose cold end has blues near cyan, the iron or grey
+  palette shows them more clearly.
 - **Each measurement's share at risk**: the share (%) of the temperatures it reads (`.pixels`) at or below the
   critical temperature, read with its own local parameters if it has them. Shown in its row in the Measurements card
   ("at risk 12 %"), and read by formulas as `.atRisk`.
