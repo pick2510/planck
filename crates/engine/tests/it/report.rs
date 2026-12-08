@@ -749,13 +749,25 @@ fn the_parameters_block_names_the_inside_climate_in_the_unit_shown() {
     assert_eq!(report_text(&c, Unit::Celsius), "Inside climate: 20.0 °C, 50 % (given by hand), dew point 9.3 °C");
     assert_eq!(report_text(&c, Unit::Fahrenheit), "Inside climate: 68.0 °F, 50 % (given by hand), dew point 48.7 °F");
     assert_eq!(report_text(&c, Unit::Kelvin), "Inside climate: 293.1 K, 50 % (given by hand), dew point 282.4 K");
-    assert!(report_text(&Climate::new(20.0, 55.5).unwrap(), Unit::Celsius).contains(" 55.5 % "));
+    let rh = |h: f64| report_text(&Climate::new(20.0, h).unwrap(), Unit::Celsius);
+    assert!(rh(55.5).contains(" 55.5 % "));
+    assert!(rh(100.0).contains(" 100 % "));
+    // Never rounded to none nor to saturation.
+    assert!(rh(0.04).contains(" below 0.1 % "), "{}", rh(0.04));
+    assert!(rh(99.97).contains(" above 99.9 % "), "{}", rh(99.97));
+    // A dew point below the formula's range, said in the unit shown.
+    let dry = Climate::new(-30.0, 5.0).unwrap();
+    assert!(report_text(&dry, Unit::Celsius).ends_with("dew point below -40.0 °C, outside the formula's range"));
+    assert!(report_text(&dry, Unit::Kelvin).ends_with("dew point below 233.1 K, outside the formula's range"));
     // On the page: the Parameters block draws something more with a climate, and the same again without it.
     let mut s = opened(&flir());
     let layout = json!({ "blocks": [{ "kind": "parameters", "at": [10, 10, 190, 80] }] });
     s.run("report.set", &json!({ "layout": layout })).unwrap();
     let without = page(&mut s);
+    let before = s.report_fingerprint();
     s.run("climate.set", &json!({ "air": 20.0, "humidity": 50.0 })).unwrap();
+    // The viewer's preview redraws for it.
+    assert_ne!(s.report_fingerprint(), before);
     let with = page(&mut s);
     assert_ne!(without, with, "the climate shows on the page");
     s.run("climate.clear", &Value::Null).unwrap();

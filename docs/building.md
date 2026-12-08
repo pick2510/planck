@@ -58,6 +58,7 @@ surface humidity. No uncertainty is propagated into these yet (roadmap P2).
   per cent, `NaN` where there is none: a 32-bit float TIFF marked as planck's surface humidity map (never opened as
   temperatures, `docs/formats.md`), or CSV text as the temperatures' (one image row per line, no header). The CSV is
   plain numbers, unmarked: what reads a CSV of temperatures (`planck-cli compare`) would take it for one.
+- **The report**: the `parameters` block names the climate and its dew point, in the unit shown (`docs/report.md`).
 - **MCP**: `inspect` gives `climate` (`air`, `humidity`, `dewPoint`); `temperature_at` gives `surface_humidity`.
 - **`planck-cli`**: `inspect` and `at` give them from the file's saved analysis; `planck-cli run FILE --cmd
   'climate.set={"air":20,"humidity":50}' --cmd analysis.save` gives one and saves it (without `analysis.save`, it

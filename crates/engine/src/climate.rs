@@ -91,8 +91,12 @@ pub fn report_text(c: &Climate, unit: planck_thermogram::Unit) -> String {
         Some(d) => format!("dew point {}", t(d)),
         None => format!("dew point below {}, outside the formula's range", t(planck_thermogram::humidity::LOWEST_C)),
     };
-    let rh = format!("{:.1}", c.humidity_pct);
-    let rh = rh.trim_end_matches('0').trim_end_matches('.');
+    // To 0.1 %, never rounded to 0 (which isn't a climate) nor up to 100 (saturated air) when it isn't.
+    let rh = match c.humidity_pct {
+        h if h < 0.1 => "below 0.1".to_owned(),
+        h if h < 100.0 && h > 99.9 => "above 99.9".to_owned(),
+        h => format!("{h:.1}").trim_end_matches('0').trim_end_matches('.').to_owned(),
+    };
     format!("Inside climate: {}, {rh} % (given by hand), {dew}", t(c.air_c))
 }
 
