@@ -248,7 +248,7 @@ enum Command {
         u: UncertaintyArgs,
     },
     /// Save FILE's report page as a picture (docs/report.md): laid out by a template given, else as its saved
-    /// analysis keeps it, else as built in; at 300 dpi.
+    /// analysis keeps it, else as built in; at the layout's dpi (300 unless set).
     Report {
         file: PathBuf,
         /// Output image: .png, .jpg or .jpeg.
@@ -257,7 +257,7 @@ enum Command {
         /// A report template to lay the page out with (….planck-report.json), instead of the analysis's.
         #[arg(long)]
         template: Option<PathBuf>,
-        /// The paper: a4 or letter (default: the layout's).
+        /// The paper: a4, letter or WIDTHxHEIGHT in millimetres, e.g. 120x90 (default: the layout's).
         #[arg(long, value_parser = parse_paper)]
         paper: Option<planck_engine::report::Paper>,
         /// Lay the page out across (default: the layout's way up).
@@ -266,6 +266,16 @@ enum Command {
         /// Notes for the page, instead of the analysis's.
         #[arg(long)]
         notes: Option<String>,
+        /// The picture's resolution, dots per inch: 72 to 600 (default: the layout's).
+        #[arg(long)]
+        dpi: Option<u32>,
+        /// Every block's text this many times larger, 0.25 to 4 (default: the layout's).
+        #[arg(long)]
+        text_scale: Option<f32>,
+        /// Shrink the page to its blocks, this many millimetres around them (after --paper, before --dpi): with a template of only
+        /// the thermal image and its colour bar, a picture of just those.
+        #[arg(long, value_name = "MARGIN_MM")]
+        fit: Option<f32>,
         #[command(flatten)]
         params: Params,
         #[command(flatten)]
@@ -744,7 +754,13 @@ fn parse_render_output(s: &str) -> Result<PathBuf, String> {
 }
 
 fn parse_paper(s: &str) -> Result<planck_engine::report::Paper, String> {
-    planck_engine::report::Paper::parse(s).ok_or_else(|| format!("{s:?}: a4 or letter"))
+    let bad = || format!("{s:?}: a4, letter or WIDTHxHEIGHT in millimetres (e.g. 120x90)");
+    if let Some(p) = planck_engine::report::Paper::parse(s) {
+        return Ok(p);
+    }
+    let (w, h) = s.split_once(['x', 'X', '×']).ok_or_else(bad)?;
+    let (w, h) = (w.trim().parse::<f32>().map_err(|_| bad())?, h.trim().parse::<f32>().map_err(|_| bad())?);
+    planck_engine::report::Paper::custom(w, h)
 }
 
 fn parse_export_output(s: &str) -> Result<PathBuf, String> {
@@ -1817,19 +1833,35 @@ fn run(command: Command) -> Result<String, String> {
             }
             Ok(String::new())
         }
-        Command::Report { file, output, template, paper, landscape, notes, params, u } => {
+        Command::Report { file, output, template, paper, landscape, notes, dpi, text_scale, fit, params, u } => {
             let mut s = load(&file, &params)?;
             u.apply(&mut s)?;
             if let Some(t) = template {
                 s.load_report_template(&t)?;
+            }
+            // The paper, the fit and the resolution checked together: the page changed at the fewest dpi (any page is
+            // small enough there), then the resolution asked for, else the layout's, checked for the page it ends as.
+            let resize = paper.is_some() || landscape || fit.is_some();
+            let dpi = dpi.or_else(|| resize.then(|| s.report_layout().map(|l| l.dpi)).flatten());
+            if resize {
+                s.set_report_dpi(planck_engine::report::MIN_DPI)?;
             }
             if paper.is_some() || landscape {
                 let layout = s.report_layout().ok_or("no file is open")?;
                 let orientation = if landscape { planck_engine::report::Orientation::Landscape } else { layout.orientation };
                 s.set_report_paper(paper.unwrap_or(layout.paper), orientation)?;
             }
+            if let Some(m) = fit {
+                s.fit_report_page(m)?;
+            }
+            if let Some(d) = dpi {
+                s.set_report_dpi(d)?;
+            }
             if let Some(n) = notes {
                 s.set_notes(&n)?;
+            }
+            if let Some(t) = text_scale {
+                s.set_report_text_scale(t, None)?;
             }
             s.export_report(&output)?;
             Ok(String::new())

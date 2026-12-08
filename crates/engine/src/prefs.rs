@@ -30,6 +30,9 @@ pub struct Prefs {
     pub transparent_above: Option<Option<f32>>,
     /// The inspector's cards hidden from the View tab, by name; `None` until chosen.
     pub hidden_cards: Option<Vec<String>>,
+    /// The report page for files without a layout of their own (`report.setDefault`), `Some(None)` the built-in
+    /// one; `None` until chosen.
+    pub report_template: Option<Option<crate::report::Layout>>,
     /// Everything else in the file, written back as read.
     other: Map<String, Value>,
     /// Why the file could not be read (too large, no permission): saving would lose what it holds, so it is
@@ -47,6 +50,7 @@ const COLOURS: &str = "colours";
 const HIDDEN_CARDS: &str = "hiddenCards";
 const TRANSPARENT_BELOW: &str = "transparentBelow";
 const TRANSPARENT_ABOVE: &str = "transparentAbove";
+const REPORT_TEMPLATE: &str = "reportTemplate";
 
 /// Largest settings file read; anything bigger is ignored as broken.
 pub const MAX_BYTES: u64 = 64 * 1024;
@@ -133,6 +137,9 @@ impl Prefs {
         let above = take(TRANSPARENT_ABOVE, &|v| v.is_null() || temperature(v).is_some());
         let hidden_cards = take(HIDDEN_CARDS, &|v| v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
             .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()));
+        // A layout this planck can't read (a newer one's) is kept as it was.
+        let report_template =
+            take(REPORT_TEMPLATE, &|v| v.is_null() || crate::report::Layout::from_json(v).is_ok()).map(|v| crate::report::Layout::from_json(&v).ok());
         let read = |v: &Option<Value>| v.as_ref().map(temperature);
         let (mut transparent_below, mut transparent_above) = (read(&below), read(&above));
         if let (Some(Some(b)), Some(Some(a)), Some(vb), Some(va)) = (transparent_below, transparent_above, below, above)
@@ -154,6 +161,7 @@ impl Prefs {
             transparent_below,
             transparent_above,
             hidden_cards,
+            report_template,
             other,
             unread: None,
         }
@@ -192,6 +200,9 @@ impl Prefs {
         }
         if let Some(cards) = &self.hidden_cards {
             map.insert(HIDDEN_CARDS.to_owned(), Value::Array(cards.iter().cloned().map(Value::String).collect()));
+        }
+        if let Some(l) = &self.report_template {
+            map.insert(REPORT_TEMPLATE.to_owned(), l.as_ref().map_or(Value::Null, crate::report::Layout::to_json));
         }
         // Readable when it fits; compact when only that fits; never more than `load` reads back.
         let map = Value::Object(map);

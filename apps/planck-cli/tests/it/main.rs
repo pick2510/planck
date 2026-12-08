@@ -1210,7 +1210,19 @@ fn the_saved_inside_climate_gives_inspect_and_at_the_surface_humidity() {
 #[test]
 fn report_saves_the_page_on_the_paper_asked_and_refuses_bad_flags() {
     let input = thermal_png();
-    for (extra, size) in [(vec![], (2480, 3508)), (vec!["--paper", "letter"], (2550, 3300)), (vec!["--landscape"], (3508, 2480))] {
+    // A page's pixels: its millimetres at its dots per inch.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let px = |(w, h): (f64, f64), dpi: f64| ((w * dpi / 25.4).round() as u32, (h * dpi / 25.4).round() as u32);
+    let (a4, letter) = ((210.0, 297.0), (215.9, 279.4));
+    for (extra, size) in [
+        (vec![], px(a4, 300.0)),
+        (vec!["--paper", "letter"], px(letter, 300.0)),
+        (vec!["--landscape"], px((a4.1, a4.0), 300.0)),
+        (vec!["--paper", "100x60", "--dpi", "150"], px((100.0, 60.0), 150.0)),
+        (vec!["--text-scale", "1.5", "--dpi", "72"], px(a4, 72.0)),
+        // A paper too large at the layout's 300 dpi, saved at the dpi given.
+        (vec!["--paper", "800x800", "--dpi", "100"], px((800.0, 800.0), 100.0)),
+    ] {
         let out = dir().join(format!("report{}.png", extra.join("")));
         let mut args = vec!["report", input.as_str(), "-o", out.to_str().unwrap(), "--notes", "Seen from the garden"];
         args.extend(extra.iter().copied());
@@ -1224,11 +1236,50 @@ fn report_saves_the_page_on_the_paper_asked_and_refuses_bad_flags() {
     let out = dir().join("from-template.jpg");
     let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", template.to_str().unwrap()]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(image::image_dimensions(&out).unwrap(), (2550, 3300));
+    assert_eq!(image::image_dimensions(&out).unwrap(), px(letter, 300.0));
+    // A paper and a resolution asked for together, whatever the template's: 800 × 800 mm at 100 dpi to A4 at 600.
+    let large = dir().join("large.planck-report.json");
+    std::fs::write(
+        &large,
+        r#"{"planckReport": 1, "paper": {"width": 800, "height": 800}, "dpi": 100, "blocks": [{"kind": "thermal", "at": [10, 10, 100, 80]}]}"#,
+    )
+    .unwrap();
+    let out = dir().join("a4-600.png");
+    let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", large.to_str().unwrap(), "--paper", "a4", "--dpi", "600"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(image::image_dimensions(&out).unwrap(), px(a4, 600.0));
+    // Fitted likewise: the dpi asked for the fitted page, not the template's 800 mm. Fitted: the block (100 × 80 mm)
+    // and the margin on each side.
+    let fitted = |margin: f64| (100.0 + 2.0 * margin, 80.0 + 2.0 * margin);
+    let out = dir().join("fit-600.png");
+    let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", large.to_str().unwrap(), "--fit", "2", "--dpi", "600"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(image::image_dimensions(&out).unwrap(), px(fitted(2.0), 600.0));
+    // Without --dpi: fitted from a paper too large at the layout's 300 dpi, then saved at those 300 dpi.
+    let out = dir().join("fit-paper.png");
+    let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", template.to_str().unwrap(), "--paper", "700x700", "--fit", "5"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // (The block scaled with the paper, from Letter to 700 mm, then the page fitted to it, 5 mm around; to 0.1 mm.)
+    let (w, h) = image::image_dimensions(&out).unwrap();
+    let (ew, eh) = px((100.0 * 700.0 / letter.0 + 10.0, 80.0 * 700.0 / letter.1 + 10.0), 300.0);
+    assert!(w.abs_diff(ew) <= 3 && h.abs_diff(eh) <= 3, "{w} × {h}, not about {ew} × {eh}");
+    // Fitted to the template's one block, 2 mm around it.
+    let out = dir().join("fitted.png");
+    let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", template.to_str().unwrap(), "--fit", "2"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(image::image_dimensions(&out).unwrap(), px(fitted(2.0), 300.0));
     // Usage errors exit 2; a template that isn't one, 1.
-    for args in [vec!["report", input.as_str(), "-o", "/tmp/x.tif"], vec!["report", input.as_str(), "-o", "/tmp/x.png", "--paper", "a3"]] {
+    for args in [
+        vec!["report", input.as_str(), "-o", "/tmp/x.tif"],
+        vec!["report", input.as_str(), "-o", "/tmp/x.png", "--paper", "a3"],
+        vec!["report", input.as_str(), "-o", "/tmp/x.png", "--paper", "5x60"],
+    ] {
         assert_eq!(cli(&args).status.code(), Some(2), "{args:?}");
     }
+    // A resolution out of range: refused (1), nothing written.
+    let out = dir().join("z.png");
+    assert_eq!(cli(&["report", &input, "-o", out.to_str().unwrap(), "--dpi", "1200"]).status.code(), Some(1));
+    assert!(!out.exists());
     let o = cli(&["report", &input, "-o", dir().join("y.png").to_str().unwrap(), "--template", input.as_str()]);
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("not"), "{}", String::from_utf8_lossy(&o.stderr));

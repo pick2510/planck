@@ -1,0 +1,13 @@
+# The report window on the FLIR sample, dark theme: the page as it will be saved, a spot and a box on it, the title
+# chosen, with its place, size and text beside the page.
+{"width": 1366, "height": 860, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"settle": true}
+{"cmd": "measure.add", "params": {"items": [{"shape": "40,30", "name": "Socket"}, {"shape": "10,10,30,25", "name": "Panel"}]}}
+{"cmd": "notes.set", "params": {"text": "Seen from the hall, the door closed. The socket was warm to the touch."}}
+{"click": "Export", "role": "tab"}
+{"click": "Report…", "role": "button"}
+{"steps": 4}
+{"click": "Title"}
+{"steps": 4}
+{"shot": "report-dark.png"}

@@ -105,10 +105,18 @@ struct Inbox {
     reading: Vec<(String, Vec<u8>)>,
     /// Files that couldn't be read, and why.
     problems: Vec<String>,
-    /// An emissivity image picked for the file shown, by name, read and waiting to be imported.
-    emissivity: Option<(String, Vec<u8>)>,
-    /// The newest emissivity pick: an older one's read, finishing after it, is dropped.
-    emissivity_latest: u64,
+    /// One file picked for the file shown (an emissivity image, a report template), by name, read and waiting to be
+    /// used.
+    one: Option<(One, String, Vec<u8>)>,
+    /// The newest pick of one file: an older one's read, finishing after it, is dropped.
+    one_latest: u64,
+}
+
+/// What one file picked is for.
+#[derive(Debug, Clone, Copy)]
+enum One {
+    Emissivity,
+    Template,
 }
 
 /// The viewer, with the files the browser has read for it.
@@ -170,15 +178,17 @@ impl eframe::App for WebApp {
                 ctx.request_repaint();
             });
         }
-        let (files, problems, emissivity) = {
+        let (files, problems, one) = {
             let mut inbox = self.inbox.borrow_mut();
-            (inbox.files.take(), std::mem::take(&mut inbox.problems), inbox.emissivity.take())
+            (inbox.files.take(), std::mem::take(&mut inbox.problems), inbox.one.take())
         };
         if let Some(files) = files {
             self.app.open_files(files);
         }
-        if let Some((name, bytes)) = emissivity {
-            self.app.import_emissivity(&name, &bytes);
+        match one {
+            Some((One::Emissivity, name, bytes)) => self.app.import_emissivity(&name, &bytes),
+            Some((One::Template, name, bytes)) => self.app.load_report_template(&name, &bytes),
+            None => {}
         }
         if !problems.is_empty() {
             self.app.report(format!("error: {}", problems.join("; ")));
@@ -191,8 +201,15 @@ impl eframe::App for WebApp {
         {
             self.app.report(format!("error: the file picker didn't open: {e}"));
         }
-        if self.app.take_emissivity_request()
-            && let Err(e) = self.pick_emissivity()
+        let one = if self.app.take_emissivity_request() {
+            Some(One::Emissivity)
+        } else if self.app.take_template_request() {
+            Some(One::Template)
+        } else {
+            None
+        };
+        if let Some(what) = one
+            && let Err(e) = self.pick_one(what)
         {
             self.app.report(format!("error: the file picker didn't open: {e}"));
         }
@@ -365,22 +382,25 @@ impl WebApp {
 }
 
 impl WebApp {
-    /// Shows the browser's file picker for one emissivity image (a TIFF, PNG or CSV file); the file chosen is read and
-    /// imported for the file shown (`App::import_emissivity`).
-    fn pick_emissivity(&mut self) -> Result<(), String> {
+    /// Shows the browser's file picker for one file: an emissivity image (a TIFF, PNG or CSV file), imported for the
+    /// file shown (`App::import_emissivity`), or a report template, laid out for it (`App::load_report_template`).
+    fn pick_one(&mut self, what: One) -> Result<(), String> {
         let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
         if let Some((old, _)) = self.picker.take() {
             old.remove();
         }
         let input: web_sys::HtmlInputElement = document.create_element("input").map_err(js)?.dyn_into().map_err(|_| "not an input".to_owned())?;
         input.set_type("file");
-        input.set_accept(".tif,.tiff,.png,.csv,.txt");
+        input.set_accept(match what {
+            One::Emissivity => ".tif,.tiff,.png,.csv,.txt",
+            One::Template => ".json",
+        });
         // This pick is the newest: what an older one still reads, or read and left, is not imported.
         let ticket = {
             let mut inbox = self.inbox.borrow_mut();
-            inbox.emissivity_latest += 1;
-            inbox.emissivity = None;
-            inbox.emissivity_latest
+            inbox.one_latest += 1;
+            inbox.one = None;
+            inbox.one_latest
         };
         let (inbox, ctx, input_) = (Rc::clone(&self.inbox), self.ctx.clone(), input.clone());
         // One handler for a choice and for cancelling; it is freed with the next pick.
@@ -397,8 +417,8 @@ impl WebApp {
                     inbox.borrow_mut().problems.push(format!("{name} is larger than {} MB", MAX_FILE_LEN / (1024 * 1024)));
                 } else {
                     match wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await {
-                        Ok(_) if inbox.borrow().emissivity_latest != ticket => {}
-                        Ok(buffer) => inbox.borrow_mut().emissivity = Some((name, js_sys::Uint8Array::new(&buffer).to_vec())),
+                        Ok(_) if inbox.borrow().one_latest != ticket => {}
+                        Ok(buffer) => inbox.borrow_mut().one = Some((what, name, js_sys::Uint8Array::new(&buffer).to_vec())),
                         Err(e) => inbox.borrow_mut().problems.push(format!("{name}: could not be read ({})", js(e))),
                     }
                 }

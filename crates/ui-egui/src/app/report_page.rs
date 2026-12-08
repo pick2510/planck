@@ -1,0 +1,875 @@
+//! The report window (Export › Report): the page as it will be saved, its blocks moved and resized on it with the
+//! pointer, and beside it the paper, the blocks, the notes, the templates and Save. Every change is a command
+//! (`report.set`, `report.paper`, `notes.set`, …), so the page is the one `planck-cli report` and MCP make.
+
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
+use planck_engine::report::{self, Block, Kind, Layout, Orientation, Paper, Target};
+use planck_thermogram::measure::Shape;
+use serde_json::{Value, json};
+
+use super::{App, Export, named};
+use crate::theme;
+
+/// The side of a block's resize handle, points.
+const HANDLE: f32 = 9.0;
+/// The smallest block made by dragging, millimetres.
+const MIN_MM: f32 = 5.0;
+/// Blocks snap to this, millimetres.
+const SNAP_MM: f32 = 0.5;
+/// The width of the controls beside the page, points.
+const SIDE: f32 = 250.0;
+/// The preview is drawn again at most this often while the page keeps changing, seconds.
+const REDRAW: f64 = 0.2;
+
+/// The report window's state.
+#[derive(Default)]
+pub(super) struct ReportPage {
+    pub open: bool,
+    /// The preview, the pixels a millimetre it was drawn at, and the page it shows
+    /// ([`planck_engine::Session::report_fingerprint`]).
+    texture: Option<(TextureHandle, f32, u64)>,
+    /// When the preview was last drawn (seconds, egui's clock): drawn again at most every [`REDRAW`] while the
+    /// page keeps changing (a field dragged).
+    drawn_at: f64,
+    /// What the page showed when last asked ([`planck_engine::Session::report_fingerprint`]) and when: asked at
+    /// most every [`REDRAW`] (it goes through the whole analysis), at once after a change made here.
+    page: Option<(u64, f64)>,
+    /// When it was asked the time before (the preview may have asked in this very frame, before a change).
+    asked_before: f64,
+    /// The block chosen, by its place in the layout.
+    selected: Option<usize>,
+    /// A block being moved or resized with the pointer.
+    drag: Option<Drag>,
+    /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
+    /// is set only with text): (block, text).
+    text: Option<(usize, String)>,
+    /// A custom paper's width and height as shown (millimetres), while being dragged or typed: set when let go,
+    /// as each change scales the blocks with the page.
+    paper_size: Option<(f32, f32)>,
+    /// The file and analysis the window's choices belong to ([`planck_engine::Session::generation`],
+    /// [`planck_engine::Session::measurements_generation`]).
+    shown: (u64, u64),
+    /// In a browser: a template was asked for; the page shows its picker.
+    pub template_requested: bool,
+    /// In a browser: the file and analysis a template is being picked for (as `shown`).
+    pub template_for: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    block: usize,
+    resize: bool,
+    /// The block's `[x, y, w, h]` when the drag began, millimetres.
+    from: [f32; 4],
+    /// Where it is now.
+    to: [f32; 4],
+    /// The layout it began on: let go on another (a template come meanwhile), it is dropped.
+    layout: u64,
+}
+
+/// A layout's identity, to tell whether it was replaced.
+fn layout_hash(l: &Layout) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    l.to_json().to_string().hash(&mut h);
+    h.finish()
+}
+
+/// A block kind's name in the window.
+pub(super) fn kind_label(k: Kind) -> &'static str {
+    match k {
+        Kind::Title => "Title",
+        Kind::Thermal => "Thermal image",
+        Kind::Photo => "Photo",
+        Kind::Overlay => "Overlay",
+        Kind::ColourBar => "Colour bar",
+        Kind::Measurements => "Measurements",
+        Kind::Differences => "Differences",
+        Kind::Formulas => "Formulas",
+        Kind::Profile => "Profile",
+        Kind::Histogram => "Histogram",
+        Kind::Parameters => "Parameters",
+        Kind::Provenance => "Provenance",
+        Kind::Notes => "Notes",
+        Kind::Text => "Text",
+    }
+}
+
+fn paper_label(p: Paper) -> &'static str {
+    match p {
+        Paper::A4 => "A4",
+        Paper::Letter => "US Letter",
+        Paper::Custom { .. } => "Custom",
+    }
+}
+
+/// `v` to the nearest step of [`SNAP_MM`].
+fn snap(v: f32) -> f32 {
+    (v / SNAP_MM).round() * SNAP_MM
+}
+
+/// `[x, y, w, h]` moved (or resized) by `d` millimetres, kept on a `page` (width, height).
+fn dragged(from: [f32; 4], d: Vec2, resize: bool, page: (f32, f32)) -> [f32; 4] {
+    let [x, y, w, h] = from;
+    if resize {
+        let w = snap(w + d.x).clamp(MIN_MM.min(w), (page.0 - x).max(MIN_MM.min(w)));
+        let h = snap(h + d.y).clamp(MIN_MM.min(h), (page.1 - y).max(MIN_MM.min(h)));
+        [x, y, w, h]
+    } else {
+        let x = snap(x + d.x).clamp(0.0, (page.0 - w).max(0.0));
+        let y = snap(y + d.y).clamp(0.0, (page.1 - h).max(0.0));
+        [x, y, w, h]
+    }
+}
+
+/// Where a new block of `kind` goes on a page (width, height): in the middle, of a size that suits it.
+fn new_block(kind: Kind, page: (f32, f32)) -> Block {
+    // 15 mm from the edges, less on a small page (a fitted one): never without a size.
+    let margin = (page.0.min(page.1) / 10.0).min(15.0);
+    let w = (page.0 - 2.0 * margin).min(match kind {
+        Kind::Title | Kind::ColourBar | Kind::Measurements => 180.0,
+        _ => 90.0,
+    });
+    let h = match kind {
+        Kind::Title => 14.0,
+        Kind::ColourBar => 16.0,
+        Kind::Text | Kind::Notes => 30.0,
+        Kind::Thermal | Kind::Photo | Kind::Overlay => w * 0.75,
+        _ => 60.0,
+    }
+    .min(page.1 - 2.0 * margin);
+    let mut b = Block::new(kind, [snap((page.0 - w) / 2.0), snap((page.1 - h) / 2.0), w, h]);
+    // A text block holds text: one to type over.
+    if kind == Kind::Text {
+        b.text = Some("Text".to_owned());
+    }
+    b
+}
+
+impl App {
+    /// Opens or closes the report window (`ui.report`).
+    pub(super) fn toggle_report(&mut self, on: Option<bool>) {
+        self.report_page.open = on.unwrap_or(!self.report_page.open);
+        self.report_page.text = None;
+    }
+
+    /// The file and analysis shown: the window's choices (the block chosen, a text being typed) belong to them.
+    pub(super) fn report_shown(&self) -> (u64, u64) {
+        (self.session.generation(), self.session.measurements_generation())
+    }
+
+    /// The layout changed in the window: set by `report.set`.
+    fn set_layout(&mut self, layout: &Layout) {
+        self.run("report.set", &json!({ "layout": layout.to_json() }));
+    }
+
+    /// The report window, when open.
+    pub(super) fn report_window(&mut self, ctx: &egui::Context) {
+        if !self.report_page.open {
+            return;
+        }
+        // Another file, or an analysis applied or gone back from: the choices made for what was shown go. (Nothing
+        // typed waits to be set: each change is set as it is made.)
+        if self.report_page.shown != self.report_shown() {
+            self.report_page.selected = None;
+            self.report_page.drag = None;
+            self.report_page.text = None;
+            self.report_page.paper_size = None;
+            self.report_page.page = None;
+            self.report_page.shown = self.report_shown();
+        }
+        let Some(layout) = self.session.report_layout() else {
+            let mut open = true;
+            egui::Window::new("Report").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.label("Open a thermogram first: its report is laid out here.");
+            });
+            if !open {
+                self.toggle_report(Some(false));
+            }
+            return;
+        };
+        if self.report_page.selected.is_some_and(|i| i >= layout.blocks.len()) {
+            self.report_page.selected = None;
+        }
+        let t = theme::tokens(ctx);
+        let mut open = true;
+        let mut action = None;
+        // At first over the picture, below the ribbon, as tall as it and wide enough for an upright page.
+        let area = self.canvas_rect.unwrap_or_else(|| ctx.content_rect());
+        let height = (area.height() - 24.0).max(420.0);
+        let width = (SIDE + 40.0 + (height - 60.0) * 0.75).min(area.width().max(SIDE + 300.0));
+        egui::Window::new("Report")
+            .id(egui::Id::unique("report window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_pos(area.left_top() + vec2(12.0, 12.0))
+            .default_size(vec2(width, height))
+            .min_size(vec2(SIDE + 240.0, 360.0))
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(vec2(SIDE, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(SIDE);
+                        egui::ScrollArea::vertical().id_salt("report controls").show(ui, |ui| {
+                            action = self.report_controls(ui, &layout);
+                        });
+                    });
+                    ui.separator();
+                    if let Some(a) = self.report_preview(ui, &layout, &t) {
+                        action = Some(a);
+                    }
+                });
+            });
+        if let Some(a) = action {
+            self.report_action(a, layout);
+            // The page and its outlines drawn as they are now, without waiting for the pointer to move: asked at once
+            // unless asked within the last REDRAW (a field dragged changes it every frame), when the repaint already
+            // due at the interval's end asks for the last change.
+            // (The preview, drawn before, may have asked in this frame: then the ask before that counts.)
+            let now = ctx.input(|i| i.time);
+            let last = match self.report_page.page {
+                Some((_, at)) if at == now => self.report_page.asked_before,
+                Some((_, at)) => at,
+                None => f64::NEG_INFINITY,
+            };
+            if now - last >= REDRAW {
+                // Asked again next frame, its time kept as the ask before (so a field dragged waits).
+                self.report_page.asked_before = now;
+                self.report_page.page = None;
+            }
+            ctx.request_repaint();
+        }
+        if !open {
+            self.toggle_report(Some(false));
+        }
+    }
+
+    /// The page, its blocks outlined; dragging one moves it, its corner's handle resizes it.
+    fn report_preview(&mut self, ui: &mut egui::Ui, layout: &Layout, t: &theme::Tokens) -> Option<Action> {
+        let (pw, ph) = layout.size_mm();
+        let room = ui.available_size() - vec2(4.0, 4.0);
+        // As large as the room allows, however large the paper (a small guard only against no room at all).
+        let scale = (room.x / pw).min(room.y / ph).max(0.01);
+        let (rect, response) = ui.allocate_exact_size(vec2(pw, ph) * scale, Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, "Report page"));
+        // Drawn at the screen's pixels (at most 600 dpi), again when what it shows changed (however it
+        // changed: a command, a file dropped, background work done) or the window grew; not while a block is dragged.
+        // (Never more pixels a side than the renderer takes: a long, narrow page.)
+        #[allow(clippy::cast_precision_loss)] // a few thousand
+        let max_side = ui.ctx().input(|i| i.max_texture_side).max(1) as f32;
+        let k = (scale * ui.ctx().pixels_per_point()).min(max_side / pw.max(ph));
+        let now = ui.input(|i| i.time);
+        let page = match self.report_page.page {
+            Some((page, at)) if now - at < REDRAW => {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(at + REDRAW - now));
+                page
+            }
+            _ => {
+                let page = self.session.report_fingerprint();
+                if let Some((_, at)) = self.report_page.page {
+                    self.report_page.asked_before = at;
+                }
+                self.report_page.page = Some((page, now));
+                page
+            }
+        };
+        let redraw = match &self.report_page.texture {
+            None => true,
+            Some((_, at, shows)) => *shows != page || (k / at - 1.0).abs() > 0.15,
+        };
+        if redraw && self.report_page.drag.is_none() {
+            let wait = self.report_page.drawn_at + REDRAW - now;
+            if self.report_page.texture.is_some() && wait > 0.0 {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            } else {
+                self.report_page.drawn_at = now;
+                match self.session.report_preview(k) {
+                    Ok((w, h, rgba)) => {
+                        let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                        match &mut self.report_page.texture {
+                            Some((tex, at, shows)) => {
+                                tex.set(image, egui::TextureOptions::LINEAR);
+                                (*at, *shows) = (k, page);
+                            }
+                            None => {
+                                let tex = ui.ctx().load_texture("report page", image, egui::TextureOptions::LINEAR);
+                                self.report_page.texture = Some((tex, k, page));
+                            }
+                        }
+                    }
+                    // Said once for this page, not again every redraw: marked as drawn.
+                    Err(e) => {
+                        self.session.status = format!("error: {e}");
+                        if let Some((_, at, shows)) = &mut self.report_page.texture {
+                            (*at, *shows) = (k, page);
+                        }
+                    }
+                }
+            }
+        }
+        let painter = ui.painter_at(rect.expand(2.0));
+        painter.rect_filled(rect, 0.0, Color32::WHITE);
+        if let Some((tex, _, _)) = &self.report_page.texture {
+            painter.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.0, t.border), egui::StrokeKind::Outside);
+        let to_screen = |[x, y, w, h]: [f32; 4]| Rect::from_min_size(rect.min + vec2(x, y) * scale, vec2(w, h) * scale);
+        let handle = |r: Rect| Rect::from_center_size(r.right_bottom(), Vec2::splat(HANDLE));
+        // The block under the pointer: the selected one's handle first, then the topmost (drawn last).
+        let selected = self.report_page.selected;
+        let hit = |p: Pos2| -> Option<(usize, bool)> {
+            if let Some(i) = selected
+                && let Some(b) = layout.blocks.get(i)
+                && handle(to_screen(b.at)).expand(2.0).contains(p)
+            {
+                return Some((i, true));
+            }
+            layout.blocks.iter().enumerate().rev().find(|(_, b)| to_screen(b.at).contains(p)).map(|(i, _)| (i, false))
+        };
+        let mut action = None;
+        if let Some(p) = response.hover_pos() {
+            match hit(p) {
+                Some((_, true)) => ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe),
+                Some((i, false)) if Some(i) == self.report_page.selected => ui.ctx().set_cursor_icon(egui::CursorIcon::Grab),
+                _ => {}
+            }
+        }
+        let clicked = response.clicked().then(|| response.interact_pointer_pos().and_then(hit));
+        // The block where the button went down (the pointer may be over another by the time a drag is told).
+        let started = if response.drag_started() { ui.input(|i| i.pointer.press_origin()).and_then(hit) } else { None };
+        if let Some(on) = clicked {
+            self.report_page.selected = on.map(|(i, _)| i);
+        }
+        if let Some((i, resize)) = started
+            && let Some(b) = layout.blocks.get(i)
+        {
+            self.report_page.selected = Some(i);
+            self.report_page.drag = Some(Drag { block: i, resize, from: b.at, to: b.at, layout: layout_hash(layout) });
+        }
+        if let Some(d) = &mut self.report_page.drag {
+            if response.dragged()
+                && let (Some(now), Some(start)) = (response.interact_pointer_pos(), ui.input(|i| i.pointer.press_origin()))
+            {
+                d.to = dragged(d.from, (now - start) / scale, d.resize, (pw, ph));
+            }
+            if response.drag_stopped() || !ui.input(|i| i.pointer.any_down()) {
+                let d = *d;
+                self.report_page.drag = None;
+                if d.to != d.from && d.layout == layout_hash(layout) {
+                    action = Some(Action::Place(d.block, d.to));
+                }
+            }
+        }
+        // The blocks' outlines: faint, the chosen one in the accent colour with its handle, a dragged one where it
+        // goes (the page shows it where it was until let go).
+        for (i, b) in layout.blocks.iter().enumerate() {
+            let chosen = Some(i) == self.report_page.selected;
+            let at = self.report_page.drag.filter(|d| d.block == i).map_or(b.at, |d| d.to);
+            let r = to_screen(at);
+            let stroke = if chosen { Stroke::new(2.0, t.accent) } else { Stroke::new(1.0, t.accent.gamma_multiply(0.35)) };
+            painter.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Inside);
+            if chosen {
+                painter.rect_filled(handle(r), 1.0, t.accent);
+            }
+        }
+        action
+    }
+
+    /// The controls beside the page; what was chosen, done after the window is drawn.
+    fn report_controls(&mut self, ui: &mut egui::Ui, layout: &Layout) -> Option<Action> {
+        let mut action = None;
+        let t = theme::tokens(ui.ctx());
+        let heading = |ui: &mut egui::Ui, s: &str| {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(s).strong());
+        };
+        let save = egui::Button::new(egui::RichText::new("Save report…").strong()).min_size(vec2(SIDE - 16.0, 28.0));
+        let (px_w, px_h) = layout.pixels();
+        let tip = format!("Save the page as a PNG or JPEG picture ({px_w} × {px_h} pixels at {} dpi)", layout.dpi);
+        if ui.add(save).on_hover_text(Self::hint("export.report", &tip)).clicked() {
+            action = Some(Action::Save);
+        }
+        ui.add_space(4.0);
+        heading(ui, "Paper");
+        ui.horizontal(|ui| {
+            let r = egui::ComboBox::from_id_salt("report paper").selected_text(paper_label(layout.paper)).width(96.0).show_ui(ui, |ui| {
+                for p in [Paper::A4, Paper::Letter] {
+                    if ui.selectable_label(layout.paper == p, paper_label(p)).clicked() && p != layout.paper {
+                        action = Some(Action::Paper(p, layout.orientation));
+                    }
+                }
+                // Custom: the size it has now, to be changed below.
+                let (w, h) = layout.paper.portrait_mm();
+                let custom = matches!(layout.paper, Paper::Custom { .. });
+                if ui.selectable_label(custom, "Custom").clicked() && !custom {
+                    action = Some(Action::Paper(Paper::Custom { width: w, height: h }, layout.orientation));
+                }
+            });
+            named(r.response, "Paper");
+            if ui
+                .button("Fit to blocks")
+                .on_hover_text(Self::hint(
+                    "report.fitPage",
+                    "Shrink the page to its blocks, 5 mm around them (only the thermal image and the colour bar left: a picture of just those)",
+                ))
+                .clicked()
+            {
+                action = Some(Action::Fit);
+            }
+        });
+        if matches!(layout.paper, Paper::Custom { .. }) {
+            // As seen (sides swapped landscape); set when let go.
+            let (mut w, mut h) = self.report_page.paper_size.unwrap_or_else(|| layout.size_mm());
+            let range = report::MIN_PAPER..=report::MAX_PAPER;
+            let (rw, rh) = ui
+                .horizontal(|ui| {
+                    let rw = named(ui.add(egui::DragValue::new(&mut w).range(range.clone()).speed(0.5).max_decimals(1).suffix(" mm")), "Paper width");
+                    ui.label("×");
+                    let rh = named(ui.add(egui::DragValue::new(&mut h).range(range).speed(0.5).max_decimals(1).suffix(" mm")), "Paper height");
+                    (rw, rh)
+                })
+                .inner;
+            if rw.changed() || rh.changed() {
+                self.report_page.paper_size = Some((w, h));
+            }
+            let busy = [&rw, &rh].iter().any(|r| r.dragged() || r.has_focus());
+            if !busy
+                && let Some((w, h)) = self.report_page.paper_size.take()
+                && (w, h) != layout.size_mm()
+            {
+                let (w, h) = if layout.orientation == Orientation::Landscape { (h, w) } else { (w, h) };
+                action = Some(Action::Paper(Paper::Custom { width: w, height: h }, layout.orientation));
+            }
+        }
+        ui.horizontal(|ui| {
+            for (o, label) in [(Orientation::Portrait, "Portrait"), (Orientation::Landscape, "Landscape")] {
+                if ui.radio(layout.orientation == o, label).on_hover_text(Self::hint("report.paper", "Report paper")).clicked()
+                    && o != layout.orientation
+                {
+                    action = Some(Action::Paper(layout.paper, o));
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            let mut dpi = layout.dpi;
+            let r = ui.add(egui::DragValue::new(&mut dpi).range(report::MIN_DPI..=report::MAX_DPI).speed(1.0).suffix(" dpi"));
+            if named(r, "Resolution").on_hover_text(Self::hint("report.dpi", "The saved picture's resolution")).changed() {
+                action = Some(Action::Dpi(dpi));
+            }
+            ui.label("Text size");
+            let mut pct = (layout.text_scale * 100.0).round();
+            let r = ui.add(egui::DragValue::new(&mut pct).range(25.0..=400.0).speed(1.0).suffix(" %"));
+            if named(r, "Page text size").on_hover_text(Self::hint("report.textScale", "Every block's text larger or smaller")).changed() {
+                action = Some(Action::TextScale(None, pct / 100.0));
+            }
+        });
+
+        heading(ui, "Layout");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Reset").on_hover_text("The default layout (the one chosen with Make default, else the built-in one)").clicked() {
+                action = Some(Action::Reset);
+            }
+            if ui
+                .button("Make default")
+                .on_hover_text(Self::hint("report.setDefault", "Use this layout for every file without one of its own"))
+                .clicked()
+            {
+                action = Some(Action::Default(true));
+            }
+            if self.session.has_default_report()
+                && ui.button("Built-in default").on_hover_text("Files without a layout of their own get the built-in one again").clicked()
+            {
+                action = Some(Action::Default(false));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Use template…").on_hover_text(Self::hint("report.loadTemplate", "Lay the page out from a template file")).clicked() {
+                action = Some(Action::LoadTemplate);
+            }
+            if ui.button("Save template…").on_hover_text(Self::hint("report.saveTemplate", "Save this layout as a template file")).clicked() {
+                action = Some(Action::SaveTemplate);
+            }
+        });
+
+        if let Some(i) = self.report_page.selected
+            && let Some(b) = layout.blocks.get(i)
+        {
+            heading(ui, kind_label(b.kind));
+            if let Some(a) = self.block_controls(ui, i, b) {
+                action = Some(a);
+            }
+        }
+
+        heading(ui, "Blocks");
+        ui.label(egui::RichText::new("Click one on the page or here; drag it to move it, its corner to resize it.").color(t.muted).size(11.0));
+        let r = egui::ComboBox::from_id_salt("report add").selected_text("Add a block…").width(SIDE - 16.0).height(420.0).show_ui(ui, |ui| {
+            for k in Kind::ALL {
+                if ui.selectable_label(false, kind_label(k)).clicked() {
+                    action = Some(Action::Add(k));
+                }
+            }
+        });
+        named(r.response, "Add a block");
+        // In a box of its own, so a long list doesn't push the rest out of sight.
+        let mut chosen = None;
+        egui::ScrollArea::vertical().id_salt("report blocks").max_height(150.0).show(ui, |ui| {
+            ui.set_width(SIDE - 16.0);
+            for (i, b) in layout.blocks.iter().enumerate() {
+                let mut name = kind_label(b.kind).to_owned();
+                if let Some(text) = b.text.as_deref().filter(|_| matches!(b.kind, Kind::Title | Kind::Text)) {
+                    let short: String = text.chars().take(24).collect();
+                    name = format!("{name}: {short}");
+                }
+                if ui.selectable_label(Some(i) == self.report_page.selected, name).clicked() {
+                    chosen = Some(i);
+                }
+            }
+        });
+        if let Some(i) = chosen {
+            self.report_page.selected = Some(i);
+        }
+
+        heading(ui, "Notes");
+        // Set as typed: nothing waits in the window to be lost when another file opens.
+        let mut notes = self.session.notes().unwrap_or("").to_owned();
+        let r = ui.add(egui::TextEdit::multiline(&mut notes).desired_rows(4).desired_width(SIDE - 16.0).hint_text("About the image, for its report"));
+        if named(r, "Report notes").on_hover_text("Kept with the analysis").changed() {
+            action = Some(Action::Notes(notes));
+        }
+        action
+    }
+
+    /// The chosen block's place and size, and its own options.
+    fn block_controls(&mut self, ui: &mut egui::Ui, i: usize, b: &Block) -> Option<Action> {
+        let mut action = None;
+        // Set as changed (each step of a field dragged), kept on the page as a block dragged on it is.
+        let mut at = b.at;
+        let mut changed = false;
+        egui::Grid::new("report block place").num_columns(4).spacing(vec2(6.0, 4.0)).show(ui, |ui| {
+            for (row, labels) in [(0, ["X", "Y"]), (1, ["Width", "Height"])] {
+                for (col, label) in labels.into_iter().enumerate() {
+                    ui.label(label);
+                    if let Some(v) = at.get_mut(row * 2 + col) {
+                        changed |= ui.add(egui::DragValue::new(v).range(0.0..=report::MAX_PAPER).speed(0.5).max_decimals(1).suffix(" mm")).changed();
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        if changed && at != b.at {
+            action = Some(Action::Place(i, at));
+        }
+        match b.kind {
+            Kind::Title | Kind::Text => {
+                // As typed while the field has focus (a text block's may be empty there); else as set.
+                let mut text = match &self.report_page.text {
+                    Some((at, s)) if *at == i => s.clone(),
+                    _ => b.text.clone().unwrap_or_default(),
+                };
+                let hint = if b.kind == Kind::Title { "The file's name and date" } else { "Text on the page" };
+                let r = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).desired_width(SIDE - 16.0).hint_text(hint));
+                let r = named(r, if b.kind == Kind::Title { "Title text" } else { "Block text" });
+                // Set as typed; a text block only with text (it holds some).
+                if r.changed() && !(b.kind == Kind::Text && text.trim().is_empty()) {
+                    action = Some(Action::Text(i, text.clone()));
+                }
+                self.report_page.text = r.has_focus().then_some((i, text));
+            }
+            Kind::Thermal | Kind::Overlay => {
+                let mut on = b.labels;
+                if ui.checkbox(&mut on, "Name the measurements").changed() {
+                    action = Some(Action::Labels(i, on));
+                }
+            }
+            Kind::Profile | Kind::Histogram => {
+                // (A profile: lines and polylines only.) By name, so a template finds it in another file; by place
+                // where two have the name (as a camera may give them), which a name could not tell apart.
+                let measurements = self.session.doc().map(|d| d.measurements.as_slice()).unwrap_or_default();
+                let labels: Vec<String> = measurements.iter().map(planck_thermogram::measure::Measurement::display_label).collect();
+                let choices: Vec<(Target, String)> = measurements
+                    .iter()
+                    .zip(&labels)
+                    .enumerate()
+                    .filter(|(_, (m, _))| b.kind != Kind::Profile || matches!(m.shape, Shape::Line { .. } | Shape::Polyline { .. }))
+                    .map(|(k, (_, l))| {
+                        // (Alike as the engine finds names: case ignored, in any script.)
+                        if labels.iter().filter(|o| o.to_lowercase() == l.to_lowercase()).count() > 1 {
+                            (Target::Index(k), format!("{l} (#{})", k + 1))
+                        } else {
+                            (Target::Name(l.clone()), l.clone())
+                        }
+                    })
+                    .collect();
+                let none = if b.kind == Kind::Profile { "The first line" } else { "The whole image" };
+                let shown = match &b.measurement {
+                    None => none.to_owned(),
+                    Some(t) => choices.iter().find(|(c, _)| c == t).map_or_else(
+                        || match t {
+                            Target::Name(n) => n.clone(),
+                            Target::Index(k) => format!("#{}", k + 1),
+                        },
+                        |(_, l)| l.clone(),
+                    ),
+                };
+                let r = egui::ComboBox::from_id_salt("report measurement").selected_text(shown).width(SIDE - 16.0).show_ui(ui, |ui| {
+                    if ui.selectable_label(b.measurement.is_none(), none).clicked() {
+                        action = Some(Action::Measurement(i, None));
+                    }
+                    for (target, label) in choices {
+                        let on = b.measurement.as_ref() == Some(&target);
+                        if ui.selectable_label(on, &label).clicked() {
+                            action = Some(Action::Measurement(i, Some(target)));
+                        }
+                    }
+                });
+                let what = if b.kind == Kind::Profile { "The profile's measurement" } else { "The histogram's measurement" };
+                named(r.response, what);
+            }
+            _ => {}
+        }
+        ui.horizontal(|ui| {
+            ui.label("Text size");
+            let mut pct = (b.text_scale * 100.0).round();
+            let r = ui.add(egui::DragValue::new(&mut pct).range(25.0..=400.0).speed(1.0).suffix(" %"));
+            if named(r, "Block text size").on_hover_text("This block's text, as a part of the page's").changed() {
+                action = Some(Action::TextScale(Some(i), pct / 100.0));
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("To front").on_hover_text("Drawn over the blocks it overlaps").clicked() {
+                action = Some(Action::Front(i));
+            }
+            if ui.button("Remove").clicked() {
+                action = Some(Action::Remove(i));
+            }
+        });
+        action
+    }
+
+    fn report_action(&mut self, a: Action, mut layout: Layout) {
+        let page = layout.size_mm();
+        match a {
+            Action::Notes(text) => {
+                self.run("notes.set", &json!({ "text": text }));
+            }
+            Action::Paper(p, o) => {
+                let params = match p {
+                    Paper::Custom { width, height } => json!({ "paper": "custom", "width": width, "height": height, "orientation": o.id() }),
+                    p => json!({ "paper": p.id(), "orientation": o.id() }),
+                };
+                self.run("report.paper", &params);
+            }
+            Action::Fit => {
+                self.run("report.fitPage", &json!({}));
+            }
+            Action::Dpi(dpi) => {
+                self.run("report.dpi", &json!({ "dpi": dpi }));
+            }
+            Action::TextScale(block, scale) => {
+                let params = match block {
+                    Some(i) => json!({ "scale": scale, "block": i }),
+                    None => json!({ "scale": scale }),
+                };
+                self.run("report.textScale", &params);
+            }
+            Action::Place(i, at) => {
+                if let Some(b) = layout.blocks.get_mut(i) {
+                    b.at = at;
+                    self.set_layout(&layout);
+                }
+            }
+            Action::Text(i, text) => {
+                if let Some(b) = layout.blocks.get_mut(i) {
+                    b.text = (!text.is_empty()).then_some(text);
+                    self.set_layout(&layout);
+                }
+            }
+            Action::Labels(i, on) => {
+                if let Some(b) = layout.blocks.get_mut(i) {
+                    b.labels = on;
+                    self.set_layout(&layout);
+                }
+            }
+            Action::Measurement(i, target) => {
+                if let Some(b) = layout.blocks.get_mut(i) {
+                    b.measurement = target;
+                    self.set_layout(&layout);
+                }
+            }
+            Action::Add(k) => {
+                layout.blocks.push(new_block(k, page));
+                if self.run("report.set", &json!({ "layout": layout.to_json() })) {
+                    self.report_page.selected = Some(layout.blocks.len() - 1);
+                }
+            }
+            Action::Front(i) => {
+                if i < layout.blocks.len() {
+                    let b = layout.blocks.remove(i);
+                    layout.blocks.push(b);
+                    if self.run("report.set", &json!({ "layout": layout.to_json() })) {
+                        self.report_page.selected = Some(layout.blocks.len() - 1);
+                    }
+                }
+            }
+            Action::Remove(i) => {
+                if i < layout.blocks.len() {
+                    layout.blocks.remove(i);
+                    if self.run("report.set", &json!({ "layout": layout.to_json() })) {
+                        self.report_page.selected = None;
+                    }
+                }
+            }
+            Action::Reset => {
+                self.report_page.selected = None;
+                self.run("report.set", &json!({ "layout": Value::Null }));
+            }
+            Action::Default(on) => {
+                self.run("report.setDefault", &json!({ "on": on }));
+            }
+            Action::LoadTemplate => {
+                self.report_page.selected = None;
+                self.load_template_dialog();
+            }
+            Action::SaveTemplate => self.save_template_dialog(),
+            Action::Save => self.export_dialog(Export::Report),
+        }
+        // Another layout, another block count: a text typed into a block goes with the field's focus.
+        self.report_page.text = self.report_page.text.take().filter(|(i, _)| self.report_page.selected == Some(*i));
+    }
+
+    /// Asks for a template and lays the page out from it: a file dialog (`report.loadTemplate`), or in a browser
+    /// the page's picker ([`App::take_template_request`], then [`App::load_report_template`]).
+    fn load_template_dialog(&mut self) {
+        if self.browser {
+            self.report_page.template_requested = true;
+            self.report_page.template_for = Some(self.report_shown());
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.load_template_native();
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_template_native(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter("planck report template", &["json", "JSON"]);
+        if let Some(dir) = self.session.doc().and_then(|d| d.path.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.run_on_path("report.loadTemplate", &path, json!({}));
+        }
+    }
+
+    /// Saves the layout as a template: where the system's dialog says (`report.saveTemplate`), or in a browser as
+    /// a download.
+    fn save_template_dialog(&mut self) {
+        if self.browser {
+            match self.session.report_template_download() {
+                Ok((name, bytes)) => {
+                    self.session.status = format!("Downloading {name}");
+                    self.downloads.push(super::Download { name, bytes });
+                }
+                Err(e) => self.session.status = format!("error: {e}"),
+            }
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.save_template_native();
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_template_native(&mut self) {
+        let Some(doc) = self.session.doc() else { return };
+        let stem = doc.path.file_stem().and_then(|s| s.to_str()).unwrap_or("report").to_owned();
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("planck report template", &["json"])
+            .set_file_name(format!("{stem}{}", planck_engine::report::TEMPLATE_SUFFIX));
+        if let Some(dir) = doc.path.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        // A name not ending in .planck-report.json, or a file that isn't a template, is refused by the command.
+        if let Some(path) = dialog.save_file() {
+            self.run_on_path("report.saveTemplate", &path, json!({}));
+        }
+    }
+
+    /// In a browser: a report template was asked for since the last call (the page then shows its file picker).
+    pub fn take_template_request(&mut self) -> bool {
+        std::mem::take(&mut self.report_page.template_requested)
+    }
+
+    /// In a browser: lays the page out from the template the page's picker read, as `report.loadTemplate` does
+    /// from a file.
+    pub fn load_report_template(&mut self, name: &str, bytes: &[u8]) {
+        // Asked for another file than the one shown now (another opened while the page read it).
+        if self.report_page.template_for.take() != Some(self.report_shown()) {
+            self.session.status = format!("error: {name} was picked before another file or analysis replaced the one shown; use it again");
+            return;
+        }
+        self.session.status = match self.session.load_report_template_bytes(name, bytes) {
+            Ok(msg) => msg,
+            Err(e) => format!("error: {e}"),
+        };
+        self.follow_session();
+    }
+}
+
+/// What a control of the window asked for.
+enum Action {
+    Notes(String),
+    /// A title's or text's text.
+    Text(usize, String),
+    Paper(Paper, Orientation),
+    /// The page fitted to its blocks.
+    Fit,
+    Dpi(u32),
+    /// The page's (`None`) or a block's text size.
+    TextScale(Option<usize>, f32),
+    /// A block to `[x, y, w, h]`.
+    Place(usize, [f32; 4]),
+    Labels(usize, bool),
+    Measurement(usize, Option<Target>),
+    Add(Kind),
+    Front(usize),
+    Remove(usize),
+    Reset,
+    Default(bool),
+    LoadTemplate,
+    SaveTemplate,
+    Save,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dragged_block_stays_on_the_page_and_snaps() {
+        let page = (210.0, 297.0);
+        assert_eq!(dragged([10.0, 10.0, 50.0, 40.0], vec2(3.3, -2.2), false, page), [13.5, 8.0, 50.0, 40.0]);
+        // Past the edges: against them.
+        assert_eq!(dragged([10.0, 10.0, 50.0, 40.0], vec2(-50.0, 500.0), false, page), [0.0, 257.0, 50.0, 40.0]);
+        // Resized: no smaller than 5 mm, no further than the page.
+        assert_eq!(dragged([10.0, 10.0, 50.0, 40.0], vec2(-100.0, 500.0), true, page), [10.0, 10.0, 5.0, 287.0]);
+    }
+
+    #[test]
+    fn a_new_block_fits_even_a_small_page() {
+        for page in [(25.0, 25.0), (10.0, 10.0), (12.0, 200.0)] {
+            for kind in Kind::ALL {
+                let [x, y, w, h] = new_block(kind, page).at;
+                assert!(w > 0.0 && h > 0.0 && x >= 0.0 && y >= 0.0 && x + w <= page.0 + 0.05 && y + h <= page.1 + 0.05, "{kind:?} {page:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_block_fits_the_page() {
+        for page in [(210.0, 297.0), (279.4, 215.9)] {
+            for k in Kind::ALL {
+                let [x, y, w, h] = new_block(k, page).at;
+                assert!(x >= 0.0 && y >= 0.0 && x + w <= page.0 && y + h <= page.1, "{k:?} {page:?}");
+            }
+        }
+    }
+}

@@ -58,6 +58,7 @@ pub enum Icon {
     ExportUncertainty,
     ExportHumidity,
     ExportMeasurements,
+    Report,
     SaveAnalysis,
     ApplyAnalysis,
     RevertAnalysis,
@@ -77,7 +78,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 58] = [
+    pub const ALL: [Icon; 59] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -121,6 +122,7 @@ impl Icon {
         Icon::ExportUncertainty,
         Icon::ExportHumidity,
         Icon::ExportMeasurements,
+        Icon::Report,
         Icon::SaveAnalysis,
         Icon::ApplyAnalysis,
         Icon::RevertAnalysis,
@@ -913,6 +915,15 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             for y in [9.0, 14.0] {
                 g.line(&[(10.5, y), (13.5, y)], OUTLINE, c.ink);
             }
+            g.arrow((12.5, 7.0), (18.8, 0.8));
+        }
+        Icon::Report => {
+            // The report, leaving: a sheet with the thermal picture, its colour bar under it and a line of text,
+            // and the arrow the other exports have.
+            g.page(4.0, 3.5, 16.0, 18.0);
+            g.thermal_picture(6.0, 7.5, 11.8, 12.0);
+            g.bands(6.0, 13.0, 11.8, 14.3, false);
+            g.line(&[(6.0, 16.0), (11.0, 16.0)], OUTLINE, c.ink);
             g.arrow((12.5, 7.0), (18.8, 0.8));
         }
         Icon::SaveAnalysis => {

@@ -3543,6 +3543,263 @@ fn in_a_browser_an_emissivity_image_comes_from_the_page_s_picker() {
 }
 
 #[test]
+fn the_report_window_moves_adds_and_removes_blocks_and_keeps_a_default_page() {
+    let dir = temp_dir("report-window");
+    let prefs = dir.join("prefs.json");
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), prefs: Some(prefs.clone()), ..Start::default() });
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Export").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Report…").click();
+    h.run_steps(4);
+    let page = h.get_by_label("Report page").rect();
+    let layout = || h.state().session().report_layout().unwrap();
+    let before = layout();
+    let (pw, _) = before.size_mm();
+    let scale = page.width() / pw;
+    // The title block (the built-in page's first), dragged 10 mm left and 10 mm down.
+    let [x, y, w, h0] = before.blocks[0].at;
+    let from = page.min + egui::vec2(x + w / 2.0, y + h0 / 2.0) * scale;
+    drag(&mut h, from, from + egui::vec2(-10.0, 10.0) * scale);
+    let moved = h.state().session().report_layout().unwrap();
+    let [x2, y2, _, _] = moved.blocks[0].at;
+    assert!((x2 - x + 10.0).abs() < 1.0 && (y2 - y - 10.0).abs() < 1.0, "{:?} → {:?}", before.blocks[0].at, moved.blocks[0].at);
+    assert_eq!(h.state().session().doc().unwrap().report.as_ref(), Some(&moved));
+    // Chosen, it can be removed.
+    h.get_by_role_and_label(Role::Button, "Remove").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session().report_layout().unwrap().blocks.len(), before.blocks.len() - 1, "{}", h.state().session().status);
+    // Added from the list.
+    h.get_by_label("Add a block").click();
+    h.run_steps(2);
+    // (The list scrolls where the window is short: to its end, where Text is.)
+    let over = h.get_by_label("Text").rect().center() - egui::vec2(0.0, 60.0);
+    for _ in 0..4 {
+        h.event(egui::Event::PointerMoved(over));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    h.get_by_label("Text").click();
+    h.run_steps(2);
+    let added = h.state().session().report_layout().unwrap();
+    assert_eq!(added.blocks.len(), before.blocks.len(), "{}", h.state().session().status);
+    assert_eq!(added.blocks.last().unwrap().kind, planck_engine::report::Kind::Text);
+    // A click on the page's margin, where no block is, chooses none (and its controls go).
+    let page = h.get_by_label("Report page").rect();
+    let margin = page.max - egui::vec2(3.0, 3.0) * scale;
+    h.hover_at(margin);
+    h.run_steps(1);
+    h.drag_at(margin);
+    h.run_steps(1);
+    h.drop_at(margin);
+    h.run_steps(2);
+    assert!(h.query_by_label("To front").is_none());
+    // Made the default: kept in the settings; the file keeps its own layout (its analysis draws the same page
+    // anywhere).
+    h.get_by_role_and_label(Role::Button, "Make default").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session().doc().unwrap().report.as_ref(), Some(&added), "{}", h.state().session().status);
+    let kept = planck_engine::Prefs::load(&prefs).report_template.flatten().expect("a default page kept");
+    assert_eq!(kept, added);
+    // A new window starts with it.
+    let h2 = harness(Start { file: Some(testfile("flir_c2.jpg")), prefs: Some(prefs.clone()), ..Start::default() });
+    assert_eq!(h2.state().session().default_report(), added);
+    // Back to the built-in one.
+    h.get_by_role_and_label(Role::Button, "Built-in default").click();
+    h.run_steps(2);
+    assert_eq!(planck_engine::Prefs::load(&prefs).report_template, Some(None));
+    // Esc closes the window.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.query_by_label("Report page").is_none());
+}
+
+#[test]
+fn the_report_windows_typing_is_set_at_once_and_never_written_back_over_an_analysis() {
+    let dir = temp_dir("report-typing");
+    let file = dir.join("t.jpg");
+    std::fs::copy(testfile("flir_c2.jpg"), &file).unwrap();
+    // An analysis elsewhere with notes of its own.
+    let other = dir.join("other.planck.json");
+    {
+        let mut s = planck_engine::Session::default();
+        s.open(&file, true).unwrap();
+        s.run("notes.set", &json!({ "text": "Roof leak" })).unwrap();
+        s.save_analysis(Some(&other), false).unwrap();
+    }
+    let mut h = harness(Start { file: Some(file.clone()), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    // Notes typed are set as typed.
+    // (Below the paper's and the layout's controls: the wheel over them scrolls them into view.)
+    let over = h.get_by_role_and_label(Role::Button, "Make default").rect().center();
+    for _ in 0..6 {
+        h.event(egui::Event::PointerMoved(over));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    h.get_by_label("Report notes").click();
+    h.run_steps(1);
+    h.get_by_label("Report notes").type_text("Damp corner");
+    h.run_steps(2);
+    assert_eq!(h.state().session().notes(), Some("Damp corner"));
+    // An analysis applied: its notes stay, however the window is used or closed after.
+    // (Saved first: with changes not saved, the viewer would ask before applying another.)
+    h.state_mut().command("analysis.save", &serde_json::Value::Null).unwrap();
+    h.state_mut().command("analysis.apply", &json!({ "path": other })).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().session().notes(), Some("Roof leak"));
+    let page = h.get_by_label("Report page").rect();
+    let corner = page.max - egui::vec2(4.0, 4.0);
+    h.hover_at(corner);
+    h.run_steps(1);
+    h.drag_at(corner);
+    h.run_steps(1);
+    h.drop_at(corner);
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().session().notes(), Some("Roof leak"));
+    // A title typed, then To front: the title stays.
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    h.get_by_label("Title").click();
+    h.run_steps(2);
+    h.get_by_label("Title text").click();
+    h.run_steps(1);
+    h.get_by_label("Title text").type_text("Survey");
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "To front").click();
+    h.run_steps(2);
+    let l = h.state().session().report_layout().unwrap();
+    assert_eq!(l.blocks.last().unwrap().text.as_deref(), Some("Survey"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_report_window_shrinks_the_page_to_its_blocks_and_takes_any_paper() {
+    use planck_engine::report::Paper;
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let only = json!({ "blocks": [
+        { "kind": "thermal", "at": [40, 50, 80, 60] },
+        { "kind": "colourBar", "at": [40, 112, 80, 12] },
+    ] });
+    h.state_mut().command("report.set", &json!({ "layout": only })).unwrap();
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    // Fitted: a page of just the image and its bar, 5 mm around them.
+    h.get_by_role_and_label(Role::Button, "Fit to blocks").click();
+    h.run_steps(2);
+    let l = h.state().session().report_layout().unwrap();
+    assert_eq!((l.paper, l.size_mm()), (Paper::Custom { width: 90.0, height: 84.0 }, (90.0, 84.0)), "{}", h.state().session().status);
+    // Its size shown, to be changed.
+    h.get_by_label("Paper width");
+    h.get_by_label("Paper height");
+    // Back to A4 from the paper's list: the blocks scaled with it.
+    h.get_by_role_and_label(Role::ComboBox, "Paper").click();
+    h.run_steps(2);
+    h.get_by_label("A4").click();
+    h.run_steps(2);
+    let l = h.state().session().report_layout().unwrap();
+    assert_eq!((l.paper, l.blocks.len()), (Paper::A4, 2));
+    assert!(h.query_by_label("Paper width").is_none());
+    // The resolution and text sizes are there; the saved page's size follows the dpi.
+    h.get_by_label("Resolution");
+    h.get_by_label("Page text size");
+    h.state_mut().command("report.dpi", &json!({ "dpi": 150 })).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().session().report_layout().unwrap().pixels(), (1240.0, 1754.0));
+}
+
+#[test]
+fn the_report_windows_measurement_choices_suit_the_block_and_tell_same_names_apart() {
+    use planck_engine::report::Target;
+    // Two camera spots named alike (a camera may give them), and a line.
+    let dir = temp_dir("report-choices");
+    let mut b = fixture::Builder::pattern_with_photo(40, 30, 2.0, (0.0, 0.0));
+    b.tools = vec![
+        fixture::Tool { shown: true, kind: 1, params: vec![5, 6], label: "1".into() },
+        fixture::Tool { shown: true, kind: 1, params: vec![20, 15], label: "1".into() },
+    ];
+    let path = dir.join("c.jpg");
+    std::fs::write(&path, b.jpeg()).unwrap();
+    let mut h = harness(Start { file: Some(path), ..Start::default() });
+    settle(&mut h);
+    let added = h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "2,25;35,25", "name": "Edge" }] }));
+    let blocks = json!([{ "kind": "profile", "at": [10, 10, 90, 60] }, { "kind": "histogram", "at": [10, 80, 90, 60] }]);
+    h.state_mut().command("report.set", &json!({ "layout": { "blocks": blocks } })).unwrap();
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    let names = h.state().session().doc().unwrap().measurements.iter().map(|m| m.display_label()).collect::<Vec<_>>();
+    assert_eq!(names, ["Sp1", "Sp1", "Edge"], "{added:?}");
+    // The profile: lines only.
+    h.get_by_label("Profile").click();
+    h.run_steps(2);
+    h.get_by_label("The profile's measurement").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Sp1 (#1)").is_none() && h.query_by_label("Sp1 (#2)").is_none(), "spots are no profile");
+    // (The popup's: the last of the nodes so named, over the inspector's list.)
+    h.get_all_by_label("Edge").last().unwrap().click();
+    h.run_steps(2);
+    assert_eq!(h.state().session().report_layout().unwrap().blocks[0].measurement, Some(Target::Name("Edge".to_owned())));
+    // The histogram: every measurement; the two named alike told apart, kept by place.
+    // Chosen on the page (the inspector has a Histogram card too): its middle, 50 × 110 mm on A4.
+    let page = h.get_by_label("Report page").rect();
+    let at = page.min + egui::vec2(50.0, 110.0) * (page.width() / 210.0);
+    h.hover_at(at);
+    h.run_steps(1);
+    click_at(&mut h, at);
+    h.run_steps(2);
+    h.get_by_label("The histogram's measurement").click();
+    h.run_steps(2);
+    h.get_by_label("Sp1 (#2)").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session().report_layout().unwrap().blocks[1].measurement, Some(Target::Index(1)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reports_format_choice_closes_when_another_analysis_is_applied() {
+    let dir = temp_dir("report-choice");
+    let file = dir.join("t.jpg");
+    std::fs::copy(testfile("flir_c2.jpg"), &file).unwrap();
+    let other = dir.join("other.planck.json");
+    {
+        let mut s = planck_engine::Session::default();
+        s.open(&file, true).unwrap();
+        s.run("notes.set", &json!({ "text": "Another" })).unwrap();
+        s.save_analysis(Some(&other), false).unwrap();
+    }
+    let mut h = harness(Start { file: Some(file.clone()), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    h.get_by_label("Save report…").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Save the report").is_some(), "the format is asked");
+    // Applied on the same file meanwhile: the choice was for the analysis before, so it goes.
+    h.state_mut().command("analysis.apply", &json!({ "path": other })).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().session().notes(), Some("Another"));
+    assert!(h.query_by_label("Save the report").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_climate_card_gives_the_dew_point_and_the_surface_humidity_map_downloads() {
     let mut h = harness(Start { browser: true, ..Start::default() });
     h.state_mut().open_files(vec![("wall.jpg".to_owned(), std::fs::read(testfile("flir_c2.jpg")).unwrap())]);

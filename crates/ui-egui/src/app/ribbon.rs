@@ -35,7 +35,7 @@ pub(super) fn key_label(shortcut: &str) -> String {
 
 impl App {
     /// A control's hover text: its label (a big button's two lines joined) and its command's shortcut.
-    fn hint(id: &str, label: &str) -> String {
+    pub(super) fn hint(id: &str, label: &str) -> String {
         let shortcut = match (id, label) {
             // One command, three keys.
             ("view.mode", "Thermal") => Some("T"),
@@ -752,6 +752,11 @@ impl App {
                 this.export_dialog(Export::Measurements);
             }
         });
+        self.group(ui, "Report", |this, ui| {
+            if this.toggle(ui, Size::Big, "ui.report", Icon::Report, "Report…", this.report_page.open) {
+                this.run_ui("ui.report", &Value::Null);
+            }
+        });
     }
 
     fn view_tab(&mut self, ui: &mut egui::Ui) {
@@ -832,6 +837,7 @@ impl App {
             Export::Uncertainty => ("Save the uncertainty map", ExportFormat::Uncertainty),
             Export::Humidity => ("Save the surface humidity map", self.humidity_format),
             Export::Measurements => ("Save the measurements' statistics", self.measurements_format),
+            Export::Report => ("Save the report", self.report_format),
         };
         let csv = ExportFormat::is_csv;
         let mut save = false;
@@ -882,6 +888,7 @@ impl App {
             Export::Picture => self.picture_format = picked,
             Export::Temperatures => self.temperature_format = picked,
             Export::Measurements => self.measurements_format = picked,
+            Export::Report => self.report_format = picked,
             Export::Humidity => self.humidity_format = picked,
             Export::Uncertainty => {}
         }
@@ -965,7 +972,8 @@ impl App {
         let t = theme::tokens(ctx);
         self.leave_window(ctx);
         // The format is chosen here; then a browser downloads it, and the desktop asks where to save it.
-        if self.export_choice.is_some_and(|(_, g)| g != self.session.generation()) {
+        // Another file, or another analysis applied to it (a saved one dropped): not what was chosen for.
+        if self.export_choice.is_some_and(|(_, shown)| shown != self.report_shown()) {
             self.export_choice = None;
         }
         if let Some((what, _)) = self.export_choice {

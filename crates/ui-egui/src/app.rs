@@ -4,6 +4,7 @@
 
 mod inspector;
 mod profile;
+mod report_page;
 mod ribbon;
 mod scale;
 mod strip;
@@ -93,6 +94,8 @@ enum Export {
     Humidity,
     /// The measurements' statistics (CSV or JSON).
     Measurements,
+    /// The report page (PNG or JPEG).
+    Report,
 }
 
 /// A zoom asked for from the ribbon, done by the canvas (which knows the window's size).
@@ -167,10 +170,17 @@ pub struct App {
     emissivity_for: Option<u64>,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
-    /// The export whose format is being chosen, and the file it was asked for (another file closes it).
-    export_choice: Option<(Export, u64)>,
+    /// The export whose format is being chosen, and the file and analysis it is for ([`App::report_shown`]):
+    /// dropped when either changes.
+    export_choice: Option<(Export, (u64, u64))>,
     /// The formats last picked for the picture and the temperatures, and the separator of a CSV, in this window.
     picture_format: ExportFormat,
+    /// The report's format last chosen.
+    report_format: ExportFormat,
+    /// The report window (Export › Report).
+    report_page: report_page::ReportPage,
+    /// Where the picture was shown in the last frame (between the ribbon, the inspector and the status bar).
+    canvas_rect: Option<Rect>,
     temperature_format: ExportFormat,
     measurements_format: ExportFormat,
     humidity_format: ExportFormat,
@@ -270,6 +280,8 @@ enum Pref {
     /// Both transparency thresholds.
     Transparent,
     Card(Card),
+    /// The default report page.
+    ReportTemplate,
 }
 
 /// A format to save in, chosen before the file's name.
@@ -281,6 +293,7 @@ enum ExportFormat {
     /// The surface humidity map: TIFF, or CSV with its separator.
     Humidity(Option<CsvSeparator>),
     Measurements(StatsFormat),
+    Report(RenderFormat),
 }
 
 impl ExportFormat {
@@ -297,6 +310,8 @@ impl ExportFormat {
             ExportFormat::Humidity(Some(_)) => (format!("{stem}-surface-humidity.csv"), &["csv"]),
             ExportFormat::Measurements(StatsFormat::Csv(_)) => (format!("{stem}-measurements.csv"), &["csv"]),
             ExportFormat::Measurements(StatsFormat::Json) => (format!("{stem}-measurements.json"), &["json"]),
+            ExportFormat::Report(RenderFormat::Png) => (format!("{stem}-report.png"), &["png"]),
+            ExportFormat::Report(RenderFormat::Jpeg) => (format!("{stem}-report.jpg"), &["jpg", "jpeg"]),
         }
     }
 
@@ -313,6 +328,8 @@ impl ExportFormat {
             ExportFormat::Humidity(Some(_)) => "Exact; one image row per line, no header",
             ExportFormat::Measurements(StatsFormat::Csv(_)) => "One row per measurement: pixels, min, max, mean",
             ExportFormat::Measurements(StatsFormat::Json) => "The same, with shapes and parameters; for programs",
+            ExportFormat::Report(RenderFormat::Png) => "Lossless, at the page's dpi; sharp text",
+            ExportFormat::Report(RenderFormat::Jpeg) => "Smaller, at the page's dpi",
         }
     }
 
@@ -344,6 +361,8 @@ impl ExportFormat {
             ExportFormat::Humidity(Some(_)) => "CSV, per cent (text, for spreadsheets)",
             ExportFormat::Measurements(StatsFormat::Csv(_)) => "CSV, °C (text, for spreadsheets)",
             ExportFormat::Measurements(StatsFormat::Json) => "JSON, °C",
+            ExportFormat::Report(RenderFormat::Png) => "PNG image",
+            ExportFormat::Report(RenderFormat::Jpeg) => "JPEG image",
         }
     }
 
@@ -385,6 +404,7 @@ fn export_formats(what: Export) -> &'static [ExportFormat] {
         Export::Uncertainty => &[ExportFormat::Uncertainty],
         Export::Humidity => &[ExportFormat::Humidity(None), ExportFormat::Humidity(Some(CsvSeparator::Comma))],
         Export::Measurements => &[ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)), ExportFormat::Measurements(StatsFormat::Json)],
+        Export::Report => &[ExportFormat::Report(RenderFormat::Png), ExportFormat::Report(RenderFormat::Jpeg)],
     }
 }
 
@@ -484,6 +504,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.uncertainties", "Show the parameters' uncertainties, to give them (each temperature then shows ±)", None, ""),
     ui_cmd("ui.shortcuts", "Keyboard shortcuts", Some("F1"), ""),
     ui_cmd("ui.about", "About planck", None, ""),
+    ui_cmd("ui.report", "Report: lay out the file's report page and save it", None, "on?: bool (default: toggle)"),
     ui_cmd("ui.quit", "Quit", None, ""),
 ];
 
@@ -585,6 +606,8 @@ impl App {
         let view =
             View { mode: start.mode, edges: start.edges, palette, unit, interpolate: start.interpolate, colours, below, above, ..View::default() };
         let mut session = Session::new(view);
+        // A default page that can't be used (it can't be saved with an analysis) leaves the built-in one.
+        let _ = session.set_default_report(prefs.report_template.clone().flatten());
         session.status = "Open a thermogram (Ctrl+O) or drop one on the window".to_owned();
         let mut app = Self {
             session,
@@ -612,6 +635,9 @@ impl App {
             downloads: Vec::new(),
             export_choice: None,
             picture_format: ExportFormat::Render(RenderFormat::Png),
+            report_format: ExportFormat::Report(RenderFormat::Png),
+            report_page: report_page::ReportPage::default(),
+            canvas_rect: None,
             temperature_format: ExportFormat::Temperatures(TemperatureFormat::Tiff),
             measurements_format: ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)),
             humidity_format: ExportFormat::Humidity(None),
@@ -702,7 +728,7 @@ impl App {
         }
         let allowed: &[&str] = match id {
             "ui.theme" => &["mode"],
-            "ui.ribbon" | "ui.inspector" | "ui.strip" | "ui.uncertainty" => &["on"],
+            "ui.ribbon" | "ui.inspector" | "ui.strip" | "ui.uncertainty" | "ui.report" => &["on"],
             "ui.card" => &["card", "on"],
             "ui.wand" => &["on", "tolerance"],
             _ => &[],
@@ -852,6 +878,11 @@ impl App {
                 self.show_about = true;
                 Ok(String::new())
             }
+            "ui.report" => {
+                let on = on(self.report_page.open)?;
+                self.toggle_report(Some(on));
+                Ok(String::new())
+            }
             _ => Err(format!("unknown command {id:?}")),
         }
     }
@@ -977,6 +1008,7 @@ impl App {
             Pref::Transparent => format!("{:?} {:?}", p.transparent_below, p.transparent_above),
             // Hidden or not: another card's change, or a list written for the first time, doesn't count.
             Pref::Card(card) => p.hidden_cards.as_ref().is_some_and(|h| h.iter().any(|c| Card::parse(c) == Some(card))).to_string(),
+            Pref::ReportTemplate => format!("{:?}", p.report_template),
         }
     }
 
@@ -993,6 +1025,7 @@ impl App {
             Pref::Unit => p.unit = Some(planck_engine::cmd::unit_id(view.unit).to_owned()),
             Pref::Colours => p.colours = Some(view.colours),
             Pref::Transparent => (p.transparent_below, p.transparent_above) = (Some(view.below), Some(view.above)),
+            Pref::ReportTemplate => p.report_template = Some(self.session.has_default_report().then(|| self.session.default_report())),
             // Only this card changes in the file: another window's choices stay as it saved them.
             Pref::Card(card) => {
                 let hide = self.hidden_cards.contains(&card);
@@ -1091,6 +1124,7 @@ impl App {
             _ if analysis => None,
             "view.palette" => Some(Pref::Palette),
             "view.unit" => Some(Pref::Unit),
+            "report.setDefault" => Some(Pref::ReportTemplate),
             _ if self.session.view().colours != colours_before => Some(Pref::Colours),
             _ => None,
         };
@@ -1328,6 +1362,20 @@ impl App {
         }
     }
 
+    /// Runs a command on a file a dialog chose, the path as `params`' `path`: refused in the status bar when the
+    /// path is not text a command can take (a name not in UTF-8). (The system's dialogs only: not in a browser.)
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run_on_path(&mut self, id: &str, path: &std::path::Path, mut params: Value) -> bool {
+        let Some(text) = path.to_str() else {
+            self.session.status = format!("error: {} cannot be used: its name is not UTF-8 text; rename it", path.display());
+            return false;
+        };
+        if let Some(o) = params.as_object_mut() {
+            o.insert("path".to_owned(), Value::String(text.to_owned()));
+        }
+        self.run(id, &params)
+    }
+
     /// Runs a command by id; its outcome goes to the status bar.
     fn run(&mut self, id: &str, params: &Value) -> bool {
         let ok = match self.run_engine(id, params) {
@@ -1506,7 +1554,7 @@ impl App {
             dialog = dialog.set_directory(dir);
         }
         if let Some(path) = dialog.pick_file() {
-            self.run("mask.importEmissivity", &serde_json::json!({ "path": path }));
+            self.run_on_path("mask.importEmissivity", &path, serde_json::json!({}));
         }
     }
 
@@ -1598,6 +1646,7 @@ impl App {
             ExportFormat::Uncertainty => self.session.export_uncertainty(path),
             ExportFormat::Humidity(sep) => self.session.export_surface_humidity(path, sep),
             ExportFormat::Measurements(f) => self.session.export_measurements(path, Some(f)),
+            ExportFormat::Report(_) => self.session.export_report(path),
         };
         self.session.status = r.unwrap_or_else(|e| format!("error: {e}"));
     }
@@ -1747,6 +1796,7 @@ impl App {
         }
         self.windows(&ctx);
         self.profile_window(&ctx);
+        self.report_window(&ctx);
         // Closed by the window's close button or the system: what is still to be saved goes first.
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.hold(Leave::Quit) {
@@ -1874,6 +1924,8 @@ impl App {
             self.export_choice = None;
         } else if escape && !self.keyboard_busy && self.profile.is_some() {
             self.profile = None;
+        } else if escape && !self.keyboard_busy && self.report_page.open {
+            self.run_ui("ui.report", &json!({ "on": false }));
         } else if escape && !self.keyboard_busy && self.session.searching().is_some() {
             self.run("file.stopSearch", &Value::Null);
         }
@@ -1947,7 +1999,7 @@ impl App {
         {
             self.save_export(*only);
         } else {
-            self.export_choice = Some((what, self.session.generation()));
+            self.export_choice = Some((what, self.report_shown()));
         }
     }
 
@@ -1972,6 +2024,7 @@ impl App {
             ExportFormat::Uncertainty => self.session.uncertainty_bytes(),
             ExportFormat::Humidity(sep) => self.session.surface_humidity_bytes(sep),
             ExportFormat::Measurements(f) => self.session.measurements_bytes(f),
+            ExportFormat::Report(f) => self.session.report_bytes(f),
         };
         match bytes {
             Ok(bytes) => {
@@ -2053,6 +2106,7 @@ impl App {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
+        self.canvas_rect = Some(ui.max_rect());
         let area = ui.max_rect();
         // The inspector's resize handle reaches into the canvas: the canvas leaves it that strip, or a press there
         // would pan instead of resizing the pane.
