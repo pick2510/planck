@@ -16,6 +16,7 @@ pub mod masks;
 pub mod prefs;
 pub mod project;
 pub mod provenance;
+pub mod report;
 pub mod size;
 pub mod stats;
 pub mod thresholds;
@@ -145,6 +146,10 @@ pub struct Doc {
     /// The emissivity mask ([`masks`]): regions read with their own parameters, under the measurements' local ones,
     /// giving no readings of their own (none to start with). Each is held as a measurement with parameters.
     pub mask: Vec<Measurement>,
+    /// Notes about the image, for its report (none to start with).
+    pub notes: String,
+    /// The report page's layout ([`report`]); `None`: the built-in one.
+    pub report: Option<report::Layout>,
     pub stored_geometry: Option<Geometry>,
     /// The temperatures' uncertainties from the session's [`Uncertainties`], if any are given.
     pub propagation: Option<Propagation>,
@@ -187,6 +192,8 @@ impl Doc {
             thresholds: Vec::new(),
             size: size::SizeSet::default(),
             mask: Vec::new(),
+            notes: String::new(),
+            report: None,
             stored_geometry,
             propagation: None,
             uncertainty_problem: None,
@@ -1752,6 +1759,34 @@ impl Session {
 
     // ---- Picture ----
 
+    /// The thermal image alone, one picture pixel per thermal pixel, with the view's palette, range, colours,
+    /// transparency and isotherm (and the measurements' local parameters): the report's thermal block.
+    pub(crate) fn thermal_composite(&self) -> Result<compose::Composite, String> {
+        let picture = match self.picture() {
+            Some(ReadBy::Picture(p)) => Some(p),
+            _ => None,
+        };
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let breaks = self.breaks();
+        let View { palette, range, .. } = self.view;
+        let lut = palette.lut_for(&doc.t);
+        let opts = compose::Options {
+            mode: Mode::Thermal,
+            lut: &lut,
+            lo: range.0,
+            hi: range.1,
+            breaks: &breaks,
+            below: self.view.below,
+            above: self.view.above,
+            isotherm: self.view.isotherm,
+            edges: 0.0,
+            geometry: None,
+            edge_plane: None,
+            interpolate: false,
+        };
+        compose::compose(picture.as_ref().map_or(&doc.t, |p| &p.t), &opts).map_err(|e| e.to_string())
+    }
+
     /// Composes the picture again if the settings changed since the last one. `Ok(true)`: a new picture is ready.
     /// On failure the view falls back to the plain thermal picture (rebuilt on the next call) and the error is
     /// returned.
@@ -2603,7 +2638,7 @@ pub fn region_params_text(p: &RegionParameters) -> String {
     parts.join(", ")
 }
 
-fn kind(shape: &Shape) -> &'static str {
+pub(crate) fn kind(shape: &Shape) -> &'static str {
     match shape {
         Shape::Spot { .. } => "spot",
         Shape::Area { .. } => "box",

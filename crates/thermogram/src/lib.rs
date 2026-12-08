@@ -153,6 +153,8 @@ pub struct Thermogram {
     /// Measurement tools stored by the camera.
     pub measurements: Vec<Measurement>,
     pub format: SourceFormat,
+    /// The SHA-256 of the file's bytes as read ([`Thermogram::from_bytes`]); `None` when built otherwise.
+    source_sha256: Option<[u8; 32]>,
 }
 
 /// Minimum, maximum and mean of the valid temperatures.
@@ -172,7 +174,17 @@ impl Thermogram {
         if celsius.len() != n {
             return Err(Error::Malformed(format!("{} temperatures for a {width}×{height} image", celsius.len())));
         }
-        Ok(Self { width, height, celsius, raw: None, visible: None, metadata: Metadata::default(), measurements: Vec::new(), format })
+        Ok(Self {
+            width,
+            height,
+            celsius,
+            raw: None,
+            visible: None,
+            metadata: Metadata::default(),
+            measurements: Vec::new(),
+            format,
+            source_sha256: None,
+        })
     }
 
     /// Whether temperatures come from raw sensor values and can be recomputed with other parameters.
@@ -323,8 +335,21 @@ impl Thermogram {
         [&b"FFF\0"[..], &[0xFF, 0xD8], b"II*\0", b"MM\0*", b"\x89PNG\r\n\x1a\n", infratec::MAGIC].iter().any(|m| start.starts_with(m))
     }
 
+    /// The SHA-256 of the file this was read from, as lower-case hex: the bytes [`Thermogram::from_bytes`] read, so it
+    /// names exactly the file the temperatures come from even if the file changes later.
+    pub fn source_sha256(&self) -> Option<String> {
+        self.source_sha256.map(|d| d.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
     /// Reads a thermogram from the bytes of a file.
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
+        use sha2::Digest;
+        let mut t = Self::read(data)?;
+        t.source_sha256 = Some(sha2::Sha256::digest(data).into());
+        Ok(t)
+    }
+
+    fn read(data: &[u8]) -> Result<Self> {
         if data.starts_with(b"FFF\0") {
             flir::read_fff(data, SourceFormat::Fff)
         } else if data.starts_with(&[0xFF, 0xD8]) {

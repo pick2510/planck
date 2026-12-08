@@ -247,6 +247,30 @@ enum Command {
         #[command(flatten)]
         u: UncertaintyArgs,
     },
+    /// Save FILE's report page as a picture (docs/report.md): laid out by a template given, else as its saved
+    /// analysis keeps it, else as built in; at 300 dpi.
+    Report {
+        file: PathBuf,
+        /// Output image: .png, .jpg or .jpeg.
+        #[arg(short, long, value_parser = parse_render_output)]
+        output: PathBuf,
+        /// A report template to lay the page out with (….planck-report.json), instead of the analysis's.
+        #[arg(long)]
+        template: Option<PathBuf>,
+        /// The paper: a4 or letter (default: the layout's).
+        #[arg(long, value_parser = parse_paper)]
+        paper: Option<planck_engine::report::Paper>,
+        /// Lay the page out across (default: the layout's way up).
+        #[arg(long)]
+        landscape: bool,
+        /// Notes for the page, instead of the analysis's.
+        #[arg(long)]
+        notes: Option<String>,
+        #[command(flatten)]
+        params: Params,
+        #[command(flatten)]
+        u: UncertaintyArgs,
+    },
     /// Open FILE and run commands on it by id, in the order given (the viewer runs the same ones); see `commands`.
     /// Each waits for the background work it starts. A failing command stops the run (exit 1) after printing what
     /// the earlier ones did; so does `file.next`/`file.previous` when no other thermogram is found.
@@ -710,6 +734,10 @@ fn parse_render_output(s: &str) -> Result<PathBuf, String> {
     palette::RenderFormat::from_path(&p).map(|_| p).map_err(|e| e.to_string())
 }
 
+fn parse_paper(s: &str) -> Result<planck_engine::report::Paper, String> {
+    planck_engine::report::Paper::parse(s).ok_or_else(|| format!("{s:?}: a4 or letter"))
+}
+
 fn parse_export_output(s: &str) -> Result<PathBuf, String> {
     let p = PathBuf::from(s);
     match p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
@@ -787,6 +815,7 @@ fn main() -> ExitCode {
     if let Command::Render { file, output, .. }
     | Command::Thumbnail { file, output, .. }
     | Command::Export { file, output, .. }
+    | Command::Report { file, output, .. }
     | Command::Profile { file, output: Some(output), .. } = &cli.command
         && planck_thermogram::same_file(file, output)
     {
@@ -1389,6 +1418,23 @@ fn run(command: Command) -> Result<String, String> {
             } else {
                 s.export_temperatures(&output, separator.map(planck_engine::TemperatureFormat::Csv))?;
             }
+            Ok(String::new())
+        }
+        Command::Report { file, output, template, paper, landscape, notes, params, u } => {
+            let mut s = load(&file, &params)?;
+            u.apply(&mut s)?;
+            if let Some(t) = template {
+                s.load_report_template(&t)?;
+            }
+            if paper.is_some() || landscape {
+                let layout = s.report_layout().ok_or("no file is open")?;
+                let orientation = if landscape { planck_engine::report::Orientation::Landscape } else { layout.orientation };
+                s.set_report_paper(paper.unwrap_or(layout.paper), orientation)?;
+            }
+            if let Some(n) = notes {
+                s.set_notes(&n)?;
+            }
+            s.export_report(&output)?;
             Ok(String::new())
         }
         Command::Run { file, cmds, json: as_json, saved } => {

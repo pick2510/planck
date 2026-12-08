@@ -26,6 +26,41 @@ chrono = { version = "0.4", default-features = false, features = ["std", "serde"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # O_NONBLOCK: a sidecar swapped for a pipe can't block its open (crates/engine/src/analysis.rs).
 libc = "0.2"
+# The report page (crates/engine/src/report): shapes and pictures drawn in software, text from glyph outlines,
+# egui's bundled fonts as bytes (no GUI), and the file's SHA-256.
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+ab_glyph = "0.2"
+epaint_default_fonts = "0.37"
+sha2 = "0.10"
+
+# The report page's drawing and its PNG are arithmetic over millions of pixels: optimised in debug builds too, so tests
+# and the viewer's debug build make a page in about a second rather than several.
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+[profile.dev.package.ab_glyph_rasterizer]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.ab_glyph]
+opt-level = 3
+[profile.dev.package.ttf-parser]
+opt-level = 3
+[profile.dev.package.owned_ttf_parser]
+opt-level = 3
 
 [profile.release]
 panic = "unwind"

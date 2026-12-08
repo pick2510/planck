@@ -97,7 +97,7 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
     page's memory while browsing). A newer pick or drop stops an older one still reading. Opening the batch passes
     over ordinary images and stops after as many files that fail to open as a search does.
   - *Commands with a path* (`file.open`, `export.*`, `measure.saveProfile`, `measure.compare`, `analysis.apply`,
-    `analysis.save` with a path, as `planck-cli run` uses them) refuse in a browser, saying where files come from
+    `analysis.save` with a path, `report.loadTemplate`, `report.saveTemplate`, as `planck-cli run` uses them) refuse in a browser, saying where files come from
     and go instead; the ribbon's Open and Export don't use a path there.
   - *Analysis projects* (`project.*`) name files in folders, which a browser doesn't have: the File menu's project
     section is not shown there, and the commands refuse (`project.close` has no project to close).

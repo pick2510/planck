@@ -380,20 +380,20 @@ temperature datasets.
 
 **Objective:** professional thermographic surveys and scientific documentation.
 
-- [ ] Report pages laid out from the thermal image, the photo, the colour bar, the measurements' table, profiles and
-  notes, exported as one picture
+- [x] Report pages laid out from the thermal image, the photo, the colour bar, the measurements' table, profiles and
+  notes, exported as one picture (the engine, `planck-cli report` and MCP; the viewer's page editor follows)
 - [ ] PDF reports
 - [ ] Custom report templates
-- [ ] Automatic measurement tables
-- [ ] Embedded temperature profiles
-- [ ] Embedded histograms
+- [x] Automatic measurement tables
+- [x] Embedded temperature profiles
+- [x] Embedded histograms
 - [ ] Embedded temperature uncertainty
 - [ ] Text annotations
 - [ ] Voice annotations
 - [ ] Before and after comparison reports
 - [ ] Batch report generation
-- [ ] The radiometric parameters included automatically
-- [ ] The analysis provenance included automatically
+- [x] The radiometric parameters included automatically
+- [x] The analysis provenance included automatically
 
 **Completion criteria:** analysis projects can be turned into reproducible scientific and professional inspection
 reports.

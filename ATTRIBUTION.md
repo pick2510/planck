@@ -18,5 +18,10 @@ Design inspiration (ideas only; no code, artwork or icons were copied):
   approach of SolidCraft's icon specification as it stood while SolidCraft was MIT OR Apache-2.0 (commit
   `a347568301`): one object with an accent-coloured action cue, warm neutral faces, an ink outline.
 
+Fonts taken from dependencies (not stored in this repository): the report page (`crates/engine/src/report`) draws
+its text with Ubuntu Light (Ubuntu Font Licence 1.0) and, for characters it lacks, Hack (MIT, with parts under the
+Bitstream Vera licence), both from the [`epaint_default_fonts`](https://crates.io/crates/epaint_default_fonts)
+crate, as egui does.
+
 Palettes taken from dependencies (not stored in this repository): turbo, inferno, magma, plasma, viridis and
 cividis come from the [`colorous`](https://crates.io/crates/colorous) crate (MIT OR Apache-2.0).

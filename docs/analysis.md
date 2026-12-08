@@ -195,7 +195,10 @@ image.
   "formulas": [{ "name": "Index", "formula": "(m[0] - reflected) / (m[1].max - reflected)" }],
   "thresholds": [{ "name": "Hot", "above": 60.0, "of": "max", "only": [1] }, { "name": "T1", "below": 5.0, "of": "min" }],
   "size": { "fov": 24.0 },
-  "mask": [{ "name": "Glass", "shape": [40.0, 5.0, 12.0, 8.0], "parameters": { "emissivity": 0.85 } }]
+  "mask": [{ "name": "Glass", "shape": [40.0, 5.0, 12.0, 8.0], "parameters": { "emissivity": 0.85 } }],
+  "notes": "Seen from the street after the repair.",
+  "report": { "paper": "a4", "orientation": "portrait",
+              "blocks": [{ "kind": "thermal", "at": [15, 15, 120, 90] }, { "kind": "notes", "at": [15, 110, 180, 30] }] }
 }
 ```
 
@@ -266,6 +269,11 @@ pixel.
   `docs/measurements.md` ("Emissivity mask") describes. Read back, each is checked as `mask.add` checks it: a name
   unique among the regions, a shape on the image holding a pixel's centre, and parameters in range of which one acts
   on the file (a file of finished temperatures has no mask). At most 100.
+
+- **`notes`**: notes about the image (text, at most 10,000 characters), written only when there are any.
+- **`report`**: the report page's layout (`paper`, `orientation`, `blocks`), written only when it is not the
+  built-in one, as `docs/report.md` describes. Read back, a block that is not on the page, of an unknown kind, or
+  with an option its kind does not take is refused.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that is not finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that

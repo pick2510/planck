@@ -1186,3 +1186,30 @@ fn mcp_needs_both_roots_and_speaks_only_the_protocol_on_stdout() {
     // The file --open opened: its right half is the warm one.
     assert!(at["celsius"].as_f64().unwrap() > 25.0, "{at}");
 }
+
+#[test]
+fn report_saves_the_page_on_the_paper_asked_and_refuses_bad_flags() {
+    let input = thermal_png();
+    for (extra, size) in [(vec![], (2480, 3508)), (vec!["--paper", "letter"], (2550, 3300)), (vec!["--landscape"], (3508, 2480))] {
+        let out = dir().join(format!("report{}.png", extra.join("")));
+        let mut args = vec!["report", input.as_str(), "-o", out.to_str().unwrap(), "--notes", "Seen from the garden"];
+        args.extend(extra.iter().copied());
+        let o = cli(&args);
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(image::image_dimensions(&out).unwrap(), size, "{args:?}");
+    }
+    // A template's layout.
+    let template = dir().join("t.planck-report.json");
+    std::fs::write(&template, r#"{"planckReport": 1, "paper": "letter", "blocks": [{"kind": "thermal", "at": [10, 10, 100, 80]}]}"#).unwrap();
+    let out = dir().join("from-template.jpg");
+    let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", template.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(image::image_dimensions(&out).unwrap(), (2550, 3300));
+    // Usage errors exit 2; a template that isn't one, 1.
+    for args in [vec!["report", input.as_str(), "-o", "/tmp/x.tif"], vec!["report", input.as_str(), "-o", "/tmp/x.png", "--paper", "a3"]] {
+        assert_eq!(cli(&args).status.code(), Some(2), "{args:?}");
+    }
+    let o = cli(&["report", &input, "-o", dir().join("y.png").to_str().unwrap(), "--template", input.as_str()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("not"), "{}", String::from_utf8_lossy(&o.stderr));
+}

@@ -72,6 +72,8 @@ pub(crate) struct Snapshot {
     thresholds: Vec<Threshold>,
     size: crate::size::SizeSet,
     mask: Vec<Measurement>,
+    notes: String,
+    report: Option<crate::report::Layout>,
 }
 
 /// A number as JSON, as short as the f32 it is (0.1, not 0.10000000149011612); it reads back as the same f32.
@@ -322,6 +324,8 @@ pub mod keys {
         ("threshold", THRESHOLD),
         ("size", SIZE),
         ("mask region", MASK),
+        ("report", REPORT),
+        ("report block", REPORT_BLOCK),
     ];
     /// The analysis itself.
     pub const ANALYSIS: &[&str] = &[
@@ -338,6 +342,8 @@ pub mod keys {
         "thresholds",
         "size",
         "mask",
+        "notes",
+        "report",
     ];
     /// `file`: the thermogram it was made on.
     pub const FILE: &[&str] = &["name", "width", "height", "fingerprint"];
@@ -363,6 +369,10 @@ pub mod keys {
     pub const SIZE: &[&str] = &["fov", "distance"];
     /// Each of `mask` (its `parameters` as a measurement's).
     pub const MASK: &[&str] = &["name", "shape", "parameters"];
+    /// `report`: the report page's layout (`docs/report.md`).
+    pub const REPORT: &[&str] = &["paper", "orientation", "blocks"];
+    /// Each of `report.blocks`: `kind` and `at`, and the options its kind takes.
+    pub const REPORT_BLOCK: &[&str] = &["kind", "at", "text", "labels", "measurement"];
     /// `scale.isotherm`.
     pub const ISOTHERM: &[&str] = &["from", "to", "colour"];
 }
@@ -385,6 +395,8 @@ struct Parsed {
     thresholds: Vec<Threshold>,
     size: crate::size::SizeSet,
     mask: Vec<Measurement>,
+    notes: String,
+    report: Option<crate::report::Layout>,
 }
 
 impl Session {
@@ -468,6 +480,12 @@ impl Session {
         }
         if !doc.mask.is_empty() {
             core.insert("mask".to_owned(), crate::masks::to_json(&doc.mask));
+        }
+        if let Some(notes) = crate::report::notes_json(doc) {
+            core.insert("notes".to_owned(), notes);
+        }
+        if let Some(layout) = &doc.report {
+            core.insert("report".to_owned(), layout.to_json());
         }
         core.insert(
             "alignment".to_owned(),
@@ -738,6 +756,8 @@ impl Session {
             thresholds: doc.thresholds.clone(),
             size: doc.size,
             mask: doc.mask.clone(),
+            notes: doc.notes.clone(),
+            report: doc.report.clone(),
         })
     }
 
@@ -773,6 +793,8 @@ impl Session {
             doc.thresholds = s.thresholds;
             doc.size = s.size;
             doc.mask = s.mask;
+            doc.notes = s.notes;
+            doc.report = s.report;
         }
         if recompute && let Some(r) = s.radiometry {
             let auto = self.view.auto_range;
@@ -965,6 +987,8 @@ impl Session {
         let thresholds = crate::thresholds::from_json(o.get("thresholds"), measurements.len())?;
         let size = crate::size::from_json(o.get("size"), doc)?;
         let mask = crate::masks::from_json(self, o.get("mask"))?;
+        let notes = crate::report::notes_from_json(o.get("notes"))?;
+        let report = crate::report::layout_from_json(o.get("report"))?;
         Ok(Parsed {
             measurements,
             params,
@@ -981,6 +1005,8 @@ impl Session {
             thresholds,
             size,
             mask,
+            notes,
+            report,
         })
     }
 
@@ -1038,6 +1064,8 @@ impl Session {
             doc.thresholds = p.thresholds;
             doc.size = p.size;
             doc.mask = p.mask;
+            doc.notes = p.notes;
+            doc.report = p.report;
         }
         self.invalidate();
         // Its measurements' local parameters make the picture: a range following the image follows that.
