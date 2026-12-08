@@ -3487,8 +3487,24 @@ fn in_a_browser_an_emissivity_image_comes_from_the_page_s_picker() {
     h.state_mut().import_emissivity("walls.csv", rows.join("\n").as_bytes());
     h.run_steps(3);
     assert_eq!(h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.as_str()), Some("walls.csv"));
+    // Read after another file opened: not imported into that one.
+    h.state_mut().command("mask.removeEmissivity", &json!(null)).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Import emissivity image…").click();
+    h.run_steps(2);
+    assert!(h.state_mut().take_emissivity_request());
+    h.state_mut().open_files(vec![("again.jpg".to_owned(), std::fs::read(testfile("flir_c2.jpg")).unwrap())]);
+    settle(&mut h);
+    h.state_mut().import_emissivity("late.csv", rows.join("\n").as_bytes());
+    assert!(h.state().session().status.contains("picked for another file"), "{}", h.state().session().status);
+    assert!(h.state().session().doc().unwrap().emissivity.is_none());
     // A file of another size: said so, nothing changed.
+    h.state_mut().open_files(vec![("flir_c2.jpg".to_owned(), std::fs::read(testfile("flir_c2.jpg")).unwrap())]);
+    settle(&mut h);
+    h.get_by_label("Import emissivity image…").click();
+    h.run_steps(2);
+    assert!(h.state_mut().take_emissivity_request());
     h.state_mut().import_emissivity("small.csv", b"0.5;0.5\n0.5;0.5");
     assert!(h.state().session().status.contains("2×2 pixels"), "{}", h.state().session().status);
-    assert_eq!(h.state().session().doc().unwrap().emissivity.as_ref().map(|e| e.name.as_str()), Some("walls.csv"));
+    assert!(h.state().session().doc().unwrap().emissivity.is_none());
 }

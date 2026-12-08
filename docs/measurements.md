@@ -187,13 +187,14 @@ the regions. The mask is saved with the analysis (`docs/analysis.md`).
 
 For a scene of many surfaces, an emissivity image gives each pixel an emissivity of its own: a file of the image's
 size, imported for the open file (`mask.importEmissivity`, a path; in the viewer, Import emissivity image… in the
-Emissivity mask section, which in a browser shows the page's picker for one file). It is read from a single-band TIFF (floating-point samples are the
-emissivity; 8- and 16-bit integer samples a fraction of their largest value), an 8- or 16-bit grayscale PNG (a
-fraction, as for TIFF), or a CSV file (one image row per line, read as `planck-cli compare` reads temperatures).
-`docs/formats.md` ("Emissivity image") has the details. A pixel without one (`NaN`, an empty field, or 0) is read with
-the image's emissivity; any other value must be from 0.01 to 1, as a local emissivity, and an image with a value
-outside that, of another size (told before its pixels are decoded), or giving no pixel one, is refused, saying why. Only radiometric files can have one; importing another
-replaces it, and `mask.removeEmissivity` removes it.
+Emissivity mask section, which in a browser shows the page's picker for one file). It is read from a single-band
+TIFF (floating-point samples are the emissivity; 8- and 16-bit integer samples a fraction of their largest value),
+an 8- or 16-bit grayscale PNG (a fraction, as for TIFF), or a CSV file (one image row per line, read as `planck-cli
+compare` reads temperatures). `docs/formats.md` ("Emissivity image") has the details. A pixel without one (`NaN`, an
+empty field, or 0) is read with the image's emissivity; any other value must be from 0.01 to 1, as a local
+emissivity, and an image with a value outside that, of another size (told before its pixels are decoded), or giving
+no pixel one, is refused, saying why. Only radiometric files can have one; importing another replaces it, and
+`mask.removeEmissivity` removes it.
 
 Each pixel it gives one is read with that emissivity and the image's other parameters. It lies under the mask: a
 mask region wins over it, and a measurement's local parameters over both. Like the mask's regions it gives no

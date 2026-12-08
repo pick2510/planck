@@ -160,6 +160,9 @@ pub struct App {
     open_requested: bool,
     /// In a browser: an emissivity image was asked for; the page shows its file picker for one.
     emissivity_requested: bool,
+    /// In a browser: the file (the session's generation) an emissivity image was asked for, so that one read after
+    /// another file opened is not imported into that one.
+    emissivity_for: Option<u64>,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
     /// The export whose format is being chosen, and the file it was asked for (another file closes it).
@@ -587,6 +590,7 @@ impl App {
             browser: start.browser,
             open_requested: false,
             emissivity_requested: false,
+            emissivity_for: None,
             downloads: Vec::new(),
             export_choice: None,
             picture_format: ExportFormat::Render(RenderFormat::Png),
@@ -1445,6 +1449,7 @@ impl App {
     pub(super) fn import_emissivity_dialog(&mut self) {
         if self.browser {
             self.emissivity_requested = true;
+            self.emissivity_for = Some(self.session.generation());
         } else {
             #[cfg(not(target_arch = "wasm32"))]
             self.import_emissivity_dialog_native();
@@ -1458,6 +1463,11 @@ impl App {
 
     /// In a browser: imports the emissivity image the page's picker read, as `mask.importEmissivity` imports a file.
     pub fn import_emissivity(&mut self, name: &str, bytes: &[u8]) {
+        // Asked for another file than the one open now (one opened while the page read it): not this one's.
+        if self.emissivity_for.take() != Some(self.session.generation()) {
+            self.session.status = format!("error: {name} was picked for another file; import it again for this one");
+            return;
+        }
         self.session.status = match self.session.import_emissivity_bytes(name, bytes) {
             Ok(msg) => msg,
             Err(e) => format!("error: {e}"),
