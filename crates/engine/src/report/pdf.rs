@@ -15,11 +15,17 @@ use super::draw::{Picture, Rect, Rgb, Surface, fonts, place};
 
 /// Points a millimetre.
 const PT: f32 = 72.0 / 25.4;
-/// Pixels a millimetre a sharp picture is drawn with at least (300 dpi): its pixels are repeated to that, so a
-/// viewer that smooths what it enlarges still shows each one as a square.
+/// Pixels a millimetre a sharp picture is drawn with at least (300 dpi): the pixels of one coarser than
+/// [`COARSE_PX_PER_MM`] are repeated to that, so a viewer that smooths what it enlarges still shows each one as a
+/// square.
 const SHARP_PX_PER_MM: f32 = 300.0 / 25.4;
+/// A sharp picture with fewer pixels a millimetre than this (150 dpi) along a side has them repeated along it; a
+/// finer one (a photo-sized overlay) is embedded as it is.
+const COARSE_PX_PER_MM: f32 = 150.0 / 25.4;
 /// The most a sharp picture's pixels are repeated, each way.
 const MAX_REPEAT: usize = 16;
+/// The most pixels a picture is repeated to (48 MB of RGB): past it, repeated fewer times.
+const MAX_EMBEDDED: usize = 16_000_000;
 /// zlib's level for the streams.
 const LEVEL: u8 = 6;
 
@@ -37,9 +43,9 @@ pub struct Page {
     clipped: bool,
     /// The two fonts' glyphs used: the text font's, then the fallback's.
     used: [Used; 2],
-    /// The pictures embedded, by [`Picture::id`] and how often each pixel is repeated: the name drawn with, and
-    /// the picture (RGB, alpha) to embed.
-    pictures: HashMap<(u64, usize), (String, Embedded)>,
+    /// The pictures embedded, by [`Picture::id`] (once each, as first drawn): the name drawn with, and the
+    /// picture (RGB, alpha) to embed.
+    pictures: HashMap<u64, (String, Embedded)>,
 }
 
 /// A picture as it is embedded: its pixels, RGB, and its alpha where any pixel isn't opaque.
@@ -81,6 +87,14 @@ impl Page {
             r
         };
         let (catalog, tree, page, contents, info) = (id(), id(), id(), id(), id());
+        // The file's identifier: a hash of everything it holds, so the same page is the same file and another page
+        // another one.
+        let mut hash = {
+            use sha2::Digest;
+            let mut h = sha2::Sha256::new();
+            h.update(title.as_bytes());
+            h
+        };
         let mut pdf = Pdf::new();
         pdf.catalog(catalog).pages(tree);
         pdf.pages(tree).kids([page]).count(1);
@@ -135,10 +149,12 @@ impl Page {
                 .cap_height(ascent * 0.7)
                 .stem_v(80.0)
                 .font_file2(file);
+            sha2::Digest::update(&mut hash, &subset);
             let packed = compress_to_vec_zlib(&subset, LEVEL);
             pdf.stream(file, &packed).filter(Filter::FlateDecode).pair(Name(b"Length1"), i32::try_from(subset.len()).unwrap_or(i32::MAX));
             let mut map = pdf_writer::types::UnicodeCmap::new(Name(b"Custom"), system);
-            for (&old, &ch) in &used.glyphs {
+            // (Not the missing glyph's: every character neither font has draws it.)
+            for (&old, &ch) in used.glyphs.iter().filter(|(g, _)| **g != 0) {
                 map.pair(old, ch);
             }
             pdf.cmap(cmap, &map.finish());
@@ -152,6 +168,8 @@ impl Page {
         for (name, p) in &pictures {
             let image = id();
             let mask = p.alpha.as_ref().map(|a| (id(), a));
+            sha2::Digest::update(&mut hash, &p.rgb);
+            sha2::Digest::update(&mut hash, p.alpha.as_deref().unwrap_or_default());
             let packed = compress_to_vec_zlib(&p.rgb, LEVEL);
             let (w, h) = (i32::try_from(p.width).unwrap_or(i32::MAX), i32::try_from(p.height).unwrap_or(i32::MAX));
             let mut x = pdf.image_xobject(image, &packed);
@@ -195,14 +213,8 @@ impl Page {
         resources.finish();
         p.finish();
 
-        // The file's identifier from what it holds, so the same page is the same file.
-        let digest = {
-            use sha2::Digest;
-            let mut h = sha2::Sha256::new();
-            h.update(&content);
-            h.update(title.as_bytes());
-            h.finalize().iter().take(16).copied().collect::<Vec<u8>>()
-        };
+        sha2::Digest::update(&mut hash, &content);
+        let digest: Vec<u8> = sha2::Digest::finalize(hash).iter().take(16).copied().collect();
         pdf.set_file_id((digest.clone(), digest));
         Ok(pdf.finish())
     }
@@ -257,7 +269,6 @@ impl Surface for Page {
         }
         let (cr, cg, cb) = rgb(c);
         self.content.set_stroke_rgb(cr, cg, cb).set_line_width(width * PT);
-        self.content.set_line_join(pdf_writer::types::LineJoinStyle::RoundJoin);
         for (i, &(x, y)) in points.iter().enumerate() {
             let (x, y) = self.at(x, y);
             if i == 0 {
@@ -287,16 +298,16 @@ impl Surface for Page {
     }
 
     fn picture(&mut self, picture: &Picture, r: Rect, smooth: bool) {
-        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)] // small
-        let repeat = if smooth {
-            1
-        } else {
-            let want = (r.w * SHARP_PX_PER_MM / picture.width() as f32).max(r.h * SHARP_PX_PER_MM / picture.height() as f32);
-            (want.ceil().max(1.0) as usize).min(MAX_REPEAT)
-        };
         let count = self.pictures.len();
-        let name =
-            self.pictures.entry((picture.id(), repeat)).or_insert_with(|| (format!("Im{}", count + 1), embedded(picture, repeat, smooth))).0.clone();
+        let name = self
+            .pictures
+            .entry(picture.id())
+            .or_insert_with(|| {
+                let (rx, ry) = if smooth { (1, 1) } else { repeats(picture, r) };
+                (format!("Im{}", count + 1), embedded(picture, rx, ry, smooth))
+            })
+            .0
+            .clone();
         let (x, y) = self.at(r.x, r.bottom());
         self.content.save_state();
         self.content.transform([r.w * PT, 0.0, 0.0, r.h * PT, x, y]);
@@ -379,11 +390,28 @@ impl Page {
     }
 }
 
-/// `picture` as it is embedded: RGB, its alpha where any pixel isn't opaque, each pixel repeated `repeat` times
-/// each way.
-fn embedded(picture: &Picture, repeat: usize, smooth: bool) -> Embedded {
+/// How often a sharp picture's pixels are repeated across and down, drawn over `r`: along a side coarser than
+/// [`COARSE_PX_PER_MM`], to [`SHARP_PX_PER_MM`] (at most [`MAX_REPEAT`] times); and never past [`MAX_EMBEDDED`]
+/// pixels in all.
+fn repeats(picture: &Picture, r: Rect) -> (usize, usize) {
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)] // small, clamped
+    let along = |pixels: usize, mm: f32| {
+        let k = pixels as f32 / mm;
+        if !k.is_finite() || k >= COARSE_PX_PER_MM { 1 } else { ((SHARP_PX_PER_MM / k).ceil() as usize).clamp(1, MAX_REPEAT) }
+    };
     let (w, h) = (picture.width(), picture.height());
-    let (width, height) = (w * repeat, h * repeat);
+    let (mut rx, mut ry) = (along(w, r.w), along(h, r.h));
+    while (rx > 1 || ry > 1) && w.saturating_mul(rx).saturating_mul(h).saturating_mul(ry) > MAX_EMBEDDED {
+        if rx >= ry { rx -= 1 } else { ry -= 1 }
+    }
+    (rx, ry)
+}
+
+/// `picture` as it is embedded: RGB, its alpha where any pixel isn't opaque, each pixel repeated `rx` times across
+/// and `ry` times down.
+fn embedded(picture: &Picture, rx: usize, ry: usize, smooth: bool) -> Embedded {
+    let (w, h) = (picture.width(), picture.height());
+    let (width, height) = (w * rx, h * ry);
     let px = picture.rgba().as_chunks::<4>().0;
     let opaque = px.iter().all(|p| p[3] == 255);
     let mut rgb = Vec::with_capacity(width * height * 3);
@@ -392,14 +420,14 @@ fn embedded(picture: &Picture, repeat: usize, smooth: bool) -> Embedded {
         let start = rgb.len();
         let a_start = alpha.as_ref().map_or(0, Vec::len);
         for p in row {
-            for _ in 0..repeat {
+            for _ in 0..rx {
                 rgb.extend_from_slice(&p[..3]);
                 if let Some(a) = &mut alpha {
                     a.push(p[3]);
                 }
             }
         }
-        for _ in 1..repeat {
+        for _ in 1..ry {
             rgb.extend_from_within(start..start + width * 3);
             if let Some(a) = &mut alpha {
                 a.extend_from_within(a_start..a_start + width);

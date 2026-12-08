@@ -157,11 +157,11 @@ The blocks draw through one interface in millimetres (`report::draw::Surface`): 
 
 ## PDF
 
-A report saved as `.pdf` is one page of the paper's size (the layout's `dpi` plays no part):
+A report saved as `.pdf` is one page of the paper's size. The layout's `dpi` doesn't change it, though a layout is still checked to be one that can be saved as a picture at its `dpi` (for very large paper, set fewer):
 - **Text** is text, in the same fonts, embedded as subsets of the glyphs the page uses, each glyph mapped back to its character, so the text can be searched and copied. Lines, outlines, the colour bar's frame, plots and histograms are vectors, sharp at any zoom.
 - **Pictures** (the thermal image, the photo, the overlay) are embedded once each, losslessly (zlib), at their own resolution: the photo as the file stores it, a thermal image with one value a pixel. A picture with transparent parts carries its alpha along.
-- **A thermal image's pixels stay squares.** PDF readers often smooth a small picture they enlarge, which would blend measured pixels into values nobody measured. So each thermal pixel is repeated to at least 300 dpi at the size it is drawn (at most 16 times each way), and marked not to be smoothed. The photo is smoothed, as on the picture.
-- **Reproducible:** the same page gives the same bytes. The PDF holds no date and no path, only the file's name in its title and planck's version as its producer; its identifier is a hash of what it draws.
+- **A thermal image's pixels stay squares.** PDF readers often smooth a small picture they enlarge, which would blend measured pixels into values nobody measured. So a picture drawn sharp is marked not to be smoothed, and along a side where it has fewer than 150 pixels an inch where first drawn, its pixels are repeated to 300 (at most 16 times, and to 16 million pixels in all). A thermal image is so repeated; a photo-sized overlay is fine enough as it is. The photo is smoothed, as on the picture.
+- **Reproducible:** the same page gives the same bytes. The PDF holds no date and no path, only the file's name in its title and planck's version as its producer; its identifier is a hash of everything it holds (the drawing, the pictures and the fonts).
 
 The MCP `report` tool returns the page as an image, for an agent to look at; a PDF is saved with `export.report` and a `.pdf` path in the write root.
 

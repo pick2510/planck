@@ -829,6 +829,29 @@ fn a_report_saved_as_pdf_keeps_text_as_text_and_pixels_as_measured() {
     assert!(contains(&pdf, "/Interpolate false"));
     // Opaque: no soft mask. With a part transparent, its alpha goes along.
     assert!(!contains(&pdf, "/SMask"));
+    // Another palette, the same text: another file, its identifier too.
+    let id = |pdf: &[u8]| {
+        let at = pdf.windows(4).position(|w| w == b"/ID ").unwrap();
+        pdf[at..at + 80].to_vec()
+    };
+    s.run("view.palette", &json!({ "palette": "inferno" })).unwrap();
+    let other = s.report_pdf().unwrap();
+    assert_ne!(id(&other), id(&pdf), "the pictures are part of the identifier");
     s.run("scale.transparent", &json!({ "below": 30.0 })).unwrap();
     assert!(contains(&s.report_pdf().unwrap(), "/SMask"));
+    // A picture fine enough already (the overlay: the photo's 640 pixels over 88 mm, over 150 dpi) is embedded as
+    // it is, not repeated; the colour bar only along its coarse side.
+    let layout = json!({ "blocks": [
+        { "kind": "overlay", "at": [10, 10, 88, 66] },
+        { "kind": "colourBar", "at": [10, 80, 180, 12] },
+    ] });
+    s.run("report.set", &json!({ "layout": layout })).unwrap();
+    let pdf = s.report_pdf().unwrap();
+    assert!(contains(&pdf, "/Width 640") && contains(&pdf, "/Height 480"), "the photo-sized overlay as it is");
+    // Every picture under the limit, whatever its block's size.
+    let sizes = |pdf: &[u8]| -> Vec<u64> {
+        let text = String::from_utf8_lossy(pdf);
+        text.split("/Width ").skip(1).map(|t| t.split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap()).collect()
+    };
+    assert!(sizes(&pdf).iter().all(|&w| w <= 16_000), "{:?}", sizes(&pdf));
 }
