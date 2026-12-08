@@ -73,8 +73,11 @@ fn outside_the_formulas_range_there_is_none() {
     for rh in [0.0, -1.0, 100.5, f64::NAN, f64::INFINITY] {
         assert!(Climate::new(20.0, rh).is_err(), "{rh}");
     }
-    // Dry cold air: its dew point is below −40 °C.
+    // Dry cold air: its dew point is below −40 °C; so is that of air so dry its humidity rounds to nothing.
     assert_eq!(Climate::new(-30.0, 5.0).unwrap().dew_point_c(), None);
+    for rh in [1e-323, 1e-300, f64::MIN_POSITIVE] {
+        assert_eq!(Climate::new(20.0, rh).unwrap().dew_point_c(), None, "{rh}");
+    }
     let c = Climate::new(20.0, 50.0).unwrap();
     for s in [-40.5, 50.5, f64::NAN, f64::NEG_INFINITY] {
         assert_eq!(c.surface_humidity_pct(s), None, "{s}");

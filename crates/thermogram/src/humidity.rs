@@ -51,8 +51,11 @@ impl Climate {
     /// otherwise put saturated air's a hair above it); `None` below [`LOWEST_C`], the only way out of the range.
     pub fn dew_point_c(&self) -> Option<f64> {
         let g = (self.humidity_pct / 100.0).ln() + A * self.air_c / (B + self.air_c);
-        let t = (B * g / (A - g)).min(self.air_c);
-        (t.is_finite() && in_range(t)).then_some(t)
+        // Only a finite result is clamped (`min` would turn a NaN, from a humidity so small it rounds to 0, into the
+        // air's temperature).
+        let t = B * g / (A - g);
+        let t = if t.is_finite() { t.min(self.air_c) } else { return None };
+        in_range(t).then_some(t)
     }
 
     /// The relative humidity (%) this air has at a surface of `surface_c`: its vapour pressure over the surface
