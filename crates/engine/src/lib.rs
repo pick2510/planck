@@ -284,7 +284,7 @@ impl Picture {
     }
 
     /// The measurement (its position and set of parameters) whose local parameters pixel (`x`, `y`) is read with.
-    fn owner_at(&self, x: usize, y: usize) -> Option<&(usize, usize)> {
+    pub(crate) fn owner_at(&self, x: usize, y: usize) -> Option<&(usize, usize)> {
         let k = *self.owner.get(y * self.t.width() + x)?;
         self.owners.get(usize::from(k).checked_sub(1)?)
     }

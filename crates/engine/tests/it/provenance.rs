@@ -143,3 +143,21 @@ fn removing_a_measurement_ahead_keeps_the_names_right() {
     s.run("measure.remove", &json!({ "name": "Corner" })).unwrap();
     assert_eq!(s.provenance(1).unwrap().partly_local, ["Pipe"], "not itself");
 }
+
+#[test]
+fn a_pixel_tells_whose_local_parameters_read_it() {
+    let dir = temp_dir("provenance-pixel");
+    let path = file(&dir, "wall.jpg");
+    let mut s = opened(&path);
+    s.run(
+        "measure.add",
+        &json!({ "items": [
+            { "shape": "0,0,20,20", "name": "Pipe", "parameters": { "emissivity": 0.6 } },
+            { "shape": "10,10,10,10", "name": "Valve", "parameters": { "emissivity": 0.4 } },
+        ] }),
+    )
+    .unwrap();
+    assert_eq!(s.local_parameters_at(2, 2).as_deref(), Some("Pipe"));
+    assert_eq!(s.local_parameters_at(12, 12).as_deref(), Some("Valve"), "the one listed last where they overlap");
+    assert_eq!(s.local_parameters_at(30, 25), None, "the file's");
+}

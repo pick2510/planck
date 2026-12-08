@@ -163,7 +163,8 @@ Each measurement tells the parameters its reading is worked out with, and where 
 
 A measurement without local parameters also names the measurements whose local parameters part of it is read with
 (those covering some of its pixels in the picture). The viewer shows what isn't the file's when the pointer rests on
-a reading in the Measurements card ("Read with the file's parameters, except …"). The measurements export's JSON has
+a reading in the Measurements card ("Read with the file's parameters, except …"). With the pointer on the image, the
+status bar names the measurement whose local parameters the pixel under it is read with ("· local parameters of Pipe"). The measurements export's JSON has
 it as `readWith`, MCP `inspect` as `read_with`, and `planck-cli inspect` as `read_with` in `--json` (in its text, a
 line under each measurement where any parameter isn't the file's or part of it is read with another's local
 parameters). The parameters listed are those `params.set` takes (the window's temperature, which acts below a

@@ -84,6 +84,14 @@ impl Session {
         all
     }
 
+    /// The measurement whose local parameters pixel (`x`, `y`) is read with, by its name: `None` where it is read
+    /// with the file's (or the parameters given for the image).
+    pub fn local_parameters_at(&self, x: usize, y: usize) -> Option<String> {
+        let Some(crate::ReadBy::Picture(pic)) = self.picture() else { return None };
+        let &(i, _) = pic.owner_at(x, y)?;
+        self.doc()?.measurements.get(i).map(crate::Measurement::display_label)
+    }
+
     fn work_out(&self, index: usize) -> Option<Provenance> {
         let doc = self.doc()?;
         let m = doc.measurements.get(index)?;
