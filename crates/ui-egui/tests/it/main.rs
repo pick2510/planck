@@ -3771,3 +3771,30 @@ fn the_report_windows_measurement_choices_suit_the_block_and_tell_same_names_apa
     assert_eq!(h.state().session().report_layout().unwrap().blocks[1].measurement, Some(Target::Index(1)));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_reports_format_choice_closes_when_another_analysis_is_applied() {
+    let dir = temp_dir("report-choice");
+    let file = dir.join("t.jpg");
+    std::fs::copy(testfile("flir_c2.jpg"), &file).unwrap();
+    let other = dir.join("other.planck.json");
+    {
+        let mut s = planck_engine::Session::default();
+        s.open(&file, true).unwrap();
+        s.run("notes.set", &json!({ "text": "Another" })).unwrap();
+        s.save_analysis(Some(&other), false).unwrap();
+    }
+    let mut h = harness(Start { file: Some(file.clone()), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    h.get_by_label("Save report…").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Save the report").is_some(), "the format is asked");
+    // Applied on the same file meanwhile: the choice was for the analysis before, so it goes.
+    h.state_mut().command("analysis.apply", &json!({ "path": other })).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().session().notes(), Some("Another"));
+    assert!(h.query_by_label("Save the report").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

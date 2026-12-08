@@ -963,7 +963,8 @@ impl App {
         let t = theme::tokens(ctx);
         self.leave_window(ctx);
         // The format is chosen here; then a browser downloads it, and the desktop asks where to save it.
-        if self.export_choice.is_some_and(|(_, g)| g != self.session.generation()) {
+        // Another file, or another analysis applied to it (a saved one dropped): not what was chosen for.
+        if self.export_choice.is_some_and(|(_, shown)| shown != self.report_shown()) {
             self.export_choice = None;
         }
         if let Some((what, _)) = self.export_choice {

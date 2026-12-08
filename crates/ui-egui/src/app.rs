@@ -168,8 +168,9 @@ pub struct App {
     emissivity_for: Option<u64>,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
-    /// The export whose format is being chosen, and the file it was asked for (another file closes it).
-    export_choice: Option<(Export, u64)>,
+    /// The export whose format is being chosen, and the file and analysis it is for ([`App::report_shown`]):
+    /// dropped when either changes.
+    export_choice: Option<(Export, (u64, u64))>,
     /// The formats last picked for the picture and the temperatures, and the separator of a CSV, in this window.
     picture_format: ExportFormat,
     /// The report's format last chosen.
@@ -1977,7 +1978,7 @@ impl App {
         {
             self.save_export(*only);
         } else {
-            self.export_choice = Some((what, self.session.generation()));
+            self.export_choice = Some((what, self.report_shown()));
         }
     }
 

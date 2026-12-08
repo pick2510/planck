@@ -154,7 +154,7 @@ impl App {
     }
 
     /// The file and analysis shown: the window's choices (the block chosen, a text being typed) belong to them.
-    fn report_shown(&self) -> (u64, u64) {
+    pub(super) fn report_shown(&self) -> (u64, u64) {
         (self.session.generation(), self.session.measurements_generation())
     }
 
