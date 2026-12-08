@@ -71,6 +71,10 @@ fn need_file(s: &Session) -> Option<&'static str> {
     s.doc().is_none().then_some("Open a thermogram first")
 }
 
+/// Why a command naming a file refuses in a browser, and where its files come from and go instead.
+const IN_A_BROWSER: &str = "in a browser, files are opened with Open… or dropped on the page (an emissivity image with \
+                            Import emissivity image…), and saved with Export";
+
 fn need_project(s: &Session) -> Option<&'static str> {
     s.project().is_none().then_some("Open or start a project first (File › Open project…, New project…)")
 }
@@ -78,7 +82,7 @@ fn need_project(s: &Session) -> Option<&'static str> {
 /// A list of paths under `key` (each a text).
 fn paths(p: &Map<String, Value>, key: &str) -> Result<Vec<PathBuf>, String> {
     if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
-        return Err("in a browser, files are opened with Open… or dropped on the page, and saved with Export".to_owned());
+        return Err(IN_A_BROWSER.to_owned());
     }
     let list = p.get(key).and_then(Value::as_array).ok_or_else(|| format!("{key}: a list of paths is required"))?;
     list.iter().map(|v| v.as_str().filter(|s| !s.is_empty()).map(PathBuf::from).ok_or_else(|| format!("{key}: each a path (text)"))).collect()
@@ -112,6 +116,10 @@ fn need_radiometric(s: &Session) -> Option<&'static str> {
 
 fn need_radiometric_measurement(s: &Session) -> Option<&'static str> {
     need_radiometric(s).or_else(|| need_measurement(s))
+}
+
+fn need_emissivity_image(s: &Session) -> Option<&'static str> {
+    need_radiometric(s).or_else(|| s.doc().is_some_and(|d| d.emissivity.is_none()).then_some("There is no emissivity image"))
 }
 
 fn need_mask(s: &Session) -> Option<&'static str> {
@@ -228,7 +236,7 @@ fn path(p: &Map<String, Value>) -> Result<PathBuf, String> {
     // A browser's page has no files to name: it opens what the picker gives and saves by download.
     // (Not WASI, which reads the folders it is given.)
     if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
-        return Err("in a browser, files are opened with Open… or dropped on the page, and saved with Export".to_owned());
+        return Err(IN_A_BROWSER.to_owned());
     }
     text(p, "path")?.filter(|s| !s.is_empty()).map(PathBuf::from).ok_or_else(|| "path is required".to_owned())
 }
@@ -908,6 +916,19 @@ static COMMANDS: &[CommandSpec] = &[
             s.remove_mask(i)
         },
     ),
+    spec(
+        "mask.importEmissivity",
+        "Import emissivity image…",
+        "Inspector › Parameters › Mask",
+        "path: string (a single-band TIFF, a grayscale PNG or a CSV file of the image's size: one emissivity per pixel, \
+         0.01 to 1; 0, NaN or empty for the image's)",
+        &["path"],
+        need_radiometric,
+        |s, p| s.import_emissivity(&path(p)?),
+    ),
+    spec("mask.removeEmissivity", "Remove emissivity image", "Inspector › Parameters › Mask", "", &[], need_emissivity_image, |s, _| {
+        s.remove_emissivity()
+    }),
     spec(
         "measure.addDifference",
         "Difference",

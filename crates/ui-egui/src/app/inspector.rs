@@ -593,6 +593,8 @@ impl App {
         let mut own_edit: Option<Value> = None;
         // A command for the emissivity mask: its id and parameters.
         let mut mask_edit: Option<(&str, Value)> = None;
+        // Import an emissivity image (a file dialog or the page's picker, after the frame's drawing).
+        let mut import_emissivity = false;
         if let Some(r) = t.metadata.radiometry.filter(|_| t.is_radiometric()) {
             let shown = card(ui, "Parameters", hidden, focus_params, |ui| {
                 let mut e = r;
@@ -781,11 +783,52 @@ impl App {
                 // The emissivity mask: regions read with their own parameters, giving no readings; open while it has any.
                 ui.separator();
                 let regions = doc.mask.len();
-                egui::CollapsingHeader::new(if regions == 0 { "Emissivity mask".to_owned() } else { format!("Emissivity mask ({regions})") })
-                    // Opens as the first region is added (and closes as the last goes), then is left to the user.
-                    .id_salt(("emissivity mask", regions > 0))
-                    .default_open(regions > 0)
+                let image = doc.emissivity.as_deref();
+                let title = match (image.is_some(), regions) {
+                    (false, 0) => "Emissivity mask".to_owned(),
+                    (false, n) => format!("Emissivity mask ({n})"),
+                    (true, 0) => "Emissivity mask (image)".to_owned(),
+                    (true, n) => format!("Emissivity mask (image + {n})"),
+                };
+                let any = regions > 0 || image.is_some();
+                egui::CollapsingHeader::new(title)
+                    // Opens as the first region or an image is added (and closes as the last goes), then is left to
+                    // the user.
+                    .id_salt(("emissivity mask", any))
+                    .default_open(any)
                     .show(ui, |ui| {
+                        // The emissivity image, under the regions: what it gives, and its removal.
+                        match image {
+                            Some(e) => {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("Image {}", e.name));
+                                    let gone = ui.small_button("✕").on_hover_text("Remove the emissivity image");
+                                    gone.widget_info(|| {
+                                        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Remove the emissivity image")
+                                    });
+                                    if gone.clicked() {
+                                        mask_edit = Some(("mask.removeEmissivity", json!({})));
+                                    }
+                                });
+                                let range = match e.image.range() {
+                                    Some((lo, hi)) if lo == hi => format!("ε {lo:.3}"),
+                                    Some((lo, hi)) => format!("ε {lo:.3} – {hi:.3}"),
+                                    None => String::new(),
+                                };
+                                let n = e.image.width.saturating_mul(e.image.height);
+                                ui.label(egui::RichText::new(format!("{} of {n} pixels, {range}", e.image.given())).color(tk.muted).size(11.0));
+                            }
+                            None => {
+                                import_emissivity = ui
+                                    .button("Import emissivity image…")
+                                    .on_hover_text(
+                                        "One emissivity per pixel, from a single-band TIFF, a grayscale PNG or a CSV file \
+                                             of the image's size; under the mask's regions and the measurements' local \
+                                             parameters",
+                                    )
+                                    .clicked();
+                            }
+                        }
                         egui::Grid::new("mask").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
                             for (k, m) in doc.mask.iter().enumerate() {
                                 let p = m.parameters.unwrap_or_default();
@@ -1043,6 +1086,9 @@ impl App {
         }
         if let Some((id, p)) = mask_edit {
             self.run(id, &p);
+        }
+        if import_emissivity {
+            self.import_emissivity_dialog();
         }
         if let Some(i) = remove {
             self.remove_measurement(i);

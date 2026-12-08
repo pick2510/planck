@@ -72,6 +72,7 @@ pub(crate) struct Snapshot {
     thresholds: Vec<Threshold>,
     size: crate::size::SizeSet,
     mask: Vec<Measurement>,
+    emissivity: Option<std::sync::Arc<crate::emissivity::Emissivities>>,
 }
 
 /// A number as JSON, as short as the f32 it is (0.1, not 0.10000000149011612); it reads back as the same f32.
@@ -322,6 +323,7 @@ pub mod keys {
         ("threshold", THRESHOLD),
         ("size", SIZE),
         ("mask region", MASK),
+        ("emissivity image", EMISSIVITY_IMAGE),
     ];
     /// The analysis itself.
     pub const ANALYSIS: &[&str] = &[
@@ -338,6 +340,7 @@ pub mod keys {
         "thresholds",
         "size",
         "mask",
+        "emissivityImage",
     ];
     /// `file`: the thermogram it was made on.
     pub const FILE: &[&str] = &["name", "width", "height", "fingerprint"];
@@ -363,6 +366,8 @@ pub mod keys {
     pub const SIZE: &[&str] = &["fov", "distance"];
     /// Each of `mask` (its `parameters` as a measurement's).
     pub const MASK: &[&str] = &["name", "shape", "parameters"];
+    /// `emissivityImage`: one emissivity per pixel, compressed (`docs/analysis.md`).
+    pub const EMISSIVITY_IMAGE: &[&str] = &["name", "width", "height", "values"];
     /// `scale.isotherm`.
     pub const ISOTHERM: &[&str] = &["from", "to", "colour"];
 }
@@ -385,6 +390,7 @@ struct Parsed {
     thresholds: Vec<Threshold>,
     size: crate::size::SizeSet,
     mask: Vec<Measurement>,
+    emissivity: Option<std::sync::Arc<crate::emissivity::Emissivities>>,
 }
 
 impl Session {
@@ -412,7 +418,7 @@ impl Session {
             .collect();
         let mut core = Map::new();
         core.insert("measurements".to_owned(), Value::Array(measurements));
-        core.extend(self.analysis_rest()?);
+        core.extend(self.analysis_rest(true)?);
         // Only when there are any: an analysis without stays as an older planck reads it.
         if !doc.formulas.is_empty() {
             core.insert("formulas".to_owned(), crate::formulas::to_json(&doc.formulas));
@@ -424,11 +430,12 @@ impl Session {
     /// they are, and the rest as saved.
     pub(crate) fn analysis_state(&self) -> Option<Seen> {
         let doc = self.doc.as_ref()?;
-        Some((doc.measurements.clone(), doc.formulas.clone(), self.analysis_rest().ok()?))
+        Some((doc.measurements.clone(), doc.formulas.clone(), self.analysis_rest(false).ok()?))
     }
 
-    /// The analysis as saved, but for its measurements and formulas.
-    fn analysis_rest(&self) -> Result<Map<String, Value>, String> {
+    /// The analysis as saved, but for its measurements and formulas. Not `whole`, to tell a change (asked every frame): the
+    /// emissivity image by its name and its values' fingerprint, not its values compressed.
+    fn analysis_rest(&self, whole: bool) -> Result<Map<String, Value>, String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let t = &doc.t;
         let v = &self.view;
@@ -469,6 +476,10 @@ impl Session {
         if !doc.mask.is_empty() {
             core.insert("mask".to_owned(), crate::masks::to_json(&doc.mask));
         }
+        if let Some(e) = &doc.emissivity {
+            let image = if whole { crate::emissivity::to_json(e) } else { json!({ "name": e.name, "id": e.id.to_string() }) };
+            core.insert("emissivityImage".to_owned(), image);
+        }
         core.insert(
             "alignment".to_owned(),
             if doc.stored_geometry.is_some() { json!({ "auto": v.auto_align, "shift": point(v.shift.0, v.shift.1) }) } else { Value::Null },
@@ -505,7 +516,17 @@ impl Session {
             text = serde_json::to_string(&v).map_err(|e| e.to_string())?;
         }
         if text.len() as u64 >= MAX_LEN {
-            return Err(format!("the analysis is too large to save (over {} MiB): remove some measurements or formulas", MAX_LEN >> 20));
+            let image = v.get("emissivityImage").and_then(|e| e.get("values")).and_then(Value::as_str).map_or(0, str::len);
+            let mib = MAX_LEN >> 20;
+            return Err(if image as u64 * 2 >= MAX_LEN {
+                format!(
+                    "the analysis is too large to save (over {mib} MiB): its emissivity image alone takes {:.1} MiB; \
+                     import one with fewer distinct values, or remove it",
+                    image as f64 / f64::from(1u32 << 20)
+                )
+            } else {
+                format!("the analysis is too large to save (over {mib} MiB): remove some measurements or formulas")
+            });
         }
         // Saved only as it would be read back: a value the reader refuses (a range end past its bounds, a shape off
         // the image) or parameters that give no temperatures would make the whole sidecar refused.
@@ -528,7 +549,7 @@ impl Session {
         if *measurements != doc.measurements || *formulas != doc.formulas {
             return true;
         }
-        self.analysis_rest().is_ok_and(|now| *rest != now)
+        self.analysis_rest(false).is_ok_and(|now| *rest != now)
     }
 
     /// What became of the open file's sidecar.
@@ -738,6 +759,7 @@ impl Session {
             thresholds: doc.thresholds.clone(),
             size: doc.size,
             mask: doc.mask.clone(),
+            emissivity: doc.emissivity.clone(),
         })
     }
 
@@ -773,6 +795,7 @@ impl Session {
             doc.thresholds = s.thresholds;
             doc.size = s.size;
             doc.mask = s.mask;
+            doc.emissivity = s.emissivity;
         }
         if recompute && let Some(r) = s.radiometry {
             let auto = self.view.auto_range;
@@ -965,6 +988,7 @@ impl Session {
         let thresholds = crate::thresholds::from_json(o.get("thresholds"), measurements.len())?;
         let size = crate::size::from_json(o.get("size"), doc)?;
         let mask = crate::masks::from_json(self, o.get("mask"))?;
+        let emissivity = crate::emissivity::from_json(self, o.get("emissivityImage"))?;
         Ok(Parsed {
             measurements,
             params,
@@ -981,6 +1005,7 @@ impl Session {
             thresholds,
             size,
             mask,
+            emissivity,
         })
     }
 
@@ -1038,6 +1063,7 @@ impl Session {
             doc.thresholds = p.thresholds;
             doc.size = p.size;
             doc.mask = p.mask;
+            doc.emissivity = p.emissivity;
         }
         self.invalidate();
         // Its measurements' local parameters make the picture: a range following the image follows that.

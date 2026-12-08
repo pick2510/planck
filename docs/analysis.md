@@ -195,7 +195,8 @@ image.
   "formulas": [{ "name": "Index", "formula": "(m[0] - reflected) / (m[1].max - reflected)" }],
   "thresholds": [{ "name": "Hot", "above": 60.0, "of": "max", "only": [1] }, { "name": "T1", "below": 5.0, "of": "min" }],
   "size": { "fov": 24.0 },
-  "mask": [{ "name": "Glass", "shape": [40.0, 5.0, 12.0, 8.0], "parameters": { "emissivity": 0.85 } }]
+  "mask": [{ "name": "Glass", "shape": [40.0, 5.0, 12.0, 8.0], "parameters": { "emissivity": 0.85 } }],
+  "emissivityImage": { "name": "walls.tif", "width": 320, "height": 240, "values": "eJzt…" }
 }
 ```
 
@@ -266,6 +267,13 @@ pixel.
   `docs/measurements.md` ("Emissivity mask") describes. Read back, each is checked as `mask.add` checks it: a name
   unique among the regions, a shape on the image holding a pixel's centre, and parameters in range of which one acts
   on the file (a file of finished temperatures has no mask). At most 100.
+- **`emissivityImage`**: the emissivity image (`docs/measurements.md`, "Emissivity image"), written only when there
+  is one: `name` (the file it was imported from, for people; never read again), `width` and `height` (the image's),
+  and `values`, each pixel's emissivity row by row from the top as a 32-bit float, little-endian (`NaN` where the
+  image's is taken), the whole compressed with zlib (RFC 1950) and written in base64 (RFC 4648, with padding). The
+  analysis holds it whole, so it reopens on another machine without the file it came from. Read back, it is checked
+  as an import is: the image's size, values that are `NaN`, 0 (taken as `NaN`) or from 0.01 to 1, at least one pixel
+  with one, and a radiometric file; anything else, or values that don't unpack to exactly one per pixel, is refused.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that is not finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that

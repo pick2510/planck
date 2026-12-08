@@ -260,6 +260,22 @@ Not used yet: `FileInfo/DateTime` (seconds since 1970 of the camera's local time
 
 These are planck's own conventions, documented here so other tools can read the files.
 
+## Emissivity image
+
+What `mask.importEmissivity` reads (`docs/measurements.md`, "Emissivity image"): one emissivity per pixel of the
+thermal image, rows from the top.
+
+- **TIFF:** one sample per pixel. Floating-point samples (32- or 64-bit) are the emissivity; 8- and 16-bit unsigned
+  integer samples are a fraction of their largest value (255 or 65 535 is 1). planck's uncertainty map is refused.
+- **PNG:** 8- or 16-bit grayscale without alpha, a fraction of the largest value as for TIFF.
+- **CSV** (a `.csv` or `.txt` name): as `planck-cli compare` reads temperatures (separators, a header, a decimal
+  comma), the values taken as they are. A line of empty fields only is skipped, as there: write `NaN` or 0 for a row
+  without emissivities.
+
+`NaN`, an empty field and 0 are pixels without an emissivity (the image's is taken); any other value must be from 0.01
+to 1, as a local emissivity (in an 8-bit image, 3 is the lowest: 0.012). An image of another size than the thermal
+image is refused before its pixels are decoded. These are planck's conventions.
+
 ## Measurement statistics
 
 The measurements' statistics, one row per measurement, as the viewer shows them (Export › Measurements…, `planck-cli
@@ -293,20 +309,21 @@ are written only when the parameters' uncertainties are given.
   was read with, as `params.set` names and takes it, with `name`, `value`, `source` (`file`, `changed` or `local`)
   and, where changed, `file` (the file's value); `partlyLocal`: the measurements whose local parameters part of it was
   read with, when there are any; `partlyMasked`: the emissivity mask's regions part of it was read with, when there
-  are any) and, with uncertainties, `uncertainty` (`min`, `max`, `mean`). When there are temperature differences,
-  `differences` too, each with `a` and `b` (the measurements' names), `ofA` and `ofB` (`max`, `min`, `mean` or
-  `median`) and `difference` (kelvin, `null` where there is none; `unit` then has `difference` too). When there are
-  formulas, `formulas` too, each with `name`, `formula` (its text with the measurements' names) and `value` (`null`
-  where there is none), computed with temperatures in the viewer's unit, which `unit.formula` names (`celsius`,
-  `fahrenheit` or `kelvin`). When there are alarm thresholds, `thresholds` too, each as a saved analysis holds it
-  (`name`, `above` or `below` in °C, `of`, `only`) with `verdicts`, one per measurement: `crossed`, `clear`,
-  `undecided`, `no reading`, or `null` where it does not check that measurement (`unit.threshold` is then `celsius`).
-  When any measurement has a size on the object, each has `size` (`null` where it has none): `area` (m²) or `length`
-  (m), with `pixel` (the pixel's width, m; for a spot, its only size), `distance` (m) and `distanceFrom` (`parameter`,
-  `measurement`, `hand` or `file`); and the top level has `size`, the image's scale: `fieldOfView` (degrees),
-  `fieldOfViewFrom` (`file` or `hand`), `distance`, `distanceFrom` and `pixel`, or `reason` where there is none, and
-  `byHand` (`fov`, `distance`) with what was given by hand (`unit.size` names the units). Indented, or without spaces
-  when that would be 16 MiB or more (traced regions with thousands of corners).
+  are any; `partlyEmissivityImage`: `true` when part of it was read with the emissivity image) and, with
+  uncertainties, `uncertainty` (`min`, `max`, `mean`). When there are temperature differences, `differences` too, each
+  with `a` and `b` (the measurements' names), `ofA` and `ofB` (`max`, `min`, `mean` or `median`) and `difference`
+  (kelvin, `null` where there is none; `unit` then has `difference` too). When there are formulas, `formulas` too,
+  each with `name`, `formula` (its text with the measurements' names) and `value` (`null` where there is none),
+  computed with temperatures in the viewer's unit, which `unit.formula` names (`celsius`, `fahrenheit` or `kelvin`).
+  When there are alarm thresholds, `thresholds` too, each as a saved analysis holds it (`name`, `above` or `below` in
+  °C, `of`, `only`) with `verdicts`, one per measurement: `crossed`, `clear`, `undecided`, `no reading`, or `null`
+  where it does not check that measurement (`unit.threshold` is then `celsius`). When any measurement has a size on
+  the object, each has `size` (`null` where it has none): `area` (m²) or `length` (m), with `pixel` (the pixel's
+  width, m; for a spot, its only size), `distance` (m) and `distanceFrom` (`parameter`, `measurement`, `hand` or
+  `file`); and the top level has `size`, the image's scale: `fieldOfView` (degrees), `fieldOfViewFrom` (`file` or
+  `hand`), `distance`, `distanceFrom` and `pixel`, or `reason` where there is none, and `byHand` (`fov`, `distance`)
+  with what was given by hand (`unit.size` names the units). Indented, or without spaces when that would be 16 MiB or
+  more (traced regions with thousands of corners).
 
 A JSON export never writes over a saved analysis: not the open file's, nor any `….planck.json`, nor through a link
 to one. An existing `.json` file is replaced only if it is such an export already; any other (a saved analysis

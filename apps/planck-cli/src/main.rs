@@ -976,6 +976,10 @@ struct Inspect<'a> {
     /// The emissivity mask (from the file's saved analysis): each region's name, shape and parameters.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     mask: Vec<MaskReport>,
+    /// The emissivity image (from the file's saved analysis): the file it came from, its size, how many pixels it
+    /// gives an emissivity and their range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    emissivity_image: Option<EmissivityImageReport>,
     /// The standard uncertainties assumed for the parameters, with --u-….
     #[serde(skip_serializing_if = "Option::is_none")]
     uncertainties: Option<Uncertainties>,
@@ -1002,6 +1006,17 @@ struct FormulaReport {
     name: String,
     formula: String,
     value: Option<f64>,
+}
+
+/// The emissivity image, as `inspect --json` reports it (its values are in the saved analysis).
+#[derive(Serialize)]
+struct EmissivityImageReport {
+    name: String,
+    width: usize,
+    height: usize,
+    pixels: usize,
+    min: Option<f32>,
+    max: Option<f32>,
 }
 
 /// A region of the emissivity mask, as `inspect --json` reports it.
@@ -1141,6 +1156,17 @@ fn run(command: Command) -> Result<String, String> {
                 formula_unit: s.doc().is_some_and(|d| !d.formulas.is_empty()).then(|| planck_engine::stats::unit_name(unit)),
                 thresholds: Some(s.alarms()).filter(|a| !a.is_empty()).map(|a| planck_engine::thresholds::export_json(&a)),
                 mask: d.mask.iter().map(|m| MaskReport { name: m.label.clone(), shape: m.shape.clone(), parameters: m.parameters }).collect(),
+                emissivity_image: d.emissivity.as_ref().map(|e| {
+                    let range = e.image.range();
+                    EmissivityImageReport {
+                        name: e.name.clone(),
+                        width: e.image.width,
+                        height: e.image.height,
+                        pixels: e.image.given(),
+                        min: range.map(|r| r.0),
+                        max: range.map(|r| r.1),
+                    }
+                }),
                 uncertainties: u.uncertainties(),
                 size: (sized || scale.is_ok() || !d.size.is_empty()).then(|| planck_engine::size::scale_json(&scale, &d.size)),
             };
@@ -1180,9 +1206,24 @@ fn run(command: Command) -> Result<String, String> {
                     /// The emissivity mask's region that reads this pixel; absent where none does.
                     #[serde(skip_serializing_if = "Option::is_none")]
                     mask: Option<String>,
+                    /// The emissivity the emissivity image gives this pixel, where that reads it; absent elsewhere.
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    emissivity_image: Option<f32>,
                 }
                 let (local_parameters_of, mask) = (s.local_parameters_at(x, y), s.mask_at(x, y));
-                json(&At { x, y, celsius: c, value: unit.from_celsius(c), unit, raw: t.raw_at(x, y), uncertainty: budget, local_parameters_of, mask })
+                let emissivity_image = s.emissivity_image_at(x, y);
+                json(&At {
+                    x,
+                    y,
+                    celsius: c,
+                    value: unit.from_celsius(c),
+                    unit,
+                    raw: t.raw_at(x, y),
+                    uncertainty: budget,
+                    local_parameters_of,
+                    mask,
+                    emissivity_image,
+                })
             } else {
                 let text = match budget {
                     Some(Some(b)) => format!("{} {}\n{}", unit.format(Some(c)), plus_minus(b.combined_k, unit), budget_text(&b, unit)),
@@ -1192,7 +1233,10 @@ fn run(command: Command) -> Result<String, String> {
                 Ok(match (s.local_parameters_at(x, y), s.mask_at(x, y)) {
                     (Some(n), _) => format!("{text}\nread with the local parameters of {n}"),
                     (None, Some(n)) => format!("{text}\nread with the mask's region {n}"),
-                    (None, None) => text,
+                    (None, None) => match s.emissivity_image_at(x, y) {
+                        Some(e) => format!("{text}\nread with the emissivity image's {e:.3}"),
+                        None => text,
+                    },
                 })
             }
         }
@@ -1599,6 +1643,7 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
         if let Some(p) = provenances.get(i).and_then(Option::as_ref).filter(|p| {
             !p.partly_local.is_empty()
                 || !p.partly_masked.is_empty()
+                || p.partly_emissivity_image
                 || p.parameters.iter().any(|q| q.source != planck_engine::provenance::Source::File)
         }) {
             lines.push(format!("  {}", planck_engine::provenance::text(p, Unit::Celsius)));
@@ -1637,6 +1682,9 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
     for m in &d.mask {
         let p = m.parameters.map(|p| planck_engine::region_params_text(&p)).unwrap_or_default();
         lines.push(format!("mask region {}: {p}", m.label));
+    }
+    if let Some(e) = &d.emissivity {
+        lines.push(planck_engine::emissivity::describe(e).replacen("Emissivity image", "emissivity image", 1));
     }
     for (t, verdicts) in s.alarms() {
         let each: Vec<String> =
