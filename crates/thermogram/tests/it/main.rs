@@ -8,6 +8,7 @@ mod histogram;
 mod radiometry;
 mod region;
 mod shapes;
+mod size;
 mod threshold;
 mod uncertainty;
 

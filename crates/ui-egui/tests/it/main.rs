@@ -375,6 +375,45 @@ fn differences_are_added_picked_and_removed_in_the_measurements_card() {
 }
 
 #[test]
+fn the_size_line_takes_a_field_of_view_and_distance_and_rows_show_the_size() {
+    // 16 × 10, no field of view or distance stored.
+    let dir = temp_dir("size");
+    let t = planck_thermogram::Thermogram::new(16, 10, vec![20.0; 160], planck_thermogram::SourceFormat::Tiff).unwrap();
+    planck_thermogram::plain::write_tiff(&t, &dir.join("a.tiff")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.tiff")), ..Start::default() });
+    settle(&mut h);
+    for card in ["image", "histogram"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    assert!(h.query_by_label("Field of view").is_none(), "no measurements, no size line");
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [2, 2, 4, 2], "name": "Box" }] })).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("no size").is_some());
+    // Typed: 90° at 2 m over 16 pixels, 25 cm a pixel.
+    for (field, value) in [("Field of view", "90"), ("Object distance", "2")] {
+        h.get_by_label(field).click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.get_by_label(field).type_text(value);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+    }
+    let size = h.state().session().doc().unwrap().size;
+    assert_eq!((size.fov_deg, size.distance_m), (Some(90.0), Some(2.0)), "{}", h.state().session().status);
+    assert!(h.query_by_label("1 px = 25.0 cm").is_some());
+    // Back to the file's: none again.
+    h.get_by_label("The file's field of view").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session().doc().unwrap().size.fov_deg, None);
+    assert!(h.query_by_label("no size").is_some());
+    // A value past the fields' range, given otherwise, is shown as it is, not rewritten by being drawn.
+    h.state_mut().command("size.set", &json!({ "fov": 179.995, "distance": 999_999.5 })).unwrap();
+    h.run_steps(3);
+    let size = h.state().session().doc().unwrap().size;
+    assert_eq!((size.fov_deg, size.distance_m), (Some(179.995), Some(999_999.5)));
+}
+
+#[test]
 fn alarms_are_added_set_renamed_and_removed_in_the_measurements_card() {
     // 16 × 10, each pixel 20 °C + its column: Hot (column 12) at 32 °C, Box (columns 2 to 4) at 22 to 24 °C.
     let dir = temp_dir("alarms");

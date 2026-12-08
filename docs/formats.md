@@ -273,7 +273,9 @@ are written only when the parameters' uncertainties are given.
   `median_celsius,p5_celsius,p95_celsius,std_dev_k,variance_k2`, then `u_min_k,u_max_k,u_mean_k` with uncertainties,
   then `local_emissivity,local_reflected_celsius,local_distance_m` when any measurement has local parameters (empty
   where it follows the image's), then `alarms` when there are alarm thresholds: the names of those the measurement
-  crosses, then those undecided marked `?`, joined with `; ` (`docs/measurements.md` says how each is computed). Separated as the temperature CSV (comma, semicolon with a
+  crosses, then those undecided marked `?`, joined with `; `, then `pixel_m,length_m,area_m2` when any measurement
+  has a size: the pixel's width on the object, a line's length and a region's area (empty where it has none, or no
+  such size) (`docs/measurements.md` says how each is computed). Separated as the temperature CSV (comma, semicolon with a
   decimal comma, or tab). `kind` is
   `spot`, `box`, `ellipse`, `polygon`, `line` or `polyline`; `camera` is `true` for a measurement as the camera stored it (one
   moved or renamed in planck is one's own); `pixels` is how many temperatures were read (an area's pixels with a
@@ -295,7 +297,12 @@ are written only when the parameters' uncertainties are given.
   which `unit.formula` names (`celsius`, `fahrenheit` or `kelvin`). When there are alarm thresholds,
   `thresholds` too, each as a saved analysis holds it (`name`, `above` or `below` in °C, `of`, `only`) with
   `verdicts`, one per measurement: `crossed`, `clear`, `undecided`, `no reading`, or `null` where it does not check
-  that measurement (`unit.threshold` is then `celsius`). Indented, or
+  that measurement (`unit.threshold` is then `celsius`). When any measurement has a size on the object, each has
+  `size` (`null` where it has none): `area` (m²) or `length` (m), with `pixel` (the pixel's width, m; for a spot,
+  its only size), `distance` (m) and `distanceFrom` (`parameter`, `measurement`, `hand` or `file`); and the top
+  level has `size`, the image's scale: `fieldOfView` (degrees), `fieldOfViewFrom` (`file` or `hand`), `distance`,
+  `distanceFrom` and `pixel`, or `reason` where there is none, and `byHand` (`fov`, `distance`) with what was given
+  by hand (`unit.size` names the units). Indented, or
   without spaces when that would be 16 MiB or more (traced regions with thousands of corners).
 
 A JSON export never writes over a saved analysis: not the open file's, nor any `….planck.json`, nor through a link

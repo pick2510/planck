@@ -14,6 +14,7 @@ mod alarms;
 mod analysis;
 mod project;
 mod region;
+mod size;
 // The synthetic radiometric files the reading crate's tests build.
 #[allow(dead_code, reason = "shared with the reading crate's tests, which use more of it")]
 #[path = "../../../thermogram/tests/it/fixture.rs"]

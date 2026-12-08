@@ -111,6 +111,10 @@ impl App {
         let mut start_alarm_edit: Option<(usize, String)> = None;
         let mut end_alarm_edit = false;
         let alarm_edit = &mut self.alarm_edit;
+        // The measurements' size on the object: each one's, and the field of view and distance it comes from.
+        let sizes = self.session.sizes();
+        let scale = self.session.scale();
+        let mut set_size: Option<Value> = None;
         let typing = renaming.is_some() || !formula_edit.is_empty() || alarm_edit.is_some();
         let shown = card(ui, "Measurements", hidden, typing, |ui| {
             // One row per measurement at the pane's width: long values are cut (whole on hover) rather than
@@ -194,6 +198,21 @@ impl App {
                                 Some(len) => format!("{full}\n{len:.1} px long; click to see the profile"),
                                 None => full,
                             },
+                            _ => full,
+                        };
+                        let full = match sizes.get(i) {
+                            Some(Ok(z)) => {
+                                let own = if z.scale.distance_from == planck_engine::size::Source::Measurement {
+                                    format!(" (at its own distance, {} m)", z.scale.distance_m)
+                                } else {
+                                    String::new()
+                                };
+                                format!(
+                                    "{full}
+on the object: {}{own}",
+                                    planck_engine::size::describe(z, shape)
+                                )
+                            }
                             _ => full,
                         };
                         (short, full)
@@ -490,6 +509,11 @@ impl App {
                     });
                     named(r.response, &format!("The measurements {} checks", t.name));
                 });
+            }
+            // Size: the field of view and the object distance it is worked out from, each from the file or by hand,
+            // and what one pixel covers on the object; or why there is none.
+            if !doc.measurements.is_empty() {
+                size_line(ui, doc, scale.as_ref(), &mut set_size, &tk);
             }
             ui.horizontal_wrapped(|ui| {
                 let off = planck_engine::NOT_ON_THERMAL;
@@ -911,6 +935,9 @@ impl App {
         if let Some(p) = set_alarm {
             self.run("measure.setThreshold", &p);
         }
+        if let Some(p) = set_size {
+            self.run("size.set", &p);
+        }
         if let Some(p) = set_formula {
             // Applied: what was typed goes. Refused: it stays, marked, and the status says why. Either way, only that
             // field's: what other formulas hold as typed stays as it is.
@@ -1218,6 +1245,103 @@ fn alarm_mark(alarms: &[(Threshold, Vec<Option<Verdict>>)], i: usize, unit: Unit
     } else {
         None
     }
+}
+
+/// The Size line of the Measurements card: the field of view (°) and the object distance (m) to type, where they
+/// may be typed, and what one pixel covers on the object, or why there is no size.
+fn size_line(
+    ui: &mut egui::Ui,
+    doc: &planck_engine::Doc,
+    scale: Option<&Result<planck_engine::size::Scale, String>>,
+    set: &mut Option<Value>,
+    tk: &theme::Tokens,
+) {
+    use planck_engine::size::distance_is_parameter;
+    // To `d` decimals at most, trailing zeros dropped (40.97°, 1.5 m); "?" where there is none.
+    let unknown = |d: usize| {
+        move |v: f64, _: std::ops::RangeInclusive<usize>| {
+            if v > 0.0 { format!("{v:.d$}").trim_end_matches('0').trim_end_matches('.').to_owned() } else { "?".to_owned() }
+        }
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Size:");
+        let file_fov = doc.t.metadata.field_of_view_deg.map(|v| format!("{v}").parse().unwrap_or(f64::from(v)));
+        let mut fov = doc.size.fov_deg.or(file_fov).unwrap_or(0.0);
+        // Not clamped as drawn: a value given otherwise (a command, a saved analysis, the file) is shown as it is, never
+        // rewritten by being shown.
+        let r = ui.add(
+            egui::DragValue::new(&mut fov)
+                .speed(0.1)
+                .range(0.0..=179.99)
+                .clamp_existing_to_range(false)
+                .max_decimals(2)
+                .custom_formatter(unknown(2))
+                .suffix("°"),
+        );
+        let r = named(r, "Field of view").on_hover_text(match (doc.size.fov_deg, file_fov) {
+            (Some(_), Some(f)) => format!("The lens's horizontal field of view, given by hand (the file's is {f}°)"),
+            (Some(_), None) => "The lens's horizontal field of view, given by hand (the file stores none)".to_owned(),
+            (None, Some(_)) => "The lens's horizontal field of view, as the file stores it; drag or type to change it".to_owned(),
+            (None, None) => "The file stores no field of view: drag or type the lens's horizontal field of view".to_owned(),
+        });
+        if r.changed() && fov > 0.0 && fov < 180.0 {
+            *set = Some(json!({ "fov": (fov * 1e9).round() / 1e9 }));
+        }
+        if doc.size.fov_deg.is_some()
+            && named(ui.small_button("↺"), "The file's field of view").on_hover_text("Back to the file's field of view").clicked()
+        {
+            *set = Some(json!({ "fov": null }));
+        }
+        let stored = doc.t.metadata.radiometry.map(|r| r.distance_m);
+        if distance_is_parameter(doc) {
+            let d = stored.map_or_else(|| "?".to_owned(), |d| format!("{d} m"));
+            named(ui.label(format!("at {d}")), "Object distance").on_hover_text(
+                "The object distance is one of this file's parameters: set it in Parameters (a measurement's own distance is its own)",
+            );
+        } else {
+            ui.label("at");
+            let mut d = doc.size.distance_m.or(stored).unwrap_or(0.0);
+            let r = ui.add(
+                egui::DragValue::new(&mut d)
+                    .speed(0.01)
+                    .range(0.0..=999_999.0)
+                    .clamp_existing_to_range(false)
+                    .max_decimals(3)
+                    .custom_formatter(unknown(3))
+                    .suffix(" m"),
+            );
+            let r = named(r, "Object distance").on_hover_text(match (doc.size.distance_m, stored) {
+                (Some(_), Some(f)) => format!("The distance to the object, given by hand (the file's is {f} m)"),
+                (Some(_), None) => "The distance to the object, given by hand (the file stores none)".to_owned(),
+                (None, Some(_)) => "The distance to the object, as the file stores it; drag or type to change it".to_owned(),
+                (None, None) => "The file stores no object distance: drag or type it".to_owned(),
+            });
+            if r.changed() && d > 0.0 && d < planck_thermogram::size::MAX_DISTANCE_M {
+                *set = Some(json!({ "distance": (d * 1e9).round() / 1e9 }));
+            }
+            if doc.size.distance_m.is_some()
+                && named(ui.small_button("↺"), "The file's distance").on_hover_text("Back to the file's distance").clicked()
+            {
+                *set = Some(json!({ "distance": null }));
+            }
+        }
+        match scale {
+            Some(Ok(s)) => {
+                ui.label(format!("1 px = {}", planck_thermogram::size::format_length(s.pixel_m))).on_hover_text(format!(
+                    "One pixel covers {} on an object facing the camera {} m away (distance: {}; field of view {}°: {})",
+                    planck_thermogram::size::format_length(s.pixel_m),
+                    s.distance_m,
+                    s.distance_from.id(),
+                    s.fov_deg,
+                    s.fov_from.id()
+                ));
+            }
+            Some(Err(e)) => {
+                ui.label(egui::RichText::new("no size").color(tk.muted)).on_hover_text(e);
+            }
+            None => {}
+        }
+    });
 }
 
 impl App {

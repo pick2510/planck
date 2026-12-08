@@ -1,0 +1,15 @@
+# Physical size on the FLIR sample, light theme: the field of view and object distance the file stores, the pixel's
+# width on the object in the Measurements card's Size line, and a measurement's size in its hover text.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "light"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "ui.strip", "params": {"on": false}}
+{"cmd": "ui.card", "params": {"card": "histogram", "on": false}}
+{"cmd": "ui.card", "params": {"card": "image", "on": false}}
+{"cmd": "params.set", "params": {"distance": 1.5}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [10, 35, 25, 15], "name": "Socket"}, {"shape": {"ellipse": [44, 8, 74, 40]}, "name": "Panel"}, {"shape": [[5, 55], [75, 55]], "name": "Edge"}, {"shape": [60, 50], "name": "Wall"}]}}
+{"click": "Measure", "role": "tab"}
+{"hover": [700, 760]}
+{"shot": "size-light.png"}
+{"hover": [1180, 244]}
+{"steps": 30}
+{"shot": "size-hover-light.png"}

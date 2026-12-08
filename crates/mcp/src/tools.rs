@@ -62,7 +62,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "inspect",
             "title": "Inspect the open thermogram",
-            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation), the differences between them, the formulas with their values (temperatures in formula_unit, the unit shown), the alarm thresholds (°C) with each measurement's verdict (crossed, clear, undecided, no reading), the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i (give its name too, as `name`, to have the index checked against the folder now); folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
+            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation), the differences between them, the formulas with their values (temperatures in formula_unit, the unit shown), the alarm thresholds (°C) with each measurement's verdict (crossed, clear, undecided, no reading), each measurement's size on the object (length in m, area in m², a spot's pixel width) and the scale it comes from (field of view, object distance; set with size.set), the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i (give its name too, as `name`, to have the index checked against the folder now); folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         },
@@ -487,6 +487,7 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
     let d = doc(s)?;
     let t = &d.t;
     let readings = s.readings();
+    let sizes = s.sizes();
     let measurements: Vec<Value> = d
         .measurements
         .iter()
@@ -497,7 +498,9 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
             let camera = t.measurements.iter().any(|f| f.shape == m.shape && f.display_label() == m.display_label());
             // Its own parameters (null: the image's), which its reading and uncertainty are worked out with.
             json!({ "index": i, "name": m.display_label(), "shape": m.shape, "camera": camera, "parameters": m.parameters,
-                    "celsius": reading, "uncertainty": uncertainty })
+                    "celsius": reading, "uncertainty": uncertainty,
+                    // Its length (m) or area (m²) on the object, or the width of the pixel under a spot (null without a scale).
+                    "size": sizes.get(i).map_or(Value::Null, planck_engine::size::size_json) })
         })
         .collect();
     // The differences between them, like the measurements export, but each side by its position (as the commands
@@ -558,6 +561,9 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
         "formulas": formulas,
         "formula_unit": planck_engine::stats::unit_name(v.unit),
         "thresholds": thresholds,
+        // The measurements' scale: the field of view and object distance (each from the file, a parameter or by
+        // hand) and the pixel's width on the object, metres; or why there is none.
+        "size": s.scale().map_or(Value::Null, |sc| planck_engine::size::scale_json(&sc, &d.size)),
     }))
 }
 

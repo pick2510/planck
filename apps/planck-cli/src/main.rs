@@ -82,6 +82,11 @@ enum Command {
         /// can't hold ","); after --rename; repeatable.
         #[arg(long = "alarm", value_name = "[NAME=]above|below:TEMP[:STAT][@A,B,…]", value_parser = parse_alarm, allow_hyphen_values = true)]
         alarms: Vec<AlarmArg>,
+        /// Give the lens's horizontal field of view (degrees) and the object distance (metres) by hand, for the
+        /// measurements' length and area, as "fov=24,distance=1.5" (either may be left out): what the file lacks or
+        /// gets wrong. The distance only where it is not one of the file's parameters (else --distance sets it).
+        #[arg(long = "size", value_name = "fov=DEG,distance=M", value_parser = parse_size)]
+        size: Option<SizeArg>,
         /// The unit temperatures count in within formulas: c, f or k. Nothing else changes with it.
         #[arg(long, default_value = "c", value_parser = parse_unit)]
         unit: Unit,
@@ -435,6 +440,30 @@ fn alarm_change(s: &Session, a: &AlarmArg) -> Result<planck_engine::thresholds::
         None => None,
     };
     Ok(planck_engine::thresholds::ThresholdChange { name: a.name.clone(), side: Some(a.side), of: a.of, only })
+}
+
+/// `--size` as given: the field of view (°) and the distance (m), each checked; at least one.
+#[derive(Debug, Clone, Copy)]
+struct SizeArg {
+    fov: Option<f64>,
+    distance: Option<f64>,
+}
+
+fn parse_size(given: &str) -> Result<SizeArg, String> {
+    let mut out = SizeArg { fov: None, distance: None };
+    for part in given.split(',') {
+        let (key, value) = part.split_once('=').ok_or("use fov=DEG,distance=M (either may be left out)")?;
+        let v: f64 = value.trim().parse().map_err(|_| format!("{}: a number, not {:?}", key.trim(), value.trim()))?;
+        let slot = match key.trim() {
+            "fov" => (&mut out.fov, planck_thermogram::size::check_fov(v)?),
+            "distance" => (&mut out.distance, planck_thermogram::size::check_distance(v)?),
+            other => return Err(format!("{other:?}: use fov=DEG,distance=M")),
+        };
+        if slot.0.replace(slot.1).is_some() {
+            return Err(format!("{} is given twice", key.trim()));
+        }
+    }
+    Ok(out)
 }
 
 /// `A - B` as given: checked for its " - " here, split once the measurements are known ([`difference_sides`]).
@@ -947,6 +976,11 @@ struct Inspect<'a> {
     /// The standard uncertainties assumed for the parameters, with --u-….
     #[serde(skip_serializing_if = "Option::is_none")]
     uncertainties: Option<Uncertainties>,
+    /// The measurements' scale, as the JSON export writes it: the field of view, the object distance and the
+    /// pixel's width on the object (m), each from the file, a parameter or --size; or why there is none (only when
+    /// there is one, or --size or the saved analysis gives one by hand).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<serde_json::Value>,
 }
 
 /// A temperature difference: measurement `a`'s `of_a` less `b`'s `of_b`, kelvin (`null` where a side has none).
@@ -982,6 +1016,10 @@ struct MeasurementReport {
     /// With --histogram: the histogram of the temperatures it reads (`null` for none).
     #[serde(skip_serializing_if = "Option::is_none")]
     histogram: Option<Option<Histogram>>,
+    /// Its length (m) or area (m²) on the object, or a spot's pixel width, with the distance it is worked out at
+    /// (only where there is a scale).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<serde_json::Value>,
 }
 
 fn run(command: Command) -> Result<String, String> {
@@ -1000,6 +1038,7 @@ fn run(command: Command) -> Result<String, String> {
             differences,
             formulas,
             alarms,
+            size,
             unit,
             histogram,
             json: as_json,
@@ -1007,6 +1046,9 @@ fn run(command: Command) -> Result<String, String> {
             let bins = histogram.map(usize::from);
             let mut s = load(&file, &params)?;
             u.apply(&mut s)?;
+            if let Some(z) = size {
+                s.set_size(z.fov.map(Some), z.distance.map(Some)).map_err(|e| format!("can't take the size: {e}"))?;
+            }
             // Added after the file's own, named as given or like the viewer names them.
             let added: Vec<(Option<String>, Shape)> =
                 spots.into_iter().chain(boxes).chain(lines).chain(polylines).chain(ellipses).chain(polygons).collect();
@@ -1037,6 +1079,10 @@ fn run(command: Command) -> Result<String, String> {
             let t = &d.t;
             let readings = s.readings();
             let uncertain = d.propagation.is_some() || readings.iter().any(|r| r.1.is_some());
+            let sizes = s.sizes();
+            let scale = s.scale().ok_or("no file is open")?;
+            // As the measurements export: each measurement's (null where it has none) and the scale, when any has one.
+            let sized = sizes.iter().any(Result::is_ok);
             let report = Inspect {
                 format: t.format,
                 width: t.width(),
@@ -1049,7 +1095,8 @@ fn run(command: Command) -> Result<String, String> {
                     .measurements
                     .iter()
                     .zip(readings.iter())
-                    .map(|(m, (celsius, budget))| MeasurementReport {
+                    .zip(sizes.iter())
+                    .map(|((m, (celsius, budget)), size)| MeasurementReport {
                         label: m.display_label(),
                         shape: m.shape.clone(),
                         celsius: *celsius,
@@ -1058,6 +1105,7 @@ fn run(command: Command) -> Result<String, String> {
                         // `null` where it has none.
                         uncertainty: (uncertain && celsius.is_some()).then(|| budget.clone()),
                         histogram: bins.map(|b| s.read_by(m).and_then(|t| m.histogram(&t, b))),
+                        size: sized.then(|| planck_engine::size::size_json(size)),
                     })
                     .collect(),
                 histogram_celsius: bins.map(|b| histogram::image(t, b)),
@@ -1073,6 +1121,7 @@ fn run(command: Command) -> Result<String, String> {
                 formula_unit: s.doc().is_some_and(|d| !d.formulas.is_empty()).then(|| planck_engine::stats::unit_name(unit)),
                 thresholds: Some(s.alarms()).filter(|a| !a.is_empty()).map(|a| planck_engine::thresholds::export_json(&a)),
                 uncertainties: u.uncertainties(),
+                size: (sized || scale.is_ok() || !d.size.is_empty()).then(|| planck_engine::size::scale_json(&scale, &d.size)),
             };
             json(&report)
         }
@@ -1467,6 +1516,20 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
         let given: Vec<String> = p.inputs().iter().map(|(i, u)| format!("{} {}", i.label(), i.format(*u))).collect();
         lines.push(format!("uncertainties assumed (k = 1): {}", given.join(", ")));
     }
+    // The scale, where there is one (or something was given by hand), and where each value comes from.
+    match s.scale() {
+        Some(Ok(sc)) => lines.push(format!(
+            "scale: one pixel {} across at {} m ({}), field of view {}° ({})",
+            planck_thermogram::size::format_length(sc.pixel_m),
+            sc.distance_m,
+            sc.distance_from.id(),
+            sc.fov_deg,
+            sc.fov_from.id()
+        )),
+        Some(Err(e)) if !d.size.is_empty() => lines.push(format!("scale: none ({e})")),
+        _ => {}
+    }
+    let sizes = s.sizes();
     let readings = s.readings();
     for (i, meas) in measurements.iter().enumerate() {
         let r = readings.get(i).and_then(|r| r.0);
@@ -1503,6 +1566,14 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
         }
         if let Some(h) = bins.and_then(|b| s.read_by(meas).and_then(|t| meas.histogram(&t, b))) {
             lines.push(format!("  {}", histogram_text(&h)));
+        }
+        if let Some(Ok(z)) = sizes.get(i) {
+            let at = if z.scale.distance_from == planck_engine::size::Source::Measurement {
+                format!(" (at its own {} m)", z.scale.distance_m)
+            } else {
+                String::new()
+            };
+            lines.push(format!("  size {}{at}", planck_engine::size::describe(z, &meas.shape)));
         }
     }
     for (diff, v) in s.differences() {
