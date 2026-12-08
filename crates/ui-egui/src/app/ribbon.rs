@@ -97,6 +97,9 @@ impl App {
                 .session
                 .disabled_reason(id)
                 .or_else(|| self.session.doc().is_some_and(|d| d.measurements.is_empty()).then_some("Add a measurement first")),
+            "measure.addThreshold" => {
+                self.session.disabled_reason(id).map(|r| if r == "There are no measurements" { "Add a measurement first" } else { r })
+            }
             "align.resetShift" => self.session.disabled_reason(id).or_else(|| (self.view().shift == (0.0, 0.0)).then_some("There is no shift")),
             _ if id.starts_with("ui.") => None,
             _ => self.session.disabled_reason(id),
@@ -544,6 +547,10 @@ impl App {
             // Of the selected measurement (else the first), to be typed into in the Measurements card.
             if this.button(ui, Size::Big, "measure.addFormula", Icon::Formula, "Formula") {
                 this.run("measure.addFormula", &json!({ "formula": format!("m[{}]", this.selected.unwrap_or(0)) }));
+            }
+            // Checking every measurement, above the image's hottest temperature to start with: set in the card.
+            if this.button(ui, Size::Big, "measure.addThreshold", Icon::Alarm, "Alarm") {
+                this.add_alarm();
             }
         });
         self.group(ui, "Find", |this, ui| {

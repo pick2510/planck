@@ -14,6 +14,7 @@ use std::path::Path;
 use planck_thermogram::histogram::DEFAULT_BINS;
 use planck_thermogram::measure::Measurement;
 use planck_thermogram::plain::CsvSeparator;
+use planck_thermogram::threshold::{Threshold, Verdict};
 use serde_json::{Map, Value, json};
 
 use crate::analysis::{self, num, params_json, shape_json};
@@ -88,7 +89,7 @@ impl Session {
         // The image's propagated, or a measurement's own (its local parameters may allow it where the image's don't).
         let uncertain = self.doc.as_ref().is_some_and(|d| d.propagation.is_some()) || rows.iter().any(|r| r.uncertainty.is_some());
         Ok(match format {
-            StatsFormat::Csv(sep) => csv(&rows, sep, uncertain).into_bytes(),
+            StatsFormat::Csv(sep) => csv(&rows, sep, uncertain, &self.alarms()).into_bytes(),
             StatsFormat::Json => {
                 let v = self.stats_json(&rows, uncertain)?;
                 // Without spaces when large (traced regions' corners each take a line of their own otherwise, six
@@ -190,6 +191,15 @@ impl Session {
                 unit.insert("formula".to_owned(), Value::String(unit_name(self.view.unit).to_owned()));
             }
         }
+        // The alarms, when there are any: each threshold as saved, and its verdict on every measurement (null where
+        // it does not check that one).
+        let alarms = self.alarms();
+        if !alarms.is_empty() {
+            o.insert("thresholds".to_owned(), crate::thresholds::export_json(&alarms));
+            if let Some(Value::Object(unit)) = o.get_mut("unit") {
+                unit.insert("threshold".to_owned(), Value::String("celsius".to_owned()));
+            }
+        }
         Ok(Value::Object(o))
     }
 
@@ -260,7 +270,7 @@ fn is_export(bytes: &[u8]) -> bool {
 
 /// The table as CSV: a header row, then one row per measurement. Temperatures in °C and uncertainties in kelvin, each
 /// as the shortest text that reads back as the same float (a decimal comma with `;`); empty where there is none.
-fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool) -> String {
+fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool, alarms: &[(Threshold, Vec<Option<Verdict>>)]) -> String {
     let s = match sep {
         CsvSeparator::Comma => ',',
         CsvSeparator::Semicolon => ';',
@@ -292,10 +302,13 @@ fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool) -> String {
     if own {
         header.extend(["local_emissivity", "local_reflected_celsius", "local_distance_m"]);
     }
+    if !alarms.is_empty() {
+        header.push("alarms");
+    }
     let f64_exact = |v: Option<f64>| v.map(|v| decimal(format!("{v}"))).unwrap_or_default();
     let mut out = header.join(&s.to_string());
     out.push_str("\r\n");
-    for r in rows {
+    for (i, r) in rows.iter().enumerate() {
         let mut cells = vec![
             text_cell(&r.m.display_label(), s),
             kind(&r.m.shape).to_owned(),
@@ -318,10 +331,22 @@ fn csv(rows: &[Row<'_>], sep: CsvSeparator, uncertain: bool) -> String {
             let p = r.m.parameters.unwrap_or_default();
             cells.extend([p.emissivity, p.reflected_c, p.distance_m].map(f64_exact));
         }
+        if !alarms.is_empty() {
+            cells.push(text_cell(&alarm_cell(alarms, i), s));
+        }
         out.push_str(&cells.join(&s.to_string()));
         out.push_str("\r\n");
     }
     out
+}
+
+/// Measurement `i`'s alarms as a CSV cell: the names of the thresholds it crosses, then those undecided marked `?`,
+/// joined with `; `.
+fn alarm_cell(alarms: &[(Threshold, Vec<Option<Verdict>>)], i: usize) -> String {
+    let with = |want: Verdict, mark: &'static str| {
+        alarms.iter().filter(move |(_, v)| v.get(i).copied().flatten() == Some(want)).map(move |(t, _)| format!("{mark}{}", t.name))
+    };
+    with(Verdict::Crossed, "").chain(with(Verdict::Undecided, "?")).collect::<Vec<_>>().join("; ")
 }
 
 /// A name as a CSV cell: one starting like a formula (a file's name can be anything) gets an apostrophe first, so a

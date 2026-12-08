@@ -8,6 +8,7 @@ mod histogram;
 mod radiometry;
 mod region;
 mod shapes;
+mod threshold;
 mod uncertainty;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

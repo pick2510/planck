@@ -138,6 +138,9 @@ pub struct App {
     renaming: Option<(usize, String)>,
     /// A formula's name or text being typed in the Measurements card.
     formula_edit: Vec<inspector::FormulaEdit>,
+    /// The alarm whose name is being typed in the Measurements card: its place, its name when typing began, and the
+    /// text so far.
+    alarm_edit: Option<(usize, String, String)>,
     texture: Option<TextureHandle>,
     /// Width of the last picture shown, to keep the zoom when the resolution changes.
     previous_width: Option<usize>,
@@ -568,6 +571,7 @@ impl App {
             pan: Vec2::ZERO,
             gesture: Gesture::None,
             renaming: None,
+            alarm_edit: None,
             formula_edit: Vec::new(),
             texture: None,
             previous_width: None,
@@ -1524,6 +1528,15 @@ impl App {
     /// Screen state that belonged to the previous file is dropped when another one opens.
     fn follow_session(&mut self) {
         self.follow_formulas();
+        // A name being typed for an alarm follows it to its place now, by the name it had; gone with it, it goes.
+        if let Some((i, of, _)) = &mut self.alarm_edit {
+            let of = of.to_lowercase();
+            let at = self.session.doc().and_then(|d| d.thresholds.iter().position(|t| t.name.to_lowercase() == of));
+            match at {
+                Some(k) => *i = k,
+                None => self.alarm_edit = None,
+            }
+        }
         // The magic wand stops when it can't add regions (the visible photo is shown, say), as its button is off then.
         // A return pending after a folder search is cancelled too, as the stop was meant to last.
         if self.reason("ui.wand").is_some() {
@@ -1542,6 +1555,7 @@ impl App {
             self.measurements = self.session.measurements_generation();
             self.renaming = None;
             self.formula_edit.clear();
+            self.alarm_edit = None;
             self.selected = None;
             self.drawing = None;
             self.gesture = match self.gesture {
@@ -1553,6 +1567,7 @@ impl App {
             self.generation = self.session.generation();
             self.renaming = None;
             self.formula_edit.clear();
+            self.alarm_edit = None;
             self.selected = None;
             self.drawing = None;
             self.wand = false;
@@ -2076,6 +2091,8 @@ impl App {
         });
         // Each measurement read once per frame (a box walks its pixels), for the labels, hit-testing and drawing.
         let readings = self.session.readings();
+        // Each measurement's name as labelled on the image: marked when it crosses an alarm.
+        let names: Vec<String> = alarm_names(&doc.measurements, &self.session.alarms());
 
         // Which measurement the pointer would grab, and how; the last drawn (on top) first.
         let hover = response.hover_pos();
@@ -2115,7 +2132,7 @@ impl App {
                         r.expand(GRAB_RADIUS / 2.0).contains(p) && !r.shrink(GRAB_RADIUS / 2.0).contains(p)
                     };
                     let on_label =
-                        box_label_rect(painter, r, &m.display_label(), &box_value(readings.get(i).and_then(|r| r.0), unit), area).contains(p);
+                        box_label_rect(painter, r, &label_of(&names, i, m), &box_value(readings.get(i).and_then(|r| r.0), unit), area).contains(p);
                     (on_border || on_label).then_some((i, Handle::Move { dx: x - tx, dy: y - ty }))
                 }
                 // A line, polyline or polygon: by a point (moves it), or along it or by a polygon's label (moves all
@@ -2143,7 +2160,7 @@ impl App {
                         && box_label_rect(
                             painter,
                             Rect::from_points(&screen),
-                            &m.display_label(),
+                            &label_of(&names, i, m),
                             &box_value(readings.get(i).and_then(|r| r.0), unit),
                             area,
                         )
@@ -2333,7 +2350,7 @@ impl App {
         for (i, m) in doc.measurements.iter().enumerate() {
             let reading = readings.get(i).and_then(|r| r.0);
             let lit = active.is_some_and(|(a, _)| a == i) || self.selected == Some(i);
-            draw_measurement(painter, m, reading, unit, &to_screen, &shown, area, lit);
+            draw_measurement(painter, m, &label_of(&names, i, m), reading, unit, &to_screen, &shown, area, lit);
         }
         // Where the plot's pointer is, on the profile.
         if let Some(i) = profiled
@@ -2546,10 +2563,45 @@ impl eframe::App for App {
     }
 }
 
+/// The measurements' names as labelled on the image: with ▲ before one that crosses an alarm above, ▼ below, ? one
+/// undecided.
+fn alarm_names(
+    measurements: &[Measurement],
+    alarms: &[(planck_thermogram::threshold::Threshold, Vec<Option<planck_thermogram::threshold::Verdict>>)],
+) -> Vec<String> {
+    use planck_thermogram::threshold::{Verdict, When};
+    measurements
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let says = |v: Verdict, w: Option<When>| {
+                alarms.iter().any(|(t, verdicts)| verdicts.get(i).copied().flatten() == Some(v) && w.is_none_or(|w| t.when == w))
+            };
+            let mut mark = String::new();
+            if says(Verdict::Crossed, Some(When::Above)) {
+                mark.push('▲');
+            }
+            if says(Verdict::Crossed, Some(When::Below)) {
+                mark.push('▼');
+            }
+            if mark.is_empty() && says(Verdict::Undecided, None) {
+                mark.push('?');
+            }
+            if mark.is_empty() { m.display_label() } else { format!("{mark} {}", m.display_label()) }
+        })
+        .collect()
+}
+
+/// Measurement `i`'s label on the image.
+fn label_of(names: &[String], i: usize, m: &Measurement) -> String {
+    names.get(i).cloned().unwrap_or_else(|| m.display_label())
+}
+
 #[allow(clippy::too_many_arguments)] // the view's mapping and clip, passed through from the canvas
 fn draw_measurement(
     painter: &egui::Painter,
     m: &Measurement,
+    name: &str,
     reading: Option<measure::Reading>,
     unit: Unit,
     to_screen: &impl Fn(f32, f32) -> Option<Pos2>,
@@ -2559,7 +2611,7 @@ fn draw_measurement(
 ) {
     let white = Stroke::new(1.5, if highlight { MARK } else { Color32::WHITE });
     let shadow = Stroke::new(3.5, Color32::from_black_alpha(140));
-    let name = m.display_label();
+    let name = name.to_owned();
     match m.shape {
         Shape::Polyline { ref points } => {
             let pts: Vec<Pos2> = points.iter().filter_map(|&(x, y)| to_screen(x, y)).collect();

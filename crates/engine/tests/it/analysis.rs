@@ -902,3 +902,59 @@ fn a_saved_isotherm_is_checked_and_goes_back_when_the_next_file_is_shown() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn alarms_are_saved_by_place_reopened_and_refused_when_broken() {
+    let dir = temp_dir("analysis-alarms");
+    let path = radiometric(&dir, "wall.jpg");
+    let mut s = opened(&path);
+    assert!(s.analysis_json().unwrap().get("thresholds").is_none());
+    s.run("measure.add", &json!({"items": [{"shape": "20,20", "name": "Pipe"}]})).unwrap();
+    s.run("measure.addThreshold", &json!({"name": "Hot", "above": 60.5, "only": ["Pipe"]})).unwrap();
+    s.run("measure.addThreshold", &json!({"below": -5, "of": "mean"})).unwrap();
+    assert!(s.unsaved());
+    let taken = s.alarms();
+    s.run("analysis.save", &Value::Null).unwrap();
+    assert!(!s.unsaved());
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(sidecar_path(&path)).unwrap()).unwrap();
+    let pipe = saved["measurements"].as_array().unwrap().iter().position(|m| m["name"] == "Pipe").unwrap();
+    assert_eq!(
+        saved["thresholds"],
+        json!([{ "name": "Hot", "above": 60.5, "of": "max", "only": [pipe] }, { "name": "T1", "below": -5.0, "of": "mean" }])
+    );
+
+    // Opened again: the same alarms and verdicts; a change is unsaved until changed back.
+    let mut again = opened(&path);
+    assert_eq!(again.sidecar_state(), SidecarState::Applied);
+    assert_eq!(again.alarms(), taken);
+    assert!(!again.unsaved());
+    again.run("measure.setThreshold", &json!({"index": 1, "below": -4})).unwrap();
+    assert!(again.unsaved());
+    again.run("measure.setThreshold", &json!({"index": 1, "below": -5})).unwrap();
+    assert!(!again.unsaved());
+    again.run("analysis.revert", &Value::Null).unwrap();
+    assert!(again.alarms().is_empty());
+
+    // A threshold without a side or with both, a limit out of bounds, a measurement the analysis hasn't, a name
+    // taken, or a key planck doesn't know: the whole sidecar is refused.
+    let text = std::fs::read_to_string(sidecar_path(&path)).unwrap();
+    let n = saved["measurements"].as_array().unwrap().len();
+    for (bad, why) in [
+        (json!([{ "name": "A" }]), "above or below is required"),
+        (json!([{ "name": "A", "above": 1, "below": 2 }]), "not both"),
+        (json!([{ "name": "A", "above": 1e6 }]), "a limit is a temperature"),
+        (json!([{ "name": "A", "above": "1" }]), "above: a temperature"),
+        (json!([{ "name": "A", "above": 1, "of": "p95" }]), "of is max, min, mean or median"),
+        (json!([{ "name": "A", "above": 1, "only": [n] }]), "a measurement's place in the list"),
+        (json!([{ "name": "A", "above": 1, "only": [] }]), "at least one measurement"),
+        (json!([{ "name": "A", "above": 1 }, { "name": "a", "below": 2 }]), "already an alarm"),
+        (json!([{ "above": 1 }]), "name is required"),
+        (json!([{ "name": "A", "above": 1, "unit": "k" }]), "unknown key"),
+        (json!({ "name": "A" }), "a list is required"),
+    ] {
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        v["thresholds"] = bad;
+        std::fs::write(sidecar_path(&path), serde_json::to_string(&v).unwrap()).unwrap();
+        refused(&path, why);
+    }
+}

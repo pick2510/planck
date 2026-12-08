@@ -192,7 +192,8 @@ image.
              "below": 6.0, "above": null, "isotherm": { "colour": "#ff00ff", "from": 25.5, "to": null } },
   "alignment": { "auto": false, "shift": [2.5, -1.0] },
   "differences": [{ "a": 1, "ofA": "max", "b": 0, "ofB": "max" }],
-  "formulas": [{ "name": "Index", "formula": "(m[0] - reflected) / (m[1].max - reflected)" }]
+  "formulas": [{ "name": "Index", "formula": "(m[0] - reflected) / (m[1].max - reflected)" }],
+  "thresholds": [{ "name": "Hot", "above": 60.0, "of": "max", "only": [1] }, { "name": "T1", "below": 5.0, "of": "min" }]
 }
 ```
 
@@ -248,6 +249,12 @@ pixel.
   (their place in `measurements`) and formulas as `f[i]` (one above it), so renames change nothing here. Read
   back, a name is checked as one typed in the viewer (but may be a measurement's); a formula that does not read, or
   uses a measurement or formula that is not there, is refused. At most 500.
+- **`thresholds`**: the alarm thresholds, in order, written only when there are any (as `differences`). Each has its
+  `name`, `above` or `below` (the limit, °C; exactly one of them), `of` (`max`, `min`, `mean` or `median`) and, when
+  it checks only some measurements, `only` (their places in `measurements`, from 0, each once; left out for every
+  measurement), as `docs/measurements.md` ("Alarms") describes. Read back, a name is checked as one typed in the
+  viewer; a limit that is not finite or reaches 10⁶ °C, a measurement that is not there, or an empty `only` is
+  refused. At most 100.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that is not finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that

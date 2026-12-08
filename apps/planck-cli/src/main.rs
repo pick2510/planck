@@ -30,6 +30,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant, reason = "parsed once from the command line, never moved in a loop")]
 enum Command {
     /// Format, size, temperature statistics and camera metadata.
     Inspect {
@@ -74,6 +75,13 @@ enum Command {
         /// (docs/measurements.md, Formulas); after --rename and --difference; repeatable.
         #[arg(long = "formula", value_name = "[NAME=]EXPR", allow_hyphen_values = true)]
         formulas: Vec<String>,
+        /// Also check the alarm threshold "[NAME=]above|below:TEMP[:STAT][@A,B,…]": the limit TEMP (°C) and which
+        /// side of it raises the alarm, the statistic checked (max, min, mean or median; default max above, min
+        /// below), and the measurements checked by name (default all); named NAME if given (else T1, T2, …), as
+        /// "Hot=above:60" or "Cold=below:5:mean@Sp1,Bx1" (NAME can't hold "@" or "=", the measurements' names
+        /// can't hold ","); after --rename; repeatable.
+        #[arg(long = "alarm", value_name = "[NAME=]above|below:TEMP[:STAT][@A,B,…]", value_parser = parse_alarm, allow_hyphen_values = true)]
+        alarms: Vec<AlarmArg>,
         /// The unit temperatures count in within formulas: c, f or k. Nothing else changes with it.
         #[arg(long, default_value = "c", value_parser = parse_unit)]
         unit: Unit,
@@ -371,6 +379,62 @@ fn formula_parts(given: &str) -> (Option<&str>, &str) {
         }
     }
     (None, given)
+}
+
+/// An alarm as `--alarm` gives it, its measurements still by name: its form, name and limit checked here (a usage
+/// error, exit 2), the measurements found once the file is open ([`alarm_change`]), as is a name another alarm has.
+#[derive(Debug, Clone)]
+struct AlarmArg {
+    given: String,
+    name: Option<String>,
+    side: (planck_thermogram::threshold::When, f64),
+    of: Option<Stat>,
+    only: Option<Vec<String>>,
+}
+
+/// `[NAME=]above|below:TEMP[:STAT][@A,B,…]`: the measurements after the first `@` (so their names may hold `=`), the
+/// name before the first `=` of what is left.
+fn parse_alarm(given: &str) -> Result<AlarmArg, String> {
+    use planck_thermogram::threshold::{When, check_limit};
+    let (head, only) = match given.split_once('@') {
+        Some((h, list)) => {
+            let names: Vec<String> = list.split(',').map(|n| n.trim().to_owned()).collect();
+            if names.iter().any(String::is_empty) {
+                return Err("an empty measurement name after @ (leave out @ for every measurement)".to_owned());
+            }
+            (h, Some(names))
+        }
+        None => (given, None),
+    };
+    let (name, rule) = match head.split_once('=') {
+        Some((n, r)) => (Some(measure::check_name(n)?), r),
+        None => (None, head),
+    };
+    let mut parts = rule.split(':').map(str::trim);
+    let when = match parts.next().map(str::to_ascii_lowercase).as_deref() {
+        Some("above") => When::Above,
+        Some("below") => When::Below,
+        _ => return Err("use [NAME=]above|below:TEMP[:STAT][@A,B,…], starting with above or below, as \"above:60\"".to_owned()),
+    };
+    let limit: f64 = parts.next().and_then(|t| t.parse().ok()).ok_or("give the limit (°C) after the side, as \"above:60\"")?;
+    let limit = check_limit(limit)?;
+    let of = match parts.next() {
+        None => None,
+        Some(id) => Some(Stat::parse(id).ok_or_else(|| format!("the statistic is max, min, mean or median, not {id:?}"))?),
+    };
+    if parts.next().is_some() {
+        return Err("use [NAME=]above|below:TEMP[:STAT][@A,B,…]".to_owned());
+    }
+    Ok(AlarmArg { given: given.to_owned(), name, side: (when, limit), of, only })
+}
+
+/// The alarm `a` gives, its measurements found in `s`.
+fn alarm_change(s: &Session, a: &AlarmArg) -> Result<planck_engine::thresholds::ThresholdChange, String> {
+    let only = match &a.only {
+        Some(names) => Some(Some(names.iter().map(|n| s.find_measurement(n)).collect::<Result<Vec<_>, _>>()?)),
+        None => None,
+    };
+    Ok(planck_engine::thresholds::ThresholdChange { name: a.name.clone(), side: Some(a.side), of: a.of, only })
 }
 
 /// `A - B` as given: checked for its " - " here, split once the measurements are known ([`difference_sides`]).
@@ -876,6 +940,10 @@ struct Inspect<'a> {
     /// The unit their temperatures count in (with --unit): "celsius", "fahrenheit" or "kelvin".
     #[serde(skip_serializing_if = "Option::is_none")]
     formula_unit: Option<&'static str>,
+    /// The alarm thresholds (with --alarm, or from the file's saved analysis), as the JSON export writes them:
+    /// limits in °C, and each measurement's verdict (`null` where the threshold does not check it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thresholds: Option<serde_json::Value>,
     /// The standard uncertainties assumed for the parameters, with --u-….
     #[serde(skip_serializing_if = "Option::is_none")]
     uncertainties: Option<Uncertainties>,
@@ -936,6 +1004,7 @@ fn run(command: Command) -> Result<String, String> {
             renames,
             differences,
             formulas,
+            alarms,
             unit,
             histogram,
             json: as_json,
@@ -961,6 +1030,9 @@ fn run(command: Command) -> Result<String, String> {
             for given in formulas {
                 let (name, text) = formula_parts(&given);
                 s.add_formula(name, text).map_err(|e| format!("can't work out the formula {given:?}: {e}"))?;
+            }
+            for a in alarms {
+                alarm_change(&s, &a).and_then(|c| s.add_threshold(c)).map_err(|e| format!("can't check the alarm {:?}: {e}", a.given))?;
             }
             // Only what is printed is worked out (histograms read every pixel).
             if !as_json {
@@ -1007,6 +1079,7 @@ fn run(command: Command) -> Result<String, String> {
                     .collect(),
                 formulas: s.formulas().into_iter().map(|f| FormulaReport { name: f.name, formula: f.text, value: f.value }).collect(),
                 formula_unit: s.doc().is_some_and(|d| !d.formulas.is_empty()).then(|| planck_engine::stats::unit_name(unit)),
+                thresholds: Some(s.alarms()).filter(|a| !a.is_empty()).map(|a| planck_engine::thresholds::export_json(&a)),
                 uncertainties: u.uncertainties(),
             };
             json(&report)
@@ -1460,6 +1533,11 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
     for f in formulas {
         let v = f.value.map_or_else(|| "no value".to_owned(), planck_thermogram::formula::format_value);
         lines.push(format!("formula {} = {}: {v}", f.name, f.text));
+    }
+    for (t, verdicts) in s.alarms() {
+        let each: Vec<String> =
+            verdicts.iter().zip(measurements).filter_map(|(v, m)| v.map(|v| format!("{} {}", m.display_label(), v.id()))).collect();
+        lines.push(format!("alarm {} ({} °C): {}", t.name, t.rule(), each.join(", ")));
     }
     for n in &m.notes {
         lines.push(format!("note: {n}"));

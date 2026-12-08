@@ -272,7 +272,8 @@ are written only when the parameters' uncertainties are given.
   `name,kind,camera,pixels,min_celsius,max_celsius,mean_celsius,`
   `median_celsius,p5_celsius,p95_celsius,std_dev_k,variance_k2`, then `u_min_k,u_max_k,u_mean_k` with uncertainties,
   then `local_emissivity,local_reflected_celsius,local_distance_m` when any measurement has local parameters (empty
-  where it follows the image's) (`docs/measurements.md` says how each is computed). Separated as the temperature CSV (comma, semicolon with a
+  where it follows the image's), then `alarms` when there are alarm thresholds: the names of those the measurement
+  crosses, then those undecided marked `?`, joined with `; ` (`docs/measurements.md` says how each is computed). Separated as the temperature CSV (comma, semicolon with a
   decimal comma, or tab). `kind` is
   `spot`, `box`, `ellipse`, `polygon`, `line` or `polyline`; `camera` is `true` for a measurement as the camera stored it (one
   moved or renamed in planck is one's own); `pixels` is how many temperatures were read (an area's pixels with a
@@ -294,7 +295,10 @@ are written only when the parameters' uncertainties are given.
   `ofB` (`max`, `min`, `mean` or `median`) and `difference` (kelvin, `null` where there is none; `unit` then has
   `difference` too). When there are formulas, `formulas` too, each with `name`, `formula` (its text with the
   measurements' names) and `value` (`null` where there is none), computed with temperatures in the viewer's unit,
-  which `unit.formula` names (`celsius`, `fahrenheit` or `kelvin`). Indented, or
+  which `unit.formula` names (`celsius`, `fahrenheit` or `kelvin`). When there are alarm thresholds,
+  `thresholds` too, each as a saved analysis holds it (`name`, `above` or `below` in °C, `of`, `only`) with
+  `verdicts`, one per measurement: `crossed`, `clear`, `undecided`, `no reading`, or `null` where it does not check
+  that measurement (`unit.threshold` is then `celsius`). Indented, or
   without spaces when that would be 16 MiB or more (traced regions with thousands of corners).
 
 A JSON export never writes over a saved analysis: not the open file's, nor any `….planck.json`, nor through a link

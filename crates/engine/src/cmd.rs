@@ -13,7 +13,7 @@ use planck_thermogram::{Palette, Unit};
 use serde_json::{Map, Value};
 
 use crate::clip::CopyWhat;
-use crate::{NOT_ON_THERMAL, ParamsChange, RegionChange, Session, Steps, TemperatureFormat, differences, formulas};
+use crate::{NOT_ON_THERMAL, ParamsChange, RegionChange, Session, Steps, TemperatureFormat, differences, formulas, thresholds};
 
 /// A command: what it is called, where the viewer offers it, and what it does.
 pub struct CommandSpec {
@@ -94,6 +94,10 @@ fn need_measurement(s: &Session) -> Option<&'static str> {
 
 fn need_difference(s: &Session) -> Option<&'static str> {
     need_file(s).or_else(|| s.doc().is_some_and(|d| d.differences.is_empty()).then_some("There are no differences"))
+}
+
+fn need_threshold(s: &Session) -> Option<&'static str> {
+    need_file(s).or_else(|| s.doc().is_some_and(|d| d.thresholds.is_empty()).then_some("There are no alarms"))
 }
 
 fn need_formula(s: &Session) -> Option<&'static str> {
@@ -342,6 +346,21 @@ fn formula_index(s: &Session, p: &Map<String, Value>) -> Result<usize, String> {
             return Err(match at {
                 Some(n) => format!("the formula at index {i} is {n}, not {}: the list has changed; look again", crate::analysis::short(of)),
                 None => format!("there is no formula at index {i} (looking for {}): the list has changed; look again", crate::analysis::short(of)),
+            });
+        }
+    }
+    Ok(i)
+}
+
+/// The alarm `index` names, checked against `alarm` (its name now, ignoring case) when given.
+fn threshold_index(s: &Session, p: &Map<String, Value>) -> Result<usize, String> {
+    let i = item_index(p)?;
+    if let Some(name) = formulas::given(p, "alarm")? {
+        let at = s.doc().and_then(|d| d.thresholds.get(i)).map(|t| t.name.as_str());
+        if !at.is_some_and(|n| n.to_lowercase() == name.trim().to_lowercase()) {
+            return Err(match at {
+                Some(n) => format!("the alarm at index {i} is {n}, not {}: the list has changed; look again", crate::analysis::short(name)),
+                None => format!("there is no alarm at index {i} (looking for {}): the list has changed; look again", crate::analysis::short(name)),
             });
         }
     }
@@ -864,6 +883,47 @@ static COMMANDS: &[CommandSpec] = &[
         |s, p| {
             let i = formula_index(s, p)?;
             s.remove_formula(i)
+        },
+    ),
+    spec(
+        "measure.addThreshold",
+        "Alarm",
+        "Measure › Add",
+        "above: number | below: number (°C, one of them: the limit, and which side of it raises the alarm), \
+         of?: \"max\" | \"min\" | \"mean\" | \"median\" (default max above, min below), \
+         only?: [measurement (index from 0, or name)] (default: every measurement), name?: string (default T1, T2, …)",
+        &["name", "above", "below", "of", "only"],
+        need_measurement,
+        |s, p| {
+            let c = thresholds::change(s, p)?;
+            s.add_threshold(c)
+        },
+    ),
+    spec(
+        "measure.setThreshold",
+        "Change alarm",
+        "Inspector › Measurements",
+        "index: number (from 0), alarm?: string (its name now, ignoring case: refused unless alarm index has it, so a call \
+         repeated after the list changed can't reach another), name?, above? | below?, of?, only? (as measure.addThreshold; \
+         only: null for every measurement; what is left out stays)",
+        &["index", "alarm", "name", "above", "below", "of", "only"],
+        need_threshold,
+        |s, p| {
+            let i = threshold_index(s, p)?;
+            let c = thresholds::change(s, p)?;
+            s.set_threshold(i, c)
+        },
+    ),
+    spec(
+        "measure.removeThreshold",
+        "Remove alarm",
+        "Inspector › Measurements",
+        "index: number (from 0), alarm?: string (its name now, as for measure.setThreshold)",
+        &["index", "alarm"],
+        need_threshold,
+        |s, p| {
+            let i = threshold_index(s, p)?;
+            s.remove_threshold(i)
         },
     ),
     spec(

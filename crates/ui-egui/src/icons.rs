@@ -37,6 +37,7 @@ pub enum Icon {
     Polyline,
     Difference,
     Formula,
+    Alarm,
     Wand,
     HotSpots,
     ColdSpots,
@@ -75,7 +76,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 56] = [
+    pub const ALL: [Icon; 57] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -98,6 +99,7 @@ impl Icon {
         Icon::Polyline,
         Icon::Difference,
         Icon::Formula,
+        Icon::Alarm,
         Icon::Wand,
         Icon::HotSpots,
         Icon::ColdSpots,
@@ -718,6 +720,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.line(&[(13.4, 3.6), (11.6, 2.4), (9.8, 3.2), (8.8, 7.0), (7.4, 14.4), (6.2, 16.4), (4.2, 16.0)], ACTION, c.line);
             g.line(&[(5.6, 7.6), (11.8, 7.6)], ACTION, c.line);
             g.disc(15.6, 6.4, 1.8, g.hot(), false);
+            g.badge_plus();
+        }
+        Icon::Alarm => {
+            // A temperature bar rising past a limit line: cool below it, hot above it; and "+".
+            g.block(7.0, 8.0, 11.0, 17.5, 0.8, g.heat(0.35));
+            g.block(7.0, 3.0, 11.0, 8.0, 0.8, g.hot());
+            g.outline(&[(7.0, 3.0), (11.0, 3.0), (11.0, 17.5), (7.0, 17.5)], OUTLINE, c.ink);
+            g.line(&[(2.0, 8.0), (16.0, 8.0)], ACTION, c.line);
             g.badge_plus();
         }
         Icon::Wand => {

@@ -287,3 +287,44 @@ moves those below up) cannot reach another; the viewer always gives it. `planck-
 output says the unit in a `formulas: temperatures in …` line and whose `--json` has `formulas` (`name`, `formula`, `value`) and
 `formula_unit` (`crates/thermogram/src/formula.rs`).
 
+## Alarms
+
+An **alarm threshold** is a named limit that measurements are checked against: `above` or `below` a temperature
+(°C), on a measurement's maximum, minimum, mean or median (the maximum by default above, the minimum below; a spot's
+are all its one temperature). It checks every measurement, or the ones chosen. For each measurement it checks, it
+says one of:
+
+- **crossed**: the statistic is past the limit: over it for `above`, under it for `below`;
+- **clear**: it is on the other side, or exactly at the limit;
+- **undecided**: the limit lies within the reading's expanded uncertainty, twice its standard uncertainty (k = 2):
+  `|value − limit| ≤ 2·u`. This happens only where uncertainties are given (`docs/radiometry.md`), and only for the
+  maximum, minimum and mean, which have a propagated uncertainty. The median has none, so it is checked as it is.
+  Where uncertainties are given but a reading's is unknown (a pixel it reads has none, or the parameters move an
+  uncertainty past its range, so it is refused for the file), the maximum, minimum and mean are undecided too;
+- **no reading**: the measurement reads no temperature.
+
+A measurement read with local parameters is checked as it is read, with them. The reading and the limit are
+compared as readings are kept (32-bit floats), so a limit given with a reading's full digits (as the exports and
+`inspect --json` write it) is at that reading, not past it. What is shown is rounded (one decimal) and is not what is
+compared: a reading of 22.04 °C shows as 22.0 °C, and is above a limit of 22. Removing a
+measurement removes the alarms that checked only it; the others keep checking the measurements left (none, after
+the last one). Names are checked as a measurement's
+are, and unique among the alarms (ignoring case); the default is `T1`, `T2`, …. A limit is finite and below 10⁶ °C
+in size. At most 100 alarms. Copying measurements to another image leaves them behind.
+
+In the viewer: **+ Alarm** in the Measurements card (or Measure › **Alarm**) adds one that checks every measurement,
+above the image's hottest temperature (rounded up, plus 1 °C), so the image's own temperatures start clear (a
+measurement with local parameters may read hotter). Its row shows its name (click to rename it) and how many
+measurements cross it, or are undecided ("no reading" when none it checks has a temperature); below it, the statistic, the side, the limit in the
+unit shown, and the measurements it checks (all, or a choice). Its ✕ removes it. A measurement's row shows ▲ for an
+alarm it crosses above, ▼ for one below (in red), or ? for one undecided (in amber), with what each alarm says on
+hover; its label on the image shows the same mark. The colour bar marks each limit in the range with a red line.
+Commands `measure.addThreshold` (`above` or `below`, `of`, `only`, `name`), `measure.setThreshold` (`index`, `alarm`,
+then what changes; `only: null` for every measurement) and `measure.removeThreshold` (`index`, `alarm`). `alarm`, the
+alarm's name now, is optional: given, the call is refused unless the alarm at `index` has that name, as `of` for
+formulas. `planck-cli inspect --alarm "[NAME=]above|below:TEMP[:STAT][@A,B,…]"` (repeatable; the limit in °C,
+measurements by name after the first `@`, the alarm's name before the first `=` ahead of it, so the alarm's name
+cannot hold `@` or `=` there and the measurements' names cannot hold `,`; a malformed one, an empty or invalid name
+included, is a usage error, exit 2), whose text output has an `alarm NAME (RULE °C): …` line and whose `--json` has `thresholds`,
+as the measurements export writes them (`crates/thermogram/src/threshold.rs`).
+
