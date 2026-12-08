@@ -62,7 +62,8 @@ impl Session {
         let e = fits(doc, Emissivities::new(name.to_owned(), image))?;
         let mut text = describe(&e);
         // Pixels with a temperature under the image's emissivity and none under their own: said, not left silent.
-        if let Some(by) = doc.t.with_emissivity_image(&e.image) {
+        // Through the picture's cache, so the picture made next takes it as it is.
+        if let Some(by) = self.by_emissivity(doc, &e) {
             let lost = doc
                 .t
                 .celsius()

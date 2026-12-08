@@ -1604,7 +1604,7 @@ impl Session {
     }
 
     /// The image read with emissivity image `e`, kept while the file, its parameters and `e` stay ([`Session::picture`]).
-    fn by_emissivity(&self, doc: &Doc, e: &emissivity::Emissivities) -> Option<Arc<Thermogram>> {
+    pub(crate) fn by_emissivity(&self, doc: &Doc, e: &emissivity::Emissivities) -> Option<Arc<Thermogram>> {
         let key = (self.generation, radiometry_key(doc.t.metadata.radiometry), e.id);
         if let Some((k, t)) = self.by_emissivity.borrow().as_ref()
             && *k == key
