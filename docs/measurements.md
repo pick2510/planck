@@ -37,9 +37,10 @@ name holding " - " or ending in a statistic's word) is refused. The saved analys
 export's JSON holds them (CSV does not); copying measurements to another image leaves them behind
 (`crates/thermogram/src/difference.rs`).
 
-A **formula** is a named number computed from the measurements' statistics, the file's parameters and the
-formulas above it: a thermal index `(Sp1 - reflected) / (Bx1.max - reflected)`, the mean of several spots
-`avg(Sp1, Sp2, Sp3)`, a spread in per cent `100 * (Bx1.max - Bx1.min) / Bx1.mean`. See [Formulas](#formulas)
+A **formula** is a named number computed from the measurements' statistics and sizes, the file's parameters and
+the formulas above it: a thermal index `(Sp1 - reflected) / (Bx1.max - reflected)`, the mean of several spots
+`avg(Sp1, Sp2, Sp3)`, a spread in per cent `100 * (Bx1.max - Bx1.min) / Bx1.mean`, an area in square metres
+`Bx1.area`. See [Formulas](#formulas)
 below.
 
 Coordinates are thermal pixels, with (0, 0) at the top-left corner of the first pixel. Pixel (i, j) covers
@@ -202,7 +203,7 @@ are clicked.
 
 ## Formulas
 
-A formula's value is computed each time the readings change, with **temperatures in the unit shown**: the
+A formula's value is computed each time the readings or sizes change, with **temperatures in the unit shown**: the
 viewer's unit (Home › Colours), `planck-cli inspect --unit c|f|k` (default `c`), and in the measurements export
 the viewer's unit, named in `unit.formula`. So `Bx1 / Sp1` differs between °C and K, while `Bx1 - Sp1` is a span
 (×1.8 in °F). The value has no unit of its own.
@@ -340,7 +341,8 @@ as the measurements export writes them (`crates/thermogram/src/threshold.rs`).
 
 A measurement's **size on the object** is given in metres: a line's or polyline's length, a region's area (box,
 ellipse, polygon, and the regions the magic wand and hot and cold spots give), and for a spot the width of the one
-pixel under it. It is worked out from the lens's horizontal field of view θ and the distance d to the object: one
+pixel under it (a formula reads a length or area as `NAME.length` or `NAME.area`, see [Formulas](#formulas)). It
+is worked out from the lens's horizontal field of view θ and the distance d to the object: one
 pixel covers
 
     p = 2 · d · tan(θ / 2) / width

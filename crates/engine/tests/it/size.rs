@@ -142,7 +142,30 @@ fn formulas_read_a_measurements_length_and_area() {
     // 90° at 2 m over 100 pixels, 4 cm a pixel: a 10 × 5 px box of 0.08 m², a 50 px line of 2 m.
     s.run("size.set", &json!({ "fov": 90, "distance": 2 })).unwrap();
     assert!(close(value(&s).unwrap(), 0.04), "{:?}", value(&s));
-    // A field of view given otherwise changes it with the size.
+    // Saved by place and read back with its value.
+    s.run("analysis.save", &Value::Null).unwrap();
+    let again = opened(&file);
+    assert_eq!(again.formulas()[0].text, "Box.area / Line.length");
+    assert!(close(value(&again).unwrap(), 0.04));
+    // The field of view back to the file's, which stores none: no size, no value.
     s.run("size.set", &json!({ "fov": null })).unwrap();
     assert_eq!(value(&s), None);
+}
+
+#[test]
+fn a_formulas_size_follows_the_distance_parameter_and_a_measurements_own() {
+    let mut s = opened(&flir());
+    s.run("measure.add", &json!({ "items": [{ "shape": [1, 1, 4, 4], "name": "Near" }, { "shape": [1, 1, 4, 4], "name": "Far" }] })).unwrap();
+    s.run("measure.addFormula", &json!({ "name": "Ratio", "formula": "Far.area / Near.area" })).unwrap();
+    s.run("measure.addFormula", &json!({ "name": "FarArea", "formula": "Far.area" })).unwrap();
+    let values = |s: &planck_engine::Session| s.formulas().iter().map(|f| f.value.unwrap()).collect::<Vec<_>>();
+    assert!(close(values(&s)[0], 1.0), "both at the image's distance");
+    // The distance as a parameter: twice as far, four times the area.
+    let before = values(&s)[1];
+    let d = s.scale().unwrap().unwrap().distance_m;
+    s.run("params.set", &json!({ "distance": d * 2.0 })).unwrap();
+    assert!(close(values(&s)[1], before * 4.0), "{} vs {before}", values(&s)[1]);
+    // Near's own distance, half the image's: a quarter of the area.
+    s.run("measure.setParameters", &json!({ "name": "Near", "distance": d })).unwrap();
+    assert!(close(values(&s)[0], 4.0), "{:?}", values(&s));
 }

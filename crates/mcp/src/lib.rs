@@ -39,7 +39,7 @@ const INSTRUCTIONS: &str = "planck is a viewer for thermograms (thermal images).
 - Every action of the viewer is a command: list_commands finds one (with its parameters and whether it can run now), run_command runs it. Pass only the parameter keys a command lists.\n\
 - inspect gives the open file's format, size, temperature statistics, camera information, every measurement's reading, the differences between them and the formulas' values; temperature_at reads one pixel; profile gives the temperatures along a line or polyline; histogram how a measurement's (or the image's) temperatures are spread.\n\
 - view shows the picture as the viewer would (view mode, palette, range, measurements are not drawn): look after changing it.\n\
-- Temperatures are in °C, except differences (kelvin) and formula values (in inspect's formula_unit, the unit shown, which view.unit changes); pixel coordinates are thermal pixels from the top left.\n\
+- Temperatures are in °C, except differences (kelvin) and formula values (temperatures in inspect's formula_unit, the unit shown, which view.unit changes; .length and .area in m and m²); pixel coordinates are thermal pixels from the top left.\n\
 - planck never writes a thermogram. analysis.save keeps measurements, differences, formulas and parameters in <file>.planck.json beside it; exports write new files.";
 
 /// One MCP session: the planck session it drives and the folders it may use.

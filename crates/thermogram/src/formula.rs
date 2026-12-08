@@ -590,6 +590,17 @@ impl Expr {
         })
     }
 
+    /// Whether it reads a measurement's size (`.length` or `.area`), which is worked out only for formulas that do.
+    pub fn uses_size(&self) -> bool {
+        match self {
+            Expr::Number(_) | Expr::Formula(_) | Expr::Param(_) => false,
+            Expr::Measurement { stat, .. } => matches!(stat, Some(Quantity::Length | Quantity::Area)),
+            Expr::Neg(e) => e.uses_size(),
+            Expr::Binary(_, a, b) => a.uses_size() || b.uses_size(),
+            Expr::Call(_, args) => args.iter().any(Expr::uses_size),
+        }
+    }
+
     /// The formula with its references moved for a measurement or formula taken out of its list: `None` when it uses
     /// the one removed, else the places after it one nearer.
     pub fn after_removal(&self, measurement: Option<usize>, formula: Option<usize>) -> Option<Expr> {

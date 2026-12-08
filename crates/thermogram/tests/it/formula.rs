@@ -346,10 +346,14 @@ fn a_measurements_length_and_area_are_its_size_on_the_object_in_metres() {
     for text in ["Bx1.length", "Li1.area", "Sp1.length", "Sp1.area"] {
         assert_eq!(value(text, &sizes, Unit::Celsius), None, "{text}");
     }
-    // Without a size (no field of view or distance), none either; a line's temperature is still none.
+    // Without a size (no field of view or distance), none either; a line without a reading still has no temperature.
     assert_eq!(value("Bx1.area", &[None, None, None], Unit::Celsius), None);
     assert_eq!(value("Li1.max", &sizes, Unit::Celsius), None);
     // Shown as typed, and named in the refusal of an unknown statistic.
     assert_eq!(Expr::parse("Li1.Length", &scope).unwrap().text_in(&formula::Names::new(&ms, &[]), 0), "Li1.length");
     assert!(Expr::parse("Bx1.perimeter", &scope).unwrap_err().contains("pixels, length or area are"));
+    // Whether it reads a size: anywhere in it, not by a bare name or another statistic.
+    for (text, uses) in [("Li1.length", true), ("abs(-(1 + 2 * Bx1.area))", true), ("Bx1 + Bx1.pixels", false), ("max(1, 2)", false)] {
+        assert_eq!(Expr::parse(text, &scope).unwrap().uses_size(), uses, "{text}");
+    }
 }
