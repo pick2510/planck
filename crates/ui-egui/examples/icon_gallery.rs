@@ -71,6 +71,7 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::ExportPicture, "Picture…"),
             (Icon::ExportTemperatures, "Temperatures…"),
             (Icon::ExportUncertainty, "Uncertainty map…"),
+            (Icon::ExportHumidity, "Surface humidity…"),
             (Icon::ExportMeasurements, "Measurements…"),
             (Icon::Report, "Report…"),
         ],

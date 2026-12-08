@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable, clippy::indexing_slicing)]
 
 pub mod analysis;
+pub mod climate;
 pub mod clip;
 pub mod cmd;
 pub mod differences;
@@ -144,6 +145,8 @@ pub struct Doc {
     pub thresholds: Vec<planck_thermogram::threshold::Threshold>,
     /// The field of view and the distance given by hand for the measurements' size (none to start with).
     pub size: size::SizeSet,
+    /// The inside air given by hand: its dew point and surface humidity (`docs/building.md`).
+    pub climate: Option<planck_thermogram::humidity::Climate>,
     /// The emissivity mask ([`masks`]): regions read with their own parameters, under the measurements' local ones,
     /// giving no readings of their own (none to start with). Each is held as a measurement with parameters.
     pub mask: Vec<Measurement>,
@@ -199,6 +202,7 @@ impl Doc {
             formulas: Vec::new(),
             thresholds: Vec::new(),
             size: size::SizeSet::default(),
+            climate: None,
             mask: Vec::new(),
             notes: String::new(),
             report: None,
@@ -795,11 +799,10 @@ impl Session {
         let mut failed = 0;
         for (path, data) in list.iter() {
             if !planck_thermogram::probe_bytes(&path.to_string_lossy(), data) {
-                // An uncertainty map is passed over, but named for what it is.
-                let why = if plain::is_uncertainty_map(std::io::Cursor::new(&data[..])) {
-                    "planck's uncertainty map (standard uncertainties in kelvin), not temperatures"
-                } else {
-                    "not a thermogram planck reads"
+                // One of planck's maps is passed over, but named for what it is.
+                let why = match plain::map_of(std::io::Cursor::new(&data[..])) {
+                    Some(m) => format!("{}, not temperatures", m.what()),
+                    None => "not a thermogram planck reads".to_owned(),
                 };
                 first_error.get_or_insert_with(|| format!("{}: {why}", path.display()));
                 continue;

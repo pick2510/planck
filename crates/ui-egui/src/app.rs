@@ -90,6 +90,8 @@ enum Export {
     Temperatures,
     /// Each pixel's propagated uncertainty (TIFF in kelvin).
     Uncertainty,
+    /// Each pixel's surface humidity with the inside climate (TIFF or CSV, per cent).
+    Humidity,
     /// The measurements' statistics (CSV or JSON).
     Measurements,
     /// The report page (PNG or JPEG).
@@ -181,6 +183,7 @@ pub struct App {
     canvas_rect: Option<Rect>,
     temperature_format: ExportFormat,
     measurements_format: ExportFormat,
+    humidity_format: ExportFormat,
     csv_separator: CsvSeparator,
     /// Leaving a file whose analysis has changes not saved: what was asked, held while the window asks what to do.
     leave: Option<Leave>,
@@ -287,6 +290,8 @@ enum ExportFormat {
     Render(RenderFormat),
     Temperatures(TemperatureFormat),
     Uncertainty,
+    /// The surface humidity map: TIFF, or CSV with its separator.
+    Humidity(Option<CsvSeparator>),
     Measurements(StatsFormat),
     Report(RenderFormat),
 }
@@ -301,6 +306,8 @@ impl ExportFormat {
             ExportFormat::Temperatures(TemperatureFormat::Png16) => (format!("{stem}.png"), &["png"]),
             ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => (format!("{stem}.csv"), &["csv"]),
             ExportFormat::Uncertainty => (format!("{stem}-uncertainty.tiff"), &["tiff", "tif"]),
+            ExportFormat::Humidity(None) => (format!("{stem}-surface-humidity.tiff"), &["tiff", "tif"]),
+            ExportFormat::Humidity(Some(_)) => (format!("{stem}-surface-humidity.csv"), &["csv"]),
             ExportFormat::Measurements(StatsFormat::Csv(_)) => (format!("{stem}-measurements.csv"), &["csv"]),
             ExportFormat::Measurements(StatsFormat::Json) => (format!("{stem}-measurements.json"), &["json"]),
             ExportFormat::Report(RenderFormat::Png) => (format!("{stem}-report.png"), &["png"]),
@@ -317,6 +324,8 @@ impl ExportFormat {
             ExportFormat::Temperatures(TemperatureFormat::Png16) => "0.01 K steps, up to 382 °C; small files",
             ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => "Exact; one image row per line, no header",
             ExportFormat::Uncertainty => "Each pixel's standard uncertainty (k = 1); never opened as temperatures",
+            ExportFormat::Humidity(None) => "Exact; never opened as temperatures",
+            ExportFormat::Humidity(Some(_)) => "Exact; one image row per line, no header",
             ExportFormat::Measurements(StatsFormat::Csv(_)) => "One row per measurement: pixels, min, max, mean",
             ExportFormat::Measurements(StatsFormat::Json) => "The same, with shapes and parameters; for programs",
             ExportFormat::Report(RenderFormat::Png) => "Lossless, at the page's dpi; sharp text",
@@ -348,6 +357,8 @@ impl ExportFormat {
             ExportFormat::Temperatures(TemperatureFormat::Png16) => "PNG, centikelvin (16-bit)",
             ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => "CSV, °C (text, for spreadsheets)",
             ExportFormat::Uncertainty => "TIFF, kelvin (32-bit float)",
+            ExportFormat::Humidity(None) => "TIFF, per cent (32-bit float)",
+            ExportFormat::Humidity(Some(_)) => "CSV, per cent (text, for spreadsheets)",
             ExportFormat::Measurements(StatsFormat::Csv(_)) => "CSV, °C (text, for spreadsheets)",
             ExportFormat::Measurements(StatsFormat::Json) => "JSON, °C",
             ExportFormat::Report(RenderFormat::Png) => "PNG image",
@@ -357,7 +368,10 @@ impl ExportFormat {
 
     /// A CSV format, whose separator is chosen under it.
     fn is_csv(self) -> bool {
-        matches!(self, ExportFormat::Temperatures(TemperatureFormat::Csv(_)) | ExportFormat::Measurements(StatsFormat::Csv(_)))
+        matches!(
+            self,
+            ExportFormat::Temperatures(TemperatureFormat::Csv(_)) | ExportFormat::Measurements(StatsFormat::Csv(_)) | ExportFormat::Humidity(Some(_))
+        )
     }
 
     /// The format with this separator, if it is CSV.
@@ -365,6 +379,7 @@ impl ExportFormat {
         match self {
             ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => ExportFormat::Temperatures(TemperatureFormat::Csv(sep)),
             ExportFormat::Measurements(StatsFormat::Csv(_)) => ExportFormat::Measurements(StatsFormat::Csv(sep)),
+            ExportFormat::Humidity(Some(_)) => ExportFormat::Humidity(Some(sep)),
             f => f,
         }
     }
@@ -387,6 +402,7 @@ fn export_formats(what: Export) -> &'static [ExportFormat] {
             ExportFormat::Temperatures(TemperatureFormat::Csv(CsvSeparator::Comma)),
         ],
         Export::Uncertainty => &[ExportFormat::Uncertainty],
+        Export::Humidity => &[ExportFormat::Humidity(None), ExportFormat::Humidity(Some(CsvSeparator::Comma))],
         Export::Measurements => &[ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)), ExportFormat::Measurements(StatsFormat::Json)],
         Export::Report => &[ExportFormat::Report(RenderFormat::Png), ExportFormat::Report(RenderFormat::Jpeg)],
     }
@@ -399,12 +415,13 @@ enum Card {
     Measurements,
     Histogram,
     Parameters,
+    Climate,
     Camera,
     Notes,
 }
 
 impl Card {
-    const ALL: [Card; 6] = [Card::Image, Card::Measurements, Card::Histogram, Card::Parameters, Card::Camera, Card::Notes];
+    const ALL: [Card; 7] = [Card::Image, Card::Measurements, Card::Histogram, Card::Parameters, Card::Climate, Card::Camera, Card::Notes];
 
     fn label(self) -> &'static str {
         match self {
@@ -412,6 +429,7 @@ impl Card {
             Card::Measurements => "Measurements",
             Card::Histogram => "Histogram",
             Card::Parameters => "Parameters",
+            Card::Climate => "Climate",
             Card::Camera => "Camera",
             Card::Notes => "Notes",
         }
@@ -460,7 +478,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         "ui.card",
         "Show a card of the inspector",
         None,
-        "card: \"image\" | \"measurements\" | \"histogram\" | \"parameters\" | \"camera\" | \"notes\", on?: bool (default: toggle; saved)",
+        "card: \"image\" | \"measurements\" | \"histogram\" | \"parameters\" | \"climate\" | \"camera\" | \"notes\", on?: bool (default: toggle; saved)",
     ),
     ui_cmd("ui.fit", "Fit the picture to the window", Some("F"), ""),
     ui_cmd("ui.zoomIn", "Zoom in", Some("Plus"), ""),
@@ -622,6 +640,7 @@ impl App {
             canvas_rect: None,
             temperature_format: ExportFormat::Temperatures(TemperatureFormat::Tiff),
             measurements_format: ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)),
+            humidity_format: ExportFormat::Humidity(None),
             csv_separator: CsvSeparator::default(),
             leave: None,
             leaving: false,
@@ -755,9 +774,10 @@ impl App {
                 self.save_pref(Pref::Uncertainty)
             }
             "ui.card" => {
-                let name = p.get("card").and_then(Value::as_str).ok_or("card: image, measurements, histogram, parameters, camera or notes")?;
+                let name =
+                    p.get("card").and_then(Value::as_str).ok_or("card: image, measurements, histogram, parameters, climate, camera or notes")?;
                 let card = Card::parse(name)
-                    .ok_or_else(|| format!("unknown card {name:?} (image, measurements, histogram, parameters, camera or notes)"))?;
+                    .ok_or_else(|| format!("unknown card {name:?} (image, measurements, histogram, parameters, climate, camera or notes)"))?;
                 let on = on(!self.hidden_cards.contains(&card))?;
                 self.set_card(card, on)
             }
@@ -1624,6 +1644,7 @@ impl App {
             ExportFormat::Render(_) => self.session.export_render(path),
             ExportFormat::Temperatures(f) => self.session.export_temperatures(path, Some(f)),
             ExportFormat::Uncertainty => self.session.export_uncertainty(path),
+            ExportFormat::Humidity(sep) => self.session.export_surface_humidity(path, sep),
             ExportFormat::Measurements(f) => self.session.export_measurements(path, Some(f)),
             ExportFormat::Report(_) => self.session.export_report(path),
         };
@@ -2001,6 +2022,7 @@ impl App {
             ExportFormat::Render(f) => self.session.render_bytes(f),
             ExportFormat::Temperatures(f) => self.session.temperatures_bytes(f),
             ExportFormat::Uncertainty => self.session.uncertainty_bytes(),
+            ExportFormat::Humidity(sep) => self.session.surface_humidity_bytes(sep),
             ExportFormat::Measurements(f) => self.session.measurements_bytes(f),
             ExportFormat::Report(f) => self.session.report_bytes(f),
         };
@@ -2554,7 +2576,9 @@ impl App {
                     (None, Some(n)) => format!(" · mask {n}"),
                     (None, None) => self.session.emissivity_image_at(px, py).map(|e| format!(" · emissivity image {e:.3}")).unwrap_or_default(),
                 };
-                self.cursor_reading = Some(format!("{label} at {px}, {py}{local}"));
+                // The inside air's humidity at this surface, with a climate given.
+                let humidity = self.session.surface_humidity_at(px, py).map(|h| format!(" · surface RH {h:.0} %")).unwrap_or_default();
+                self.cursor_reading = Some(format!("{label} at {px}, {py}{local}{humidity}"));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
         }

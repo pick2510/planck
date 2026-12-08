@@ -6,8 +6,9 @@
 //!   from 0 K to 655.35 K (382.2 °C). Pixels without a temperature, or outside that span, are written as 0
 //!   and read back as no temperature.
 //!
-//! planck's uncertainty map is a 32-bit float TIFF too, in kelvin, marked as such in its ImageDescription tag
-//! ([`UNCERTAINTY_DESCRIPTION`]); [`read_tiff`] refuses it, so it is never taken for temperatures.
+//! planck's maps of other quantities are 32-bit float TIFFs too, each marked in its ImageDescription tag
+//! ([`Map`]): the uncertainty map in kelvin and the surface humidity map in per cent. [`read_tiff`] refuses them, so
+//! they are never taken for temperatures.
 
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -26,20 +27,57 @@ fn tiff_err(e: impl std::fmt::Display) -> Error {
 
 /// The ImageDescription of planck's uncertainty map.
 pub const UNCERTAINTY_DESCRIPTION: &str = "planck uncertainty map: standard uncertainty (k = 1) in kelvin, not temperatures";
+/// The ImageDescription of planck's surface humidity map.
+pub const HUMIDITY_DESCRIPTION: &str =
+    "planck surface humidity map: the inside air's relative humidity at each surface in per cent, not temperatures";
 
-/// Whether a TIFF is planck's uncertainty map: its first directory's ImageDescription starts with
-/// [`UNCERTAINTY_DESCRIPTION`], followed by nothing or a NUL. Reads the header, that directory's entries and at most
-/// the marker's length and one byte of the description, whatever length the file claims for it.
-pub fn is_uncertainty_map<R: Read + Seek>(mut r: R) -> bool {
+/// One of planck's maps of a quantity other than temperature, as a TIFF of 32-bit floats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Map {
+    /// Standard uncertainties (k = 1), kelvin.
+    Uncertainty,
+    /// The inside air's relative humidity at each pixel's surface, per cent.
+    SurfaceHumidity,
+}
+
+impl Map {
+    pub const ALL: [Map; 2] = [Map::Uncertainty, Map::SurfaceHumidity];
+
+    /// The ImageDescription marking it.
+    pub fn description(self) -> &'static str {
+        match self {
+            Map::Uncertainty => UNCERTAINTY_DESCRIPTION,
+            Map::SurfaceHumidity => HUMIDITY_DESCRIPTION,
+        }
+    }
+
+    /// What it holds, for a refusal: "planck's uncertainty map (standard uncertainties in kelvin)".
+    pub fn what(self) -> &'static str {
+        match self {
+            Map::Uncertainty => "planck's uncertainty map (standard uncertainties in kelvin)",
+            Map::SurfaceHumidity => "planck's surface humidity map (relative humidities in per cent)",
+        }
+    }
+}
+
+/// Whether a TIFF is planck's uncertainty map ([`map_of`]).
+pub fn is_uncertainty_map<R: Read + Seek>(r: R) -> bool {
+    map_of(r) == Some(Map::Uncertainty)
+}
+
+/// Which of planck's maps a TIFF is: its first directory's ImageDescription starts with the map's
+/// [`Map::description`], followed by nothing or a NUL. Reads the header, that directory's entries and, for each map,
+/// at most its marker's length and one byte of the description, whatever length the file claims for it.
+pub fn map_of<R: Read + Seek>(mut r: R) -> Option<Map> {
     let mut read = |at: u64, buf: &mut [u8]| r.seek(SeekFrom::Start(at)).and_then(|_| r.read_exact(buf)).is_ok();
     let mut head = [0u8; 8];
     if !read(0, &mut head) {
-        return false;
+        return None;
     }
     let little = match head.get(..4) {
         Some(b"II*\0") => true,
         Some(b"MM\0*") => false,
-        _ => return false,
+        _ => return None,
     };
     let u16_at = |b: &[u8], i: usize| {
         b.get(i..i + 2).and_then(|s| <[u8; 2]>::try_from(s).ok()).map(|s| if little { u16::from_le_bytes(s) } else { u16::from_be_bytes(s) })
@@ -47,31 +85,35 @@ pub fn is_uncertainty_map<R: Read + Seek>(mut r: R) -> bool {
     let u32_at = |b: &[u8], i: usize| {
         b.get(i..i + 4).and_then(|s| <[u8; 4]>::try_from(s).ok()).map(|s| if little { u32::from_le_bytes(s) } else { u32::from_be_bytes(s) })
     };
-    let Some(ifd) = u32_at(&head, 4).map(u64::from) else { return false };
+    let ifd = u32_at(&head, 4).map(u64::from)?;
     let mut n = [0u8; 2];
     if !read(ifd, &mut n) {
-        return false;
+        return None;
     }
-    let marker = UNCERTAINTY_DESCRIPTION.as_bytes();
     // The directory's entries in one read (at most 65 535 × 12 bytes).
     let mut entries = vec![0u8; 12 * usize::from(u16_at(&n, 0).unwrap_or(0))];
     if !read(ifd + 2, &mut entries) {
-        return false;
+        return None;
     }
     for e in entries.as_chunks::<12>().0 {
         // ImageDescription (270), ASCII (2).
         if u16_at(e, 0) != Some(270) || u16_at(e, 2) != Some(2) {
             continue;
         }
-        let (Some(count), Some(at)) = (u32_at(e, 4).map(u64::from), u32_at(e, 8).map(u64::from)) else { return false };
-        let len = marker.len() as u64;
-        if count < len {
-            return false;
-        }
-        let mut found = vec![0u8; marker.len() + usize::from(count > len)];
-        return read(at, &mut found) && found.starts_with(marker) && found.get(marker.len()).is_none_or(|&b| b == 0);
+        let (count, at) = (u32_at(e, 4).map(u64::from)?, u32_at(e, 8).map(u64::from)?);
+        // Each marker against as much of the description as it and the byte after it, or all of a shorter one
+        // (which the file must hold).
+        return Map::ALL.into_iter().find(|m| {
+            let marker = m.description().as_bytes();
+            let len = marker.len() as u64;
+            if count < len {
+                return false;
+            }
+            let mut found = vec![0u8; marker.len() + usize::from(count > len)];
+            read(at, &mut found) && found.starts_with(marker) && found.get(marker.len()).is_none_or(|&b| b == 0)
+        });
     }
-    false
+    None
 }
 
 /// Reads a single-band TIFF of temperatures; planck's uncertainty map is refused.
@@ -89,13 +131,10 @@ fn decode_tiff(data: &[u8], uncertainty: bool) -> Result<Thermogram> {
     let mut limits = Limits::default();
     limits.decoding_buffer_size = usize::try_from(MAX_FILE_LEN).unwrap_or(usize::MAX);
     let mut decoder = Decoder::new(Cursor::new(data)).map_err(tiff_err)?.with_limits(limits);
-    let is_uncertainty = is_uncertainty_map(Cursor::new(data));
-    if is_uncertainty != uncertainty {
-        return Err(Error::NotThermal(if is_uncertainty {
-            "this TIFF is planck's uncertainty map (standard uncertainties in kelvin), not temperatures".to_owned()
-        } else {
-            "this TIFF is not planck's uncertainty map".to_owned()
-        }));
+    match (map_of(Cursor::new(data)), uncertainty) {
+        (Some(Map::Uncertainty), true) | (None, false) => {}
+        (Some(m), false) => return Err(Error::NotThermal(format!("this TIFF is {}, not temperatures", m.what()))),
+        (_, true) => return Err(Error::NotThermal("this TIFF is not planck's uncertainty map".to_owned())),
     }
     let (w, h) = decoder.dimensions().map_err(tiff_err)?;
     let (width, height) = (crate::bytes::us(w), crate::bytes::us(h));
@@ -208,7 +247,7 @@ pub fn csv_bytes(t: &Thermogram, separator: CsvSeparator) -> Result<Vec<u8>> {
     use std::fmt::Write;
     let w = t.width();
     let cap = usize::try_from(crate::MAX_FILE_LEN).unwrap_or(usize::MAX);
-    let too_large = || Error::Unsupported(format!("the temperatures as CSV would be larger than {} MiB", crate::MAX_FILE_LEN >> 20));
+    let too_large = || Error::Unsupported(format!("the values as CSV would be larger than {} MiB", crate::MAX_FILE_LEN >> 20));
     // About 11 bytes a value with its separator; more for unusual values (up to 49), found as it goes. Grown only
     // by fallible reservations, and checked at every value, so a hostile image (one row of millions of pixels, say)
     // ends in an error, not in memory running out.
@@ -257,12 +296,18 @@ pub fn csv_bytes(t: &Thermogram, separator: CsvSeparator) -> Result<Vec<u8>> {
 /// The bytes of an uncertainty map: `t`'s values (standard uncertainties in kelvin) as a 32-bit float TIFF, marked
 /// with [`UNCERTAINTY_DESCRIPTION`].
 pub fn uncertainty_tiff_bytes(t: &Thermogram) -> Result<Vec<u8>> {
+    map_tiff_bytes(t, Map::Uncertainty)
+}
+
+/// The bytes of one of planck's maps: `t`'s values as a 32-bit float TIFF, marked with the map's
+/// [`Map::description`].
+pub fn map_tiff_bytes(t: &Thermogram, map: Map) -> Result<Vec<u8>> {
     let (w, h) = dims(t)?;
-    let err = |e: tiff::TiffError| Error::Image(format!("cannot encode the uncertainty map: {e}"));
+    let err = |e: tiff::TiffError| Error::Image(format!("cannot encode the map: {e}"));
     let mut out = std::io::Cursor::new(Vec::new());
     let mut enc = TiffEncoder::new(&mut out).map_err(err)?;
     let mut image = enc.new_image::<colortype::Gray32Float>(w, h).map_err(err)?;
-    image.encoder().write_tag(Tag::ImageDescription, UNCERTAINTY_DESCRIPTION).map_err(err)?;
+    image.encoder().write_tag(Tag::ImageDescription, map.description()).map_err(err)?;
     image.write_data(t.celsius()).map_err(err)?;
     Ok(out.into_inner())
 }

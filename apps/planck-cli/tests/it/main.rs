@@ -1188,6 +1188,26 @@ fn mcp_needs_both_roots_and_speaks_only_the_protocol_on_stdout() {
 }
 
 #[test]
+fn the_saved_inside_climate_gives_inspect_and_at_the_surface_humidity() {
+    let file = thermal_png();
+    let ok = |o: &Output| {
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    ok(&cli(&["run", &file, "--cmd", r#"climate.set={"air":20,"humidity":50}"#, "--cmd", "analysis.save"]));
+    let text = ok(&cli(&["inspect", &file]));
+    assert!(text.contains("inside climate: 20 °C, 50 %, dew point 9.3 °C"), "{text}");
+    let v: serde_json::Value = serde_json::from_str(&ok(&cli(&["inspect", &file, "--json"]))).unwrap();
+    assert_eq!(v["climate"]["air"], 20.0);
+    assert!((v["climate"]["dewPoint"].as_f64().unwrap() - 9.26).abs() < 0.05);
+    let at = ok(&cli(&["at", &file, "5", "1"]));
+    assert!(at.contains("surface humidity") && at.contains("% with the inside climate"), "{at}");
+    let v: serde_json::Value = serde_json::from_str(&ok(&cli(&["at", &file, "5", "1", "--json"]))).unwrap();
+    assert!(v["surface_humidity"].as_f64().is_some(), "{v}");
+    assert!(!ok(&cli(&["at", &file, "5", "1", "--no-analysis"])).contains("surface humidity"));
+}
+
+#[test]
 fn report_saves_the_page_on_the_paper_asked_and_refuses_bad_flags() {
     let input = thermal_png();
     for (extra, size) in [

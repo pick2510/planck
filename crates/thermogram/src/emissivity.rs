@@ -101,8 +101,8 @@ fn sized(found: (usize, usize), wanted: (usize, usize)) -> Result<()> {
 
 fn read_tiff(data: &[u8], size: (usize, usize)) -> Result<EmissivityImage> {
     let err = |e: tiff::TiffError| Error::Image(format!("TIFF: {e}"));
-    if crate::plain::is_uncertainty_map(Cursor::new(data)) {
-        return Err(Error::NotThermal("this TIFF is planck's uncertainty map, not emissivities".to_owned()));
+    if let Some(m) = crate::plain::map_of(Cursor::new(data)) {
+        return Err(Error::NotThermal(format!("this TIFF is {}, not emissivities", m.what())));
     }
     let mut limits = Limits::default();
     limits.decoding_buffer_size = usize::try_from(MAX_FILE_LEN).unwrap_or(usize::MAX);

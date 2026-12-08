@@ -87,7 +87,7 @@ impl Session {
             Vec::new()
         };
         let parameters = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric());
-        let x = Inputs { readings: &readings, sizes: &sizes, parameters: parameters.as_ref(), unit: self.view.unit };
+        let x = Inputs { readings: &readings, sizes: &sizes, parameters: parameters.as_ref(), climate: doc.climate.as_ref(), unit: self.view.unit };
         let values = formula::values(&doc.formulas, &x);
         let texts = texts(&doc.measurements, &doc.formulas);
         doc.formulas.iter().zip(texts).zip(values).map(|((f, text), value)| Shown { name: f.name.clone(), text, value }).collect()
@@ -188,7 +188,8 @@ pub(crate) fn from_json(v: Option<&Value>, measurements: &[Measurement]) -> Resu
         let fs = names(&out);
         let name = o.get("name").and_then(Value::as_str).ok_or("formulas: each has a name")?;
         // A measurement added since may share the name: the formula is shown by place then, not refused.
-        let name = formula::check_formula_name(name, fs.len(), &fs, &[]).map_err(|e| format!("formulas: {e}"))?;
+        // A parameter's name is kept: one saved before it became a parameter's (as `dewPoint`) still opens.
+        let name = formula::check_saved_formula_name(name, fs.len(), &fs, &[]).map_err(|e| format!("formulas: {e}"))?;
         let text = o.get("formula").and_then(Value::as_str).ok_or_else(|| format!("formulas: {} has no formula", short(&name)))?;
         // Saved by places (`m[i]`, `f[i]`), which outlast renames; names are read too, for an analysis written by hand.
         let places = Scope { measurements: &ms, formulas: &fs, names: Some(&index) };

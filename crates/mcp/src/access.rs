@@ -198,6 +198,7 @@ pub fn files(id: &str) -> Option<Files> {
         "export.render"
         | "export.temperatures"
         | "export.uncertainty"
+        | "export.surfaceHumidity"
         | "export.measurements"
         | "measure.saveProfile"
         | "export.report"

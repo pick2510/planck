@@ -71,6 +71,7 @@ pub(crate) struct Snapshot {
     formulas: Vec<Formula>,
     thresholds: Vec<Threshold>,
     size: crate::size::SizeSet,
+    climate: Option<planck_thermogram::humidity::Climate>,
     mask: Vec<Measurement>,
     notes: String,
     report: Option<crate::report::Layout>,
@@ -324,6 +325,7 @@ pub mod keys {
         ("formula", FORMULA),
         ("threshold", THRESHOLD),
         ("size", SIZE),
+        ("climate", CLIMATE),
         ("mask region", MASK),
         ("report", REPORT),
         ("report block", REPORT_BLOCK),
@@ -343,6 +345,7 @@ pub mod keys {
         "formulas",
         "thresholds",
         "size",
+        "climate",
         "mask",
         "notes",
         "report",
@@ -370,6 +373,8 @@ pub mod keys {
     pub const THRESHOLD: &[&str] = &["name", "above", "below", "of", "only"];
     /// `size`: the field of view (°) and the object distance (m) given by hand for the measurements' size.
     pub const SIZE: &[&str] = &["fov", "distance"];
+    /// `climate`: the inside air given by hand, its temperature (°C) and relative humidity (%).
+    pub const CLIMATE: &[&str] = &["air", "humidity"];
     /// Each of `mask` (its `parameters` as a measurement's).
     pub const MASK: &[&str] = &["name", "shape", "parameters"];
     /// `report`: the report page's layout (`docs/report.md`).
@@ -399,6 +404,7 @@ struct Parsed {
     formulas: Vec<Formula>,
     thresholds: Vec<Threshold>,
     size: crate::size::SizeSet,
+    climate: Option<planck_thermogram::humidity::Climate>,
     mask: Vec<Measurement>,
     notes: String,
     report: Option<crate::report::Layout>,
@@ -484,6 +490,9 @@ impl Session {
         }
         if let Some(size) = crate::size::to_json(&doc.size) {
             core.insert("size".to_owned(), size);
+        }
+        if let Some(c) = &doc.climate {
+            core.insert("climate".to_owned(), crate::climate::to_json(c));
         }
         if !doc.mask.is_empty() {
             core.insert("mask".to_owned(), crate::masks::to_json(&doc.mask));
@@ -795,6 +804,7 @@ impl Session {
             formulas: doc.formulas.clone(),
             thresholds: doc.thresholds.clone(),
             size: doc.size,
+            climate: doc.climate,
             mask: doc.mask.clone(),
             notes: doc.notes.clone(),
             report: doc.report.clone(),
@@ -833,6 +843,7 @@ impl Session {
             doc.formulas = s.formulas;
             doc.thresholds = s.thresholds;
             doc.size = s.size;
+            doc.climate = s.climate;
             doc.mask = s.mask;
             doc.notes = s.notes;
             doc.report = s.report;
@@ -1028,6 +1039,7 @@ impl Session {
         let formulas = crate::formulas::from_json(o.get("formulas"), &measurements)?;
         let thresholds = crate::thresholds::from_json(o.get("thresholds"), measurements.len())?;
         let size = crate::size::from_json(o.get("size"), doc)?;
+        let climate = crate::climate::from_json(o.get("climate"))?;
         let mask = crate::masks::from_json(self, o.get("mask"))?;
         let notes = crate::report::notes_from_json(o.get("notes"))?;
         let report = crate::report::layout_from_json(o.get("report"))?;
@@ -1047,6 +1059,7 @@ impl Session {
             formulas,
             thresholds,
             size,
+            climate,
             mask,
             notes,
             report,
@@ -1107,6 +1120,7 @@ impl Session {
             doc.formulas = p.formulas;
             doc.thresholds = p.thresholds;
             doc.size = p.size;
+            doc.climate = p.climate;
             doc.mask = p.mask;
             doc.notes = p.notes;
             doc.report = p.report;
