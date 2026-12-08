@@ -3330,7 +3330,9 @@ fn a_selected_measurement_is_made_a_mask_region_and_its_emissivity_typed() {
     settle(&mut h);
     h.state_mut().command("ui.card", &json!({ "card": "image", "on": false })).unwrap();
     h.state_mut().command("ui.card", &json!({ "card": "histogram", "on": false })).unwrap();
-    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [10, 35, 25, 15], "name": "Pipe" }] })).unwrap();
+    h.state_mut()
+        .command("measure.add", &json!({ "items": [{ "shape": [10, 35, 25, 15], "name": "Pipe" }, { "shape": [50, 5, 8, 8], "name": "Wall" }] }))
+        .unwrap();
     h.get_by_role_and_label(Role::Tab, "Measure").click();
     h.run_steps(2);
     h.get_by_label("Pipe").click();
@@ -3348,7 +3350,8 @@ fn a_selected_measurement_is_made_a_mask_region_and_its_emissivity_typed() {
     h.get_by_label("Make Pipe a mask region").click();
     h.run_steps(3);
     let doc = h.state().session().doc().unwrap();
-    assert!(doc.measurements.is_empty(), "the measurement became the region: {}", h.state().session().status);
+    assert_eq!(doc.measurements.len(), 1, "the measurement became the region: {}", h.state().session().status);
+    assert_eq!(h.state().selected(), None, "nothing selected, not Wall in its place");
     assert_eq!((doc.mask[0].label.as_str(), doc.mask[0].parameters.unwrap().emissivity), ("Pipe", Some(file_e)));
     // Typed: the picture under it read with it.
     let before = h.state().session().temperature_at(20, 40).unwrap();

@@ -836,7 +836,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "mask.add",
         "Add mask regions",
-        "Inspector › Mask",
+        "Inspector › Parameters › Mask",
         "items: [{shape: a box, ellipse or polygon as measure.add's, name?: string (default M1, M2, …), parameters: \
          {emissivity?, reflected? (°C), distance? (m)} (at least one that changes something)}]",
         &["items"],
@@ -865,7 +865,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "mask.fromMeasurement",
         "Make mask",
-        "Inspector › Mask",
+        "Inspector › Parameters › Mask",
         "index?: number | name?: string (a box, ellipse or polygon measurement), emissivity?, reflected? (°C), distance? \
          (m) (over its local parameters; without any, the image's emissivity), keep?: boolean (default false: the \
          measurement becomes the mask region)",
@@ -880,7 +880,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "mask.set",
         "Change mask region",
-        "Inspector › Mask",
+        "Inspector › Parameters › Mask",
         "index?: number | name?: string, to?: string (a new name), shape?: as mask.add's, emissivity?, reflected? (°C), \
          distance? (m): numbers, each null to follow the image's again (what is left out stays)",
         &["index", "name", "to", "shape", "emissivity", "reflected", "distance"],
@@ -896,10 +896,18 @@ static COMMANDS: &[CommandSpec] = &[
             s.set_mask(i, to, shape, &change)
         },
     ),
-    spec("mask.remove", "Remove mask region", "Inspector › Mask", "index?: number | name?: string", &["index", "name"], need_mask, |s, p| {
-        let i = mask_target(s, p)?;
-        s.remove_mask(i)
-    }),
+    spec(
+        "mask.remove",
+        "Remove mask region",
+        "Inspector › Parameters › Mask",
+        "index?: number | name?: string",
+        &["index", "name"],
+        need_mask,
+        |s, p| {
+            let i = mask_target(s, p)?;
+            s.remove_mask(i)
+        },
+    ),
     spec(
         "measure.addDifference",
         "Difference",

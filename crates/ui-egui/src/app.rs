@@ -1024,8 +1024,9 @@ impl App {
         if id == "analysis.save" && self.browser && params.get("path").is_none_or(Value::is_null) {
             return self.download_analysis().map(|()| String::new());
         }
-        // Which one goes, resolved as the engine resolves it.
-        let removing = (id == "measure.remove").then(|| planck_engine::cmd::measurement_target(&self.session, params).ok()).flatten();
+        // Which one goes, resolved as the engine resolves it (a measurement made a mask region goes too, unless kept).
+        let goes = id == "measure.remove" || (id == "mask.fromMeasurement" && params.get("keep").and_then(Value::as_bool) != Some(true));
+        let removing = goes.then(|| planck_engine::cmd::measurement_target(&self.session, params).ok()).flatten();
         let colours_before = self.session.view().colours;
         let transparent_before = (self.session.view().below, self.session.view().above);
         let r = self.session.run(id, params);

@@ -176,3 +176,13 @@ fn a_saved_mask_that_does_not_fit_is_refused() {
     std::fs::write(&sidecar, serde_json::to_vec(&v).unwrap()).unwrap();
     assert!(opened(&path).doc().unwrap().mask.is_empty(), "an unknown key");
 }
+
+#[test]
+fn a_distance_that_changes_nothing_is_left_behind() {
+    let dir = temp_dir("mask-from-distance");
+    let mut s = opened(&file(&dir, "wall.jpg"));
+    s.run("measure.add", &json!({ "items": [{ "shape": [2, 2, 5, 5], "name": "Far", "parameters": { "distance": 5 } }] })).unwrap();
+    s.run("mask.fromMeasurement", &json!({ "name": "Far" })).unwrap();
+    let p = s.doc().unwrap().mask[0].parameters.unwrap();
+    assert_eq!((p.distance_m, p.emissivity.is_some()), (None, true));
+}

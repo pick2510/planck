@@ -96,6 +96,10 @@ impl Session {
         let m = doc.measurements.get(index).ok_or_else(|| format!("no measurement {}", index.saturating_add(1)))?.clone();
         let r = radiometry(self)?;
         let mut parameters = m.parameters.unwrap_or_default();
+        // A distance that changes nothing in this file (no atmosphere model) isn't taken: the mask would refuse it.
+        if !r.models_atmosphere() {
+            parameters.distance_m = None;
+        }
         // Something that acts: the image's emissivity, where none is given and the measurement has none.
         if change.emissivity.is_none() && parameters.emissivity.is_none() && !crate::acts(&parameters, &r) {
             parameters.emissivity = Some(r.emissivity);
