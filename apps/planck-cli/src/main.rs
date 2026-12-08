@@ -1113,7 +1113,7 @@ fn run(command: Command) -> Result<String, String> {
                     #[serde(skip_serializing_if = "Option::is_none")]
                     uncertainty: Option<Option<Budget>>,
                     /// The measurement whose local parameters read this pixel (the one listed last where several
-                    /// cover it); absent where the file's do.
+                    /// cover it); absent where the image's parameters read it.
                     #[serde(skip_serializing_if = "Option::is_none")]
                     local_parameters_of: Option<String>,
                 }
