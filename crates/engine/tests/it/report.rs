@@ -322,3 +322,57 @@ fn templates_are_never_written_over_the_thermogram_or_read_from_what_is_not_one(
         }
     }
 }
+
+#[test]
+fn a_reversed_range_keeps_the_hottest_at_the_top_of_a_vertical_bar() {
+    let mut s = opened(&flir());
+    s.run("report.set", &json!({ "layout": { "blocks": [{ "kind": "colourBar", "at": [20, 20, 20, 150] }] } })).unwrap();
+    let ends = |s: &mut Session| {
+        let img = page(s);
+        // The bar's middle, near its top and its bottom.
+        (at(&img, 22.0, 23.0), at(&img, 22.0, 167.0))
+    };
+    s.run("range.set", &json!({ "low": 20, "high": 40 })).unwrap();
+    let (top, bottom) = ends(&mut s);
+    assert_ne!(top, bottom);
+    // High to low: 40 °C is still at the top, in the colour the reversed palette gives it (the low end's).
+    s.run("range.set", &json!({ "low": 40, "high": 20 })).unwrap();
+    let (rtop, rbottom) = ends(&mut s);
+    // Within a step of the bar's 512 colours (the two ends are sampled a little unevenly).
+    let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 3);
+    assert!(near(rtop, bottom) && near(rbottom, top), "{rtop:?} {rbottom:?} against {top:?} {bottom:?}");
+    // Across, the coldest stays on the left either way round.
+    s.run("report.set", &json!({ "layout": { "blocks": [{ "kind": "colourBar", "at": [20, 20, 150, 12] }] } })).unwrap();
+    let across = |s: &mut Session| {
+        let img = page(s);
+        (at(&img, 21.5, 22.0), at(&img, 168.5, 22.0))
+    };
+    s.run("range.set", &json!({ "low": 20, "high": 40 })).unwrap();
+    let (left, right) = across(&mut s);
+    s.run("range.set", &json!({ "low": 40, "high": 20 })).unwrap();
+    let (rleft, rright) = across(&mut s);
+    assert!(near(rleft, right) && near(rright, left), "{rleft:?} {rright:?} against {left:?} {right:?}");
+}
+
+#[test]
+fn a_template_is_saved_only_over_one_marked_as_version_1() {
+    let dir = temp_dir("report-template-mark");
+    let _cleanup = Cleanup(dir.clone());
+    let s = opened(&flir());
+    for mark in ["false", "2", "\"1\""] {
+        let path = dir.join(format!("other{}.planck-report.json", mark.len()));
+        let text = format!("{{\"planckReport\": {mark}}}");
+        std::fs::write(&path, &text).unwrap();
+        assert!(s.save_report_template(&path).is_err(), "{mark}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+    // A damaged version-1 template is written over (to repair it), whole.
+    let damaged = dir.join("damaged.planck-report.json");
+    std::fs::write(&damaged, "{\"planckReport\": 1, \"blocks\": 7}").unwrap();
+    s.save_report_template(&damaged).unwrap();
+    let mut other = opened(&flir());
+    other.load_report_template(&damaged).unwrap();
+    // No temporary file is left beside it.
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("planck-tmp")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}

@@ -345,7 +345,7 @@ pub fn wrap(text: &str, size: f32, width: f32) -> Vec<String> {
         let mut w = 0.0;
         // The last space on the line: where the text after it starts, and the width up to there.
         let mut space: Option<(usize, f32)> = None;
-        for (ch, a) in advances(para, size) {
+        for (ch, mut a) in advances(para, size) {
             if ch == ' ' {
                 line.push(ch);
                 w += a;
@@ -353,25 +353,28 @@ pub fn wrap(text: &str, size: f32, width: f32) -> Vec<String> {
                 continue;
             }
             if w + a > width && !line.is_empty() {
-                match space.take() {
-                    // Broken at the last space: what follows it starts the next line.
-                    Some((after, upto)) => {
-                        let rest = line.split_off(after);
+                // Broken at the last space: what follows it starts the next line.
+                if let Some((after, upto)) = space.take() {
+                    let rest = line.split_off(after);
+                    // Nothing but spaces before it (a paragraph starting with them): no line of its own.
+                    if !line.trim_end().is_empty() {
                         lines.push(line.trim_end().to_owned());
-                        line = rest;
-                        w -= upto;
                     }
-                    // A word wider than the line: cut where it reaches the edge.
-                    None => {
-                        lines.push(std::mem::take(&mut line));
-                        w = 0.0;
-                    }
+                    line = rest;
+                    w -= upto;
+                }
+                // A word that, with this character, is still wider than the line: cut where it reaches the edge.
+                if w + a > width && !line.is_empty() {
+                    lines.push(std::mem::take(&mut line));
+                    w = 0.0;
+                    // Starting the line, it has no kerning with the character before it.
+                    a = text_width(&ch.to_string(), size);
                 }
             }
             line.push(ch);
             w += a;
         }
-        lines.push(line);
+        lines.push(line.trim_end().to_owned());
     }
     lines
 }
@@ -397,6 +400,14 @@ mod tests {
         assert!(long.len() > 3 && long.iter().all(|l| text_width(l, 2.8) <= 20.0));
         // Words kept whole where they fit, the spaces between lines dropped.
         assert_eq!(wrap("aa bb", 2.8, text_width("aa b", 2.8)), ["aa", "bb"]);
+        // A word kept from a line broken at a space is cut again when it is still too wide.
+        let lines = wrap("i MMM", 2.8, 4.0);
+        assert!(lines.iter().all(|l| text_width(l, 2.8) <= 4.0), "{lines:?}");
+        // Kerned pairs cut across lines, and leading spaces, still keep every line within its width and none empty.
+        for text in ["AVAVAVAVAVAVAVAVAVAV", "   MMMMMMMM", "To Ty Te Wa Yo LT AV"] {
+            let lines = wrap(text, 2.8, 4.0);
+            assert!(lines.iter().all(|l| !l.is_empty() && text_width(l, 2.8) <= 4.0 + 1e-4), "{text}: {lines:?}");
+        }
         // Long text in a narrow block is quick: one pass, not a pass per line.
         let start = std::time::Instant::now();
         assert!(wrap(&"x".repeat(10_000), 2.8, 1.0).len() > 1000);

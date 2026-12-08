@@ -3,6 +3,7 @@
 
 use planck_thermogram::measure::{Measurement, Shape};
 use planck_thermogram::palette::Scale;
+use planck_thermogram::threshold::Verdict;
 use planck_thermogram::units::Unit;
 
 use tiny_skia::Pixmap;
@@ -327,6 +328,9 @@ fn colour_bar(s: &Session, c: &mut Canvas, r: Rect) {
     let (lo, hi) = v.range;
     let breaks = s.breaks();
     let scale = Scale::new(&lut, lo, hi, &breaks).with_transparent(v.below, v.above).with_isotherm(v.isotherm);
+    // Placed coldest to hottest (left to right, bottom to top) even for a range set high to low: the colours then
+    // run the other way, as the reversed palette gives them.
+    let (lo, hi) = (lo.min(hi), lo.max(hi));
     let horizontal = r.w >= r.h;
     // The bar, and room for the ticks' text beside it.
     let (bar, label_room) = if horizontal {
@@ -394,8 +398,28 @@ fn colour_bar(s: &Session, c: &mut Canvas, r: Rect) {
     }
 }
 
-/// A temperature with its uncertainty, in the unit shown.
-fn temperature(unit: Unit, c: f32, u_k: Option<f64>) -> String {
+/// The Alarms column for a measurement, from the verdicts of the alarms that check it: those crossed (▲), else
+/// those undecided within its uncertainty (?), else "not checked" (no alarm checks it), "clear" (every one is), or
+/// "no reading" (an alarm had no temperature to check).
+fn alarm_cell(checked: &[(&str, Verdict)]) -> (String, Rgb) {
+    let named = |want: Verdict| checked.iter().filter(|(_, v)| *v == want).map(|(n, _)| *n).collect::<Vec<_>>();
+    let (crossed, undecided) = (named(Verdict::Crossed), named(Verdict::Undecided));
+    if !crossed.is_empty() {
+        (format!("▲ {}", crossed.join(", ")), ALARM)
+    } else if !undecided.is_empty() {
+        (format!("? {}", undecided.join(", ")), BLACK)
+    } else if checked.is_empty() {
+        ("not checked".to_owned(), GREY)
+    } else if checked.iter().all(|(_, v)| *v == Verdict::Clear) {
+        ("clear".to_owned(), GREY)
+    } else {
+        ("no reading".to_owned(), GREY)
+    }
+}
+
+/// A temperature in the unit shown, with its uncertainty when there is one, and "± ?" when uncertainties were `asked` for but this
+/// one could not be worked out.
+fn temperature(unit: Unit, c: f32, u_k: Option<f64>, asked: bool) -> String {
     let v = unit.format(Some(c));
     match u_k {
         Some(k) => {
@@ -404,6 +428,7 @@ fn temperature(unit: Unit, c: f32, u_k: Option<f64>) -> String {
             let d = planck_thermogram::uncertainty::decimals(f64::from(span));
             format!("{v} ±{span:.d$}")
         }
+        None if asked => format!("{v} ± ?"),
         None => v,
     }
 }
@@ -445,6 +470,7 @@ fn measurements(s: &Session, c: &mut Canvas, r: Rect) {
     }
     let unit = s.view().unit;
     let readings = s.readings();
+    let asked = !s.uncertainties().is_empty();
     let sizes = s.sizes();
     let alarms = s.alarms();
     let sized = sizes.iter().any(Result::is_ok);
@@ -470,9 +496,10 @@ fn measurements(s: &Session, c: &mut Canvas, r: Rect) {
                 Some(rd) => {
                     let b = budget.as_ref();
                     let dash = ("–".to_owned(), GREY);
-                    row.push(if spot { dash.clone() } else { (temperature(unit, rd.min, b.map(|b| b.min.combined_k)), BLACK) });
-                    row.push(if spot { dash } else { (temperature(unit, rd.max, b.map(|b| b.max.combined_k)), BLACK) });
-                    row.push((temperature(unit, rd.mean, b.map(|b| b.mean.combined_k)), BLACK));
+                    let t = |c: f32, k: Option<f64>| (temperature(unit, c, k, asked), BLACK);
+                    row.push(if spot { dash.clone() } else { t(rd.min, b.map(|b| b.min.combined_k)) });
+                    row.push(if spot { dash } else { t(rd.max, b.map(|b| b.max.combined_k)) });
+                    row.push(t(rd.mean, b.map(|b| b.mean.combined_k)));
                 }
                 None => {
                     for _ in 0..3 {
@@ -488,12 +515,10 @@ fn measurements(s: &Session, c: &mut Canvas, r: Rect) {
                 row.push((text, BLACK));
             }
             if !alarms.is_empty() {
-                let crossed: Vec<&str> = alarms
-                    .iter()
-                    .filter(|(_, v)| matches!(v.get(i), Some(Some(planck_thermogram::threshold::Verdict::Crossed))))
-                    .map(|(t, _)| t.name.as_str())
-                    .collect();
-                row.push(if crossed.is_empty() { ("clear".to_owned(), GREY) } else { (format!("▲ {}", crossed.join(", ")), ALARM) });
+                // The alarms that check this measurement, with their verdicts (`None`: one that doesn't check it).
+                let checked: Vec<(&str, Verdict)> =
+                    alarms.iter().filter_map(|(t, v)| v.get(i).copied().flatten().map(|v| (t.name.as_str(), v))).collect();
+                row.push(alarm_cell(&checked));
             }
             row
         })
@@ -772,6 +797,25 @@ mod tests {
         assert_eq!(ticks(3.0, 3.0, 5), vec![3.0]);
         assert_eq!(tick_text(0.5, 0.5), "0.5");
         assert_eq!(tick_text(20.0, 5.0), "20");
+    }
+
+    #[test]
+    fn the_alarm_column_says_crossed_undecided_clear_unread_or_unchecked() {
+        use Verdict::{Clear, Crossed, NoReading, Undecided};
+        let cell = |v: &[(&str, Verdict)]| alarm_cell(v).0;
+        assert_eq!(cell(&[("Hot", Crossed), ("Warm", Undecided), ("Cold", Clear)]), "▲ Hot");
+        assert_eq!(cell(&[("Hot", Clear), ("Warm", Undecided)]), "? Warm");
+        assert_eq!(cell(&[]), "not checked");
+        assert_eq!(cell(&[("Hot", Clear), ("Cold", Clear)]), "clear");
+        assert_eq!(cell(&[("Hot", NoReading)]), "no reading");
+        assert_eq!(cell(&[("Hot", Clear), ("Cold", NoReading)]), "no reading");
+    }
+
+    #[test]
+    fn a_temperature_says_when_its_uncertainty_could_not_be_worked_out() {
+        assert_eq!(temperature(Unit::Celsius, 20.0, None, false), "20.0 °C");
+        assert_eq!(temperature(Unit::Celsius, 20.0, None, true), "20.0 °C ± ?");
+        assert!(temperature(Unit::Celsius, 20.0, Some(0.5), true).starts_with("20.0 °C ±0.5"));
     }
 
     #[test]

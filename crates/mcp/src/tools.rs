@@ -146,12 +146,7 @@ pub(crate) fn call(server: &mut Server, name: &str, args: &Map<String, Value>) -
                 c
             })
         }
-        "report" => {
-            let (format, mime) = view_format(args)?;
-            doc(&server.session)?;
-            let bytes = server.session.report_bytes(format)?;
-            Ok(vec![json!({ "type": "image", "data": base64::encode(&bytes), "mimeType": mime })])
-        }
+        "report" => report(&server.session, args),
         // `exists` above admits only the names listed.
         _ => Err(format!("unknown tool {name:?}")),
     };
@@ -647,6 +642,14 @@ fn view_format(args: &Map<String, Value>) -> Result<(RenderFormat, &'static str)
         Some("jpeg" | "jpg") => Ok((RenderFormat::Jpeg, "image/jpeg")),
         Some(f) => Err(format!("format: png or jpeg, not {f:?}")),
     }
+}
+
+/// The report page; its errors, as every tool's, are returned for the reply to pass on with the news (`call`).
+fn report(s: &Session, args: &Map<String, Value>) -> Result<Vec<Value>, String> {
+    let (format, mime) = view_format(args)?;
+    doc(s)?;
+    let bytes = s.report_bytes(format)?;
+    Ok(vec![json!({ "type": "image", "data": base64::encode(&bytes), "mimeType": mime })])
 }
 
 fn view(s: &mut Session, args: &Map<String, Value>) -> Result<Vec<Value>, String> {

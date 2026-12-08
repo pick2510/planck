@@ -482,7 +482,8 @@ impl Session {
             o.insert(TEMPLATE_MARK.to_owned(), json!(1));
         }
         let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-        std::fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))?;
+        // Through a temporary file renamed over it once whole: a failed write leaves the template as it was.
+        crate::analysis::write_replacing(path, (text + "\n").as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(format!("Saved {}", path.display()))
     }
 
@@ -546,7 +547,7 @@ impl OrDefault for Option<Layout> {
 }
 
 fn is_template(bytes: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(bytes).ok().is_some_and(|v| v.get(TEMPLATE_MARK).is_some())
+    serde_json::from_slice::<Value>(bytes).ok().is_some_and(|v| v.get(TEMPLATE_MARK) == Some(&json!(1)))
 }
 
 /// A template file's layout.
