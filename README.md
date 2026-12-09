@@ -132,7 +132,8 @@ file, and hovering it says why).*
 - **Tool pane:** on the left, the tools (Select, Hand, Zoom, the measurement tools and the magic wand, by their
   keys A, H, Z, S, B, E, G, L, P, W; Space held pans). Related tools share a slot: right-click or hold it for the
   others. A measurement tool draws its own cursor over the picture. On the Report tab it holds the report's blocks
-  instead: click one to add it, or drag it onto the page. View › Window › **Tools** hides it.
+  instead, as tools: choose one, then drag on the page to draw it there (a click places it at its usual size); it
+  stays chosen until Select or Esc. View › Window › **Tools** hides it.
 - **Ribbon:** the controls in tabs (Home, Measure, Photo, Export, View, Help) with planck's own icons; hover a
   ribbon button for its shortcut, or why it cannot be used now. Ctrl+F1 (Cmd+F1 on macOS) or a double-click on a tab
   minimises the ribbon; F1 lists every shortcut. The inspector pane on the right holds the file's details,
