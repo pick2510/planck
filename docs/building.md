@@ -52,8 +52,8 @@ coefficients (within the 0.4 % above).
 
 The surface temperature is the temperature planck shows at the pixel: read with the file's parameters, the
 emissivity mask and image, and the measurements' local parameters, as everywhere. A wrong emissivity gives a wrong
-surface humidity. No uncertainty is propagated into these yet (roadmap P2). Nor do alarms check fRsi yet; a
-formula's value can be read instead (`m[0].frsi`, `m[0].atRisk`).
+surface humidity. No uncertainty is propagated into these maps yet (roadmap P2); an alarm on fRsi carries its
+reading's (below). The share at risk can be read in a formula (`m[0].atRisk`).
 
 ## The temperature factor fRsi
 
@@ -107,6 +107,30 @@ Since each criterion is a surface temperature, the risk is one threshold on the 
 
 The risk settings are saved in the analysis as `risk` (`humidity`, `frsi`, `show`), only when they are not the
 defaults.
+
+## Insulation alarms
+
+An alarm (`docs/measurements.md`, Alarms) checks a measurement's maximum, minimum, mean or median. With the inside
+climate it can check what that statistic's temperature θ makes, rather than θ itself (`on`):
+
+- **`frsi`**: its fRsi, `(θ − θe) / (θi − θe)`, with the outside temperature: as `below 0.7` on the minimum, for a
+  measurement whose coldest pixel has an fRsi below 0.7. Unitless.
+- **`insideDifference`**: its difference to the inside air, `θ − θi`, in kelvin, below zero where the surface is
+  colder: as `below -5` on the minimum, for one whose coldest pixel is more than 5 K below the inside air.
+
+Each is the temperature scaled, so an alarm on it says what an alarm on the temperature it stands for says: `below
+0.7` on fRsi, with 20 °C inside and 0 °C outside, is `below 14` on the temperature. The colour bar marks it there.
+The climate is given by hand, without an uncertainty, so the reading's carries over (fRsi's is the temperature's
+divided by `θi − θe`): planck checks such a limit where it lies on the temperature scale, against the reading and
+its uncertainty there, so the verdict, undecided within twice the uncertainty included, is the temperature's. Without the climate it
+needs (the inside air, and for fRsi the outside air too), such an alarm says **no climate**; it can't be added then,
+but is kept when the climate is cleared, and checks again once it is given.
+
+Changing what an alarm checks without giving a limit keeps the limit where it lies on the temperature scale: an alarm
+`below 14` °C changed to fRsi becomes `below 0.7` with 20 °C inside and 0 °C outside. In the viewer the alarm's row
+has a menu for it (temperature, fRsi, − inside air) once a climate is given; the limit is then fRsi as it is, or a
+difference in kelvin (°F with °F shown). No limit is suggested: EN ISO 13788 works out a minimum fRsi for a climate
+(above), and national rules set their own.
 
 ## Where they are
 

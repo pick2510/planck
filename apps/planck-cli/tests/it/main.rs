@@ -1299,6 +1299,18 @@ fn the_saved_outside_air_gives_inspect_frsi_and_the_shares_at_risk() {
     assert!(at.contains("fRsi ") && at.contains("with the outside temperature"), "{at}");
     let v: serde_json::Value = serde_json::from_str(&ok(&cli(&["at", &file, "5", "1", "--json"]))).unwrap();
     assert!(v["frsi"].as_f64().is_some(), "{v}");
+    // An alarm on fRsi, with the saved climate: STAT and ON in either order.
+    let text = ok(&cli(&["inspect", &file, "--alarm", "Mould=above:-100:frsi:max", "--alarm", "Drop=below:100:min:insideDifference"]));
+    assert!(text.contains("alarm Mould (fRsi of max above -100): Corner crossed"), "{text}");
+    assert!(text.contains("alarm Drop (min − inside air below 100 K): Corner crossed"), "{text}");
+    let v: serde_json::Value = serde_json::from_str(&ok(&cli(&["inspect", &file, "--json", "--alarm", "below:0.7:min:frsi"]))).unwrap();
+    assert_eq!((&v["thresholds"][0]["on"], &v["thresholds"][0]["below"]), (&serde_json::json!("frsi"), &serde_json::json!(0.7)));
+    // Malformed: a usage error; without the climate it needs: refused.
+    for bad in ["below:1:min:min", "below:1:frsi:insideDifference", "below:1:kelvin"] {
+        assert_eq!(cli(&["inspect", &file, "--alarm", bad]).status.code(), Some(2), "{bad}");
+    }
+    let o = cli(&["inspect", &file, "--no-analysis", "--alarm", "below:0.7:frsi"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("needs the inside climate"), "{o:?}");
     // Without the analysis, none of it.
     let v: serde_json::Value = serde_json::from_str(&ok(&cli(&["inspect", &file, "--json", "--no-analysis"]))).unwrap();
     assert!(v.get("climate").is_none() && v["measurements"][0].get("at_risk").is_none(), "{v}");

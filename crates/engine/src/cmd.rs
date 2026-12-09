@@ -1024,10 +1024,12 @@ static COMMANDS: &[CommandSpec] = &[
         "measure.addThreshold",
         "Alarm",
         "Measure › Add",
-        "above: number | below: number (°C, one of them: the limit, and which side of it raises the alarm), \
-         of?: \"max\" | \"min\" | \"mean\" | \"median\" (default max above, min below), \
+        "above: number | below: number (one of them: the limit, and which side of it raises the alarm; °C, or in on's \
+         unit), of?: \"max\" | \"min\" | \"mean\" | \"median\" (default max above, min below), \
+         on?: \"temperature\" (default) | \"frsi\" (its temperature factor, with the inside climate and the outside air) \
+         | \"insideDifference\" (its difference to the inside air, K, below 0 where colder; with the inside climate), \
          only?: [measurement (index from 0, or name)] (default: every measurement), name?: string (default T1, T2, …)",
-        &["name", "above", "below", "of", "only"],
+        &["name", "above", "below", "of", "on", "only"],
         need_measurement,
         |s, p| {
             let c = thresholds::change(s, p)?;
@@ -1039,9 +1041,10 @@ static COMMANDS: &[CommandSpec] = &[
         "Change alarm",
         "Inspector › Measurements",
         "index: number (from 0), alarm?: string (its name now, ignoring case: refused unless alarm index has it, so a call \
-         repeated after the list changed can't reach another), name?, above? | below?, of?, only? (as measure.addThreshold; \
-         only: null for every measurement; what is left out stays)",
-        &["index", "alarm", "name", "above", "below", "of", "only"],
+         repeated after the list changed can't reach another), name?, above? | below?, of?, on?, only? (as \
+         measure.addThreshold; only: null for every measurement; what is left out stays; on changed without a limit \
+         keeps the limit where it lies on the temperature scale, with the inside climate)",
+        &["index", "alarm", "name", "above", "below", "of", "on", "only"],
         need_threshold,
         |s, p| {
             let i = threshold_index(s, p)?;

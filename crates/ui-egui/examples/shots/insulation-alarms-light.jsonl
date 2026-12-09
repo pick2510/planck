@@ -1,0 +1,16 @@
+# Insulation alarms on the FLIR sample, light theme: with the inside climate (20 °C, 55 %) and the outside air (0 °C),
+# an alarm Mould on the boxes' minimum fRsi below 0.75, and Drop on their minimum more than 8 K below the inside air;
+# each alarm's row with its menu (fRsi, − inside air), the limit in its unit, and the boxes marked ▼ where crossed;
+# the colour bar marks each limit where it lies on the temperature scale (15 °C and 12 °C).
+{"width": 1366, "height": 860, "pixelsPerPoint": 1, "theme": "light"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "climate.set", "params": {"air": 20, "humidity": 55, "outside": 0}}
+{"cmd": "scale.set", "params": {"low": -10, "high": 50}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [30, 8, 30, 16], "name": "Roof edge"}, {"shape": [6, 30, 14, 14], "name": "Wall"}]}}
+{"cmd": "measure.addThreshold", "params": {"name": "Mould", "below": 0.75, "on": "frsi"}}
+{"cmd": "measure.addThreshold", "params": {"name": "Drop", "below": -8, "on": "insideDifference"}}
+{"cmd": "ui.card", "params": {"card": "image", "on": false}}
+{"cmd": "ui.card", "params": {"card": "histogram", "on": false}}
+{"cmd": "ui.card", "params": {"card": "parameters", "on": false}}
+{"steps": 3}
+{"shot": "insulation-alarms-light.png"}

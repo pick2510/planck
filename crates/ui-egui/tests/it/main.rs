@@ -461,7 +461,7 @@ fn alarms_are_added_set_renamed_and_removed_in_the_measurements_card() {
     h.run_steps(2);
     let alarms = |h: &Harness<'_, App>| h.state().session().alarms();
     assert_eq!(alarms(&h).len(), 1, "{}", h.state().session().status);
-    assert_eq!((alarms(&h)[0].0.name.as_str(), alarms(&h)[0].0.limit_c), ("T1", 36.0), "above the image's 35 °C");
+    assert_eq!((alarms(&h)[0].0.name.as_str(), alarms(&h)[0].0.limit), ("T1", 36.0), "above the image's 35 °C");
     assert!(h.query_by_label("clear").is_some());
     assert_eq!(mark(&h, "Hot"), None);
     // The limit typed: Hot crosses it, and is marked in its row and on the colour bar's tick.
@@ -471,7 +471,7 @@ fn alarms_are_added_set_renamed_and_removed_in_the_measurements_card() {
     h.get_by_label("The limit of T1").type_text("30");
     h.key_press(Key::Enter);
     h.run_steps(2);
-    assert_eq!(alarms(&h)[0].0.limit_c, 30.0);
+    assert_eq!(alarms(&h)[0].0.limit, 30.0);
     assert!(h.query_by_label("1 crossed").is_some());
     assert_eq!(mark(&h, "Hot").as_deref(), Some("▲"));
     assert_eq!(mark(&h, "Box"), None);
@@ -491,7 +491,7 @@ fn alarms_are_added_set_renamed_and_removed_in_the_measurements_card() {
     h.run_steps(2);
     h.get_all_by_label("above").last().unwrap().click();
     h.run_steps(3);
-    assert_eq!((alarms(&h)[0].0.when, alarms(&h)[0].0.limit_c), (planck_thermogram::threshold::When::Above, 22.1));
+    assert_eq!((alarms(&h)[0].0.when, alarms(&h)[0].0.limit), (planck_thermogram::threshold::When::Above, 22.1));
     h.state_mut().command("view.unit", &json!({ "unit": "c" })).unwrap();
     h.state_mut().command("measure.setThreshold", &json!({ "index": 0, "below": 30 })).unwrap();
     h.run_steps(2);
@@ -3424,7 +3424,7 @@ fn a_new_alarm_starts_above_the_pictures_hottest_with_local_parameters() {
     h.get_by_label("+ Alarm").click();
     h.run_steps(2);
     let alarms = h.state().session().alarms();
-    assert_eq!(alarms[0].0.limit_c, f64::from(picture_max).ceil() + 1.0);
+    assert_eq!(alarms[0].0.limit, f64::from(picture_max).ceil() + 1.0);
     assert_eq!(alarms[0].1[0], Some(planck_thermogram::threshold::Verdict::Clear), "the pipe starts clear");
 }
 
@@ -4123,6 +4123,71 @@ fn the_about_window_names_the_version_copyright_and_licence() {
     // As the MIT licence names the holders.
     let licence = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../LICENSE-MIT")).unwrap();
     assert!(licence.contains("Copyright (c) 2026 Dominik Strebel and planck contributors"));
+}
+
+#[test]
+fn an_alarm_checks_frsi_or_the_difference_to_the_inside_air_once_a_climate_is_given() {
+    use planck_thermogram::threshold::On;
+    // 16 × 10, each pixel 20 °C + its column: Box (columns 2 to 4) at 22 to 24 °C, Hot (column 12) at 32 °C.
+    let dir = temp_dir("alarms-insulation");
+    #[allow(clippy::cast_precision_loss)]
+    let celsius: Vec<f32> = (0..160).map(|i| 20.0 + (i % 16) as f32).collect();
+    let t = planck_thermogram::Thermogram::new(16, 10, celsius, planck_thermogram::SourceFormat::Tiff).unwrap();
+    planck_thermogram::plain::write_tiff(&t, &dir.join("a.tiff")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.tiff")), ..Start::default() });
+    settle(&mut h);
+    for card in ["image", "histogram"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    h.state_mut()
+        .command("measure.add", &json!({ "items": [{ "shape": [2, 2, 3, 2], "name": "Box" }, { "shape": [12.5, 4.5], "name": "Hot" }] }))
+        .unwrap();
+    h.state_mut().command("measure.addThreshold", &json!({ "below": 25 })).unwrap();
+    h.run_steps(2);
+    let alarms = |h: &Harness<'_, App>| h.state().session().alarms();
+    // Without a climate, no menu: the temperature is all it can check.
+    assert!(h.query_by_label("What of it T1 checks").is_none());
+    // 30 °C inside, 10 °C outside: the menu, fRsi chosen keeps the limit where it lies (25 °C is fRsi 0.75).
+    h.state_mut().command("climate.set", &json!({ "air": 30, "humidity": 50, "outside": 10 })).unwrap();
+    h.run_steps(2);
+    h.get_by_label("What of it T1 checks").click();
+    h.run_steps(2);
+    h.get_by_label("fRsi").click();
+    h.run_steps(3);
+    assert_eq!((alarms(&h)[0].0.on, alarms(&h)[0].0.limit), (On::Frsi, 0.75));
+    assert_eq!((mark(&h, "Box").as_deref(), mark(&h, "Hot")), (Some("▼"), None), "Box's min fRsi 0.6");
+    // A limit typed in fRsi, given at Enter.
+    h.get_by_label("The limit of T1").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("The limit of T1").type_text("0.55");
+    h.run_steps(1);
+    assert_eq!(alarms(&h)[0].0.limit, 0.75, "not while typing");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(alarms(&h)[0].0.limit, 0.55);
+    assert_eq!(mark(&h, "Box"), None);
+    // The difference to the inside air, shown as a span in °F: -8 K is -14.4 °F.
+    h.state_mut().command("measure.setThreshold", &json!({ "index": 0, "on": "insideDifference", "below": -8 })).unwrap();
+    h.state_mut().command("view.unit", &json!({ "unit": "f" })).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label("The limit of T1").accesskit_node().value().as_deref(), Some("-14.4 °F"));
+    assert_eq!(mark(&h, "Box"), None, "Box's min is 22 °C, 8 K below: at -8 K, not past it");
+    // Without the outside air, fRsi can't be chosen; without any climate the alarm says so.
+    h.state_mut().command("climate.set", &json!({ "air": 30, "humidity": 50, "outside": null })).unwrap();
+    h.run_steps(2);
+    h.get_by_label("What of it T1 checks").click();
+    h.run_steps(2);
+    assert!(h.get_by_label("fRsi").accesskit_node().is_disabled());
+    h.key_press(Key::Escape);
+    h.state_mut().command("climate.clear", &serde_json::Value::Null).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("no climate").is_some());
+    assert!(h.query_by_label("What of it T1 checks").is_some(), "kept, to change back");
+    // Without the climate, back to the temperature can't keep the limit: not offered.
+    h.get_by_label("What of it T1 checks").click();
+    h.run_steps(2);
+    assert!(h.get_by_label("temperature").accesskit_node().is_disabled());
 }
 
 #[test]

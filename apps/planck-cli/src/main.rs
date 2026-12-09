@@ -75,12 +75,14 @@ enum Command {
         /// (docs/measurements.md, Formulas); after --rename and --difference; repeatable.
         #[arg(long = "formula", value_name = "[NAME=]EXPR", allow_hyphen_values = true)]
         formulas: Vec<String>,
-        /// Also check the alarm threshold "[NAME=]above|below:TEMP[:STAT][@A,B,…]": the limit TEMP (°C) and which
-        /// side of it raises the alarm, the statistic checked (max, min, mean or median; default max above, min
-        /// below), and the measurements checked by name (default all); named NAME if given (else T1, T2, …), as
-        /// "Hot=above:60" or "Cold=below:5:mean@Sp1,Bx1" (NAME can't hold "@" or "=", the measurements' names
-        /// can't hold ","); after --rename; repeatable.
-        #[arg(long = "alarm", value_name = "[NAME=]above|below:TEMP[:STAT][@A,B,…]", value_parser = parse_alarm, allow_hyphen_values = true)]
+        /// Also check the alarm threshold "[NAME=]above|below:LIMIT[:STAT][:ON][@A,B,…]": the limit and which side
+        /// of it raises the alarm, the statistic checked (max, min, mean or median; default max above, min below),
+        /// what of it (ON: temperature, °C, the default; frsi; or insideDifference, K, below 0 where colder; these
+        /// two with the saved analysis's inside climate, frsi with its outside air), and the measurements checked by
+        /// name (default all); named NAME if given (else T1, T2, …), as "Hot=above:60", "Cold=below:5:mean@Sp1,Bx1"
+        /// or "Mould=below:0.7:min:frsi" (NAME can't hold "@" or "=", the measurements' names can't hold ",");
+        /// after --rename; repeatable.
+        #[arg(long = "alarm", value_name = "[NAME=]above|below:LIMIT[:STAT][:ON][@A,B,…]", value_parser = parse_alarm, allow_hyphen_values = true)]
         alarms: Vec<AlarmArg>,
         /// Give the lens's horizontal field of view (degrees) and the object distance (metres) by hand, for the
         /// measurements' length and area, as "fov=24,distance=1.5" (either may be left out): what the file lacks or
@@ -440,13 +442,15 @@ struct AlarmArg {
     name: Option<String>,
     side: (planck_thermogram::threshold::When, f64),
     of: Option<Stat>,
+    on: Option<planck_thermogram::threshold::On>,
     only: Option<Vec<String>>,
 }
 
-/// `[NAME=]above|below:TEMP[:STAT][@A,B,…]`: the measurements after the first `@` (so their names may hold `=`), the
+/// `[NAME=]above|below:LIMIT[:STAT][:ON][@A,B,…]` (STAT and ON in either order): the measurements after the first `@` (so their names may hold `=`), the
 /// name before the first `=` of what is left.
 fn parse_alarm(given: &str) -> Result<AlarmArg, String> {
-    use planck_thermogram::threshold::{When, check_limit};
+    use planck_thermogram::threshold::{On, When, check_limit};
+    const FORM: &str = "use [NAME=]above|below:LIMIT[:STAT][:ON][@A,B,…]";
     let (head, only) = match given.split_once('@') {
         Some((h, list)) => {
             let names: Vec<String> = list.split(',').map(|n| n.trim().to_owned()).collect();
@@ -465,18 +469,25 @@ fn parse_alarm(given: &str) -> Result<AlarmArg, String> {
     let when = match parts.next().map(str::to_ascii_lowercase).as_deref() {
         Some("above") => When::Above,
         Some("below") => When::Below,
-        _ => return Err("use [NAME=]above|below:TEMP[:STAT][@A,B,…], starting with above or below, as \"above:60\"".to_owned()),
+        _ => return Err(format!("{FORM}, starting with above or below, as \"above:60\"")),
     };
-    let limit: f64 = parts.next().and_then(|t| t.parse().ok()).ok_or("give the limit (°C) after the side, as \"above:60\"")?;
+    let limit: f64 = parts.next().and_then(|t| t.parse().ok()).ok_or("give the limit after the side, as \"above:60\"")?;
     let limit = check_limit(limit)?;
-    let of = match parts.next() {
-        None => None,
-        Some(id) => Some(Stat::parse(id).ok_or_else(|| format!("the statistic is max, min, mean or median, not {id:?}"))?),
-    };
-    if parts.next().is_some() {
-        return Err("use [NAME=]above|below:TEMP[:STAT][@A,B,…]".to_owned());
+    let (mut of, mut on) = (None, None);
+    for id in parts {
+        match (Stat::parse(id), On::parse(id)) {
+            (Some(s), _) if of.is_none() => of = Some(s),
+            (_, Some(o)) if on.is_none() => on = Some(o),
+            (Some(_), _) | (_, Some(_)) => return Err(format!("{FORM}: {id:?} twice")),
+            _ => {
+                return Err(format!(
+                    "after the limit, the statistic (max, min, mean or median) and what of it (temperature, frsi or \
+                     insideDifference), not {id:?}"
+                ));
+            }
+        }
     }
-    Ok(AlarmArg { given: given.to_owned(), name, side: (when, limit), of, only })
+    Ok(AlarmArg { given: given.to_owned(), name, side: (when, limit), of, on, only })
 }
 
 /// The alarm `a` gives, its measurements found in `s`.
@@ -485,7 +496,7 @@ fn alarm_change(s: &Session, a: &AlarmArg) -> Result<planck_engine::thresholds::
         Some(names) => Some(Some(names.iter().map(|n| s.find_measurement(n)).collect::<Result<Vec<_>, _>>()?)),
         None => None,
     };
-    Ok(planck_engine::thresholds::ThresholdChange { name: a.name.clone(), side: Some(a.side), of: a.of, only })
+    Ok(planck_engine::thresholds::ThresholdChange { name: a.name.clone(), side: Some(a.side), of: a.of, only, on: a.on })
 }
 
 /// `--size` as given: the field of view (°) and the distance (m), each checked; at least one.
@@ -1415,7 +1426,7 @@ struct Inspect<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     formula_unit: Option<&'static str>,
     /// The alarm thresholds (with --alarm, or from the file's saved analysis), as the JSON export writes them:
-    /// limits in °C, and each measurement's verdict (`null` where the threshold does not check it).
+    /// limits in °C, or in `on`'s unit (fRsi, or K for `insideDifference`), and each measurement's verdict (`null` where the threshold does not check it).
     #[serde(skip_serializing_if = "Option::is_none")]
     thresholds: Option<serde_json::Value>,
     /// The emissivity mask (from the file's saved analysis): each region's name, shape and parameters.
@@ -2227,7 +2238,7 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
     for (t, verdicts) in s.alarms() {
         let each: Vec<String> =
             verdicts.iter().zip(measurements).filter_map(|(v, m)| v.map(|v| format!("{} {}", m.display_label(), v.id()))).collect();
-        lines.push(format!("alarm {} ({} °C): {}", t.name, t.rule(), each.join(", ")));
+        lines.push(format!("alarm {} ({}): {}", t.name, planck_engine::thresholds::rule_text(&t), each.join(", ")));
     }
     for n in &m.notes {
         lines.push(format!("note: {n}"));

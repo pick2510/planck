@@ -372,7 +372,7 @@ pub mod keys {
     /// Each of `formulas`.
     pub const FORMULA: &[&str] = &["name", "formula"];
     /// Each of `thresholds`.
-    pub const THRESHOLD: &[&str] = &["name", "above", "below", "of", "only"];
+    pub const THRESHOLD: &[&str] = &["name", "above", "below", "of", "only", "on"];
     /// `size`: the field of view (°) and the object distance (m) given by hand for the measurements' size.
     pub const SIZE: &[&str] = &["fov", "distance"];
     /// `climate`: the inside air given by hand, its temperature (°C) and relative humidity (%), and the outside air's

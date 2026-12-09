@@ -403,32 +403,45 @@ says one of:
   maximum, minimum and mean, which have a propagated uncertainty. The median has none, so it is checked as it is.
   Where uncertainties are given but a reading's is unknown (a pixel it reads has none, or the parameters move an
   uncertainty past its range, so it is refused for the file), the maximum, minimum and mean are undecided too;
-- **no reading**: the measurement reads no temperature.
+- **no reading**: the measurement reads no temperature;
+- **no climate**: the alarm checks fRsi or the difference to the inside air (`on`, below), and the inside climate
+  it needs (and for fRsi the outside air) is not given.
+
+With the inside climate (`docs/building.md`), an alarm can check what the statistic's temperature makes instead of
+the temperature itself (`on`): its temperature factor fRsi (`frsi`, with the outside air too), or its difference to
+the inside air in kelvin (`insideDifference`, below zero where colder). The limit is then in that unit, and the
+verdict allows for the reading's uncertainty scaled the same way (`docs/building.md`, Insulation alarms).
 
 A measurement read with local parameters is checked as it is read, with them. The reading and the limit are
 compared as readings are kept (32-bit floats), so a limit given with a reading's full digits (as the exports and
 `inspect --json` write it) is at that reading, not past it. What is shown is rounded (one decimal) and is not what is
-compared: a reading of 22.04 °C shows as 22.0 °C, and is above a limit of 22. Removing a
+compared: a reading of 22.04 °C shows as 22.0 °C, and is above a limit of 22 (an alarm on fRsi or the difference is
+compared where its limit lies on the temperature scale, so it says what that limit on the temperature says). Removing a
 measurement removes the alarms that checked only it; the others keep checking the measurements left (none, after
 the last one). Names are checked as a measurement's
-are, and unique among the alarms (ignoring case); the default is `T1`, `T2`, …. A limit is finite and below 10⁶ °C
-in size. At most 100 alarms. Copying measurements to another image leaves them behind.
+are, and unique among the alarms (ignoring case); the default is `T1`, `T2`, …. A limit is finite and below 10⁶ in
+size. At most 100 alarms. Copying measurements to another image leaves them behind.
 
 In the viewer: **+ Alarm** in the Measurements card (or Measure › **Alarm**) adds one that checks every measurement,
 above the image's hottest temperature (rounded up, plus 1 °C), so the image's own temperatures start clear (a
 measurement with local parameters may read hotter). Its row shows its name (click to rename it) and how many
-measurements cross it, or are undecided ("no reading" when none it checks has a temperature); below it, the statistic, the side, the limit in the
-unit shown, and the measurements it checks (all, or a choice). Its ✕ removes it. A measurement's row shows ▲ for an
+measurements cross it, or are undecided ("no reading" when none it checks has a temperature, "no climate" when it
+lacks the climate); below it, the statistic, with the inside climate what of it is checked (temperature, fRsi or
+− inside air), the side, the limit in the unit shown (given at Enter or when the field is left), and the
+measurements it checks (all, or a choice). Its ✕ removes it. A measurement's row shows ▲ for an
 alarm it crosses above, ▼ for one below (in red), or ? for one undecided (in amber), with what each alarm says on
-hover; its label on the image shows the same mark. The colour bar marks each limit in the range with a red line.
-Commands `measure.addThreshold` (`above` or `below`, `of`, `only`, `name`), `measure.setThreshold` (`index`, `alarm`,
-then what changes; `only: null` for every measurement) and `measure.removeThreshold` (`index`, `alarm`). `alarm`, the
+hover; its label on the image shows the same mark. The colour bar marks each limit in the range with a red line (an
+alarm on fRsi or the difference, where its limit lies on the temperature scale).
+Commands `measure.addThreshold` (`above` or `below`, `of`, `on`, `only`, `name`), `measure.setThreshold` (`index`,
+`alarm`, then what changes; `only: null` for every measurement; `on` without a limit keeps the limit where it lies on
+the temperature scale) and `measure.removeThreshold` (`index`, `alarm`). `alarm`, the
 alarm's name now, is optional: given, the call is refused unless the alarm at `index` has that name, as `of` for
-formulas. `planck-cli inspect --alarm "[NAME=]above|below:TEMP[:STAT][@A,B,…]"` (repeatable; the limit in °C,
+formulas. `planck-cli inspect --alarm "[NAME=]above|below:LIMIT[:STAT][:ON][@A,B,…]"` (repeatable; the limit in
+°C, or in ON's unit (`frsi`, `insideDifference`, with the saved analysis's climate; STAT and ON in either order),
 measurements by name after the first `@`, the alarm's name before the first `=` ahead of it, so the alarm's name
 cannot hold `@` or `=` there and the measurements' names cannot hold `,`; a malformed one, an empty or invalid name
-included, is a usage error, exit 2), whose text output has an `alarm NAME (RULE °C): …` line and whose `--json` has `thresholds`,
-as the measurements export writes them (`crates/thermogram/src/threshold.rs`).
+included, is a usage error, exit 2), whose text output has an `alarm NAME (RULE): …` line (as `max above 60 °C`,
+`fRsi of min below 0.7`) and whose `--json` has `thresholds`, as the measurements export writes them (`crates/thermogram/src/threshold.rs`).
 
 ## Size
 

@@ -258,11 +258,13 @@ pixel.
   back, a name is checked as one typed in the viewer (but may be a measurement's); a formula that does not read, or
   uses a measurement or formula that is not there, is refused. At most 500.
 - **`thresholds`**: the alarm thresholds, in order, written only when there are any (as `differences`). Each has its
-  `name`, `above` or `below` (the limit, °C; exactly one of them), `of` (`max`, `min`, `mean` or `median`) and, when
-  it checks only some measurements, `only` (their places in `measurements`, from 0, each once; left out for every
+  `name`, `above` or `below` (the limit, °C, or in `on`'s unit; exactly one of them), `of` (`max`, `min`, `mean` or
+  `median`), `on` (`frsi` or `insideDifference`; left out for the temperature, so an analysis without such an alarm
+  reads in planck 0.3) and, when it checks only some measurements, `only` (their places in `measurements`, from 0, each once; left out for every
   measurement), as `docs/measurements.md` ("Alarms") describes. Read back, a name is checked as one typed in the
-  viewer; a limit that is not finite or reaches 10⁶ °C, a measurement that is not there, or an empty `only` is
-  refused. At most 100.
+  viewer; a limit that is not finite or reaches 10⁶ in size, an unknown `on`, a measurement that is not there, or an
+  empty `only` is refused. An alarm on fRsi or the difference to the inside air is kept without the climate it needs
+  (it says `no climate`). At most 100.
 - **`size`**: the field of view (`fov`, degrees) and the object distance (`distance`, metres) given by hand for the
   measurements' size, written only when either is (each left out when it is the file's), as `docs/measurements.md`
   ("Size") describes. Read back, a field of view outside 0–180° (exclusive), a distance below 0 or reaching 10⁶ m,

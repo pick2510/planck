@@ -25,7 +25,7 @@ fn alarms_check_the_measurements_they_name_and_go_with_them() {
     s.run("measure.add", &json!({ "items": [{ "shape": [1, 1, 3, 2], "name": "Box" }, { "shape": [6.5, 2.5], "name": "Hot" }] })).unwrap();
     assert_eq!(s.disabled_reason("measure.setThreshold"), Some("There are no alarms"));
     // Above 24 °C (the maximum, by default): Hot crosses it, Box does not.
-    assert_eq!(s.run("measure.addThreshold", &json!({ "above": 24 })).unwrap(), "Added the alarm T1 (max above 24)");
+    assert_eq!(s.run("measure.addThreshold", &json!({ "above": 24 })).unwrap(), "Added the alarm T1 (max above 24 °C)");
     // Below 22 °C, the minimum by default, of Box alone.
     s.run("measure.addThreshold", &json!({ "name": "Cold", "below": 22, "only": ["box"] })).unwrap();
     assert_eq!(verdicts(&s), [vec![Some("clear"), Some("crossed")], vec![Some("crossed"), None]]);
@@ -38,7 +38,7 @@ fn alarms_check_the_measurements_they_name_and_go_with_them() {
     assert_eq!(verdicts(&s)[0], [None, Some("crossed")]);
     s.run("measure.setThreshold", &json!({ "index": 0, "only": null, "below": 30 })).unwrap();
     let (t, _) = &s.alarms()[0];
-    assert_eq!((t.name.as_str(), t.when.id(), t.limit_c, t.of.id(), t.only.clone()), ("Warm", "below", 30.0, "mean", None));
+    assert_eq!((t.name.as_str(), t.when.id(), t.limit, t.of.id(), t.only.clone()), ("Warm", "below", 30.0, "mean", None));
     s.run("measure.setThreshold", &json!({ "index": 0, "above": 22.5, "of": "max" })).unwrap();
     let before = s.alarms();
     for (id, p) in [
@@ -105,4 +105,87 @@ fn an_alarm_for_every_measurement_outlasts_the_last_one_and_is_saved() {
     s.run("analysis.save", &Value::Null).unwrap();
     let again = opened(&file);
     assert_eq!(again.alarms(), s.alarms());
+}
+
+#[test]
+fn insulation_alarms_check_frsi_or_the_difference_to_the_inside_air_with_the_climate() {
+    // 8 × 6, each pixel 20 °C + its column: Box's minimum 21 °C, Hot a spot at 26 °C.
+    let dir = temp_dir("alarms-insulation");
+    let _cleanup = Cleanup(dir.clone());
+    let file = dir.join("a.tiff");
+    tiff(&file, 8, 6, 20.0);
+    let mut s = opened(&file);
+    s.run("measure.add", &json!({ "items": [{ "shape": [1, 1, 3, 2], "name": "Box" }, { "shape": [6.5, 2.5], "name": "Hot" }] })).unwrap();
+    // Each needs its climate, and says which.
+    let e = s.run("measure.addThreshold", &json!({ "below": 0.6, "on": "frsi" })).unwrap_err();
+    assert!(e.contains("needs the inside climate"), "{e}");
+    s.run("climate.set", &json!({ "air": 30, "humidity": 50 })).unwrap();
+    let e = s.run("measure.addThreshold", &json!({ "below": 0.6, "on": "frsi" })).unwrap_err();
+    assert!(e.contains("needs the outside air"), "{e}");
+    // Below the inside air by more than 5 K: Box at -9 K crosses, Hot at -4 K does not.
+    let msg = s.run("measure.addThreshold", &json!({ "name": "Drop", "below": -5, "on": "insidedifference" })).unwrap();
+    assert_eq!(msg, "Added the alarm Drop (min − inside air below -5 K)");
+    assert_eq!(verdicts(&s), [vec![Some("crossed"), Some("clear")]]);
+    // fRsi with 10 °C outside: Box (21 - 10) / 20 = 0.55, Hot 0.8.
+    s.run("climate.set", &json!({ "air": 30, "humidity": 50, "outside": 10 })).unwrap();
+    let msg = s.run("measure.addThreshold", &json!({ "name": "Mould", "below": 0.6, "on": "frsi" })).unwrap();
+    assert_eq!(msg, "Added the alarm Mould (fRsi of min below 0.6)");
+    assert_eq!(verdicts(&s)[1], [Some("crossed"), Some("clear")]);
+    // What it checks changed without a limit: the limit kept where it lies, 0.6 at 22 °C, -8 K from the inside air.
+    s.run("measure.setThreshold", &json!({ "index": 1, "on": "temperature" })).unwrap();
+    assert_eq!(s.alarms()[1].0.limit, 22.0);
+    s.run("measure.setThreshold", &json!({ "index": 1, "on": "insideDifference" })).unwrap();
+    assert_eq!(s.alarms()[1].0.limit, -8.0);
+    s.run("measure.setThreshold", &json!({ "index": 1, "on": "frsi" })).unwrap();
+    assert_eq!(s.alarms()[1].0.limit, 0.6);
+    // With a limit, that limit.
+    s.run("measure.setThreshold", &json!({ "index": 1, "on": "temperature", "below": 21.5 })).unwrap();
+    assert_eq!((s.alarms()[1].0.limit, verdicts(&s)[1].clone()), (21.5, vec![Some("crossed"), Some("clear")]));
+    s.run("measure.setThreshold", &json!({ "index": 1, "on": "frsi", "below": 0.6 })).unwrap();
+    for p in [json!({ "below": 1, "on": "kelvin" }), json!({ "below": 1, "on": 3 }), json!({ "below": 1, "on": ["frsi"] })] {
+        assert!(s.run("measure.addThreshold", &p).is_err(), "{p}");
+    }
+    assert_eq!(s.alarms().len(), 2);
+
+    // Exported and saved with `on`; one on the temperature without it.
+    s.run("measure.addThreshold", &json!({ "name": "Hot", "above": 60 })).unwrap();
+    let export: Value = serde_json::from_slice(&s.measurements_bytes(StatsFormat::Json).unwrap()).unwrap();
+    assert_eq!(export["thresholds"][0]["on"], "insideDifference");
+    assert_eq!(export["thresholds"][1]["on"], "frsi");
+    assert!(export["thresholds"][2].get("on").is_none());
+    s.run("analysis.save", &Value::Null).unwrap();
+    let again = opened(&file);
+    assert_eq!(again.alarms(), s.alarms());
+
+    // The outside air removed: the fRsi alarm has no climate, is kept, and checks again once it is given.
+    s.run("climate.set", &json!({ "air": 30, "humidity": 50, "outside": null })).unwrap();
+    assert_eq!(verdicts(&s)[1], [Some("no climate"), Some("no climate")]);
+    assert_eq!(verdicts(&s)[0], [Some("crossed"), Some("clear")], "the difference needs only the inside air");
+    let e = s.run("measure.setThreshold", &json!({ "index": 0, "on": "frsi" })).unwrap_err();
+    assert!(e.contains("needs the outside air"), "{e}");
+    s.run("climate.clear", &Value::Null).unwrap();
+    assert_eq!(verdicts(&s)[0], [Some("no climate"), Some("no climate")]);
+    assert_eq!(verdicts(&s)[2], [Some("clear"), Some("clear")]);
+    let e = s.run("measure.setThreshold", &json!({ "index": 2, "on": "insideDifference" })).unwrap_err();
+    assert!(e.contains("needs the inside climate"), "{e}");
+    s.run("climate.set", &json!({ "air": 30, "humidity": 50, "outside": 10 })).unwrap();
+    assert_eq!(verdicts(&s)[1], [Some("crossed"), Some("clear")]);
+}
+
+#[test]
+fn an_alarm_reads_with_its_limit_in_the_unit_shown() {
+    use planck_engine::thresholds::{limit_text, rule_shown, rule_text};
+    use planck_thermogram::Unit;
+    use planck_thermogram::difference::Stat;
+    use planck_thermogram::threshold::{On, Threshold, When};
+    let t = |on: On, limit: f64| Threshold { name: "T1".into(), when: When::Below, limit, of: Stat::Min, only: None, on };
+    assert_eq!(rule_shown(&t(On::Temperature, 5.0), Unit::Fahrenheit), "min below 41.0 °F");
+    assert_eq!(rule_shown(&t(On::Frsi, 0.7), Unit::Fahrenheit), "fRsi of min below 0.7");
+    // A difference is a span: kelvin in °C and K, °F in °F.
+    assert_eq!(rule_shown(&t(On::InsideDifference, -5.0), Unit::Celsius), "min − inside air below -5.0 K");
+    assert_eq!(limit_text(&t(On::InsideDifference, -5.0), Unit::Kelvin), "-5.0 K");
+    assert_eq!(limit_text(&t(On::InsideDifference, -5.0), Unit::Fahrenheit), "-9.0 °F");
+    assert_eq!(rule_text(&t(On::InsideDifference, -5.0)), "min − inside air below -5 K");
+    assert_eq!(rule_text(&t(On::Frsi, 0.7)), "fRsi of min below 0.7");
+    assert_eq!(rule_text(&t(On::Temperature, 5.0)), "min below 5 °C");
 }

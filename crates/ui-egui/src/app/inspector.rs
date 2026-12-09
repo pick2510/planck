@@ -6,7 +6,7 @@ use planck_thermogram::Radiometry;
 use planck_thermogram::building::Building;
 use planck_thermogram::histogram::{self, Histogram};
 use planck_thermogram::measure::{self, Measurement, Shape};
-use planck_thermogram::threshold::{Threshold, Verdict, When};
+use planck_thermogram::threshold::{On, Threshold, Verdict, When};
 use planck_thermogram::uncertainty::Uncertainties;
 use planck_thermogram::units::Unit;
 use serde_json::{Value, json};
@@ -85,8 +85,16 @@ impl App {
                 above: view.above,
                 isotherm: view.isotherm,
                 risk: self.session.shown_risk(),
+                // Where each limit lies on the temperature scale: an alarm on fRsi or the difference to the inside
+                // air, with the inside climate.
                 #[allow(clippy::cast_possible_truncation)] // a limit is below 10⁶ °C
-                limits: doc.thresholds.iter().map(|a| (a.limit_c as f32, format!("Alarm {}: {} {} {}", a.name, a.of.id(), a.when.id(), unit.format(Some(a.limit_c as f32))))).collect(),
+                limits: {
+                    let b = self.session.building();
+                    doc.thresholds
+                        .iter()
+                        .filter_map(|a| Some((a.limit_temperature_c(b.as_ref())? as f32, format!("Alarm {}: {}", a.name, planck_engine::thresholds::rule_shown(a, unit)))))
+                        .collect()
+                },
                 analysis: self.session.measurements_generation(),
             };
             match self.session.uncertainty_map_range().filter(|_| view.uncertainty_map) {
@@ -118,6 +126,8 @@ impl App {
         let renaming = &mut self.renaming;
         // The alarms, each with its verdict on every measurement; a name being typed for one.
         let alarms = self.session.alarms();
+        // What an alarm may check: fRsi with the outside air, the difference to the inside air with the climate.
+        let alarm_building = self.session.building();
         let mut add_alarm = false;
         let mut set_alarm: Option<Value> = None;
         let mut remove_alarm: Option<(usize, String)> = None;
@@ -421,8 +431,9 @@ impl App {
             for (k, (t, verdicts)) in alarms.iter().enumerate() {
                 let count = |want: Verdict| verdicts.iter().filter(|v| **v == Some(want)).count();
                 let (crossed, undecided) = (count(Verdict::Crossed), count(Verdict::Undecided));
-                let read = verdicts.iter().any(|v| v.is_some_and(|v| v != Verdict::NoReading));
+                let read = verdicts.iter().any(|v| v.is_some_and(|v| !matches!(v, Verdict::NoReading | Verdict::NoClimate)));
                 let summary = match (crossed, undecided) {
+                    (0, 0) if !read && verdicts.contains(&Some(Verdict::NoClimate)) => "no climate".to_owned(),
                     (0, 0) if !read => "no reading".to_owned(),
                     (0, 0) => "clear".to_owned(),
                     (c, 0) => format!("{c} crossed"),
@@ -489,6 +500,34 @@ impl App {
                     if of != t.of {
                         set_alarm = Some(json!({ "index": k, "alarm": t.name, "of": of.id() }));
                     }
+                    // Its temperature, or with the inside climate its fRsi or difference to the inside air: changed,
+                    // the limit is kept where it lies on the temperature scale.
+                    if alarm_building.is_some() || t.on != On::Temperature {
+                        let mut on = t.on;
+                        let r = egui::ComboBox::from_id_salt(("alarm", k, "on")).width(64.0).selected_text(on_label(on)).show_ui(ui, |ui| {
+                            // Another needs its climate, and the limit where it lies, so the climate this one needs.
+                            let here = t.limit_temperature_c(alarm_building.as_ref()).is_some();
+                            for o in On::ALL {
+                                let missing = o.missing(alarm_building.as_ref());
+                                let why = match missing {
+                                    Some(m) => format!("Needs {m}"),
+                                    None => format!(
+                                        "Needs {} to keep the limit where it lies; or remove the alarm",
+                                        t.on.missing(alarm_building.as_ref()).unwrap_or_default()
+                                    ),
+                                };
+                                let can = missing.is_none() && (o == t.on || here);
+                                let item = ui.add_enabled(can, egui::Button::selectable(on == o, on_label(o)));
+                                if item.on_hover_text(on_hover(o)).on_disabled_hover_text(why).clicked() {
+                                    on = o;
+                                }
+                            }
+                        });
+                        named(r.response, &format!("What of it {} checks", t.name));
+                        if on != t.on {
+                            set_alarm = Some(json!({ "index": k, "alarm": t.name, "on": on.id() }));
+                        }
+                    }
                     let mut when = t.when;
                     let r = egui::ComboBox::from_id_salt(("alarm", k, "when")).width(64.0).selected_text(when.id()).show_ui(ui, |ui| {
                         for w in [When::Above, When::Below] {
@@ -496,16 +535,34 @@ impl App {
                         }
                     });
                     named(r.response, &format!("Which side of the limit raises {}", t.name));
-                    let mut limit = unit.from_celsius_f64(t.limit_c);
-                    let r = ui.add(egui::DragValue::new(&mut limit).speed(0.1).max_decimals(2).suffix(format!(" {}", unit.symbol())));
+                    // In the unit shown: a temperature, fRsi as it is, a difference as a span.
+                    let span = unit.span_from_celsius(1.0);
+                    let mut limit = match t.on {
+                        On::Temperature => unit.from_celsius_f64(t.limit),
+                        On::Frsi => t.limit,
+                        On::InsideDifference => t.limit * f64::from(span),
+                    };
+                    let field = match t.on {
+                        On::Temperature => egui::DragValue::new(&mut limit).speed(0.1).max_decimals(2).suffix(format!(" {}", unit.symbol())),
+                        On::Frsi => egui::DragValue::new(&mut limit).speed(0.01).max_decimals(3).prefix("fRsi "),
+                        On::InsideDifference => {
+                            egui::DragValue::new(&mut limit).speed(0.1).max_decimals(2).suffix(if unit == Unit::Fahrenheit { " °F" } else { " K" })
+                        }
+                    };
+                    let r = ui.add(field.update_while_editing(false)).on_hover_text(on_hover(t.on));
                     let r = named(r, &format!("The limit of {}", t.name));
                     if r.changed() {
-                        // Back in °C, to a billionth of a kelvin: no trace of the unit's conversion is kept.
-                        let c = (unit.to_celsius_f64(limit) * 1e9).round() / 1e9;
+                        // Back in °C terms, to a billionth: no trace of the unit's conversion is kept.
+                        let given = match t.on {
+                            On::Temperature => unit.to_celsius_f64(limit),
+                            On::Frsi => limit,
+                            On::InsideDifference => limit / f64::from(span),
+                        };
+                        let c = (given * 1e9).round() / 1e9;
                         set_alarm = Some(json!({ "index": k, "alarm": t.name, when.id(): c }));
                     } else if when != t.when {
                         // The side alone: the limit as it is.
-                        set_alarm = Some(json!({ "index": k, "alarm": t.name, when.id(): t.limit_c }));
+                        set_alarm = Some(json!({ "index": k, "alarm": t.name, when.id(): t.limit }));
                     }
                     let scope = match &t.only {
                         None => "all".to_owned(),
@@ -1401,6 +1458,24 @@ fn difference_text(v: Option<f32>, unit: planck_thermogram::Unit) -> String {
     }
 }
 
+/// What an alarm's quantity is called in its menu.
+fn on_label(on: On) -> &'static str {
+    match on {
+        On::Temperature => "temperature",
+        On::Frsi => "fRsi",
+        On::InsideDifference => "− inside air",
+    }
+}
+
+/// What an alarm's quantity is, on hover.
+fn on_hover(on: On) -> &'static str {
+    match on {
+        On::Temperature => "The statistic's temperature",
+        On::Frsi => "Its temperature factor fRsi = (θ − θe) / (θi − θe), with the inside and outside air",
+        On::InsideDifference => "Its difference to the inside air, θ − θi: below 0 where the surface is colder",
+    }
+}
+
 /// Measurement `i`'s mark for the alarms it raises: ▲ for one crossed above, ▼ below (in the error colour), or ? for
 /// one undecided (in the warning colour); with what each alarm says of it, for the hover text.
 fn alarm_mark(alarms: &[(Threshold, Vec<Option<Verdict>>)], i: usize, unit: Unit, tk: &theme::Tokens) -> Option<(String, egui::Color32, String)> {
@@ -1409,9 +1484,7 @@ fn alarm_mark(alarms: &[(Threshold, Vec<Option<Verdict>>)], i: usize, unit: Unit
     let mut undecided = false;
     for (t, verdicts) in alarms {
         let Some(v) = verdicts.get(i).copied().flatten() else { continue };
-        #[allow(clippy::cast_possible_truncation)] // a limit is below 10⁶ °C
-        let limit = unit.format(Some(t.limit_c as f32));
-        why.push(format!("{}: {} {} {limit}: {}", t.name, t.of.id(), t.when.id(), v.id()));
+        why.push(format!("{}: {}: {}", t.name, planck_engine::thresholds::rule_shown(t, unit), v.id()));
         match (v, t.when) {
             (Verdict::Crossed, When::Above) if !mark.contains('▲') => mark.insert(0, '▲'),
             (Verdict::Crossed, When::Below) if !mark.contains('▼') => mark.push('▼'),

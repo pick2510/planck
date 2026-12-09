@@ -331,8 +331,9 @@ are written only when the parameters' uncertainties are given.
   each with `name`, `formula` (its text with the measurements' names) and `value` (`null` where there is none),
   computed with temperatures in the viewer's unit, which `unit.formula` names (`celsius`, `fahrenheit` or `kelvin`).
   When there are alarm thresholds, `thresholds` too, each as a saved analysis holds it (`name`, `above` or `below` in
-  °C, `of`, `only`) with `verdicts`, one per measurement: `crossed`, `clear`, `undecided`, `no reading`, or `null`
-  where it does not check that measurement (`unit.threshold` is then `celsius`). When any measurement has a size on
+  °C, or in `on`'s unit, `of`, `on`, `only`) with `verdicts`, one per measurement: `crossed`, `clear`, `undecided`,
+  `no reading`, `no climate`, or `null` where it does not check that measurement (`unit.threshold` is then
+  `celsius`, the unit of a limit on the temperature). When any measurement has a size on
   the object, each has `size` (`null` where it has none): `area` (m²) or `length` (m), with `pixel` (the pixel's
   width, m; for a spot, its only size), `distance` (m) and `distanceFrom` (`parameter`, `measurement`, `hand` or
   `file`); and the top level has `size`, the image's scale: `fieldOfView` (degrees), `fieldOfViewFrom` (`file` or
