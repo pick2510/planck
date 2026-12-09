@@ -1,0 +1,25 @@
+- A tool pane on the left, as in an image editor. It holds Select (A), Hand (H, or Space held), Zoom (Z), and the
+  measurement tools: Spot (S), Box (B), Ellipse (E), Polygon (G), Line (L), Polyline (P) and the magic wand (W).
+  Related tools share a slot showing the one last chosen. A right click, a click on its corner mark, or holding it opens the others.
+  - `ui.tool {tool}` chooses a tool; `ui.tools {on}` shows or hides the pane, as View › Window › **Tools** does.
+  - The Box and Ellipse tools draw by dragging. The Zoom tool zooms in on a click, out on Alt+click, and to a dragged
+    rectangle.
+  - Over the picture a measurement tool's cursor is drawn by planck: a crosshair open at its point with the tool's
+    sign. It is dark over light colours and light over dark ones. The Polygon cursor fills when a click would close
+    the polygon. A box or ellipse being drawn, or resized by a corner, shows its size in pixels beside the pointer.
+
+  Changed defaults:
+  - The pane is shown, and its choice is kept.
+  - A tool stays chosen after each shape until another is chosen or Esc goes back to Select. Line, Polyline, Polygon
+    and the magic wand used to draw one shape, or stay until stopped.
+  - A tool stays across files and while the report shows; it goes back to Select where it can't be used (the visible
+    photo shown, say).
+  - The magic wand waits while a folder search looks; it is no longer stopped by stopping the search or by another
+    file. Showing the report no longer stops it.
+  - The ribbon no longer has Spot, Box, Ellipse, Polygon, Line, Polyline or Magic wand. They are in the pane;
+    `ui.drawLine`, `ui.drawPolyline`, `ui.drawPolygon` and `ui.wand` choose those tools (choosing one again no longer
+    stops it).
+  - Under the Box or Ellipse tool, a drag that starts on a measurement draws instead of moving it. Under Select
+    nothing changed.
+  - Esc, when nothing else is to close, goes back to the Select tool.
+  - Over the picture, a measurement tool's or Zoom's cursor replaces the system crosshair.

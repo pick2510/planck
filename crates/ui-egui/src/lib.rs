@@ -4,6 +4,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable, clippy::indexing_slicing)]
 
 mod app;
+pub mod cursors;
 /// Public for the integration tests.
 pub mod hit;
 pub mod icons;

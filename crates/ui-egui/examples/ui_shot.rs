@@ -6,8 +6,9 @@
 //! ```
 //!
 //! A script has one JSON object per line; blank lines and lines starting with `#` are skipped. The first line may
-//! set the window: `{"width": 1366, "height": 800, "pixelsPerPoint": 2, "theme": "light", "browser": false}` (these
-//! are the defaults, with the theme following the system, which is dark here). `"browser": true` shows the
+//! set the window: `{"width": 1366, "height": 800, "pixelsPerPoint": 2, "theme": "light", "browser": false,
+//! "pointer": true}` (these are the defaults, with the theme following the system, which is dark here). `"pointer":
+//! false` leaves out the harness's arrow where the pointer is (to see planck's own cursors alone). `"browser": true` shows the
 //! viewer as the web page does (files given as bytes, choosers and downloads instead of the system's dialogs;
 //! downloads are dropped). Then, one per line:
 //!
@@ -21,7 +22,7 @@
 //! | `{"key": "ArrowRight", "ctrl": false, "shift": false}` | presses a key (egui's key names) |
 //! | `{"type": "text"}` | types text into the focused field |
 //! | `{"hover": [x, y]}` | moves the pointer (points from the window's top left) |
-//! | `{"drag": [x, y], "to": [x, y], "shift": false}` | drags with the primary button |
+//! | `{"drag": [x, y], "to": [x, y], "shift": false, "held": false}` | drags with the primary button (held: not let go, to see it mid-drag) |
 //! | `{"clickAt": [x, y], "double": false, "right": false}` | clicks (or double-clicks) there, with the primary button or the right one |
 //! | `{"scroll": [x, y], "dy": 120}` | scrolls the wheel there |
 //! | `{"shot": "out.png"}` | saves the window as PNG (relative to the current folder) |
@@ -92,9 +93,10 @@ fn run_script(script: &Path) -> Result<(), Failure> {
     // The window, from the first line if it holds no step.
     let mut size = (1366.0_f32, 800.0_f32);
     let mut ppp = 2.0_f32;
+    let mut pointer = true;
     let mut start = Start::default();
     if let Some((line, first)) = steps.first()
-        && first.keys().all(|k| matches!(k.as_str(), "width" | "height" | "pixelsPerPoint" | "theme" | "browser"))
+        && first.keys().all(|k| matches!(k.as_str(), "width" | "height" | "pixelsPerPoint" | "theme" | "browser" | "pointer"))
     {
         let at = format!("{}:{line}", script.display());
         let num = |k: &str, lo: f32, hi: f32| -> Result<Option<f32>, Failure> {
@@ -121,11 +123,15 @@ fn run_script(script: &Path) -> Result<(), Failure> {
         if let Some(b) = first.get("browser") {
             start.browser = b.as_bool().ok_or_else(|| Failure::Script(format!("{at}: browser is true or false")))?;
         }
+        if let Some(b) = first.get("pointer") {
+            pointer = b.as_bool().ok_or_else(|| Failure::Script(format!("{at}: pointer is true or false")))?;
+        }
         steps.remove(0);
     }
     let mut h: Harness<'static, App> = Harness::builder()
         .with_size(vec2(size.0, size.1))
         .with_pixels_per_point(ppp)
+        .with_render_cursor(pointer)
         .allow_missing_glyphs()
         .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(SystemFontProvider::new())))
         // The default renderer is wgpu, made on the first `shot`, inside its guard: a missing GPU fails that step.
@@ -184,7 +190,7 @@ fn settle(h: &mut Harness<'_, App>) -> Result<(), Failure> {
 
 fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) -> Result<(), Failure> {
     let actions = ["open", "cmd", "settle", "steps", "click", "key", "type", "hover", "drag", "clickAt", "scroll", "shot"];
-    let options = ["params", "role", "ctrl", "shift", "alt", "to", "dy", "double", "right"];
+    let options = ["params", "role", "ctrl", "shift", "alt", "to", "dy", "double", "right", "held"];
     if let Some(k) = step.keys().find(|k| !actions.contains(&k.as_str()) && !options.contains(&k.as_str())) {
         return Err(Failure::Script(format!("unknown step field {k:?}")));
     }
@@ -311,7 +317,9 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
             h.event_modifiers(Event::PointerMoved(p), m);
             h.step();
         }
-        h.event_modifiers(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: m }, m);
+        if !flag(step, "held") {
+            h.event_modifiers(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: m }, m);
+        }
         h.run_steps(2);
     } else if step.contains_key("scroll") {
         let at = point(step.get("scroll"), "scroll")?;

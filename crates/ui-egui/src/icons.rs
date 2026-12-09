@@ -29,6 +29,9 @@ pub enum Icon {
     ZoomIn,
     ZoomOut,
     Zoom100,
+    Select,
+    Hand,
+    Zoom,
     Spot,
     Box,
     Ellipse,
@@ -67,6 +70,7 @@ pub enum Icon {
     ThemeSystem,
     Smooth,
     Inspector,
+    ToolPane,
     Strip,
     RibbonCollapse,
     RibbonExpand,
@@ -78,7 +82,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 59] = [
+    pub const ALL: [Icon; 63] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -93,6 +97,9 @@ impl Icon {
         Icon::ZoomIn,
         Icon::ZoomOut,
         Icon::Zoom100,
+        Icon::Select,
+        Icon::Hand,
+        Icon::Zoom,
         Icon::Spot,
         Icon::Box,
         Icon::Ellipse,
@@ -131,6 +138,7 @@ impl Icon {
         Icon::ThemeSystem,
         Icon::Smooth,
         Icon::Inspector,
+        Icon::ToolPane,
         Icon::Strip,
         Icon::RibbonCollapse,
         Icon::RibbonExpand,
@@ -552,6 +560,20 @@ impl Grid {
             self.painter.add(Shape::closed_line(edge, Stroke::new(1.0, color)));
         }
     }
+    /// A filled object of any simple outline (not only convex), outlined once around: filled by its triangles
+    /// (cut off corner by corner), so no seams show inside it.
+    fn silhouette(&self, pts: &[(f32, f32)], fill: Color32) {
+        let mut mesh = Mesh::default();
+        for &(x, y) in pts {
+            mesh.colored_vertex(self.p(x, y), fill);
+        }
+        for t in triangles(pts) {
+            let [a, b, c] = t;
+            mesh.add_triangle(a, b, c);
+        }
+        self.painter.add(Shape::mesh(mesh));
+        self.outline(pts, OUTLINE * 1.4, self.c.ink);
+    }
     /// A magnifier in navigation line art.
     fn magnifier(&self) {
         self.ring(8.5, 8.5, 5.8, NAV, self.c.line);
@@ -563,6 +585,44 @@ impl Grid {
         self.face(&[(x0, y0), (x1 - f, y0), (x1, y0 + f), (x1, y1), (x0, y1)], self.c.passive[0]);
         self.face(&[(x1 - f, y0), (x1, y0 + f), (x1 - f, y0 + f)], self.c.passive[1]);
     }
+}
+
+/// The triangles of a simple polygon (either direction), by cutting off one corner at a time that holds no other
+/// corner (ear clipping): indices into `pts`.
+fn triangles(pts: &[(f32, f32)]) -> Vec<[u32; 3]> {
+    let cross = |o: (f32, f32), a: (f32, f32), b: (f32, f32)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
+    let at = |k: u32| pts.get(k as usize).copied().unwrap_or_default();
+    // Twice the signed area: which way round the corners go.
+    let area: f32 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(&a, &b)| cross((0.0, 0.0), a, b)).sum();
+    let turn = area.signum();
+    #[allow(clippy::cast_possible_truncation)] // an icon's few corners
+    let mut left: Vec<u32> = (0..pts.len() as u32).collect();
+    let mut out = Vec::new();
+    // The corner at `i` with its neighbours, round the ring left.
+    let corner = |left: &[u32], i: usize| {
+        let n = left.len();
+        let k = |j: usize| left.get(j % n).copied().unwrap_or_default();
+        [k(i + n - 1), k(i), k(i + 1)]
+    };
+    while left.len() > 3 {
+        let ear = (0..left.len()).find(|&i| {
+            let [a, b, c] = corner(&left, i);
+            let (pa, pb, pc) = (at(a), at(b), at(c));
+            if cross(pa, pb, pc) * turn <= 0.0 {
+                return false;
+            }
+            let inside = |p: (f32, f32)| cross(pa, pb, p) * turn > 0.0 && cross(pb, pc, p) * turn > 0.0 && cross(pc, pa, p) * turn > 0.0;
+            !left.iter().any(|&k| k != a && k != b && k != c && inside(at(k)))
+        });
+        // A degenerate outline (no ear left): what is left is fanned, rather than looping.
+        let i = ear.unwrap_or(0);
+        out.push(corner(&left, i));
+        left.remove(i);
+    }
+    if let [a, b, c] = left[..] {
+        out.push([a, b, c]);
+    }
+    out
 }
 
 /// Draws `icon` into `rect` (the grid is the largest square centred in it) in the colour roles `c`.
@@ -651,6 +711,35 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.disc(9.8, 8.0, 1.2, c.line, false);
             g.disc(9.8, 13.0, 1.2, c.line, false);
         }
+        Icon::Select => {
+            // The pointer: its tip, wing and tail as one outlined silhouette.
+            g.silhouette(&[(5.0, 1.8), (15.2, 11.9), (10.6, 12.1), (13.3, 17.6), (11.0, 18.6), (8.4, 13.1), (5.0, 16.4)], p1);
+        }
+        Icon::Hand => {
+            // An open hand, as grabbing the picture: four fingers with round tips, the thumb out to the left and a
+            // rounded palm, one outlined silhouette.
+            let mut pts = vec![(4.6, 12.6)];
+            // Each finger straight-sided, its tip round, a narrow gap down to the palm before the next.
+            // As a hand's: the middle finger longest, the ring finger a little shorter, the index a little shorter
+            // still, the little finger shortest, its root a little lower.
+            let fingers = [(5.8, 5.2, 1.2), (8.6, 4.2, 1.2), (11.4, 4.7, 1.2), (14.1, 6.3, 1.1)];
+            for (k, &(x, y, r)) in fingers.iter().enumerate() {
+                pts.extend(Grid::arc_points(x, y, r, PI, 2.0 * PI));
+                if let Some(&(nx, _, nr)) = fingers.get(k + 1) {
+                    let (a, b) = (x + r, nx - nr);
+                    let root = if k == 2 { 10.4 } else { 10.0 };
+                    pts.extend([(a, root - 0.3), ((a + b) / 2.0, root), (b, root - 0.3)]);
+                }
+            }
+            pts.extend(Grid::arc_points(12.7, 15.2, 2.5, 0.0, 0.5 * PI));
+            pts.extend(Grid::arc_points(7.6, 15.2, 2.5, 0.5 * PI, 0.8 * PI));
+            // The thumb's round tip, from its outer side over to its inner one.
+            let (tx, ty) = (2.9, 10.9);
+            let d = (-4.6f32).atan2(-2.3);
+            pts.extend(Grid::arc_points(tx, ty, 1.2, d - PI / 2.0, d + PI / 2.0));
+            g.silhouette(&pts, p1);
+        }
+        Icon::Zoom => g.magnifier(),
         Icon::Spot => {
             // A spot measurement as planck draws it, and "+".
             g.ring(8.0, 8.0, 3.6, ACTION, c.line);
@@ -986,6 +1075,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             for y in [6.5, 9.5, 12.5] {
                 g.line(&[(13.8, y), (16.2, y)], OUTLINE, c.ink);
             }
+        }
+        Icon::ToolPane => {
+            // A window with its tool column on the left: a pointer and two tools in it.
+            g.block(2.0, 3.0, 18.0, 17.0, 1.2, p1);
+            g.block(2.0, 3.0, 7.5, 17.0, 1.2, a1);
+            g.fill(&[(3.8, 5.0), (6.2, 7.4), (4.9, 7.5), (3.8, 8.8)], c.ink);
+            g.frame(3.7, 10.2, 5.9, 12.2, 0.2, OUTLINE, c.ink);
+            g.ring(4.8, 14.6, 1.1, OUTLINE, c.ink);
         }
         Icon::Strip => {
             // A row of thermal pictures, the middle one marked.

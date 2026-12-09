@@ -93,7 +93,7 @@ with those edges reads.
 Both find a **region**: pixels connected by their sides (not only by a corner), and add it as a polygon that reads
 exactly those pixels.
 
-- **Magic wand** (`measure.wand`, Measure › **Magic wand**, then click the image): the pixels connected to the
+- **Magic wand** (`measure.wand`; the pane's **Magic wand** tool, then click the image): the pixels connected to the
   clicked one whose temperature lies within the **tolerance** of its own, both ends included (default ±2 K). Pixels
   inside the region that are warmer or colder are left out, as holes.
 - **Hot and cold spots** (`measure.spots`, Measure › **Hot spots** or **Cold spots**): the regions of pixels at or
@@ -247,16 +247,32 @@ parameters to tell.
 
 ## Drawing them in the viewer
 
-| Shape | Add | Change |
-|---|---|---|
-| Spot | Measure › **Spot**, or double-click the image | drag it |
-| Box | Measure › **Box** (in the middle), or Shift+drag | drag its border or label to move it; drag a corner to resize it |
-| Ellipse | Measure › **Ellipse** (in the middle), or Ctrl+Shift+drag (Cmd+Shift+drag on a Mac) | drag its outline or label to move it; drag a corner of its box to resize it |
-| Polygon | Measure › **Polygon**, then click its corners. Clicking the first corner again, a double-click, or Enter closes it; Backspace takes back a corner, Esc cancels | drag a corner to move it; drag an edge or the label to move the whole polygon |
-| Line, polyline | Measure › **Line** or **Polyline**, then click its points | drag a point, or drag along it |
-| Region | Measure › **Magic wand**, then click the image (each click adds one, a double-click's second none; the button again, Esc, drawing, another file or showing the visible photo stops it; asking for the next or previous file stops it while the folder is searched, and it comes back if no other file opens), its tolerance in the field beside it; or Measure › **Hot spots** / **Cold spots** | as a polygon |
+The tool pane on the left holds the tools (View › Window › **Tools** shows or hides it). A tool stays chosen until
+another is, or Esc goes back to **Select**. It stays across files, but goes back to Select where it can't be used, for
+example when the visible photo is shown. A slot with a mark in its corner holds a group: it shows the tool last chosen
+of it, and a right click, a click on the mark, or holding it opens the others. Over the picture a measurement tool's
+cursor is drawn by planck: a crosshair open at its point, with the tool's sign beside it. The cursor is dark over
+light colours and light over dark ones.
 
-Boxes and ellipses drawn or resized by hand snap to whole pixels. Polygon corners and line points stay where they
+| Tool (key) | On the image |
+|---|---|
+| **Select** (A) | a click selects; a drag moves or resizes what is under it, or else pans; Shift+drag draws a box and Ctrl+Shift+drag (Cmd+Shift+drag on a Mac) an ellipse; a double-click adds a spot |
+| **Hand** (H, or Space held) | a drag pans, over a measurement too |
+| **Zoom** (Z) | a click zooms in about it, Alt+click out; a dragged rectangle is zoomed to |
+
+| Shape | Add | Change (with Select) |
+|---|---|---|
+| Spot | the **Spot** tool (S): click | drag it |
+| Box | the **Box** tool (B): drag, even over a measurement | drag its border or label to move it; drag a corner to resize it |
+| Ellipse | the **Ellipse** tool (E): drag | drag its outline or label to move it; drag a corner of its box to resize it |
+| Polygon | the **Polygon** tool (G): click its corners. Clicking the first corner again (the cursor shows it filled), a double-click, or Enter closes it; Backspace takes back a corner, Esc lets it go | drag a corner to move it; drag an edge or the label to move the whole polygon |
+| Line, polyline | the **Line** (L) or **Polyline** (P) tool: click its points (a polyline's end: a double-click or Enter) | drag a point, or drag along it |
+| Region | the **Magic wand** tool (W): click the image (each click adds one, a double-click's second none). Its tolerance is the field in Measure › Find. While the folder is searched for the next or previous file it waits. Or Measure › **Hot spots** / **Cold spots** | as a polygon |
+
+Spot, box and ellipse also come from the engine's commands
+(`measure.addSpot`, `measure.addBox`, `measure.addEllipse`), which add them in the middle of the view.
+
+Boxes and ellipses drawn or resized by hand snap to whole pixels, their size shown beside the pointer meanwhile. Polygon corners and line points stay where they
 are clicked.
 
 ## Formulas

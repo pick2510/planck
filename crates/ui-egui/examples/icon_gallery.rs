@@ -31,6 +31,7 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::Zoom100, "1:1"),
         ],
     ),
+    ("Tools", &[(Icon::Select, "Select"), (Icon::Hand, "Hand"), (Icon::Zoom, "Zoom")]),
     (
         "Measure",
         &[
@@ -85,6 +86,7 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::ThemeSystem, "Follow system"),
             (Icon::Smooth, "Smooth"),
             (Icon::Inspector, "Inspector"),
+            (Icon::ToolPane, "Tool pane"),
             (Icon::Strip, "Folder strip"),
             (Icon::RibbonCollapse, "Minimise ribbon"),
             (Icon::RibbonExpand, "Expand ribbon"),

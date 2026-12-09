@@ -15,7 +15,7 @@ use crate::widgets::{self, Look};
 
 /// The size of a ribbon control.
 #[derive(Clone, Copy)]
-enum Size {
+pub(super) enum Size {
     Big,
     Small,
     Icon,
@@ -53,7 +53,7 @@ impl App {
     }
 
     /// Notes that a control for command `id` is shown where the ribbon is drawing now.
-    fn record(&mut self, id: &'static str) {
+    pub(super) fn record(&mut self, id: &'static str) {
         self.ribbon_ids.push((self.place.clone(), id));
     }
 
@@ -80,6 +80,8 @@ impl App {
                 self.session.disabled_reason(id).or_else(|| self.session.uncertainties().is_empty().then_some("No uncertainties are given"))
             }
             // Drawn on the thermal image, as spots are added.
+            // Any tool needs a file; a measurement tool the thermal image too (`ui.tool` checks the tool asked for).
+            "ui.tool" => file,
             "ui.drawLine" | "ui.drawPolyline" | "ui.drawPolygon" => self.session.disabled_reason("measure.addSpot"),
             "ui.wand" => self.session.disabled_reason("measure.wand"),
             "ui.profile" => file.or_else(|| {
@@ -109,7 +111,16 @@ impl App {
     /// A control for command `id`; true when clicked. The id is recorded, so tests can check every control's
     /// command exists.
     #[allow(clippy::too_many_arguments)] // what a control shows, each plainly named at the call
-    fn control(&mut self, ui: &mut egui::Ui, size: Size, id: &'static str, icon: Icon, label: &str, selected: bool, disabled: Option<&str>) -> bool {
+    pub(super) fn control(
+        &mut self,
+        ui: &mut egui::Ui,
+        size: Size,
+        id: &'static str,
+        icon: Icon,
+        label: &str,
+        selected: bool,
+        disabled: Option<&str>,
+    ) -> bool {
         self.record(id);
         let look = Look { icon, label, hint: Self::hint(id, label), disabled: disabled.or_else(|| self.reason(id)), selected };
         let clicked = match size {
@@ -519,26 +530,8 @@ impl App {
     }
 
     fn measure(&mut self, ui: &mut egui::Ui) {
+        // (Spot, Box, Ellipse, Polygon, Line, Polyline and the magic wand are tools, in the tool pane.)
         self.group(ui, "Add", |this, ui| {
-            if this.button(ui, Size::Big, "measure.addSpot", Icon::Spot, "Spot") {
-                this.run("measure.addSpot", &Value::Null);
-            }
-            if this.button(ui, Size::Big, "measure.addBox", Icon::Box, "Box") {
-                this.run("measure.addBox", &Value::Null);
-            }
-            if this.button(ui, Size::Big, "measure.addEllipse", Icon::Ellipse, "Ellipse") {
-                this.run("measure.addEllipse", &Value::Null);
-            }
-            let drawing = this.drawing.as_ref().map(|d| d.kind);
-            if this.toggle(ui, Size::Big, "ui.drawPolygon", Icon::Polygon, "Polygon", drawing == Some(super::profile::PathKind::Polygon)) {
-                this.run_ui("ui.drawPolygon", &Value::Null);
-            }
-            if this.toggle(ui, Size::Big, "ui.drawLine", Icon::Line, "Line", drawing == Some(super::profile::PathKind::Line)) {
-                this.run_ui("ui.drawLine", &Value::Null);
-            }
-            if this.toggle(ui, Size::Big, "ui.drawPolyline", Icon::Polyline, "Polyline", drawing == Some(super::profile::PathKind::Polyline)) {
-                this.run_ui("ui.drawPolyline", &Value::Null);
-            }
             if this.button(ui, Size::Big, "measure.addDifference", Icon::Difference, "Difference") {
                 // From the selected measurement, if one is.
                 let from = this.selected.map_or(Value::Null, |i| json!({ "a": i }));
@@ -554,10 +547,6 @@ impl App {
             }
         });
         self.group(ui, "Find", |this, ui| {
-            let on = this.wand;
-            if this.toggle(ui, Size::Big, "ui.wand", Icon::Wand, "Magic\nwand", on) {
-                this.run_ui("ui.wand", &Value::Null);
-            }
             let why = this.reason("ui.wand");
             widgets::stack(ui, |ui| {
                 if this.button(ui, Size::Small, "measure.spots", Icon::HotSpots, "Hot spots") {
@@ -583,7 +572,7 @@ impl App {
                     r.response.on_disabled_hover_text(why);
                 }
                 if r.inner.changed() {
-                    this.run_ui("ui.wand", &json!({ "on": this.wand, "tolerance": tol }));
+                    this.run_ui("ui.wand", &json!({ "tolerance": tol }));
                 }
             });
         });
@@ -778,6 +767,9 @@ impl App {
             }
         });
         self.group(ui, "Window", |this, ui| {
+            if this.toggle(ui, Size::Big, "ui.tools", Icon::ToolPane, "Tools", this.tools) {
+                this.run_ui("ui.tools", &Value::Null);
+            }
             if this.toggle(ui, Size::Big, "ui.inspector", Icon::Inspector, "Inspector", this.inspector) {
                 this.run_ui("ui.inspector", &Value::Null);
             }
