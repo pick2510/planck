@@ -56,7 +56,7 @@ pub(super) struct ReportPage {
     pub tool: Option<Kind>,
     /// A block being drawn with the block tool: the corner pressed and the one under the pointer (millimetres, on
     /// the page), with the file and analysis it was begun on. (Let go of, by Esc or another file, the same press
-    /// draws nothing more: egui starts one drag a press.)
+    /// draws nothing more: one is begun only in the frame the button goes down.)
     sketch: Option<Sketch>,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
@@ -600,29 +600,41 @@ impl App {
             // From the primary button's press on the page to its release, whatever egui makes of it (a click, a
             // drag, a drag ended by another button): what was drawn decides, in millimetres, so a short drag on a
             // page shown small still draws.
-            let (pressed, released, at) =
-                ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released() || !i.pointer.primary_down(), i.pointer.interact_pos()));
-            if pressed
-                && response.hovered()
-                && let Some(p) = ui.input(|i| i.pointer.press_origin())
-            {
-                self.report_page.sketch = Some(Sketch { from: to_mm(p), to: to_mm(p), on: shown, page: (pw, ph) });
-            }
+            let (pressed, released, down, at, origin) = ui.input(|i| {
+                let p = &i.pointer;
+                (p.primary_pressed(), p.primary_released(), p.primary_down(), p.interact_pos(), p.press_origin())
+            });
+            // Too small both ways to be meant as a size: a click, at its usual size.
+            let add = |s: Sketch| if s.tiny() { Action::AddAt(kind, s.from) } else { Action::AddRect(kind, s.rect((pw, ph))) };
             if self.report_page.sketch.is_some_and(|s| s.page != (pw, ph)) {
                 self.report_page.sketch = None;
             }
+            // The one being drawn first: let go of in this frame (before a new press in it, if any).
             if let Some(s) = &mut self.report_page.sketch {
                 // (A finger lifted leaves the pointer's last place in the frame it is let go.)
-                if let Some(p) = at {
+                if let Some(p) = at.filter(|_| !pressed) {
                     s.to = to_mm(p);
                 }
-                if released {
+                if released || !down && !pressed {
                     let s = *s;
                     self.report_page.sketch = None;
                     if s.on == shown {
-                        // Too small both ways to be meant as a size: a click, at its usual size.
-                        action = Some(if s.tiny() { Action::AddAt(kind, s.from) } else { Action::AddRect(kind, s.rect((pw, ph))) });
+                        action = Some(add(s));
                     }
+                }
+            }
+            // A press on the page (not one closing a menu over it). Pressed and let go in the same frame (a quick
+            // tap): egui has forgotten where, and it is added at once.
+            if pressed
+                && response.hovered()
+                && !egui::Popup::is_any_open(ui.ctx())
+                && let Some(p) = origin.or(at)
+            {
+                let s = Sketch { from: to_mm(p), to: to_mm(at.unwrap_or(p)), on: shown, page: (pw, ph) };
+                if down {
+                    self.report_page.sketch = Some(s);
+                } else {
+                    action = Some(add(s));
                 }
             }
             // (Not while so small it would be a click: then it goes at its usual size, not as outlined.)

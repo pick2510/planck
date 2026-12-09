@@ -5031,6 +5031,20 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
         h.query_by_role_and_label(Role::Button, "Title block tool")
             .is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
     );
+    // Pressed and let go in one frame (a quick tap): placed at its usual size there.
+    let count = layout(&h).blocks.len();
+    let tap = on_page(&h, [30.0, 150.0]);
+    h.hover_at(tap);
+    h.run_steps(1);
+    h.input_mut().events.extend([
+        egui::Event::PointerButton { pos: tap, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        egui::Event::PointerButton { pos: tap, button: egui::PointerButton::Primary, pressed: false, modifiers },
+    ]);
+    h.step();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), count + 1);
+    let at = layout(&h).blocks.last().unwrap().at;
+    assert!((at[0] - 30.0).abs() <= 0.6 && (at[1] - 150.0).abs() <= 0.6, "{at:?}");
     // On a page shown small, a drag within a click's few points still draws, by its millimetres.
     let mut l = layout(&h);
     (l.paper, l.orientation) = (Paper::Custom { width: 1000.0, height: 1000.0 }, Orientation::Portrait);
@@ -5039,7 +5053,8 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
     h.run_steps(3);
     let page = h.get_by_label("Report page").rect();
     let per_mm = page.width() / layout(&h).size_mm().0;
-    assert!(per_mm < 1.0, "{per_mm}");
+    // (Small enough that 4 points, within a click's distance, are over 5 mm.)
+    assert!(4.0 / per_mm >= 5.0, "{per_mm}");
     let from = on_page(&h, [100.0, 100.0]);
     let to = from + egui::vec2(4.0, 0.0);
     h.hover_at(from);
