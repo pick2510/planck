@@ -2472,7 +2472,7 @@ impl App {
             let origin = ui.input(|i| i.pointer.press_origin()).or(hover);
             let shift = ui.input(|i| i.modifiers.shift);
             let shaped = matches!(tool, tools::Tool::Box | tools::Tool::Ellipse) && !waiting;
-            new_ellipse = tool == tools::Tool::Ellipse || (shift && ui.input(|i| i.modifiers.command));
+            new_ellipse = tool == tools::Tool::Ellipse || (select_tool && shift && ui.input(|i| i.modifiers.command));
             let grab = origin.filter(|_| select_tool).and_then(grab_at);
             self.gesture = match (grab, origin.filter(|_| (shift && select_tool) || shaped).and_then(to_thermal)) {
                 (_, Some(p)) => {

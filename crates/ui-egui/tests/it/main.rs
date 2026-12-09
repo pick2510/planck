@@ -4173,6 +4173,14 @@ fn the_spot_box_and_ellipse_tools_place_and_draw_and_stay_chosen() {
     assert_eq!(kinds(&h).last(), Some(&"El"));
     let planck_thermogram::Shape::Ellipse { x1, y1, x2, y2 } = h.state().session().doc().unwrap().measurements[4].shape else { unreachable!() };
     assert!(x2 - x1 > 5.0 && y2 - y1 > 3.0, "the dragged size: {x1},{y1} {x2},{y2}");
+    // Under Box, Ctrl+Shift+drag still draws a box (the ellipse's modifiers are Select's).
+    h.key_press(Key::B);
+    h.run_steps(2);
+    drag_with(&mut h, egui::pos2(460.0, 470.0), egui::pos2(520.0, 510.0), egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+    assert_eq!(kinds(&h).last(), Some(&"Bx"));
+    h.state_mut().command("measure.remove", &json!({ "index": 5 })).unwrap();
+    h.key_press(Key::E);
+    h.run_steps(2);
     // A click without a drag draws nothing.
     click_at(&mut h, egui::pos2(450.0, 300.0));
     h.run_steps(2);
