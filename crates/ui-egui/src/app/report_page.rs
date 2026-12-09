@@ -320,6 +320,8 @@ impl App {
         self.report_page.selected = None;
         self.report_page.drag = None;
         self.report_page.text = None;
+        // (Its page's picture too: drawn again when it opens.)
+        self.report_page.texture = None;
     }
 
     /// The file and analysis shown: the tab's choices (the block chosen, a text being typed) belong to them.

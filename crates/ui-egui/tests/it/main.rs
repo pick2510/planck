@@ -4669,7 +4669,9 @@ fn the_thermal_image_tabs_x_closes_the_file_and_its_report_asking_first_to_save(
     assert!(h.query_by_role_and_label(Role::Tab, "Thermal image").is_none());
     assert!(h.query_by_role_and_label(Role::Tab, "Report").is_none());
     assert!(h.query_by_role_and_label(Role::Button, "Select tool").is_none());
-    assert_eq!(h.state().session().position(), None);
+    assert!(h.state().session().folder().is_empty(), "no folder is browsed");
+    // No report to show without a file; the next file opens on its thermal image.
+    assert!(h.state_mut().command("ui.report", &serde_json::json!({"on": true})).is_err());
     // The next file opens on its thermal image, without the report.
     h.state_mut().command("file.open", &json!({ "path": dir.join("b.jpg") })).unwrap();
     settle(&mut h);
@@ -4686,6 +4688,10 @@ fn the_thermal_image_tabs_x_closes_the_file_and_its_report_asking_first_to_save(
     assert!(h.state().session().doc().is_some(), "{}", h.state().session().status);
     h.key_press(Key::Escape);
     h.run_steps(2);
+    // Ctrl+Shift+W is not Ctrl+W.
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::W);
+    h.run_steps(2);
+    assert!(h.state().session().doc().is_some());
     // Ctrl+W closes it too (nothing to save: no question); then nothing to close.
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::W);
     h.run_steps(2);

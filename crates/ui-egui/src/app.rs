@@ -1782,6 +1782,8 @@ impl App {
             if self.session.doc().is_none() {
                 self.close_report();
                 self.profile = None;
+                // (Its picture is let go of on the graphics card too.)
+                self.texture = None;
             }
         }
     }
@@ -2012,7 +2014,7 @@ impl App {
                 i.modifiers.command && k(egui::Key::O),
                 i.modifiers.command && !i.modifiers.shift && k(egui::Key::S),
                 i.modifiers.command && i.modifiers.shift && k(egui::Key::S),
-                i.modifiers.command && k(egui::Key::W),
+                i.modifiers.command && !i.modifiers.shift && !i.modifiers.alt && k(egui::Key::W),
                 (k(egui::Key::ArrowLeft) && !arrows_taken) || k(egui::Key::PageUp),
                 (k(egui::Key::ArrowRight) && !arrows_taken) || k(egui::Key::PageDown),
                 k(egui::Key::F),

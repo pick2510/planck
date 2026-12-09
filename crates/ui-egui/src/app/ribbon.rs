@@ -70,7 +70,7 @@ impl App {
         let file = self.session.doc().is_none().then_some(NO_FILE);
         match id {
             "ui.quit" if self.browser => Some("In a browser, close the tab to leave planck"),
-            "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" => file,
+            "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" | "ui.report" => file,
             "ui.rename" => file.or_else(|| self.session.disabled_reason("measure.remove")).or_else(|| self.selected.is_none().then_some(SELECT)),
             "ui.parameters" | "ui.uncertainties" => self.session.disabled_reason("params.set"),
             "ui.uncertainty" => {

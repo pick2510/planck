@@ -660,6 +660,26 @@ fn a_browse_dropping_an_open_says_so() {
     assert!(s.session().doc().unwrap().path.ends_with("t.png"));
 }
 
+/// Closing the file says so, and that a file still being read was dropped with it; nothing is left to close.
+#[test]
+fn closing_the_file_says_no_file_is_open_and_drops_an_open() {
+    let (d, mut s) = setup("close");
+    large_thermogram(&d.0.join("in/big.png"));
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    s.set_wait(std::time::Duration::ZERO);
+    let said = run(&mut s, "file.openAt", json!({ "index": 0 })).unwrap();
+    assert!(said.contains("still running"), "the premise: the read outlives the call: {said}");
+    let reply = s.call_tool("run_command", &args(json!({ "id": "file.close", "params": {} }))).unwrap();
+    let said: Vec<&str> = reply.iter().filter_map(|c| c["text"].as_str()).collect();
+    let said = said.join("\n");
+    assert!(said.contains("the file still being opened was dropped"), "{said}");
+    assert!(said.contains("no file is open now"), "{said}");
+    s.set_wait(std::time::Duration::from_secs(10));
+    assert!(s.session().doc().is_none(), "big.png was not opened after all");
+    let e = run(&mut s, "file.close", json!({})).unwrap_err();
+    assert!(!e.contains("no file is open now"), "told once: {e}");
+}
+
 /// A file opened by a call the agent never saw (`planck-cli mcp --open`) is named in the agent's first reply.
 #[test]
 fn the_first_reply_after_a_file_opened_unseen_names_it() {
