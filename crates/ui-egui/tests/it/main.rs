@@ -4173,6 +4173,14 @@ fn an_alarm_checks_frsi_or_the_difference_to_the_inside_air_once_a_climate_is_gi
     h.run_steps(2);
     assert_eq!(h.get_by_label("The limit of T1").accesskit_node().value().as_deref(), Some("-14.4 °F"));
     assert_eq!(mark(&h, "Box"), None, "Box's min is 22 °C, 8 K below: at -8 K, not past it");
+    // Typed in °F, back in kelvin exactly: -18 °F is -10 K, not -10.000000265.
+    h.get_by_label("The limit of T1").click();
+    h.run_steps(2);
+    h.get_by_label("The limit of T1").type_text("-18");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(alarms(&h)[0].0.limit, -10.0);
+    assert_eq!(h.get_by_label("The limit of T1").accesskit_node().value().as_deref(), Some("-18.0 °F"));
     // Without the outside air, fRsi can't be chosen; without any climate the alarm says so.
     h.state_mut().command("climate.set", &json!({ "air": 30, "humidity": 50, "outside": null })).unwrap();
     h.run_steps(2);

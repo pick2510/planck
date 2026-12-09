@@ -83,7 +83,7 @@ impl Session {
 
     /// Changes threshold `index`: what is given of it. `on` changed without a limit keeps the limit where it lies on
     /// the temperature scale, with the inside climate (an alarm at 12.6 °C becomes one at fRsi 0.63 for 20 °C inside
-    /// and 0 °C outside), so it says what it said; to a billionth.
+    /// and 0 °C outside), so it raises the readings it raised (to a billionth where that keeps them).
     pub fn set_threshold(&mut self, index: usize, c: ThresholdChange) -> Result<String, String> {
         let building = self.building();
         if let Some(on) = c.on
@@ -107,9 +107,9 @@ impl Session {
         }
         if let Some(on) = c.on.filter(|&on| on != new.on) {
             if c.side.is_none() {
-                let at = new.limit_temperature_c(building.as_ref()).and_then(|t| on.of_temperature(t, building.as_ref()));
+                let at = new.limit_temperature_c(building.as_ref()).and_then(|t| on.limit_at(t, new.when, building.as_ref()));
                 let at = at.ok_or_else(|| format!("give the limit too: without the inside climate, {} has none on {}", new.name, on_text(on)))?;
-                new.limit = check_limit((at * 1e9).round() / 1e9)?;
+                new.limit = check_limit(at)?;
             }
             new.on = on;
         }

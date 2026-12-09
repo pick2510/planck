@@ -173,3 +173,54 @@ fn a_limit_on_frsi_or_the_difference_says_what_it_says_on_the_temperature_at_the
         }
     }
 }
+
+#[test]
+fn a_limit_moved_to_frsi_or_the_difference_lies_where_it_lay_as_a_verdict_reads_it() {
+    use planck_thermogram::building::{Building, Limits};
+    use planck_thermogram::humidity::Climate;
+    // 20 °C inside, -10 °C outside: 0 °C is fRsi 1/3. To a billionth, 0.333333333, it lies 1e-8 K below 0 °C, and a
+    // reading of 0 °C would be past it; the limit kept lies at 0 °C.
+    let b = Building { climate: Climate::new(20.0, 50.0).unwrap(), outside_c: Some(-10.0), limits: Limits::default() };
+    let t = Thermogram::new(1, 1, vec![0.0], SourceFormat::Tiff).unwrap();
+    let m = Measurement { label: "Sp1".into(), shape: Shape::Area { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, parameters: None };
+    let r = m.read(&t).unwrap();
+    // -1e-20 °C is below 0 °C: below that limit, not above it.
+    let near = Thermogram::new(1, 1, vec![-1e-20], SourceFormat::Tiff).unwrap();
+    let near = m.read(&near).unwrap();
+    for when in [When::Above, When::Below] {
+        let limit = On::Frsi.limit_at(0.0, when, Some(&b)).unwrap();
+        assert_eq!(On::Frsi.temperature_at(limit, Some(&b)).map(|c| c as f32), Some(0.0), "{when:?}: 0 °C is reached");
+        let crossed = if when == When::Below { Verdict::Crossed } else { Verdict::Clear };
+        let t = Threshold { on: On::Frsi, limit, ..threshold(when, 0.0, Stat::Max) };
+        assert_eq!(t.verdict(Some(&near), Uncertainty::None, Some(&b)), crossed, "{when:?}");
+        assert_ne!(limit, 0.333_333_333);
+        assert!((limit - 1.0 / 3.0).abs() < 1e-12, "{limit}");
+        let t = Threshold { on: On::Frsi, limit, ..threshold(when, 0.0, Stat::Max) };
+        assert_eq!(t.verdict(Some(&r), Uncertainty::None, Some(&b)), Verdict::Clear, "{when:?}");
+    }
+    // To a billionth where that keeps it: 12.6 °C is fRsi 0.753333333 here, -7.4 K from the inside air.
+    assert_eq!(On::InsideDifference.limit_at(12.6, When::Below, Some(&b)), Some(-7.4));
+    assert_eq!(On::Temperature.limit_at(12.6, When::Below, None), Some(12.6));
+    assert_eq!(On::Frsi.limit_at(12.6, When::Below, None), None);
+    // Every temperature in a sweep, for a few climates: where the verdict reads it, the same 32-bit temperature, or
+    // where 64 bits don't reach it (fRsi at 0 °C with 21.3 °C inside and -7.7 °C outside, a hair off), on the side that
+    // keeps a reading of 0 °C as it was.
+    for (inside, outside) in [(20.0, -10.0), (21.3, -7.7), (22.0, 3.0), (19.9, 0.1)] {
+        let b = Building { climate: Climate::new(inside, 50.0).unwrap(), outside_c: Some(outside), limits: Limits::default() };
+        for i in -400..400 {
+            let c = f64::from(i as f32 * 0.05_f32);
+            for on in [On::Frsi, On::InsideDifference] {
+                for when in [When::Above, When::Below] {
+                    let v = on.limit_at(c, when, Some(&b)).unwrap();
+                    let back = on.temperature_at(v, Some(&b)).unwrap() as f32;
+                    let kept = match when {
+                        _ if i != 0 || (on, outside) != (On::Frsi, -7.7) => back == c as f32,
+                        When::Above => (0.0..1e-12).contains(&back),
+                        When::Below => back <= 0.0 && -1e-12 < back,
+                    };
+                    assert!(kept, "{on:?} {when:?} at {c} with {inside}/{outside}: {v} lies at {back}");
+                }
+            }
+        }
+    }
+}

@@ -117,6 +117,45 @@ impl On {
         let (a, d) = self.affine(b)?;
         Some(a + v * d)
     }
+
+    /// The limit on the quantity that lies at the temperature `c` (°C) as a verdict compares it (32-bit): to a
+    /// billionth where that keeps it there, else the nearest value that does, so a limit moved from one quantity to
+    /// another raises the same readings. Where none does (within a hair of 0 °C, finer than 64 bits step), the
+    /// nearest above `c` for an alarm above and below it for one below, so a reading at `c` keeps its verdict (one
+    /// between `c` and that hair may not).
+    pub fn limit_at(self, c: f64, when: When, b: Option<&Building>) -> Option<f64> {
+        let (a, d) = self.affine(b)?;
+        #[allow(clippy::cast_possible_truncation)] // as the verdict reads a limit
+        let target = c as f32;
+        #[allow(clippy::cast_possible_truncation)]
+        let lies = |v: f64| (a + v * d) as f32;
+        let exact = (c - a) / d;
+        let rounded = (exact * 1e9).round() / 1e9;
+        if lies(rounded) == target {
+            return Some(rounded);
+        }
+        if lies(exact) == target {
+            return Some(exact);
+        }
+        // `d` > 0: the temperature grows with the quantity. A few steps of the last bit reach `c` from `exact`.
+        let up = lies(exact) < target;
+        let mut v = exact;
+        for _ in 0..64 {
+            let next = if up { v.next_up() } else { v.next_down() };
+            let at = lies(next);
+            if at == target {
+                return Some(next);
+            }
+            if (at > target) == up {
+                // Stepped over it: above `c` for an alarm above, below for one below.
+                let higher = if up { next } else { v };
+                let lower = if up { v } else { next };
+                return Some(if when == When::Above { higher } else { lower });
+            }
+            v = next;
+        }
+        Some(exact)
+    }
 }
 
 /// What a threshold says of one measurement.
