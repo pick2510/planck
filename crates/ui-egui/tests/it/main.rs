@@ -4030,6 +4030,12 @@ fn the_climate_card_gives_frsi_and_shows_the_surfaces_at_risk() {
     h.get_by_label("Give an fRsi limit").click();
     h.run_steps(3);
     assert_eq!(session(&h).limits.frsi, Some(0.7));
+    // A limit given by command past the field's steps is kept as it is when the card is drawn.
+    h.state_mut().command("risk.set", &json!({ "frsi": 0.999, "humidity": 99.95 })).unwrap();
+    h.run_steps(4);
+    assert_eq!((session(&h).limits.frsi, session(&h).limits.humidity_pct), (Some(0.999), 99.95));
+    h.state_mut().command("risk.set", &json!({ "frsi": 0.7, "humidity": 80 })).unwrap();
+    h.run_steps(2);
     // Export › fRsi map…: the TIFF.
     h.get_by_role_and_label(Role::Button, "fRsi\nmap…").click();
     h.run_steps(2);

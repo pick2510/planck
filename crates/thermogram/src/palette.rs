@@ -368,7 +368,8 @@ impl<'a> Scale<'a> {
     /// The colour of temperature `c`: the risk colour at or below the critical temperature, the isotherm's in its band, else `None` for a missing temperature or one past
     /// a transparency threshold, else the palette's.
     pub fn color(&self, c: f32) -> Option<[u8; 3]> {
-        if self.risk.is_some_and(|r| c <= r) {
+        // A missing temperature (NaN, or an infinity a file holds) is never at risk.
+        if c.is_finite() && self.risk.is_some_and(|r| c <= r) {
             return Some(RISK_COLOUR);
         }
         if let Some(i) = self.isotherm.filter(|i| i.contains(c)) {

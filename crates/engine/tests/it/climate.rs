@@ -258,3 +258,33 @@ fn the_frsi_map_is_exported_and_never_opened_as_temperatures() {
     let e = planck_engine::Session::default().open(&tif, false).unwrap_err().to_string();
     assert!(e.contains("fRsi map"), "{e}");
 }
+
+#[test]
+fn the_shares_at_risk_read_each_measurement_with_its_own_parameters() {
+    let dir = temp_dir("climate-risk-local");
+    let mut s = opened(&wall(&dir));
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50 })).unwrap();
+    // Boxes alternating between three emissivities and the image's, more sets than images are kept.
+    let items: Vec<serde_json::Value> = (0..40)
+        .map(|i| {
+            let shape = json!([i % 36, (i / 36) * 10, 4, 10]);
+            match i % 4 {
+                0 => json!({ "shape": shape }),
+                k => json!({ "shape": shape, "parameters": { "emissivity": 0.7 + 0.05 * f64::from(k) } }),
+            }
+        })
+        .collect();
+    s.run("measure.add", &json!({ "items": items })).unwrap();
+    let shares = s.risk_shares();
+    let critical = s.building().unwrap().critical_c().unwrap() as f32;
+    let doc = s.doc().unwrap();
+    for (i, m) in doc.measurements.iter().enumerate() {
+        let t = s.read_by(m).unwrap();
+        assert_eq!(shares[i], m.share_at_or_below(&t, critical), "measurement {i}");
+    }
+    // Local parameters change what is at risk.
+    assert!(shares.iter().any(|v| v.is_some_and(|p| p > 0.0)));
+    // A formula reading .atRisk gets the share.
+    s.run("measure.addFormula", &json!({ "name": "A", "formula": "m[0].atRisk" })).unwrap();
+    assert_eq!(s.formulas()[0].value, shares[0]);
+}

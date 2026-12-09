@@ -365,4 +365,8 @@ fn a_measurements_length_and_area_are_its_size_on_the_object_in_metres() {
     for (text, uses) in [("Li1.length", true), ("abs(-(1 + 2 * Bx1.area))", true), ("Bx1 + Bx1.pixels", false), ("max(1, 2)", false)] {
         assert_eq!(Expr::parse(text, &scope).unwrap().uses_size(), uses, "{text}");
     }
+    // Whether it reads a share at risk, likewise.
+    for (text, uses) in [("Bx1.atRisk", true), ("max(1, -Bx1.atrisk / 2)", true), ("Bx1.frsi + Bx1.surfaceRh", false), ("Li1.length", false)] {
+        assert_eq!(Expr::parse(text, &scope).unwrap().uses_risk(), uses, "{text}");
+    }
 }

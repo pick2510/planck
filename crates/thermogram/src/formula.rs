@@ -667,6 +667,17 @@ impl Expr {
         }
     }
 
+    /// Whether it reads a measurement's share at risk (`.atRisk`), which is worked out only for formulas that do.
+    pub fn uses_risk(&self) -> bool {
+        match self {
+            Expr::Number(_) | Expr::Formula(_) | Expr::Param(_) => false,
+            Expr::Measurement { stat, .. } => matches!(stat, Some(Quantity::AtRisk)),
+            Expr::Neg(e) => e.uses_risk(),
+            Expr::Binary(_, a, b) => a.uses_risk() || b.uses_risk(),
+            Expr::Call(_, args) => args.iter().any(Expr::uses_risk),
+        }
+    }
+
     /// The formula with its references moved for a measurement or formula taken out of its list: `None` when it uses
     /// the one removed, else the places after it one nearer.
     pub fn after_removal(&self, measurement: Option<usize>, formula: Option<usize>) -> Option<Expr> {

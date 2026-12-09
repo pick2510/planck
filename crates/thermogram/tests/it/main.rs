@@ -1298,3 +1298,23 @@ fn an_isotherm_colours_its_band_before_the_palette_and_the_transparency() {
         assert_eq!(Scale::new(&lut, 0.0, 40.0, breaks).with_isotherm(Some(band(Some(7.0), Some(7.0)))).color(7.0), Some(pink));
     }
 }
+
+#[test]
+fn the_surfaces_at_risk_are_coloured_at_or_below_the_critical_temperature_and_never_where_none_is() {
+    use planck_thermogram::palette::{Isotherm, Palette, RISK_COLOUR, Scale};
+    let lut = Palette::Turbo.lut();
+    let s = Scale::new(&lut, 0.0, 40.0, &[])
+        .with_transparent(Some(20.0), None)
+        .with_isotherm(Some(Isotherm { from: Some(10.0), to: Some(15.0), colour: Isotherm::COLOUR }))
+        .with_risk(Some(12.0));
+    // Over the isotherm and the transparency, up to and with the critical temperature.
+    assert_eq!(s.color(12.0), Some(RISK_COLOUR));
+    assert_eq!(s.color(-30.0), Some(RISK_COLOUR));
+    assert_eq!(s.color(12.5), Some(Isotherm::COLOUR));
+    // A missing temperature, or an infinity a file holds, is none.
+    for c in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
+        assert_ne!(s.color(c), Some(RISK_COLOUR), "{c}");
+    }
+    // Not finite: no risk at all.
+    assert_eq!(Scale::new(&lut, 0.0, 40.0, &[]).with_risk(Some(f32::NAN)).color(5.0), Scale::new(&lut, 0.0, 40.0, &[]).color(5.0));
+}

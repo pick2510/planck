@@ -118,7 +118,25 @@ impl Session {
         {
             return Arc::clone(shares);
         }
-        let shares: Arc<[Option<f64>]> = doc.measurements.iter().map(|m| self.read_by(m).and_then(|t| m.share_at_or_below(&t, critical))).collect();
+        // Those with the same local parameters read from one image, worked out once while it is at hand (as the
+        // readings are): taken one by one, many sets would push each other's out of the images kept.
+        let ms = &doc.measurements;
+        let keys: Vec<Option<String>> = ms.iter().map(|m| m.parameters.filter(|p| !p.is_empty()).map(|p| format!("{p:?}"))).collect();
+        let mut out: Vec<Option<Option<f64>>> = vec![None; ms.len()];
+        for (i, m) in ms.iter().enumerate() {
+            if out.get(i).is_some_and(Option::is_some) {
+                continue;
+            }
+            let image = self.read_by(m);
+            for (j, n) in ms.iter().enumerate().skip(i) {
+                if let Some(slot) = out.get_mut(j).filter(|s| s.is_none())
+                    && keys.get(j) == keys.get(i)
+                {
+                    *slot = Some(image.as_ref().and_then(|t| n.share_at_or_below(t, critical)));
+                }
+            }
+        }
+        let shares: Arc<[Option<f64>]> = out.into_iter().map(Option::flatten).collect();
         *self.risk.borrow_mut() = Some((key, critical.to_bits(), Arc::clone(&shares)));
         shares
     }
