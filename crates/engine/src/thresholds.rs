@@ -3,7 +3,7 @@
 //! analysis and exported with the statistics (`docs/measurements.md`, Alarms; `docs/analysis.md`).
 
 use planck_thermogram::difference::Stat;
-use planck_thermogram::threshold::{MAX_THRESHOLDS, Threshold, Uncertainty, Verdict, When, check_limit, check_only};
+use planck_thermogram::threshold::{MAX_THRESHOLDS, On, Threshold, Uncertainty, Verdict, When, check_limit, check_only};
 use serde_json::{Map, Value, json};
 
 use crate::Session;
@@ -17,6 +17,7 @@ pub struct ThresholdChange {
     pub side: Option<(When, f64)>,
     pub of: Option<Stat>,
     pub only: Option<Option<Vec<usize>>>,
+    pub on: Option<On>,
 }
 
 impl Session {
@@ -28,6 +29,7 @@ impl Session {
             return Vec::new();
         }
         let readings = self.readings();
+        let building = self.building();
         // Uncertainties propagated, or given but refused for this file (its parameters moved them past their range):
         // a reading without them is unknown.
         let propagated = doc.propagation.is_some() || doc.uncertainty_problem.is_some();
@@ -38,7 +40,7 @@ impl Session {
                     .map(|i| {
                         t.applies_to(i).then(|| {
                             let (reading, budget) = readings.get(i).map(|(r, b)| (r.as_ref(), b.as_ref())).unwrap_or_default();
-                            t.verdict(reading, uncertainty(budget, propagated))
+                            t.verdict(reading, uncertainty(budget, propagated), building.as_ref())
                         })
                     })
                     .collect();
@@ -48,9 +50,14 @@ impl Session {
     }
 
     /// Adds a threshold. It needs a side (`above` or `below`) and its limit; the statistic is the maximum above and
-    /// the minimum below unless given; it checks every measurement unless a list is given; its name is the next free
-    /// `T1`, `T2`, … unless given.
+    /// the minimum below unless given; it checks the temperature unless `on` is given (fRsi or the difference to the
+    /// inside air, which need the inside climate, and fRsi the outside air); it checks every measurement unless a list
+    /// is given; its name is the next free `T1`, `T2`, … unless given.
     pub fn add_threshold(&mut self, c: ThresholdChange) -> Result<String, String> {
+        let on = c.on.unwrap_or_default();
+        if let Some(need) = on.missing(self.building().as_ref()) {
+            return Err(format!("An alarm on {} needs {need}", on_text(on)));
+        }
         let doc = self.doc_mut()?;
         let n = doc.measurements.len();
         if n == 0 {
@@ -59,7 +66,7 @@ impl Session {
         if doc.thresholds.len() >= MAX_THRESHOLDS {
             return Err(format!("at most {MAX_THRESHOLDS} thresholds"));
         }
-        let (when, limit) = c.side.ok_or("above or below is required: the limit (°C) and which side of it raises the alarm")?;
+        let (when, limit) = c.side.ok_or("above or below is required: the limit (°C, or fRsi or K with on) and which side of it raises the alarm")?;
         let name = match c.name {
             Some(name) => free_name(&doc.thresholds, &name, None)?,
             None => default_name(&doc.thresholds),
@@ -68,14 +75,22 @@ impl Session {
             Some(o) => Some(check_only(o, n)?),
             None => None,
         };
-        let t = Threshold { name, when, limit_c: check_limit(limit)?, of: c.of.unwrap_or(when.default_stat()), only };
-        let msg = format!("Added the alarm {} ({})", t.name, t.rule());
+        let t = Threshold { name, when, limit: check_limit(limit)?, of: c.of.unwrap_or(when.default_stat()), only, on };
+        let msg = format!("Added the alarm {} ({})", t.name, rule_text(&t));
         doc.thresholds.push(t);
         Ok(msg)
     }
 
-    /// Changes threshold `index`: what is given of it.
+    /// Changes threshold `index`: what is given of it. `on` changed without a limit keeps the limit where it lies on
+    /// the temperature scale, with the inside climate (an alarm at 12.6 °C becomes one at fRsi 0.63 for 20 °C inside
+    /// and 0 °C outside), so it says what it said; to a billionth.
     pub fn set_threshold(&mut self, index: usize, c: ThresholdChange) -> Result<String, String> {
+        let building = self.building();
+        if let Some(on) = c.on
+            && let Some(need) = on.missing(building.as_ref())
+        {
+            return Err(format!("An alarm on {} needs {need}", on_text(on)));
+        }
         let doc = self.doc_mut()?;
         let n = doc.measurements.len();
         let t = doc.thresholds.get(index).ok_or_else(|| format!("no alarm {}", index.saturating_add(1)))?;
@@ -85,10 +100,18 @@ impl Session {
         }
         if let Some((when, limit)) = c.side {
             new.when = when;
-            new.limit_c = check_limit(limit)?;
+            new.limit = check_limit(limit)?;
         }
         if let Some(of) = c.of {
             new.of = of;
+        }
+        if let Some(on) = c.on.filter(|&on| on != new.on) {
+            if c.side.is_none() {
+                let at = new.limit_temperature_c(building.as_ref()).and_then(|t| on.of_temperature(t, building.as_ref()));
+                let at = at.ok_or_else(|| format!("give the limit too: without the inside climate, {} has none on {}", new.name, on_text(on)))?;
+                new.limit = check_limit((at * 1e9).round() / 1e9)?;
+            }
+            new.on = on;
         }
         if let Some(only) = c.only {
             new.only = match only {
@@ -152,16 +175,21 @@ fn default_name(thresholds: &[Threshold]) -> String {
 fn item_json(t: &Threshold) -> Map<String, Value> {
     let mut o = Map::new();
     o.insert("name".to_owned(), json!(t.name));
-    o.insert(t.when.id().to_owned(), json!(t.limit_c));
+    o.insert(t.when.id().to_owned(), json!(t.limit));
     o.insert("of".to_owned(), json!(t.of.id()));
+    // The temperature is not written, so an analysis without other alarms reads in planck 0.3.
+    if t.on != On::Temperature {
+        o.insert("on".to_owned(), json!(t.on.id()));
+    }
     if let Some(only) = &t.only {
         o.insert("only".to_owned(), json!(only));
     }
     o
 }
 
-/// The thresholds as an analysis saves them: each one's name, side and limit (°C), statistic, and the measurements it
-/// checks by their place in the list (from 0; left out for all).
+/// The thresholds as an analysis saves them: each one's name, side and limit (°C, or in `on`'s unit), statistic,
+/// what it checks of it (`on`, left out for the temperature), and the measurements it checks by their place in the
+/// list (from 0; left out for all).
 pub(crate) fn to_json(thresholds: &[Threshold]) -> Value {
     Value::Array(thresholds.iter().map(|t| Value::Object(item_json(t))).collect())
 }
@@ -206,7 +234,11 @@ pub(crate) fn from_json(v: Option<&Value>, n: usize) -> Result<Vec<Threshold>, S
             None | Some(Value::Null) => None,
             Some(v) => Some(check_only(indices(v, n, "thresholds: only")?, n).map_err(|e| format!("thresholds: {e}"))?),
         };
-        out.push(Threshold { name, when: side.0, limit_c: side.1, of, only });
+        let on = match o.get("on") {
+            None => On::Temperature,
+            Some(v) => v.as_str().and_then(On::parse).ok_or_else(|| format!("thresholds: on is {}, not {}", ON_IDS, short(v)))?,
+        };
+        out.push(Threshold { name, when: side.0, limit: side.1, of, only, on });
     }
     Ok(out)
 }
@@ -217,7 +249,7 @@ fn side(o: &Map<String, Value>) -> Result<Option<(When, f64)>, String> {
         match o.get(k) {
             None | Some(Value::Null) => Ok(None),
             Some(v) => {
-                let c = v.as_f64().ok_or_else(|| format!("{k}: a temperature (°C), not {}", short(v)))?;
+                let c = v.as_f64().ok_or_else(|| format!("{k}: a number (the limit), not {}", short(v)))?;
                 Ok(Some((w, check_limit(c)?)))
             }
         }
@@ -276,5 +308,56 @@ pub(crate) fn change(s: &Session, p: &Map<String, Value>) -> Result<ThresholdCha
         }
         Some(v) => return Err(format!("only: a list of measurements (index or name), or null for all, not {}", short(v))),
     };
-    Ok(ThresholdChange { name, side: side(p)?, of, only })
+    let on = match p.get("on") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str().and_then(On::parse).ok_or_else(|| format!("on: {ON_IDS}, not {}", short(v)))?),
+    };
+    Ok(ThresholdChange { name, side: side(p)?, of, only, on })
+}
+
+/// What `on` may be, as messages give it.
+const ON_IDS: &str = "\"temperature\", \"frsi\" or \"insideDifference\"";
+
+/// What an alarm on `on` checks, as messages say it: "the temperature", "fRsi", "the difference to the inside air".
+pub fn on_text(on: On) -> &'static str {
+    match on {
+        On::Temperature => "the temperature",
+        On::Frsi => "fRsi",
+        On::InsideDifference => "the difference to the inside air",
+    }
+}
+
+/// Its limit in the unit shown: a temperature as the viewer shows it ("21.4 °C"), fRsi to its digits ("0.7"), a
+/// difference as a span ("-5.0 K", "-9.0 °F").
+pub fn limit_text(t: &Threshold, unit: planck_thermogram::Unit) -> String {
+    #[allow(clippy::cast_possible_truncation)] // a limit is below 10⁶
+    match t.on {
+        On::Temperature => unit.format(Some(t.limit as f32)),
+        On::Frsi => format!("{}", (t.limit * 1e6).round() / 1e6),
+        On::InsideDifference => {
+            // A span: kelvin, or degrees Fahrenheit with °F shown.
+            let symbol = if unit == planck_thermogram::Unit::Fahrenheit { "°F" } else { "K" };
+            format!("{:.1} {symbol}", unit.span_from_celsius(t.limit as f32))
+        }
+    }
+}
+
+/// How alarm `t` reads, its limit in the unit shown: "max above 60.0 °C", "fRsi of min below 0.7", "min − inside air
+/// below -5.0 K".
+pub fn rule_shown(t: &Threshold, unit: planck_thermogram::Unit) -> String {
+    let (of, when, limit) = (t.of.id(), t.when.id(), limit_text(t, unit));
+    match t.on {
+        On::Temperature => format!("{of} {when} {limit}"),
+        On::Frsi => format!("fRsi of {of} {when} {limit}"),
+        On::InsideDifference => format!("{of} − inside air {when} {limit}"),
+    }
+}
+
+/// How it reads in messages, its limit as given in °C terms: "max above 60 °C", "fRsi of min below
+/// 0.7", "min − inside air below -5 K".
+pub fn rule_text(t: &Threshold) -> String {
+    match t.on.symbol() {
+        "" => t.rule(),
+        s => format!("{} {s}", t.rule()),
+    }
 }

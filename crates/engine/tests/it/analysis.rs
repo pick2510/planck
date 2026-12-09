@@ -984,8 +984,11 @@ fn alarms_are_saved_by_place_reopened_and_refused_when_broken() {
     for (bad, why) in [
         (json!([{ "name": "A" }]), "above or below is required"),
         (json!([{ "name": "A", "above": 1, "below": 2 }]), "not both"),
-        (json!([{ "name": "A", "above": 1e6 }]), "a limit is a temperature"),
-        (json!([{ "name": "A", "above": "1" }]), "above: a temperature"),
+        (json!([{ "name": "A", "above": 1e6 }]), "a limit is a number"),
+        (json!([{ "name": "A", "above": "1" }]), "above: a number"),
+        (json!([{ "name": "A", "above": 1, "on": "kelvin" }]), "on is \"temperature\""),
+        (json!([{ "name": "A", "above": 1, "on": null }]), "on is \"temperature\""),
+        (json!([{ "name": "A", "above": 1, "on": 1 }]), "on is \"temperature\""),
         (json!([{ "name": "A", "above": 1, "of": "p95" }]), "of is max, min, mean or median"),
         (json!([{ "name": "A", "above": 1, "only": [n] }]), "a measurement's place in the list"),
         (json!([{ "name": "A", "above": 1, "only": [] }]), "at least one measurement"),

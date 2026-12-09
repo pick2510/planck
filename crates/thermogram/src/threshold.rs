@@ -1,8 +1,10 @@
-//! Alarm thresholds: a named temperature limit that a measurement's maximum, minimum, mean or median is checked
-//! against, from above or from below, for every measurement or a chosen few (`docs/measurements.md`, Alarms).
+//! Alarm thresholds: a named limit that a measurement's maximum, minimum, mean or median is checked against, from
+//! above or from below, for every measurement or a chosen few: on the temperature, or, with the inside climate, on
+//! its temperature factor fRsi or its difference to the inside air (`docs/measurements.md`, Alarms).
 
 use serde::Serialize;
 
+use crate::building::Building;
 use crate::difference::Stat;
 use crate::measure::Reading;
 use crate::uncertainty::ReadingBudget;
@@ -10,7 +12,7 @@ use crate::uncertainty::ReadingBudget;
 /// The most thresholds a file's analysis has.
 pub const MAX_THRESHOLDS: usize = 100;
 
-/// A limit's bound, °C (exclusive): the bound the analysis puts on every temperature it holds.
+/// A limit's bound (exclusive), in its quantity's unit: the bound the analysis puts on every temperature it holds.
 pub const MAX_LIMIT_C: f64 = 1e6;
 
 /// The coverage factor of the uncertainty a verdict allows for: a limit within twice the standard uncertainty
@@ -43,6 +45,80 @@ impl When {
     }
 }
 
+/// What a threshold checks of the statistic: the temperature, or what the inside climate makes of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+pub enum On {
+    /// The temperature, °C.
+    #[default]
+    Temperature,
+    /// Its temperature factor, `(θ − θe) / (θi − θe)` (`docs/building.md`), with the outside air.
+    Frsi,
+    /// Its difference to the inside air, `θ − θi`, K: below zero where the surface is colder.
+    InsideDifference,
+}
+
+impl On {
+    pub const ALL: [On; 3] = [On::Temperature, On::Frsi, On::InsideDifference];
+
+    /// As written and read: `"temperature"`, `"frsi"`, `"insideDifference"`.
+    pub fn id(self) -> &'static str {
+        match self {
+            On::Temperature => "temperature",
+            On::Frsi => "frsi",
+            On::InsideDifference => "insideDifference",
+        }
+    }
+
+    /// From [`On::id`], ignoring case.
+    pub fn parse(id: &str) -> Option<On> {
+        On::ALL.into_iter().find(|o| o.id().eq_ignore_ascii_case(id))
+    }
+
+    /// Its unit as written after a limit in °C terms: `"°C"`, none for fRsi, `"K"`.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            On::Temperature => "°C",
+            On::Frsi => "",
+            On::InsideDifference => "K",
+        }
+    }
+
+    /// What it needs, when `b` lacks it: the inside climate, and for fRsi the outside air.
+    pub fn missing(self, b: Option<&Building>) -> Option<&'static str> {
+        match (self, b) {
+            (On::Temperature, _) => None,
+            (_, None) => Some("the inside climate (climate.set)"),
+            (On::Frsi, Some(b)) if b.outside_c.is_none() => Some("the outside air (climate.set's outside)"),
+            _ => None,
+        }
+    }
+
+    /// `(a, b)` with the quantity `(θ − a) / b` of a temperature `θ` (°C), `b` > 0; `None` without what it needs.
+    fn affine(self, b: Option<&Building>) -> Option<(f64, f64)> {
+        match self {
+            On::Temperature => Some((0.0, 1.0)),
+            On::Frsi => {
+                let b = b?;
+                let e = b.outside_c?;
+                Some((e, b.climate.air_c - e)).filter(|&(_, d)| d > 0.0)
+            }
+            On::InsideDifference => Some((b?.climate.air_c, 1.0)),
+        }
+    }
+
+    /// The quantity of a temperature `c` (°C), with what it needs from `b`.
+    pub fn of_temperature(self, c: f64, b: Option<&Building>) -> Option<f64> {
+        let (a, d) = self.affine(b)?;
+        Some((c - a) / d)
+    }
+
+    /// The temperature (°C) at which the quantity is `v`: where a limit on it lies on the temperature scale.
+    pub fn temperature_at(self, v: f64, b: Option<&Building>) -> Option<f64> {
+        let (a, d) = self.affine(b)?;
+        Some(a + v * d)
+    }
+}
+
 /// What a threshold says of one measurement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -56,16 +132,20 @@ pub enum Verdict {
     /// The measurement reads no temperature.
     #[serde(rename = "no reading")]
     NoReading,
+    /// What the threshold checks needs the inside climate (and for fRsi the outside air), and it is not given.
+    #[serde(rename = "no climate")]
+    NoClimate,
 }
 
 impl Verdict {
-    /// As written in exports: `"crossed"`, `"clear"`, `"undecided"`, `"no reading"`.
+    /// As written in exports: `"crossed"`, `"clear"`, `"undecided"`, `"no reading"`, `"no climate"`.
     pub fn id(self) -> &'static str {
         match self {
             Verdict::Crossed => "crossed",
             Verdict::Clear => "clear",
             Verdict::Undecided => "undecided",
             Verdict::NoReading => "no reading",
+            Verdict::NoClimate => "no climate",
         }
     }
 }
@@ -81,15 +161,17 @@ pub enum Uncertainty<'a> {
     Unknown,
 }
 
-/// A named limit, checked against measurement `only`'s (indices from 0; `None`: every measurement) `of`.
+/// A named limit, checked against measurement `only`'s (indices from 0; `None`: every measurement) `of`, as `on`
+/// takes it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Threshold {
     pub name: String,
     pub when: When,
-    /// °C.
-    pub limit_c: f64,
+    /// In `on`'s unit: °C, fRsi, or K.
+    pub limit: f64,
     pub of: Stat,
     pub only: Option<Vec<usize>>,
+    pub on: On,
 }
 
 impl Threshold {
@@ -98,13 +180,17 @@ impl Threshold {
         self.only.as_ref().is_none_or(|o| o.contains(&index))
     }
 
-    /// Its verdict on a reading with uncertainty `u`. Only the maximum, minimum and mean have an uncertainty: the
-    /// median's is not propagated, so it is checked as it is.
-    pub fn verdict(&self, reading: Option<&Reading>, u: Uncertainty<'_>) -> Verdict {
+    /// Its verdict on a reading with uncertainty `u`, and the inside climate `b` where it checks what that makes of
+    /// the temperature. Only the maximum, minimum and mean have an uncertainty: the median's is not propagated, so it
+    /// is checked as it is. fRsi and the difference are the temperature scaled, and the climate is given by hand,
+    /// without an uncertainty: so a limit on them is checked where it lies on the temperature scale, against the
+    /// reading and its uncertainty there, and says what the same limit on the temperature says.
+    pub fn verdict(&self, reading: Option<&Reading>, u: Uncertainty<'_>, b: Option<&Building>) -> Verdict {
         let Some(read) = reading.map(|r| self.of.of(r)).filter(|v| v.is_finite()) else { return Verdict::NoReading };
+        let Some((at, per)) = self.on.affine(b) else { return Verdict::NoClimate };
         // Compared as readings are kept (32-bit): a limit typed as a reading shows is that reading, not past it.
-        #[allow(clippy::cast_possible_truncation)] // a limit is below 10⁶ °C
-        let limit = self.limit_c as f32;
+        #[allow(clippy::cast_possible_truncation)] // a limit is below 10⁶ °C, and fRsi's θi − θe at most 90 K
+        let limit = (at + self.limit * per) as f32;
         let past = match self.when {
             When::Above => read > limit,
             When::Below => read < limit,
@@ -150,18 +236,29 @@ impl Threshold {
         Some(self)
     }
 
-    /// How it reads, `"max above 60"`: its statistic, side and limit (°C, as given).
+    /// How it reads, `"max above 60"`, `"fRsi of min below 0.7"`, `"min − inside air below -5"`: its statistic,
+    /// side and limit (in [`On::symbol`]'s unit, as given).
     pub fn rule(&self) -> String {
-        format!("{} {} {}", self.of.id(), self.when.id(), self.limit_c)
+        let (of, when, limit) = (self.of.id(), self.when.id(), self.limit);
+        match self.on {
+            On::Temperature => format!("{of} {when} {limit}"),
+            On::Frsi => format!("fRsi of {of} {when} {limit}"),
+            On::InsideDifference => format!("{of} − inside air {when} {limit}"),
+        }
+    }
+
+    /// Where its limit lies on the temperature scale (°C), with the climate `b` where it needs one.
+    pub fn limit_temperature_c(&self, b: Option<&Building>) -> Option<f64> {
+        self.on.temperature_at(self.limit, b)
     }
 }
 
-/// A limit as given (°C): finite and within the analysis's bound.
-pub fn check_limit(limit_c: f64) -> Result<f64, String> {
-    if limit_c.is_finite() && limit_c.abs() < MAX_LIMIT_C {
-        Ok(limit_c)
+/// A limit as given: finite and within the analysis's bound.
+pub fn check_limit(limit: f64) -> Result<f64, String> {
+    if limit.is_finite() && limit.abs() < MAX_LIMIT_C {
+        Ok(limit)
     } else {
-        Err(format!("a limit is a temperature (°C) below {MAX_LIMIT_C:e} in size"))
+        Err(format!("a limit is a number (°C, fRsi or K) below {MAX_LIMIT_C:e} in size"))
     }
 }
 

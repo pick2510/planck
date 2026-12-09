@@ -819,6 +819,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     run(&mut s, "measure.addThreshold", json!({ "name": "Cold", "below": 5, "of": "mean" })).unwrap();
     run(&mut s, "size.set", json!({ "fov": 30 })).unwrap();
     run(&mut s, "climate.set", json!({ "air": 20, "humidity": 50, "outside": 0 })).unwrap();
+    run(&mut s, "measure.addThreshold", json!({ "name": "Mould", "below": 0.7, "on": "frsi" })).unwrap();
     run(&mut s, "risk.set", json!({ "humidity": 75, "frsi": 0.7, "show": true })).unwrap();
     run(&mut s, "mask.add", json!({ "items": [{ "shape": "2,2,4,4", "name": "Glass", "parameters": { "emissivity": 0.5 } }] })).unwrap();
     run(&mut s, "notes.set", json!({ "text": "Checked after the repair" })).unwrap();
@@ -967,6 +968,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("below", Ok("/thresholds/1/below")),
                 ("of", Ok("/thresholds/1/of")),
                 ("only", Ok("/thresholds/0/only")),
+                ("on", Ok("/thresholds/2/on")),
             ],
         ),
         (

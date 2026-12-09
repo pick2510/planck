@@ -516,9 +516,12 @@ fn colour_bar(s: &Session, c: &mut dyn Surface, r: Rect) {
         }
     }
     // The alarms' limits, marked in red.
+    // An alarm on fRsi or the difference to the inside air, where its limit lies with the inside climate.
+    let building = s.building();
     for (t, _) in s.alarms() {
+        let Some(at) = t.limit_temperature_c(building.as_ref()) else { continue };
         #[allow(clippy::cast_possible_truncation)]
-        let u = f64::from(unit.from_celsius(t.limit_c as f32));
+        let u = f64::from(unit.from_celsius(at as f32));
         let within = (u - ulo.min(uhi)) >= 0.0 && (ulo.max(uhi) - u) >= 0.0;
         if !within {
             continue;
@@ -533,8 +536,9 @@ fn colour_bar(s: &Session, c: &mut dyn Surface, r: Rect) {
 }
 
 /// The Alarms column for a measurement, from the verdicts of the alarms that check it: those crossed (▲), else
-/// those undecided within its uncertainty (?), else "not checked" (no alarm checks it), "clear" (every one is), or
-/// "no reading" (an alarm had no temperature to check).
+/// those undecided within its uncertainty (?), else "not checked" (no alarm checks it), "clear" (every one is),
+/// "no reading" (an alarm had no temperature to check), or "no climate" (an alarm needs the inside climate, or the
+/// outside air, and it is not given).
 fn alarm_cell(checked: &[(&str, Verdict)]) -> (String, Rgb) {
     let named = |want: Verdict| checked.iter().filter(|(_, v)| *v == want).map(|(n, _)| *n).collect::<Vec<_>>();
     let (crossed, undecided) = (named(Verdict::Crossed), named(Verdict::Undecided));
@@ -546,8 +550,10 @@ fn alarm_cell(checked: &[(&str, Verdict)]) -> (String, Rgb) {
         ("not checked".to_owned(), GREY)
     } else if checked.iter().all(|(_, v)| *v == Verdict::Clear) {
         ("clear".to_owned(), GREY)
-    } else {
+    } else if checked.iter().any(|(_, v)| *v == Verdict::NoReading) {
         ("no reading".to_owned(), GREY)
+    } else {
+        ("no climate".to_owned(), GREY)
     }
 }
 
@@ -954,7 +960,7 @@ mod tests {
 
     #[test]
     fn the_alarm_column_says_crossed_undecided_clear_unread_or_unchecked() {
-        use Verdict::{Clear, Crossed, NoReading, Undecided};
+        use Verdict::{Clear, Crossed, NoClimate, NoReading, Undecided};
         let cell = |v: &[(&str, Verdict)]| alarm_cell(v).0;
         assert_eq!(cell(&[("Hot", Crossed), ("Warm", Undecided), ("Cold", Clear)]), "▲ Hot");
         assert_eq!(cell(&[("Hot", Clear), ("Warm", Undecided)]), "? Warm");
@@ -962,6 +968,9 @@ mod tests {
         assert_eq!(cell(&[("Hot", Clear), ("Cold", Clear)]), "clear");
         assert_eq!(cell(&[("Hot", NoReading)]), "no reading");
         assert_eq!(cell(&[("Hot", Clear), ("Cold", NoReading)]), "no reading");
+        assert_eq!(cell(&[("Hot", Clear), ("Mould", NoClimate)]), "no climate");
+        assert_eq!(cell(&[("Mould", NoClimate), ("Cold", NoReading)]), "no reading", "the reading first");
+        assert_eq!(cell(&[("Mould", NoClimate), ("Hot", Crossed)]), "▲ Hot");
     }
 
     #[test]

@@ -53,8 +53,9 @@ file, and hovering it says why).*
   parameters, the measurements' sizes (`Bx1.area`, `Li1.length`) and other formulas, such as
   `(Sp1 - reflected) / (Bx1.max - reflected)`, in the unit shown
   ([grammar](docs/measurements.md#formulas)). **+ Alarm** (or Measure › **Alarm**) adds an alarm threshold: a limit
-  above or below which a measurement's maximum, minimum, mean or median raises it, marked on the measurement and the
-  colour bar, and undecided where the limit lies within the reading's uncertainty
+  above or below which a measurement's maximum, minimum, mean or median raises it (or, with the inside climate, its
+  fRsi or its difference to the inside air), marked on the measurement and the colour bar, and undecided where the
+  limit lies within the reading's uncertainty
   ([alarms](docs/measurements.md#alarms)). With the lens's field of view and the object distance, from the file or
   typed in the card's Size line, each measurement's hover text gives its length or area on the object
   ([size](docs/measurements.md#size)). With the inside air's temperature and humidity typed in the Climate card, the
