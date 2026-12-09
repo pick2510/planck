@@ -3,4 +3,6 @@
   paper), Blocks, the chosen block, Layout and Notes on the report. A block chosen on the page has its card scrolled
   into view; the arrow keys move it 1 mm (10 mm with Shift), Delete removes it, Esc lets it go. Choosing a measuring
   tool shows the thermal image again. Changed defaults: Export › Report… opens a Report tab with its settings in the
-  inspector, instead of a floating window; Esc on it lets the chosen block go instead of closing it.
+  inspector, instead of a floating window; Esc on it lets the chosen block go instead of closing it;
+  showing it discards a line, polyline or polygon begun on the picture (it was kept before) and stops the magic
+  wand, and shows the inspector if it was hidden.

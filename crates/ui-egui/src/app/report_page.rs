@@ -43,6 +43,9 @@ pub(super) struct ReportPage {
     selected: Option<usize>,
     /// The chosen block's card is to be scrolled into view (it was chosen on the page).
     reveal: bool,
+    /// The layout the block was chosen on, or left by the tab's own last change ([`layout_hash`]): replaced
+    /// otherwise (a script's `report.set`), the number may name another block, so the choice goes.
+    chosen_on: Option<u64>,
     /// A block being moved or resized with the pointer.
     drag: Option<Drag>,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
@@ -127,6 +130,14 @@ fn dragged(from: [f32; 4], d: Vec2, resize: bool, page: (f32, f32)) -> [f32; 4] 
     }
 }
 
+/// `[x, y, w, h]` moved by `d` millimetres exactly (the keys: a block placed off the grid stays off it), kept on a
+/// `page` (width, height).
+fn nudged([x, y, w, h]: [f32; 4], d: Vec2, page: (f32, f32)) -> [f32; 4] {
+    // Rounded to a hundredth of a millimetre, so steps don't gather float error.
+    let r = |v: f32| (v * 100.0).round() / 100.0;
+    [r(x + d.x).clamp(0.0, (page.0 - w).max(0.0)), r(y + d.y).clamp(0.0, (page.1 - h).max(0.0)), w, h]
+}
+
 /// Where a new block of `kind` goes on a page (width, height): in the middle, of a size that suits it.
 fn new_block(kind: Kind, page: (f32, f32)) -> Block {
     // 15 mm from the edges, less on a small page (a fitted one): never without a size.
@@ -202,9 +213,13 @@ impl App {
             self.report_page.page = None;
             self.report_page.shown = self.report_shown();
         }
-        let blocks = if self.report_page.selected.is_some() { self.session.report_layout().map(|l| l.blocks.len()) } else { None };
-        if self.report_page.selected.zip(blocks).is_some_and(|(i, n)| i >= n) {
-            self.report_page.selected = None;
+        // The layout changed but by the tab, or the block gone: the choice goes with it.
+        if self.report_page.selected.is_some() {
+            let layout = self.session.report_layout();
+            let gone = self.report_page.selected.zip(layout.as_ref().map(|l| l.blocks.len())).is_none_or(|(i, n)| i >= n);
+            if gone || layout.as_ref().map(layout_hash) != self.report_page.chosen_on {
+                self.report_deselect();
+            }
         }
     }
 
@@ -254,14 +269,15 @@ impl App {
         if remove {
             return Some(Action::Remove(i));
         }
-        let to = dragged(b.at, d, false, layout.size_mm());
+        let to = nudged(b.at, d, layout.size_mm());
         (d != Vec2::ZERO && to != b.at).then_some(Action::Place(i, to))
     }
 
     /// Whether the keys move or remove the chosen block (on the Report tab, nothing else having them: a field, now
     /// or last frame, a list, a window, a drag, a drawing); then the arrows don't go through the folder.
     pub(super) fn report_has_arrows(&self, ctx: &egui::Context) -> bool {
-        let window_open = self.show_shortcuts || self.show_about || self.export_choice.is_some();
+        // (Asked to save the analysis before leaving a file: the question has the keys.)
+        let window_open = self.show_shortcuts || self.show_about || self.export_choice.is_some() || self.leave.is_some();
         let focused = ctx.memory(|m| m.focused().is_some());
         self.report_page.open
             && self.report_page.selected.is_some()
@@ -284,6 +300,8 @@ impl App {
     /// Does what was chosen on the tab or in its cards, and has the page drawn again.
     fn report_do(&mut self, ctx: &egui::Context, a: Action, layout: Layout) {
         self.report_action(a, layout);
+        // The layout as the tab left it: the block chosen (one added, brought to the front) is on it.
+        self.report_page.chosen_on = self.session.report_layout().as_ref().map(layout_hash);
         // The page and its outlines drawn as they are now, without waiting for the pointer to move: asked at once
         // unless asked within the last REDRAW (a field dragged changes it every frame), when the repaint already
         // due at the interval's end asks for the last change.
@@ -397,6 +415,7 @@ impl App {
         let started = if response.drag_started() { ui.input(|i| i.pointer.press_origin()).and_then(hit) } else { None };
         if let Some(on) = clicked {
             self.report_page.selected = on.map(|(i, _)| i);
+            self.report_page.chosen_on = Some(layout_hash(layout));
             self.report_page.reveal = on.is_some();
         }
         if let Some((i, resize)) = started
@@ -404,6 +423,7 @@ impl App {
         {
             self.report_page.reveal |= self.report_page.selected != Some(i);
             self.report_page.selected = Some(i);
+            self.report_page.chosen_on = Some(layout_hash(layout));
             self.report_page.drag = Some(Drag { block: i, resize, from: b.at, to: b.at, layout: layout_hash(layout) });
         }
         if let Some(d) = &mut self.report_page.drag {
@@ -468,6 +488,7 @@ impl App {
             });
             if let Some(i) = chosen {
                 self.report_page.selected = Some(i);
+                self.report_page.chosen_on = Some(layout_hash(layout));
             }
         });
         // The chosen block, named by its kind ("Thermal image block": not an image card's name).
@@ -917,6 +938,14 @@ enum Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_moved_by_the_keys_moves_exactly_and_stays_on_the_page() {
+        let page = (210.0, 297.0);
+        assert_eq!(nudged([10.1, 20.1, 30.0, 40.0], vec2(1.0, 0.0), page), [11.1, 20.1, 30.0, 40.0]);
+        assert_eq!(nudged([10.1, 20.1, 30.0, 40.0], vec2(0.0, -10.0), page), [10.1, 10.1, 30.0, 40.0]);
+        assert_eq!(nudged([175.0, 0.5, 30.0, 40.0], vec2(10.0, -10.0), page), [180.0, 0.0, 30.0, 40.0]);
+    }
 
     #[test]
     fn a_dragged_block_stays_on_the_page_and_snaps() {

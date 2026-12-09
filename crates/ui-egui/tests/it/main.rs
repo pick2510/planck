@@ -3692,6 +3692,26 @@ fn the_report_is_a_tab_beside_the_thermal_image_laid_out_in_the_inspector_and_mo
     let [x2, y2, _, _] = layout(&h).blocks[0].at;
     assert!((x2 - x - 1.0).abs() < 0.01 && (y2 - y - 10.0).abs() < 0.01, "{:?} → {:?}", [x, y], [x2, y2]);
     assert_eq!(shown(&h), "a.jpg");
+    // Asked to save before leaving the file (PageDown, with the change not saved): the question has the keys.
+    let count = layout(&h).blocks.len();
+    h.key_press(Key::PageDown);
+    h.run_steps(2);
+    h.key_press(Key::Delete);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), count, "nothing removed under the question");
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(2);
+    // A script reordering the blocks: the number chosen would name another, so the choice goes.
+    let mut reordered = layout(&h);
+    reordered.blocks.reverse();
+    h.state_mut().command("report.set", &json!({ "layout": reordered.to_json() })).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("To front").is_none(), "no block chosen after the script");
+    h.state_mut().command("report.set", &json!({ "layout": serde_json::Value::Null })).unwrap();
+    h.run_steps(2);
+    let [x, y, w, h0] = layout(&h).blocks[0].at;
+    click_at(&mut h, page.min + egui::vec2(x + w / 2.0, y + h0 / 2.0) * (page.width() / pw));
+    h.run_steps(2);
     // Delete removes it; with none chosen, the arrows go through the folder again.
     let count = layout(&h).blocks.len();
     h.key_press(Key::Delete);
