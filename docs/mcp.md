@@ -16,7 +16,9 @@ templates only in the **write root**. Each one not given is the folder the serve
 started without one of the flags in the home folder, in a folder holding it (`/home`) or at the file system's root
 (`/`, `C:\`) refuses to start (exit code 2), as that would open everything below; give the folders there. It
 also refuses when it can't tell where the home folder is (`HOME`, on Windows `USERPROFILE`, unset or empty). Any
-other folder is taken as it is, a system folder too: start it where the agent should work.
+other folder is taken as it is, a system folder too: start it where the agent should work. A folder so taken is
+also known by the shell's spelling of it (`PWD`), so a path through a link to the project works as through the
+project's own path.
 
 `--open` takes its path like any other `planck-cli` argument: a relative one is from the current folder. A path
 an agent gives a tool is different: a relative one is from the root concerned.

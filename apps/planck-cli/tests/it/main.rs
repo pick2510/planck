@@ -1139,8 +1139,18 @@ fn a_project_gives_its_files_their_analyses_and_run_saves_into_it() {
 
 #[test]
 fn mcp_without_roots_uses_the_folder_it_starts_in_but_never_one_holding_home() {
-    let here = dir().join("mcp-here");
-    let other = dir().join("mcp-other");
+    // Its own folder, removed however the test ends.
+    struct Gone(PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let own = dir().join("mcp-default-roots");
+    let _gone = Gone(own.clone());
+    let _ = std::fs::remove_dir_all(&own);
+    let here = own.join("here");
+    let other = own.join("other");
     std::fs::create_dir_all(here.join("sub")).unwrap();
     std::fs::create_dir_all(&other).unwrap();
     // Resolved, as the server's current folder is (a temporary folder reached through a link, as on macOS). Not on
@@ -1178,6 +1188,13 @@ fn mcp_without_roots_uses_the_folder_it_starts_in_but_never_one_holding_home() {
         let o = mcp(cwd, home, &[]);
         assert_eq!(o.status.code(), Some(2), "{}: {}", cwd.display(), stderr(&o));
         assert!(stderr(&o).contains("give --read-root and --write-root"), "{}", stderr(&o));
+    }
+    // A home folder that is missing, spelled through a link to where it is started: refused too.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&here, other.join("link")).unwrap();
+        let o = mcp(&here, &other.join("link/missing"), &[]);
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
     }
     // Given, the home folder is taken: the user chose it.
     let o = mcp(&here, &here, &["--read-root", ".", "--write-root", "."]);

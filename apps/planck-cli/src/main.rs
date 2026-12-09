@@ -884,9 +884,18 @@ fn home() -> Option<PathBuf> {
 /// `sudo` it may be another user's. The folder taken is the one checked, resolved, so swapping the current folder's
 /// path for a link after the check doesn't change it (someone able to change its parent folders still can, as
 /// [`planck_mcp::access`] says of every path).
-fn mcp_roots(read: Option<PathBuf>, write: Option<PathBuf>, here: Option<&Path>, home: Option<&Path>) -> Result<(PathBuf, PathBuf), String> {
+///
+/// A folder taken so keeps `spelled` (the shell's `PWD`) as another spelling of it, when that leads to it: a path
+/// the agent spells through it (a link elsewhere to the project) works as it would with the folder given.
+fn mcp_roots(
+    read: Option<PathBuf>,
+    write: Option<PathBuf>,
+    here: Option<&Path>,
+    home: Option<&Path>,
+    spelled: Option<&Path>,
+) -> Result<planck_mcp::Access, String> {
     if let (Some(read), Some(write)) = (&read, &write) {
-        return Ok((read.clone(), write.clone()));
+        return planck_mcp::Access::new(read, write);
     }
     let given = |f: &str| format!("{USAGE}give --read-root and --write-root, or start planck-cli mcp in the folder the agent may use ({f})");
     let here = here.ok_or_else(|| given("the current folder can't be read"))?;
@@ -894,25 +903,32 @@ fn mcp_roots(read: Option<PathBuf>, write: Option<PathBuf>, here: Option<&Path>,
         given(&format!("{} isn't set, so it can't be told whether this is the home folder", if cfg!(windows) { "USERPROFILE" } else { "HOME" }))
     })?;
     let resolved = std::fs::canonicalize(here).map_err(|e| given(&format!("{}: {e}", here.display())))?;
-    // Compared as given and as resolved, so one that doesn't resolve (a home folder that is missing) is still
-    // compared in the same spelling (on Windows a resolved path is verbatim, `\\?\C:\…`, which a plain one never
-    // starts with).
+    // Compared as given and as resolved, so one that doesn't resolve is still compared in the same spelling (on
+    // Windows a resolved path is verbatim, `\\?\C:\…`, which a plain one never starts with). A home folder that is
+    // missing is resolved as far as it exists (a link on its way followed), the rest added as it is.
     let holds_home = {
         let given = std::path::absolute(home).unwrap_or_else(|_| home.to_owned());
-        given.starts_with(here) || std::fs::canonicalize(home).is_ok_and(|c| c.starts_with(&resolved))
+        let as_far = given.ancestors().find_map(|a| Some(std::fs::canonicalize(a).ok()?.join(given.strip_prefix(a).ok()?)));
+        given.starts_with(here) || as_far.is_some_and(|c| c.starts_with(&resolved))
     };
     if resolved.parent().is_none() || here.parent().is_none() || holds_home {
         return Err(given(&format!("{} is the home folder, holds it or is the file system's root", here.display())));
     }
-    Ok((read.unwrap_or_else(|| resolved.clone()), write.unwrap_or(resolved)))
+    let (implicit_read, implicit_write) = (read.is_none(), write.is_none());
+    let mut access = planck_mcp::Access::new(&read.unwrap_or_else(|| resolved.clone()), &write.unwrap_or_else(|| resolved.clone()))?;
+    for (implicit, kind) in [(implicit_read, planck_mcp::access::Kind::Read), (implicit_write, planck_mcp::access::Kind::Write)] {
+        if let Some(alias) = spelled.filter(|_| implicit) {
+            access.also_spelled(kind, alias);
+        }
+    }
+    Ok(access)
 }
 
 /// `mcp`: one JSON-RPC message per line on stdin, each reply on its own line on stdout, until stdin ends.
-fn mcp(read_root: &Path, write_root: &Path, open: Option<&Path>) -> Result<(), String> {
+fn mcp(access: &planck_mcp::Access, open: Option<&Path>) -> Result<(), String> {
     use std::io::{BufRead, Read, Write};
-    let access = planck_mcp::Access::new(read_root, write_root)?;
     let open = open.map(open_path).transpose()?;
-    let mut server = mcp_server(&access, open.as_deref())?;
+    let mut server = mcp_server(access, open.as_deref())?;
     eprintln!("planck MCP server: reading from {}, writing to {}", server.access().read_root().display(), server.access().write_root().display());
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
@@ -979,7 +995,7 @@ fn mcp_server(access: &planck_mcp::Access, open: Option<&str>) -> Result<planck_
 
 /// `mcp --listen`: MCP's Streamable HTTP, one connection after another, each carrying one request
 /// ([`planck_mcp::http`]). A client's `initialize` starts a new session, with `--open`'s file opened in it.
-fn mcp_http(read_root: &Path, write_root: &Path, open: Option<&Path>, addr: std::net::SocketAddr, allow_remote: bool) -> Result<(), String> {
+fn mcp_http(access: &planck_mcp::Access, open: Option<&Path>, addr: std::net::SocketAddr, allow_remote: bool) -> Result<(), String> {
     if !addr.ip().is_loopback() && !allow_remote {
         return Err(format!(
             "{USAGE}{addr} is reachable from other machines, and the token would cross the network unencrypted; listen on 127.0.0.1 (an SSH tunnel reaches it), or add --allow-remote with TLS in front"
@@ -992,10 +1008,9 @@ fn mcp_http(read_root: &Path, write_root: &Path, open: Option<&Path>, addr: std:
         )
     })?;
     planck_mcp::http::check_token(&token).map_err(|e| format!("{USAGE}PLANCK_MCP_TOKEN: {e}"))?;
-    let access = planck_mcp::Access::new(read_root, write_root)?;
     let open = open.map(open_path).transpose()?;
     // Checked now, so a file that doesn't open stops the start, as without --listen.
-    mcp_server(&access, open.as_deref())?;
+    mcp_server(access, open.as_deref())?;
     let listener = std::net::TcpListener::bind(addr).map_err(|e| format!("listening on {addr}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| format!("listening on {addr}: {e}"))?;
     // On a loopback address only this machine's names (a page can't reach the server through DNS rebinding).
@@ -1970,10 +1985,12 @@ fn run(command: Command) -> Result<String, String> {
             report(&done)
         }
         Command::Mcp { read_root, write_root, open, listen, allow_remote } => {
-            let (read_root, write_root) = mcp_roots(read_root, write_root, std::env::current_dir().ok().as_deref(), home().as_deref())?;
+            let here = std::env::current_dir().ok();
+            let spelled = std::env::var_os("PWD").map(PathBuf::from);
+            let access = mcp_roots(read_root, write_root, here.as_deref(), home().as_deref(), spelled.as_deref())?;
             match listen {
-                None => mcp(&read_root, &write_root, open.as_deref()),
-                Some(addr) => mcp_http(&read_root, &write_root, open.as_deref(), addr, allow_remote),
+                None => mcp(&access, open.as_deref()),
+                Some(addr) => mcp_http(&access, open.as_deref(), addr, allow_remote),
             }
             .map(|()| String::new())
         }

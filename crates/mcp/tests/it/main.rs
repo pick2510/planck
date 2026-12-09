@@ -277,6 +277,34 @@ fn the_roots_must_be_folders() {
     assert!(a.check(Path::new("new.png"), Kind::Read).is_err());
 }
 
+/// A folder reached through a link elsewhere (a project opened by another path): a path spelled through that link
+/// works once the link is known as another spelling of the root, and only one leading to the root is taken.
+#[cfg(unix)]
+#[test]
+fn a_root_can_also_be_spelled_through_a_link_to_it() {
+    let d = dir("spelled");
+    std::fs::create_dir_all(d.0.join("real")).unwrap();
+    std::fs::create_dir_all(d.0.join("elsewhere")).unwrap();
+    std::fs::create_dir_all(d.0.join("other")).unwrap();
+    thermogram(&d.0.join("real/t.png"));
+    std::os::unix::fs::symlink(d.0.join("real"), d.0.join("elsewhere/alias")).unwrap();
+    std::os::unix::fs::symlink(d.0.join("other"), d.0.join("elsewhere/wrong")).unwrap();
+    let through = d.0.join("elsewhere/alias/t.png");
+    let mut a = Access::new(&d.0.join("real"), &d.0.join("real")).unwrap();
+    assert!(a.check(&through, Kind::Read).is_err(), "the link's folder lies off the way to the root");
+    // A spelling leading elsewhere, or relative, changes nothing.
+    a.also_spelled(Kind::Read, &d.0.join("elsewhere/wrong"));
+    a.also_spelled(Kind::Read, Path::new("elsewhere/alias"));
+    assert!(a.check(&through, Kind::Read).is_err());
+    a.also_spelled(Kind::Read, &d.0.join("elsewhere/alias"));
+    let real = std::fs::canonicalize(d.0.join("real/t.png")).unwrap();
+    assert_eq!(a.check(&through, Kind::Read).unwrap(), real);
+    // For reading only: writing still takes the folder's own spelling.
+    assert!(a.check(&d.0.join("elsewhere/alias/new.png"), Kind::Write).is_err());
+    a.also_spelled(Kind::Write, &d.0.join("elsewhere/alias"));
+    assert!(a.check(&d.0.join("elsewhere/alias/new.png"), Kind::Write).is_ok());
+}
+
 fn decode_base64(s: &str) -> Vec<u8> {
     const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let vals: Vec<u32> = s.bytes().filter(|&b| b != b'=').map(|b| A.iter().position(|&a| a == b).unwrap() as u32).collect();
