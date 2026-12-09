@@ -259,7 +259,7 @@ Not used yet: `FileInfo/DateTime` (seconds since 1970 of the camera's local time
   puts each row in one cell (import it with Data › From Text/CSV instead). LibreOffice asks for the separator when opening the file.
 
 - **planck's maps of other quantities** are 32-bit float TIFFs marked in their ImageDescription tag, which is the
-  marker below followed by nothing or a NUL, so they are never opened as temperatures (opening one says what it is;
+  marker below followed by nothing or a NUL, so planck never opens them as temperatures (a version that predates a marker does; opening one says what it is;
   a folder's list passes it over):
   - the uncertainty map, each pixel's standard uncertainty (k = 1) in kelvin: "planck uncertainty map: standard
     uncertainty (k = 1) in kelvin, not temperatures";
