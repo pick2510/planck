@@ -17,6 +17,8 @@ pub struct Prefs {
     pub inspector: Option<bool>,
     /// The folder strip is shown; `None` until chosen.
     pub strip: Option<bool>,
+    /// The tool pane is shown; `None` until chosen.
+    pub tools: Option<bool>,
     /// The uncertainty tools are shown (the ribbon's Uncertainty groups, the ± column); `None` until chosen (off).
     pub uncertainty: Option<bool>,
     /// The last palette chosen (an id `view.palette` takes); `None` until chosen.
@@ -43,6 +45,7 @@ pub struct Prefs {
 const RIBBON_MINIMIZED: &str = "ribbonMinimized";
 const INSPECTOR: &str = "inspector";
 const STRIP: &str = "folderStrip";
+const TOOLS: &str = "toolPane";
 const UNCERTAINTY: &str = "uncertainty";
 const PALETTE: &str = "palette";
 const UNIT: &str = "unit";
@@ -113,6 +116,7 @@ impl Prefs {
         let ribbon_minimized = flag(RIBBON_MINIMIZED);
         let inspector = flag(INSPECTOR);
         let strip = flag(STRIP);
+        let tools = flag(TOOLS);
         let uncertainty = flag(UNCERTAINTY);
         // A value this planck doesn't understand is kept as it was.
         let mut take = |key: &str, ok: &dyn Fn(&Value) -> bool| match other.remove(key) {
@@ -154,6 +158,7 @@ impl Prefs {
             ribbon_minimized,
             inspector,
             strip,
+            tools,
             uncertainty,
             palette,
             unit,
@@ -177,9 +182,13 @@ impl Prefs {
         if let Some(t) = &self.theme {
             map.insert("theme".to_owned(), Value::String(t.clone()));
         }
-        for (key, value) in
-            [(RIBBON_MINIMIZED, self.ribbon_minimized), (INSPECTOR, self.inspector), (STRIP, self.strip), (UNCERTAINTY, self.uncertainty)]
-        {
+        for (key, value) in [
+            (RIBBON_MINIMIZED, self.ribbon_minimized),
+            (INSPECTOR, self.inspector),
+            (STRIP, self.strip),
+            (TOOLS, self.tools),
+            (UNCERTAINTY, self.uncertainty),
+        ] {
             if let Some(v) = value {
                 map.insert(key.to_owned(), Value::Bool(v));
             }

@@ -167,20 +167,14 @@ fn new_block(kind: Kind, page: (f32, f32)) -> Block {
 impl App {
     /// Shows the Report tab, opened if closed, or the thermal image's (`ui.report`; the report's stays).
     ///
-    /// Shown, what was being drawn on the picture stops (its keys are the page's now), and the inspector shows: the
-    /// report's settings are there.
+    /// Shown, a shape half drawn on the picture is let go of (its keys are the page's now; the tool stays, for when
+    /// the thermal image shows again), and the inspector shows: the report's settings are there.
     pub(super) fn toggle_report(&mut self, on: Option<bool>) {
         self.report_page.open = on.unwrap_or(!self.report_page.open);
         self.report_page.tab |= self.report_page.open;
         self.report_page.text = None;
         if self.report_page.open {
             self.cancel_drawing();
-            // Nor does it come back when a search begun with it on ends without a file.
-            self.wand_resume = false;
-            if self.wand {
-                self.wand = false;
-                self.session.status = String::new();
-            }
             if !self.inspector {
                 self.run_ui("ui.inspector", &json!({ "on": true }));
             }
@@ -287,7 +281,7 @@ impl App {
             && self.report_page.selected.is_some()
             && !(self.keyboard_busy || focused || window_open || egui::Popup::is_any_open(ctx))
             && self.report_page.drag.is_none()
-            && self.drawing.is_none()
+            && !self.drawing_begun()
     }
 
     /// A block is chosen on the Report tab.

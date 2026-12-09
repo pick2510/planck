@@ -256,7 +256,8 @@ fn every_ribbon_control_runs_a_known_command() {
                 let known = planck_engine::cmd::find(id).is_some() || UI_COMMANDS.iter().any(|c| c.id == id);
                 assert!(known, "{place}: {id} is not a command");
                 // A command sits in the ribbon where it says it is (the header and File menu repeat some).
-                if let Some(c) = planck_engine::cmd::find(id).filter(|_| place != "Header") {
+                // (The tool pane holds the Measure tab's tools.)
+                if let Some(c) = planck_engine::cmd::find(id).filter(|_| place != "Header" && place != "Tools") {
                     assert_eq!(c.location, place, "{id}");
                 }
             }
@@ -272,9 +273,9 @@ fn a_disabled_control_says_why() {
     h.run_steps(2);
     h.get_by_role_and_label(Role::Tab, "Measure").click();
     h.run_steps(2);
-    let spot = h.get_by_role_and_label(Role::Button, "Spot");
-    assert!(spot.accesskit_node().is_disabled());
-    spot.hover();
+    let difference = h.get_by_role_and_label(Role::Button, "Difference");
+    assert!(difference.accesskit_node().is_disabled());
+    difference.hover();
     h.run_steps(3);
     assert!(h.query_by_label_contains("Open a thermogram first").is_some());
 }
@@ -862,6 +863,9 @@ fn click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
     }
 }
 
+/// The tool pane's width: the canvas begins after it.
+const TOOL_PANE: f32 = 40.0;
+
 #[test]
 fn a_click_on_the_image_selects_the_measurement_under_it() {
     let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
@@ -872,7 +876,7 @@ fn a_click_on_the_image_selects_the_measurement_under_it() {
     h.run_steps(2);
     // The spot sits in the middle of the fitted picture, the canvas's centre.
     let pane = h.get_by_label("Image").rect();
-    let canvas_mid = egui::pos2((pane.left() - 12.0) / 2.0, 0.0);
+    let canvas_mid = egui::pos2((TOOL_PANE + pane.left() - 12.0) / 2.0, 0.0);
     let ribbon_bottom = h.get_by_role_and_label(Role::Button, "Fit").rect().bottom() + 20.0;
     let status_top = 800.0 - 26.0;
     let at = egui::pos2(canvas_mid.x, (ribbon_bottom + status_top) / 2.0);
@@ -890,7 +894,7 @@ fn a_click_on_the_image_selects_the_measurement_under_it() {
     }
     assert!(found.is_some(), "no click near {at:?} selected the spot");
     // A click on empty canvas clears it.
-    click_at(&mut h, egui::pos2(20.0, status_top - 10.0));
+    click_at(&mut h, egui::pos2(TOOL_PANE + 20.0, status_top - 10.0));
     h.run_steps(2);
     assert_eq!(h.state().selected(), None);
 }
@@ -1091,27 +1095,27 @@ fn a_peek_opens_over_the_picture() {
     let before = h.get_by_label("Image").rect();
     h.get_by_role_and_label(Role::Tab, "Measure").click();
     h.run_steps(2);
-    assert!(h.query_by_role_and_label(Role::Button, "Spot").is_some(), "the ribbon shows");
+    assert!(h.query_by_role_and_label(Role::Button, "Parameters").is_some(), "the ribbon shows");
     assert_eq!(h.get_by_label("Image").rect(), before, "nothing below it moved");
     // A click on the peek's empty part, over the picture, reaches neither the picture nor closes it.
     h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [4, 3] }] })).unwrap();
     h.run_steps(2);
-    // Below the Spot button, on its group's caption, which does nothing (just under the button: the tab may fit
+    // Below the Parameters button, on its group's caption, which does nothing (just under the button: the tab may fit
     // the window, with no scroll bar below the captions).
-    let spot = h.get_by_role_and_label(Role::Button, "Spot").rect();
+    let spot = h.get_by_role_and_label(Role::Button, "Parameters").rect();
     click_at(&mut h, egui::pos2(spot.center().x, spot.bottom() + 12.0));
     h.run_steps(2);
-    assert!(h.query_by_role_and_label(Role::Button, "Spot").is_some(), "still open");
+    assert!(h.query_by_role_and_label(Role::Button, "Parameters").is_some(), "still open");
     assert_eq!(h.state().session().doc().unwrap().measurements.len(), 1);
-    h.get_by_role_and_label(Role::Button, "Spot").click();
+    h.get_by_role_and_label(Role::Button, "Hot spots").click();
     h.run_steps(2);
-    assert!(h.query_by_role_and_label(Role::Button, "Spot").is_none(), "an action ends the peek");
+    assert!(h.query_by_role_and_label(Role::Button, "Parameters").is_none(), "an action ends the peek");
     // A click on the picture below closes a peek too.
     h.get_by_role_and_label(Role::Tab, "Measure").click();
     h.run_steps(2);
     click_at(&mut h, egui::pos2(300.0, 600.0));
     h.run_steps(2);
-    assert!(h.query_by_role_and_label(Role::Button, "Spot").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "Parameters").is_none());
 }
 
 #[test]
@@ -1150,14 +1154,14 @@ fn a_disabled_ribbon_button_takes_the_keyboard() {
     for _ in 0..60 {
         h.key_press(Key::Tab);
         h.run_steps(1);
-        if h.get_by_role_and_label(Role::Button, "Spot").is_focused() {
+        if h.get_by_role_and_label(Role::Button, "Difference").is_focused() {
             reached = true;
             break;
         }
     }
-    assert!(reached, "Tab never reached the disabled Spot button");
+    assert!(reached, "Tab never reached the disabled Difference button");
     // Its reason is there for a screen reader.
-    assert_eq!(h.get_by_role_and_label(Role::Button, "Spot").accesskit_node().description().as_deref(), Some("Open a thermogram first"));
+    assert_eq!(h.get_by_role_and_label(Role::Button, "Difference").accesskit_node().description().as_deref(), Some("Open a thermogram first"));
 }
 
 #[test]
@@ -1563,7 +1567,7 @@ fn a_line_is_drawn_by_two_clicks_and_clicking_it_shows_its_profile() {
     settle(&mut h);
     h.get_by_role_and_label(Role::Tab, "Measure").click();
     h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "Line").click();
+    h.get_by_role_and_label(Role::Button, "Line tool").click();
     h.run_steps(2);
     let (a, b) = (egui::pos2(300.0, 350.0), egui::pos2(550.0, 450.0));
     click_at(&mut h, a);
@@ -1580,6 +1584,11 @@ fn a_line_is_drawn_by_two_clicks_and_clicking_it_shows_its_profile() {
     h.key_press(Key::Escape);
     h.run_steps(2);
     assert!(!plot_shown(&mut h, "Li1"));
+    // The Line tool stays; Esc again goes back to Select.
+    assert_eq!(h.state().tool(), "line");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().tool(), "select");
     // A click elsewhere draws nothing more; a click on the line shows its profile again.
     click_at(&mut h, egui::pos2(300.0, 450.0));
     h.run_steps(2);
@@ -1609,6 +1618,9 @@ fn a_polyline_ends_with_enter_or_a_double_click_and_esc_cancels_it() {
     click_at(&mut h, points[1]);
     h.run_steps(2);
     assert_eq!(count(&h), 0);
+    // (That click began another: let go of it. Choosing the tool again would keep it.)
+    h.key_press(Key::Escape);
+    h.run_steps(2);
     // Enter with two points: too few, and drawing goes on; Backspace takes one back.
     h.state_mut().command("ui.drawPolyline", &json!(null)).unwrap();
     for p in &points[..2] {
@@ -1700,6 +1712,8 @@ fn a_line_drags_whole_or_by_a_point_and_stays_on_the_image() {
     h.run_steps(2);
     h.key_press(Key::Escape); // the profile window, over the picture's bottom left
     h.run_steps(2);
+    h.key_press(Key::Escape); // the Select tool, to drag it
+    h.run_steps(2);
     let before = path_of(&h, 0);
     // By its middle: both ends move alike.
     let mid = a + (b - a) / 2.0;
@@ -1752,37 +1766,59 @@ fn another_file_closes_the_profile_and_ends_a_drawing() {
 }
 
 #[test]
-fn the_draw_buttons_start_and_stop_drawing() {
+fn a_drawing_tool_stays_chosen_for_the_next_shape_until_another_or_esc() {
     let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
     settle(&mut h);
-    h.get_by_role_and_label(Role::Tab, "Measure").click();
-    h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "Line").click();
+    let count = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
+    h.get_by_role_and_label(Role::Button, "Line tool").click();
     h.run_steps(2);
     click_at(&mut h, egui::pos2(300.0, 350.0));
     h.run_steps(2);
-    // Pressed again: stops, so the next two clicks draw nothing.
-    h.get_by_role_and_label(Role::Button, "Line").click();
+    // Polyline while a line is begun: switches, starting afresh.
+    // In the lines' flyout (a right click on their slot).
+    h.get_by_role_and_label(Role::Button, "Line tool").click_secondary();
     h.run_steps(2);
-    for p in [egui::pos2(400.0, 350.0), egui::pos2(500.0, 420.0)] {
-        click_at(&mut h, p);
+    h.get_by_label("Polyline").click();
+    h.run_steps(2);
+    assert_eq!(h.state().tool(), "polyline");
+    // The slot shows it now.
+    assert_eq!(h.get_by_role_and_label(Role::Button, "Polyline tool").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    for round in 0..2 {
+        let dy = 60.0 * round as f32;
+        for p in [egui::pos2(400.0, 350.0 + dy), egui::pos2(500.0, 420.0 + dy), egui::pos2(600.0, 330.0 + dy)] {
+            click_at(&mut h, p);
+            h.run_steps(2);
+        }
+        h.key_press(Key::Enter);
         h.run_steps(2);
+        // The tool stays: the next clicks draw another.
+        assert_eq!(count(&h), round + 1);
+        assert_eq!(path_of(&h, round).len(), 3);
+        // Esc closes its profile, over the picture, first; the tool stays.
+        assert!(plot_shown(&mut h, &format!("Pl{}", round + 1)));
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().tool(), "polyline");
     }
-    assert!(h.state().session().doc().unwrap().measurements.is_empty());
-    // Polyline while drawing a line: switches, starting afresh.
-    h.get_by_role_and_label(Role::Button, "Line").click();
+    assert_eq!(h.state().tool(), "polyline");
+    // Esc: the Select tool, and clicks draw nothing.
+    h.key_press(Key::Escape);
     h.run_steps(2);
-    click_at(&mut h, egui::pos2(300.0, 350.0));
-    h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "Polyline").click();
-    h.run_steps(2);
-    for p in [egui::pos2(400.0, 350.0), egui::pos2(500.0, 420.0), egui::pos2(600.0, 330.0)] {
+    assert_eq!(h.state().tool(), "select");
+    for p in [egui::pos2(420.0, 560.0), egui::pos2(520.0, 580.0)] {
         click_at(&mut h, p);
         h.run_steps(2);
     }
     h.key_press(Key::Enter);
     h.run_steps(2);
-    assert_eq!(path_of(&h, 0).len(), 3);
+    assert_eq!(count(&h), 2);
+    // The tools' letters choose them; not while a field has the keyboard.
+    h.key_press(Key::B);
+    h.run_steps(2);
+    assert_eq!(h.state().tool(), "box");
+    h.key_press(Key::A);
+    h.run_steps(2);
+    assert_eq!(h.state().tool(), "select");
 }
 
 #[test]
@@ -1892,7 +1928,7 @@ fn the_right_click_menu_copies_values_and_pastes_them_back() {
     let pane = h.get_by_label("Image").rect();
     let ribbon_bottom = h.get_by_role_and_label(Role::Button, "Fit").rect().bottom() + 20.0;
     let status_top = 800.0 - 26.0;
-    let mid = egui::pos2((pane.left() - 12.0) / 2.0, (ribbon_bottom + status_top) / 2.0);
+    let mid = egui::pos2((TOOL_PANE + pane.left() - 12.0) / 2.0, (ribbon_bottom + status_top) / 2.0);
     let spot = h.state().session().doc().unwrap().measurements.len() - 1;
     let found = [-6.0, -3.0, 0.0, 3.0, 6.0].into_iter().find(|dy| {
         right_click_at(&mut h, mid + egui::vec2(0.0, *dy));
@@ -2760,7 +2796,7 @@ fn a_polygon_closes_on_its_first_corner_and_drags_by_a_corner_or_an_edge() {
     let count = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
     h.get_by_role_and_label(Role::Tab, "Measure").click();
     h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "Polygon").click();
+    h.key_press(Key::G);
     h.run_steps(2);
     let corners = [egui::pos2(300.0, 320.0), egui::pos2(520.0, 340.0), egui::pos2(560.0, 470.0), egui::pos2(330.0, 450.0)];
     // Two corners and Enter: too few, drawing goes on.
@@ -2786,7 +2822,10 @@ fn a_polygon_closes_on_its_first_corner_and_drags_by_a_corner_or_an_edge() {
     assert!(doc.measurements[0].read(&doc.t).is_some());
     assert_eq!(h.state().selected(), Some(0));
     assert!(!plot_shown(&mut h, "Pg1"), "a region has no profile");
-    // A click inside draws nothing more (the tool ended).
+    // The tool stays; Esc goes back to Select, and a click inside draws nothing more.
+    assert_eq!(h.state().tool(), "polygon");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
     click_at(&mut h, egui::pos2(430.0, 400.0));
     h.run_steps(2);
     assert_eq!(count(&h), 1);
@@ -2845,7 +2884,7 @@ fn an_ellipse_is_added_or_drawn_and_resized_by_its_box() {
     settle(&mut h);
     h.get_by_role_and_label(Role::Tab, "Measure").click();
     h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "Ellipse").click();
+    h.state_mut().command("measure.addEllipse", &json!(null)).unwrap();
     h.run_steps(2);
     let doc = h.state().session().doc().unwrap();
     assert!(matches!(doc.measurements[0].shape, planck_thermogram::Shape::Ellipse { .. }), "{:?}", doc.measurements[0].shape);
@@ -2908,12 +2947,12 @@ fn the_magic_wand_adds_the_clicked_region_and_spots_are_found() {
     // The canvas's middle (as in the selection test).
     let pane = h.get_by_label("Image").rect();
     let ribbon_bottom = h.get_by_role_and_label(Role::Button, "Fit").rect().bottom() + 20.0;
-    let at = egui::pos2((pane.left() - 12.0) / 2.0, (ribbon_bottom + 800.0 - 26.0) / 2.0);
+    let at = egui::pos2((TOOL_PANE + pane.left() - 12.0) / 2.0, (ribbon_bottom + 800.0 - 26.0) / 2.0);
     // From the Measure tab: the wand on, a click adds a polygon there.
     h.get_by_label("Measure").click();
     h.run_steps(2);
     h.get_by_label("Wand tolerance");
-    h.state_mut().command("ui.wand", &json!({ "tolerance": 3 })).unwrap();
+    h.state_mut().command("ui.wand", &json!({ "on": true, "tolerance": 3 })).unwrap();
     h.run_steps(1);
     click_at(&mut h, at);
     h.run_steps(2);
@@ -3039,7 +3078,7 @@ fn a_traced_region_keeps_its_holes_when_a_corner_is_dragged_and_the_wand_stops_o
 }
 
 #[test]
-fn the_wand_comes_back_when_a_folder_search_opens_no_other_file() {
+fn the_wand_waits_while_a_folder_search_looks_and_stays_chosen() {
     // A thermogram, and after it in the folder a file that only looks like one.
     let dir = temp_dir("wand-search");
     let t = planck_thermogram::Thermogram::new(16, 10, vec![20.0; 160], planck_thermogram::SourceFormat::Tiff).unwrap();
@@ -3050,7 +3089,7 @@ fn the_wand_comes_back_when_a_folder_search_opens_no_other_file() {
     let wand_adds = |h: &mut Harness<'_, App>| {
         let n = h.state().session().doc().unwrap().measurements.len();
         let pane = h.get_by_label("Image").rect();
-        click_at(h, egui::pos2((pane.left() - 12.0) / 2.0, 450.0));
+        click_at(h, egui::pos2((TOOL_PANE + pane.left() - 12.0) / 2.0, 450.0));
         h.run_steps(2);
         let added = h.state().session().doc().unwrap().measurements.len() > n;
         // Taken back, so leaving the file asks nothing.
@@ -3071,11 +3110,16 @@ fn the_wand_comes_back_when_a_folder_search_opens_no_other_file() {
     h.state_mut().command("file.next", &json!(null)).unwrap();
     settle(&mut h);
     assert!(wand_adds(&mut h), "the wand is on again after two: {}", h.state().session().status);
-    // The search stopped (Esc): the wand stays off.
+    // While a search looks, a click adds nothing (to the file still shown); Esc stops the search, and the wand is
+    // the tool still (tools stay chosen; a second Esc would go back to Select).
     h.state_mut().command("file.next", &json!(null)).unwrap();
-    h.state_mut().command("file.stopSearch", &json!(null)).unwrap();
+    assert!(!h.state().wand_on(), "waits while the folder is searched");
+    h.key_press(Key::Escape);
+    h.run_steps(1);
+    assert!(h.state().session().searching().is_none(), "Esc stopped the search");
+    assert_eq!(h.state().tool(), "wand");
     settle(&mut h);
-    assert!(!wand_adds(&mut h));
+    assert!(wand_adds(&mut h));
     h.state_mut().command("ui.wand", &json!({ "on": true })).unwrap();
     // Chosen off meanwhile: it stays off.
     h.state_mut().command("file.next", &json!(null)).unwrap();
@@ -4144,4 +4188,442 @@ fn an_alarm_checks_frsi_or_the_difference_to_the_inside_air_once_a_climate_is_gi
     h.get_by_label("What of it T1 checks").click();
     h.run_steps(2);
     assert!(h.get_by_label("temperature").accesskit_node().is_disabled());
+}
+
+#[test]
+fn the_tool_pane_shows_with_a_file_and_its_choice_is_kept() {
+    let dir = temp_dir("tool-pane");
+    let prefs = dir.join("prefs.json");
+    let mut h = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Select tool").is_none(), "no file, no pane");
+    let mut h = harness(Start { prefs: Some(prefs.clone()), file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    assert!(h.get_by_role_and_label(Role::Button, "Select tool").rect().right() <= TOOL_PANE);
+    h.state_mut().command("ui.tools", &json!({ "on": false })).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Select tool").is_none());
+    assert!(std::fs::read_to_string(&prefs).unwrap().contains("\"toolPane\": false"));
+    let mut h = harness(Start { prefs: Some(prefs), file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    assert!(h.query_by_role_and_label(Role::Button, "Select tool").is_none(), "still hidden");
+}
+
+#[test]
+fn the_spot_box_and_ellipse_tools_place_and_draw_and_stay_chosen() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let kinds =
+        |h: &Harness<'_, App>| -> Vec<&'static str> { h.state().session().doc().unwrap().measurements.iter().map(|m| m.shape.prefix()).collect() };
+    // Spot: a click places one; again, another.
+    h.key_press(Key::S);
+    h.run_steps(2);
+    click_at(&mut h, egui::pos2(300.0, 350.0));
+    h.run_steps(2);
+    click_at(&mut h, egui::pos2(520.0, 450.0));
+    h.run_steps(2);
+    assert_eq!(kinds(&h), ["Sp", "Sp"]);
+    // Box: two drags, two boxes; one starting on the first spot draws too, moving nothing.
+    let spot = h.state().session().doc().unwrap().measurements[0].shape.clone();
+    h.key_press(Key::B);
+    h.run_steps(2);
+    drag(&mut h, egui::pos2(300.0, 350.0), egui::pos2(400.0, 420.0));
+    drag(&mut h, egui::pos2(560.0, 330.0), egui::pos2(620.0, 380.0));
+    assert_eq!(kinds(&h), ["Sp", "Sp", "Bx", "Bx"]);
+    assert_eq!(h.state().session().doc().unwrap().measurements[0].shape, spot);
+    // Ellipse, by its key and by the regions' flyout.
+    h.key_press(Key::E);
+    h.run_steps(2);
+    drag(&mut h, egui::pos2(330.0, 470.0), egui::pos2(420.0, 520.0));
+    assert_eq!(kinds(&h).last(), Some(&"El"));
+    let planck_thermogram::Shape::Ellipse { x1, y1, x2, y2 } = h.state().session().doc().unwrap().measurements[4].shape else { unreachable!() };
+    assert!(x2 - x1 > 5.0 && y2 - y1 > 3.0, "the dragged size: {x1},{y1} {x2},{y2}");
+    // Under Box, Ctrl+Shift+drag still draws a box (the ellipse's modifiers are Select's).
+    h.key_press(Key::B);
+    h.run_steps(2);
+    drag_with(&mut h, egui::pos2(460.0, 470.0), egui::pos2(520.0, 510.0), egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+    assert_eq!(kinds(&h).last(), Some(&"Bx"));
+    h.state_mut().command("measure.remove", &json!({ "index": 5 })).unwrap();
+    h.key_press(Key::E);
+    h.run_steps(2);
+    // A click without a drag draws nothing.
+    click_at(&mut h, egui::pos2(450.0, 300.0));
+    h.run_steps(2);
+    assert_eq!(kinds(&h).len(), 5);
+    // The regions' slot shows the ellipse now; its flyout chooses the box again.
+    h.get_by_role_and_label(Role::Button, "Ellipse tool").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Box").click();
+    h.run_steps(2);
+    assert_eq!(h.state().tool(), "box");
+}
+
+#[test]
+fn the_hand_pans_over_a_measurement_and_space_held_is_the_hand() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [10, 10, 70, 50] }] })).unwrap();
+    h.state_mut().command("ui.zoomIn", &json!(null)).unwrap();
+    h.run_steps(2);
+    let shape = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements[0].shape.clone();
+    let before = shape(&h);
+    let reading = |h: &mut Harness<'_, App>, at: egui::Pos2| {
+        h.hover_at(at);
+        h.run_steps(2);
+        h.state().cursor_reading().map(str::to_owned)
+    };
+    let at = egui::pos2(450.0, 400.0);
+    let was = reading(&mut h, at);
+    h.key_press(Key::H);
+    h.run_steps(2);
+    drag(&mut h, at, at + egui::vec2(80.0, 40.0));
+    assert_eq!(shape(&h), before, "the measurement stays");
+    assert_ne!(reading(&mut h, at), was, "the picture moved under the pointer");
+    // Back to Select; with Space held, a drag pans as well.
+    h.key_press(Key::A);
+    h.run_steps(2);
+    let was = reading(&mut h, at);
+    h.key_down(Key::Space);
+    h.run_steps(1);
+    drag(&mut h, at, at - egui::vec2(80.0, 40.0));
+    h.key_up(Key::Space);
+    h.run_steps(2);
+    assert_eq!(shape(&h), before);
+    assert_ne!(reading(&mut h, at), was);
+    assert_eq!(h.state().tool(), "select");
+}
+
+#[test]
+fn the_zoom_tool_zooms_in_on_a_click_and_out_with_alt() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let zoom = |h: &Harness<'_, App>| -> f32 {
+        let texts: Vec<String> =
+            h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect();
+        let [one] = texts.as_slice() else { panic!("{texts:?}") };
+        one.trim_end_matches(" %").parse().unwrap()
+    };
+    let fit = zoom(&h);
+    h.key_press(Key::Z);
+    h.run_steps(2);
+    click_at(&mut h, egui::pos2(450.0, 400.0));
+    h.run_steps(2);
+    let bigger = zoom(&h);
+    assert!(bigger > fit * 1.5, "{fit} → {bigger}");
+    for pressed in [true, false] {
+        h.event_modifiers(
+            egui::Event::PointerButton {
+                pos: egui::pos2(450.0, 400.0),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::ALT,
+            },
+            egui::Modifiers::ALT,
+        );
+    }
+    h.run_steps(2);
+    assert!(zoom(&h) < bigger, "Alt+click zooms out");
+    // A dragged rectangle: zoomed to fit it, closer still.
+    drag(&mut h, egui::pos2(400.0, 380.0), egui::pos2(460.0, 420.0));
+    assert!(zoom(&h) > bigger, "{}", zoom(&h));
+    assert!(h.state().session().doc().unwrap().measurements.is_empty(), "zooming adds nothing");
+}
+
+#[test]
+fn a_measurement_tool_draws_its_own_cursor_over_the_picture() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let cursor = |h: &mut Harness<'_, App>, at: egui::Pos2| {
+        h.hover_at(at);
+        h.run_steps(2);
+        h.output().platform_output.cursor_icon
+    };
+    let over = egui::pos2(450.0, 400.0);
+    assert_eq!(cursor(&mut h, over), egui::CursorIcon::Crosshair, "Select: the system's");
+    for key in [Key::S, Key::B, Key::L, Key::Z] {
+        h.key_press(key);
+        h.run_steps(2);
+        assert_eq!(cursor(&mut h, over), egui::CursorIcon::None, "{key:?}: drawn by planck");
+    }
+    // Off the picture (over the pane), the system's again.
+    assert_ne!(cursor(&mut h, egui::pos2(TOOL_PANE / 2.0, 700.0)), egui::CursorIcon::None);
+    h.key_press(Key::H);
+    h.run_steps(2);
+    assert_eq!(cursor(&mut h, over), egui::CursorIcon::Grab);
+}
+
+#[test]
+fn on_the_visible_photo_only_the_measurement_tools_wait() {
+    let dir = temp_dir("tools-visible");
+    let mut h = harness(Start { file: Some(radiometric(&dir)), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("ui.tool", &json!({ "tool": "box" })).unwrap();
+    h.state_mut().command("view.mode", &json!({ "mode": "visible" })).unwrap();
+    h.run_steps(2);
+    // The Box tool can't draw there: back to Select, and what the status bar said stays.
+    assert_eq!(h.state().tool(), "select");
+    assert!(!h.state().session().status.contains("Esc: the Select tool"), "{}", h.state().session().status);
+    // Hand and Zoom (and Select) still can be chosen; a measurement tool can't.
+    for tool in ["hand", "zoom", "select"] {
+        h.state_mut().command("ui.tool", &json!({ "tool": tool })).unwrap();
+        assert_eq!(h.state().tool(), tool);
+    }
+    assert!(h.state_mut().command("ui.tool", &json!({ "tool": "spot" })).is_err());
+    h.key_press(Key::H);
+    h.run_steps(2);
+    assert_eq!(h.state().tool(), "hand", "by its key too");
+    assert!(!h.get_by_role_and_label(Role::Button, "Zoom tool").accesskit_node().is_disabled());
+    assert!(h.get_by_role_and_label(Role::Button, "Spot tool").accesskit_node().is_disabled());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_double_click_ending_a_line_begins_no_other_and_choosing_the_tool_again_keeps_a_shape() {
+    let mut h = quick_harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let count = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
+    h.key_press(Key::L);
+    h.run_steps(2);
+    let (a, b) = (egui::pos2(300.0, 350.0), egui::pos2(450.0, 380.0));
+    click_at(&mut h, a);
+    h.run_steps(2);
+    // Its end double-clicked: the first click ends it, the second, there at once, begins nothing.
+    quick_double_click(&mut h, b);
+    assert_eq!(count(&h), 1);
+    h.key_press(Key::Escape); // its profile
+    h.run_steps(2);
+    let (c, d) = (egui::pos2(320.0, 450.0), egui::pos2(520.0, 470.0));
+    for p in [c, d] {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    assert_eq!(count(&h), 2);
+    let second = path_of(&h, 1);
+    let first = path_of(&h, 0);
+    assert!(second[0].1 > first[1].1 + 5.0, "the second line starts at c, not at b: {first:?} {second:?}");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    // A polyline begun, its tool chosen again (its key, its slot): the points stay.
+    h.key_press(Key::P);
+    h.run_steps(2);
+    for p in [egui::pos2(300.0, 300.0), egui::pos2(400.0, 320.0)] {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    h.key_press(Key::P);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Polyline tool").click();
+    h.run_steps(2);
+    click_at(&mut h, egui::pos2(500.0, 300.0));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(count(&h), 3);
+    assert_eq!(path_of(&h, 2).len(), 3);
+}
+
+#[test]
+fn the_wand_tolerance_changed_leaves_the_report_shown_and_a_field_keeps_its_letters() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.key_press(Key::W);
+    h.run_steps(2);
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(2);
+    h.state_mut().command("ui.wand", &json!({ "tolerance": 4 })).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("Report page").is_some(), "still shown");
+    assert_eq!(h.state().tool(), "wand");
+    h.state_mut().command("ui.report", &json!({ "on": false })).unwrap();
+    h.run_steps(2);
+    // Typing into a field chooses no tool.
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    h.get_by_label("Wand tolerance").click();
+    h.run_steps(2);
+    h.key_press(Key::B);
+    h.run_steps(2);
+    assert_eq!(h.state().tool(), "wand");
+}
+
+/// A harness whose frames are 50 ms apart, so two clicks a frame apart are as quick as a double-click.
+fn quick_harness(start: Start) -> Harness<'static, App> {
+    Harness::builder()
+        .with_size(egui::vec2(1200.0, 800.0))
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(SystemFontProvider::new())))
+        .build_eframe(move |_| App::new(start))
+}
+
+/// A double-click as a mouse sends it to a `quick_harness`: the second click a frame after the first.
+fn quick_double_click(h: &mut Harness<'_, App>, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        h.step();
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn a_polygon_closed_by_a_double_click_on_its_first_corner_says_it_was_added() {
+    let mut h = quick_harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.key_press(Key::G);
+    h.run_steps(2);
+    let corners = [egui::pos2(300.0, 330.0), egui::pos2(460.0, 340.0), egui::pos2(470.0, 450.0)];
+    for p in corners {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    quick_double_click(&mut h, corners[0]);
+    let doc = h.state().session().doc().unwrap();
+    assert_eq!(doc.measurements.len(), 1);
+    assert!(h.state().session().status.starts_with("Added"), "{}", h.state().session().status);
+    assert_eq!(h.state().tool(), "polygon");
+    // Both clicks in one frame (as egui may see them): the same.
+    h.state_mut().command("measure.remove", &json!({ "index": 0 })).unwrap();
+    h.run_steps(2);
+    for p in corners {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    double_click_at(&mut h, corners[0]);
+    assert_eq!(h.state().session().doc().unwrap().measurements.len(), 1);
+    assert!(h.state().session().status.starts_with("Added"), "{}", h.state().session().status);
+}
+
+#[test]
+fn another_file_lets_a_shape_begun_go_quietly_and_a_held_zoom_click_zooms() {
+    let dir = temp_dir("tools-quiet");
+    png16(&dir.join("a.png"), 20.0);
+    png16(&dir.join("b.png"), 30.0);
+    let mut h = harness(Start { file: Some(dir.join("a.png")), ..Start::default() });
+    settle(&mut h);
+    h.key_press(Key::G);
+    h.run_steps(2);
+    for p in [egui::pos2(300.0, 330.0), egui::pos2(460.0, 340.0)] {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    h.state_mut().command("file.next", &json!(null)).unwrap();
+    settle(&mut h);
+    assert!(h.state().session().doc().unwrap().path.ends_with("b.png"));
+    assert!(!h.state().session().status.contains("cancelled"), "{}", h.state().session().status);
+    assert_eq!(h.state().tool(), "polygon");
+    // The corners clicked on a.png didn't come along: three on b.png make a polygon of three.
+    for p in [egui::pos2(320.0, 420.0), egui::pos2(480.0, 430.0), egui::pos2(400.0, 520.0)] {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let shape = h.state().session().doc().unwrap().measurements[0].shape.clone();
+    assert!(matches!(shape, planck_thermogram::Shape::Polygon { ref points } if points.len() == 3), "{shape:?}");
+    // The Zoom tool, pressed and held still (a drag to egui): zooms in as a click does.
+    let zoom = |h: &Harness<'_, App>| -> f32 {
+        let texts: Vec<String> =
+            h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect();
+        let [one] = texts.as_slice() else { panic!("{texts:?}") };
+        one.trim_end_matches(" %").parse().unwrap()
+    };
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.key_press(Key::Z);
+    h.run_steps(2);
+    let before = zoom(&h);
+    let at = egui::pos2(450.0, 400.0);
+    h.hover_at(at);
+    h.run_steps(1);
+    h.drag_at(at);
+    h.run_steps(6);
+    h.drop_at(at + egui::vec2(1.0, 1.0));
+    h.run_steps(2);
+    assert!(zoom(&h) > before * 1.5, "{before} → {}", zoom(&h));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_measurement_tool_waits_while_a_folder_search_looks() {
+    let dir = temp_dir("tools-search");
+    let t = planck_thermogram::Thermogram::new(16, 10, vec![20.0; 160], planck_thermogram::SourceFormat::Tiff).unwrap();
+    planck_thermogram::plain::write_tiff(&t, &dir.join("a.tiff")).unwrap();
+    std::fs::write(dir.join("b.tiff"), b"not a thermogram").unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.tiff")), ..Start::default() });
+    settle(&mut h);
+    for (key, waits) in [(Key::S, true), (Key::B, true), (Key::L, true), (Key::H, false), (Key::Z, false)] {
+        h.key_press(key);
+        h.run_steps(2);
+        h.state_mut().command("file.next", &json!(null)).unwrap();
+        assert_eq!(!h.state().tool_ready(), waits, "{key:?} while the folder is searched");
+        settle(&mut h);
+        assert!(h.state().tool_ready(), "{key:?} after");
+    }
+    // A polygon begun: Enter while the folder is searched adds nothing to the file being left; after, it ends it.
+    let count = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
+    h.key_press(Key::G);
+    h.run_steps(2);
+    let pane = h.get_by_label("Image").rect();
+    let mid = egui::pos2((TOOL_PANE + pane.left() - 12.0) / 2.0, 450.0);
+    for d in [egui::vec2(-80.0, -40.0), egui::vec2(80.0, -40.0), egui::vec2(0.0, 60.0)] {
+        click_at(&mut h, mid + d);
+        h.run_steps(2);
+    }
+    h.state_mut().command("file.next", &json!(null)).unwrap();
+    h.key_press(Key::Enter);
+    h.step();
+    assert_eq!(count(&h), 0, "{}", h.state().session().status);
+    settle(&mut h);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(count(&h), 1, "{}", h.state().session().status);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_zoom_rectangle_begun_on_one_file_is_not_zoomed_to_on_the_next() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let zoom = |h: &Harness<'_, App>| -> String {
+        h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect()
+    };
+    h.key_press(Key::Z);
+    h.run_steps(2);
+    let (a, b) = (egui::pos2(400.0, 380.0), egui::pos2(470.0, 430.0));
+    h.hover_at(a);
+    h.run_steps(1);
+    h.drag_at(a);
+    h.run_steps(1);
+    h.hover_at(b);
+    h.run_steps(1);
+    // Another file while the button is held; let go after.
+    h.state_mut().command("file.next", &json!(null)).unwrap();
+    settle(&mut h);
+    let fitted = zoom(&h);
+    h.drop_at(b);
+    h.run_steps(2);
+    assert_eq!(zoom(&h), fitted, "the next file stays fitted");
+    assert_eq!(h.state().tool(), "zoom");
+}
+
+#[test]
+fn a_wand_command_refused_changes_neither_tolerance_nor_tool() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    let field = |h: &Harness<'_, App>| h.get_by_label("Wand tolerance").value().unwrap_or_default();
+    let before = field(&h);
+    assert!(h.state_mut().command("ui.wand", &json!({ "tolerance": 7, "on": "yes" })).is_err());
+    h.run_steps(2);
+    assert_eq!(field(&h), before);
+    assert_eq!(h.state().tool(), "select");
+    h.state_mut().command("ui.wand", &json!({ "tolerance": 7, "on": true })).unwrap();
+    h.run_steps(2);
+    assert_ne!(field(&h), before, "taken when all of it is good");
+    assert_eq!(h.state().tool(), "wand");
 }

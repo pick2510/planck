@@ -25,7 +25,7 @@ file back as the camera wrote it.
   unsaved* while there are such changes. The sidecar is first written under a temporary name, then renamed over the
   old one, so a failed save leaves the old sidecar whole. A large analysis is written without spaces; one that would
   still be over 16 MiB is not saved, and the changes stay unsaved. To prevent this, adding
-  measurements (a traced region, hot and cold spots, a drawn shape, Measure › Spot, Box or Ellipse, a paste,
+  measurements (a traced region, hot and cold spots, a drawn shape, `measure.addSpot`, `addBox` or `addEllipse`, a paste,
   `measure.add`) and making one larger when saved (a drag, `measure.setShape`) are refused when the analysis would
   then be over 16 MiB, counting the formulas as saved and the rest as 256 KiB; making one smaller is always taken.
   Adding a formula or making one longer (`measure.addFormula`, `measure.setFormula`) is refused likewise; making one

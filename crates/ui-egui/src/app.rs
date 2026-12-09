@@ -8,6 +8,7 @@ mod report_page;
 mod ribbon;
 mod scale;
 mod strip;
+mod tools;
 mod values;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -26,7 +27,7 @@ use planck_thermogram::plain::CsvSeparator;
 use planck_thermogram::{Palette, Radiometry, Unit, palette};
 use serde_json::{Value, json};
 
-use crate::{hit, theme};
+use crate::{cursors, hit, theme};
 
 /// Colours drawn on the image itself, the same in both themes: light text on dark label backgrounds, the accent for
 /// the measurement being edited, red and blue for the hottest and coldest pixel.
@@ -129,6 +130,8 @@ enum Gesture {
     Edit(usize, Handle),
     /// Began on a measurement that has since gone (e.g. another file loaded): ignore the rest of the drag.
     Stale,
+    /// The Zoom tool's rectangle, from where it began (screen).
+    Zoom(Pos2),
 }
 
 pub struct App {
@@ -200,6 +203,8 @@ pub struct App {
     peek: bool,
     /// The inspector pane is shown (when a file is open).
     inspector: bool,
+    /// The tool pane is shown (when a file is open).
+    tools: bool,
     /// The folder strip is shown (when the open file has others beside it).
     strip: bool,
     /// The uncertainty tools are shown: the ribbon's Uncertainty groups and the Parameters card's ± column (also
@@ -242,15 +247,15 @@ pub struct App {
     detail: f32,
     /// A line, polyline or polygon being drawn.
     drawing: Option<profile::Drawing>,
-    /// When a click ended a drawing (input time, seconds): that click's double-click adds no spot.
-    drawing_ended_at: Option<f64>,
-    /// The magic wand is on: a click on the image adds the region around it.
-    wand: bool,
+    /// When and where a click ended a drawing (input time, seconds; screen): a click there just after (that click's
+    /// double-click) begins no other shape, nor adds a spot.
+    drawing_ended_at: Option<(f64, Pos2)>,
+    /// What clicks and drags on the picture do (the tool pane's choice); stays until another is chosen.
+    tool: tools::Tool,
+    /// What the tool pane's slots show: each group's tool, or action, last chosen.
+    slots: tools::Slots,
     /// The magic wand's tolerance, kelvin.
     wand_tolerance: f32,
-    /// The wand was stopped for a folder search: it comes back if the search opens no other file (and nothing else
-    /// was chosen meanwhile).
-    wand_resume: bool,
     /// The profile window, when open.
     profile: Option<profile::ProfileWindow>,
     /// The distance along the profile the pointer is at on the plot (marked on the image), and near the path on the
@@ -273,6 +278,7 @@ enum Pref {
     Theme,
     Ribbon,
     Inspector,
+    Tools,
     Strip,
     Uncertainty,
     Palette,
@@ -479,6 +485,13 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.theme", "Theme", None, "mode: \"system\" | \"light\" | \"dark\" (saved for the next start)"),
     ui_cmd("ui.ribbon", "Minimise the ribbon", Some("Mod+F1"), "on?: bool (default: toggle; saved for the next start)"),
     ui_cmd("ui.inspector", "Show the inspector", None, "on?: bool (default: toggle; saved for the next start)"),
+    ui_cmd("ui.tools", "Show the tool pane on the left", None, "on?: bool (default: toggle; saved for the next start)"),
+    ui_cmd(
+        "ui.tool",
+        "Choose the tool clicks and drags on the picture do; it stays chosen until another is, or Esc (Select)",
+        None,
+        "tool: \"select\" | \"hand\" | \"zoom\" | \"spot\" | \"box\" | \"ellipse\" | \"polygon\" | \"line\" | \"polyline\" | \"wand\"",
+    ),
     ui_cmd(
         "ui.strip",
         "Show the folder strip: thumbnails of the folder's files above the status bar (when it holds others and the window has room)",
@@ -503,19 +516,19 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.zoomOut", "Zoom out", Some("Minus"), ""),
     ui_cmd("ui.zoom100", "Actual size (1:1)", Some("1"), ""),
     ui_cmd("ui.rename", "Rename the selected measurement", Some("F2"), ""),
-    ui_cmd("ui.drawLine", "Draw a line: click its start and end on the image (again: stop drawing)", None, ""),
-    ui_cmd("ui.drawPolyline", "Draw a polyline: click its points on the image, double-click or Enter ends it (again: stop)", None, ""),
+    ui_cmd("ui.drawLine", "The Line tool (as ui.tool): click a line's start and end on the image", None, ""),
+    ui_cmd("ui.drawPolyline", "The Polyline tool (as ui.tool): click its points on the image, double-click or Enter ends it", None, ""),
     ui_cmd(
         "ui.drawPolygon",
-        "Draw a polygon: click its corners on the image; clicking the first again, a double-click or Enter closes it (again: stop)",
+        "The Polygon tool (as ui.tool): click its corners on the image; clicking the first again, a double-click or Enter closes it",
         None,
         "",
     ),
     ui_cmd(
         "ui.wand",
-        "Magic wand: a click on the image adds the pixels connected to it within the tolerance, as a polygon (again or Esc: stop)",
+        "The Magic wand tool: a click on the image adds the pixels connected to it within the tolerance, as a polygon (off or Esc: the Select tool)",
         None,
-        "on?: bool (default: toggle), tolerance?: kelvin, 0 to 1000",
+        "on?: bool (default: toggle; left out with a tolerance: as it is), tolerance?: kelvin, 0 to 1000",
     ),
     ui_cmd("ui.profile", "Show the selected line's or polyline's temperature along it", None, ""),
     ui_cmd("ui.parameters", "Show the measurement parameters", None, ""),
@@ -673,6 +686,7 @@ impl App {
             ribbon_minimized: prefs.ribbon_minimized.unwrap_or(false),
             peek: false,
             inspector: prefs.inspector.unwrap_or(true),
+            tools: prefs.tools.unwrap_or(true),
             strip: prefs.strip.unwrap_or(true),
             uncertainty: prefs.uncertainty.unwrap_or(false),
             strip_room: true,
@@ -698,9 +712,9 @@ impl App {
             detail: 1.0,
             drawing: None,
             drawing_ended_at: None,
-            wand: false,
+            tool: tools::Tool::Select,
+            slots: tools::Slots::default(),
             wand_tolerance: DEFAULT_TOLERANCE,
-            wand_resume: false,
             profile: None,
             profile_mark: None,
             image_mark: None,
@@ -752,7 +766,8 @@ impl App {
         }
         let allowed: &[&str] = match id {
             "ui.theme" => &["mode"],
-            "ui.ribbon" | "ui.inspector" | "ui.strip" | "ui.uncertainty" | "ui.report" => &["on"],
+            "ui.ribbon" | "ui.inspector" | "ui.tools" | "ui.strip" | "ui.uncertainty" | "ui.report" => &["on"],
+            "ui.tool" => &["tool"],
             "ui.card" => &["card", "on"],
             "ui.wand" => &["on", "tolerance"],
             _ => &[],
@@ -788,6 +803,10 @@ impl App {
             "ui.inspector" => {
                 self.inspector = on(self.inspector)?;
                 self.save_pref(Pref::Inspector)
+            }
+            "ui.tools" => {
+                self.tools = on(self.tools)?;
+                self.save_pref(Pref::Tools)
             }
             "ui.strip" => {
                 self.strip = on(self.strip)?;
@@ -825,47 +844,60 @@ impl App {
                 self.renaming = Some((i, name));
                 self.show_card(Card::Measurements)
             }
-            "ui.drawLine" | "ui.drawPolyline" | "ui.drawPolygon" => {
-                let kind = match id {
-                    "ui.drawLine" => profile::PathKind::Line,
-                    "ui.drawPolyline" => profile::PathKind::Polyline,
-                    _ => profile::PathKind::Polygon,
-                };
-                // Pressed again while drawing that kind: stops, as Esc does.
-                if self.drawing.as_ref().is_some_and(|d| d.kind == kind) {
-                    self.cancel_drawing();
-                } else {
-                    // Drawn on the thermal image: its tab shows.
-                    self.toggle_report(Some(false));
-                    self.session.status = self.start_drawing(kind);
+            "ui.tool" => {
+                let name =
+                    p.get("tool").and_then(Value::as_str).ok_or("tool: select, hand, zoom, spot, box, ellipse, polygon, line, polyline or wand")?;
+                let tool = tools::Tool::parse(name)
+                    .ok_or_else(|| format!("unknown tool {name:?} (select, hand, zoom, spot, box, ellipse, polygon, line, polyline or wand)"))?;
+                if let Some(why) = self.tool_reason(tool) {
+                    return Err(why.to_owned());
                 }
+                // Used on the thermal image: its tab shows.
+                self.toggle_report(Some(false));
+                self.set_tool(tool);
+                Ok(String::new())
+            }
+            "ui.drawLine" | "ui.drawPolyline" | "ui.drawPolygon" => {
+                let tool = match id {
+                    "ui.drawLine" => tools::Tool::Line,
+                    "ui.drawPolyline" => tools::Tool::Polyline,
+                    _ => tools::Tool::Polygon,
+                };
+                self.run_ui("ui.tool", &json!({ "tool": tool.id() }));
                 Ok(String::new())
             }
             "ui.wand" => {
-                // Chosen now: a wand stopped for a folder search doesn't come back over it.
-                self.wand_resume = false;
+                // Both checked before either is taken: a bad one changes nothing.
+                let tolerance = match p.get("tolerance").filter(|v| !v.is_null()) {
+                    Some(v) => {
+                        let t = v.as_f64().filter(|t| (0.0..=planck_engine::MAX_TOLERANCE).contains(t));
+                        #[allow(clippy::cast_possible_truncation)] // at most 1000
+                        let t = t.ok_or_else(|| format!("tolerance: 0 to {} K, not {v}", planck_engine::MAX_TOLERANCE))? as f32;
+                        Some(t)
+                    }
+                    None => None,
+                };
+                let is = self.tool == tools::Tool::Wand;
                 let on = match p.get("on") {
-                    None | Some(Value::Null) => !self.wand,
-                    Some(Value::Bool(b)) => *b,
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(b)) => Some(*b),
                     Some(v) => return Err(format!("on: true or false, not {v}")),
                 };
-                if let Some(v) = p.get("tolerance").filter(|v| !v.is_null()) {
-                    let t = v.as_f64().filter(|t| (0.0..=planck_engine::MAX_TOLERANCE).contains(t));
-                    #[allow(clippy::cast_possible_truncation)] // at most 1000
-                    let t = t.ok_or_else(|| format!("tolerance: 0 to {} K, not {v}", planck_engine::MAX_TOLERANCE))? as f32;
+                if let Some(t) = tolerance {
                     self.wand_tolerance = t;
                 }
+                let on = match on {
+                    Some(b) => b,
+                    // A tolerance alone leaves the tool, and the tab shown, as they are.
+                    None if tolerance.is_some() => return Ok(String::new()),
+                    None => !is,
+                };
                 if on {
-                    self.cancel_drawing();
                     self.toggle_report(Some(false));
-                    self.session.status = format!(
-                        "Click on the image: the pixels connected to it within ±{} K are added as a polygon (Esc stops)",
-                        self.wand_tolerance
-                    );
-                } else if self.wand {
-                    self.session.status = String::new();
+                    self.set_tool(tools::Tool::Wand);
+                } else if is {
+                    self.set_tool(tools::Tool::Select);
                 }
-                self.wand = on;
                 Ok(String::new())
             }
             "ui.profile" => {
@@ -1031,6 +1063,7 @@ impl App {
             Pref::Theme => format!("{:?}", p.theme),
             Pref::Ribbon => format!("{:?}", p.ribbon_minimized),
             Pref::Inspector => format!("{:?}", p.inspector),
+            Pref::Tools => format!("{:?}", p.tools),
             Pref::Strip => format!("{:?}", p.strip),
             Pref::Uncertainty => format!("{:?}", p.uncertainty),
             Pref::Palette => format!("{:?}", p.palette),
@@ -1050,6 +1083,7 @@ impl App {
             Pref::Theme => p.theme = Some(theme::choice_id(self.theme).to_owned()),
             Pref::Ribbon => p.ribbon_minimized = Some(self.ribbon_minimized),
             Pref::Inspector => p.inspector = Some(self.inspector),
+            Pref::Tools => p.tools = Some(self.tools),
             Pref::Strip => p.strip = Some(self.strip),
             Pref::Uncertainty => p.uncertainty = Some(self.uncertainty),
             Pref::Palette => p.palette = Some(planck_engine::cmd::palette_id(view.palette)),
@@ -1121,17 +1155,6 @@ impl App {
         let colours_before = self.session.view().colours;
         let transparent_before = (self.session.view().below, self.session.view().above);
         let r = self.session.run(id, params);
-        // A search stopped (Esc): the wand stopped for it stays off, as what was going on is cancelled.
-        if id == "file.stopSearch" {
-            self.wand_resume = false;
-        }
-        // Another file being looked for (a folder search; one opened at once changes the file, which stops the wand):
-        // the wand stops now, so no click adds to the file still shown meanwhile.
-        if r.is_ok() && !at_end && matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open") && self.session.searching().is_some() {
-            // It comes back if the search opens no other file (follow_session); asked again while looking, still.
-            self.wand_resume |= self.wand;
-            self.wand = false;
-        }
         // Copied text goes to the clipboard, not the status bar.
         if id == "edit.copy" {
             return r.map(|text| {
@@ -1262,7 +1285,22 @@ impl App {
 
     /// The magic wand is on: a click on the image adds a region.
     pub fn wand_on(&self) -> bool {
-        self.wand
+        self.wand_active()
+    }
+
+    /// The chosen tool acts on a click now (a measurement tool waits while a folder search looks).
+    pub fn tool_ready(&self) -> bool {
+        self.tool_acts()
+    }
+
+    /// The temperature the status bar shows under the pointer, if it is over the picture.
+    pub fn cursor_reading(&self) -> Option<&str> {
+        self.cursor_reading.as_deref()
+    }
+
+    /// The tool chosen (`ui.tool`'s name for it).
+    pub fn tool(&self) -> &'static str {
+        self.tool.id()
     }
 
     /// Shows and saves a theme choice.
@@ -1695,17 +1733,16 @@ impl App {
                 None => self.alarm_edit = None,
             }
         }
-        // The magic wand stops when it can't add regions (the visible photo is shown, say), as its button is off then.
-        // A return pending after a folder search is cancelled too, as the stop was meant to last.
-        if self.reason("ui.wand").is_some() {
-            self.wand = false;
-            self.wand_resume = false;
-        }
-        // A folder search over without another file: the wand stopped for it is on again.
-        if self.wand_resume && self.session.searching().is_none() {
-            self.wand_resume = false;
-            if self.session.generation() == self.generation && self.drawing.is_none() && self.reason("ui.wand").is_none() {
-                self.wand = true;
+        // A measurement tool goes back to Select when it can't add measurements (the visible photo is shown, say), as
+        // its button is off then. (Not while no file is open: the next one opened takes it.)
+        if self.tool.measures() && self.session.doc().is_some() && self.tool_reason(self.tool).is_some() {
+            // What the status bar says (the command's outcome that caused this) stays, unless it is how to use the
+            // tool left.
+            let hint = self.tool_status(self.tool);
+            let status = std::mem::take(&mut self.session.status);
+            self.set_tool(tools::Tool::Select);
+            if status != hint {
+                self.session.status = status;
             }
         }
         // The measurements replaced (an analysis applied): what was held for one of them goes.
@@ -1715,7 +1752,8 @@ impl App {
             self.formula_edit.clear();
             self.alarm_edit = None;
             self.selected = None;
-            self.drawing = None;
+            // The tool stays; a shape half drawn goes (quietly: the status bar says what replaced them).
+            self.drop_drawing();
             self.gesture = match self.gesture {
                 Gesture::Edit(..) => Gesture::Stale,
                 g => g,
@@ -1727,12 +1765,12 @@ impl App {
             self.formula_edit.clear();
             self.alarm_edit = None;
             self.selected = None;
-            self.drawing = None;
-            self.wand = false;
+            self.drop_drawing();
             // A save of the old file's plot still waiting for the window's picture is dropped.
             self.plot_shot = None;
             self.gesture = match self.gesture {
-                Gesture::Edit(..) => Gesture::Stale,
+                // (A Zoom rectangle begun on the file before isn't zoomed to on this one either.)
+                Gesture::Edit(..) | Gesture::Zoom(_) => Gesture::Stale,
                 g => g,
             };
             self.fit_view = true;
@@ -1825,6 +1863,15 @@ impl App {
                 .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::symmetric(12, 8)))
                 .show(root, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
+                });
+        }
+        if self.session.doc().is_some() && self.tools {
+            egui::Panel::left("tools")
+                .resizable(false)
+                .exact_size(tools::PANE_WIDTH)
+                .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::symmetric(0, 8)))
+                .show(root, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.tool_pane(ui));
                 });
         }
         self.windows(&ctx);
@@ -1963,20 +2010,25 @@ impl App {
         // window over the picture (shortcuts, About, export) has the keys.
         // (Asked to save the analysis before leaving a file, the question has the keys too.)
         let window_open = self.show_shortcuts || self.show_about || self.export_choice.is_some() || self.leave.is_some();
-        let drawing = self.drawing.is_some() && !self.keyboard_busy && !window_open;
-        if drawing && enter {
+        // The tools' keys act on the thermal image (not under the Report tab).
+        let free = !self.keyboard_busy && !window_open && !self.report_page.open && self.session.doc().is_some();
+        let drawing = free && self.drawing_begun();
+        // (Not while a folder search looks: the shape would go to the file being left. Esc still lets it go.)
+        if drawing && enter && self.tool_acts() {
             self.finish_drawing();
         }
         if drawing && backspace {
             self.drawing_undo();
         }
-        // Esc cancels a drawing (or stops the magic wand), then closes the shortcuts, About, format or profile window,
-        // then stops a search.
+        // A tool's letter, alone, chooses it.
+        let letter = ctx.input(|i| if i.modifiers.any() { None } else { tools::Tool::ALL.into_iter().find(|t| i.key_pressed(t.key())) });
+        if free && let Some(tool) = letter {
+            self.run_ui("ui.tool", &json!({ "tool": tool.id() }));
+        }
+        // Esc lets go of a shape half drawn; then closes the shortcuts, About, format or profile window; then lets a
+        // report block go; then stops a search; then goes back to the Select tool.
         if escape && drawing {
             self.cancel_drawing();
-        } else if escape && self.wand && !self.keyboard_busy && !window_open {
-            self.wand = false;
-            self.session.status = String::new();
         } else if escape && egui::Popup::is_any_open(ctx) {
             // The popup (a list opened in a window) closes, not the window under it.
         } else if escape && self.leave.is_some() {
@@ -1991,6 +2043,8 @@ impl App {
             self.report_deselect();
         } else if escape && !self.keyboard_busy && self.session.searching().is_some() {
             self.run("file.stopSearch", &Value::Null);
+        } else if escape && free && self.tool != tools::Tool::Select {
+            self.set_tool(tools::Tool::Select);
         }
         if smooth {
             self.run("view.smooth", &Value::Null);
@@ -2201,6 +2255,11 @@ impl App {
 
     fn canvas_inner(&mut self, ui: &mut egui::Ui, response: &egui::Response, painter: &egui::Painter, area: Rect, view: View) {
         let unit = view.unit;
+        // The Zoom tool's rectangle, let go: zoomed to below (with the picture's place known).
+        let zoom_to = match (self.gesture, response.drag_stopped()) {
+            (Gesture::Zoom(a), true) => response.interact_pointer_pos().map(|b| Rect::from_two_pos(a, b)),
+            _ => None,
+        };
         // Before any early return, so a drag that ends while no picture is shown does not stay active.
         if response.drag_stopped() {
             self.gesture = Gesture::None;
@@ -2236,6 +2295,32 @@ impl App {
                 ZoomBy::Actual => 1.0 / (ui.ctx().pixels_per_point() * self.detail),
             };
             self.pan *= new_zoom / self.zoom;
+            self.zoom = new_zoom;
+            self.fit_view = false;
+        }
+
+        let tool = self.tool_now(ui.ctx());
+        let alt = ui.input(|i| i.modifiers.alt);
+        // The Zoom tool: a click zooms in about it (Alt: out); a rectangle dragged fills the window (one barely
+        // dragged is a click).
+        let zoom_click = (tool == tools::Tool::Zoom && response.clicked())
+            .then(|| response.interact_pointer_pos())
+            .flatten()
+            // A press held still long enough to count as a drag: as a click.
+            .or_else(|| zoom_to.filter(|r| r.width().max(r.height()) < 6.0).map(|r| r.max));
+        if let Some(cursor) = zoom_click {
+            let new_zoom = stepped_zoom(self.zoom, if alt { 0.5 } else { 2.0 }, fit_zoom);
+            let center = area.center() + self.pan;
+            self.pan = cursor + (center - cursor) * (new_zoom / self.zoom) - area.center();
+            self.zoom = new_zoom;
+            self.fit_view = false;
+        }
+        if let Some(r) = zoom_to.filter(|r| r.width().max(r.height()) >= 6.0) {
+            let factor = (area.width() / r.width().max(1.0)).min(area.height() / r.height().max(1.0));
+            let new_zoom = stepped_zoom(self.zoom, factor, fit_zoom);
+            // The rectangle's middle, as an offset from the picture's middle in picture pixels, to the window's.
+            let v = (r.center() - area.center() - self.pan) / self.zoom;
+            self.pan = -v * new_zoom;
             self.zoom = new_zoom;
             self.fit_view = false;
         }
@@ -2369,28 +2454,41 @@ impl App {
             })
         };
         // While the magic wand is on, clicks add regions (as clicks add points while drawing): handled alike.
-        let wand = self.wand && self.drawing.is_none();
-        let drawing = self.drawing.is_some() || wand;
+        let wand = tool == tools::Tool::Wand && self.wand_active();
+        // While a folder search looks for another file, a measurement tool waits (as the wand does): a click would add
+        // to the file being left.
+        let waiting = tool.measures() && !self.tool_acts();
+        let path = tool.path().is_some() && self.drawing.is_some() && !waiting;
+        let drawing = path || wand;
+        let select_tool = tool == tools::Tool::Select;
 
-        // Gestures: Shift+drag draws a box, a drag that starts on a measurement edits it, any other drag pans.
+        // Gestures: under Select, Shift+drag draws a box and a drag that starts on a measurement edits it; the Box
+        // and Ellipse tools draw theirs; the Zoom tool drags a rectangle; any other drag pans.
         let mut edited: Option<(usize, Shape)> = None;
         let mut new_box: Option<(f32, f32)> = None;
-        // Ctrl+Shift+drag (Cmd on a Mac) draws an ellipse instead of a box.
+        // Ctrl+Shift+drag (Cmd on a Mac), or the Ellipse tool, draws an ellipse instead of a box.
         let mut new_ellipse = false;
         if response.drag_started() {
             let origin = ui.input(|i| i.pointer.press_origin()).or(hover);
             let shift = ui.input(|i| i.modifiers.shift);
-            new_ellipse = shift && ui.input(|i| i.modifiers.command);
-            // While drawing a line or polyline, a drag pans (clicks add its points).
-            let grab = origin.filter(|_| !drawing).and_then(grab_at);
-            self.gesture = match (grab, origin.filter(|_| shift && !drawing).and_then(to_thermal)) {
+            let shaped = matches!(tool, tools::Tool::Box | tools::Tool::Ellipse) && !waiting;
+            new_ellipse = tool == tools::Tool::Ellipse || (select_tool && shift && ui.input(|i| i.modifiers.command));
+            let grab = origin.filter(|_| select_tool).and_then(grab_at);
+            self.gesture = match (grab, origin.filter(|_| (shift && select_tool) || shaped).and_then(to_thermal)) {
                 (_, Some(p)) => {
                     new_box = Some(p);
                     Gesture::None
                 }
                 (Some((i, handle)), None) => Gesture::Edit(i, handle),
+                (None, None) if tool == tools::Tool::Zoom => origin.map_or(Gesture::None, Gesture::Zoom),
                 (None, None) => Gesture::Pan,
             };
+        }
+        // A box or ellipse a measurement tool is drawing stops following the pointer while a folder search looks (as
+        // the tool waits to begin one): a change would go to the file being left.
+        // (The tool chosen, not the Hand that Space held gives for a moment: a drag begun under Box stays its own.)
+        if !self.tool_acts() && matches!(self.gesture, Gesture::Edit(..)) {
+            self.gesture = Gesture::Stale;
         }
         if response.dragged() {
             match self.gesture {
@@ -2443,7 +2541,7 @@ impl App {
                         _ => None,
                     });
                 }
-                Gesture::None | Gesture::Stale => {}
+                Gesture::None | Gesture::Stale | Gesture::Zoom(_) => {}
             }
         }
         // A click selects the measurement under it, or none.
@@ -2452,13 +2550,26 @@ impl App {
         let mut draw_click: Option<((f32, f32), bool, bool)> = None;
         let mut draw_done = false;
         let mut wand_at: Option<(f32, f32)> = None;
+        // The second click of a double-click whose first ended a drawing (a line's end, a polygon's first corner).
+        let now = ui.input(|i| i.time);
+        let ended_by_it = self
+            .drawing_ended_at
+            .is_some_and(|(t, at)| now - t < 0.5 && response.interact_pointer_pos().is_some_and(|p| p.distance(at) <= profile::SAME_POINT));
+        // The Spot tool: a click places one (a double-click's second click no other).
+        let mut spot_at: Option<(f32, f32)> = None;
+        if tool == tools::Tool::Spot && !waiting && response.clicked() && !response.double_clicked() {
+            spot_at = response.interact_pointer_pos().and_then(to_thermal).filter(|&(x, y)| shown(x, y));
+        }
         if wand {
             // A double-click's second click adds nothing more (its first added the region).
             if response.clicked() && !response.double_clicked() {
                 wand_at = response.interact_pointer_pos().and_then(to_thermal).filter(|&(x, y)| shown(x, y));
             }
         } else if drawing {
+            // (Not the second click of a double-click that ended the last shape, there at once: the tool stays, but
+            // that click begins no other.)
             if response.clicked()
+                && !ended_by_it
                 && let Some(pos) = response.interact_pointer_pos()
                 && let Some(p) = to_thermal(pos)
             {
@@ -2480,7 +2591,7 @@ impl App {
             })
         };
         let measurement_at = |p: Pos2| grab_at(p).map(|(i, _)| i).or_else(|| outline_at(p));
-        if !drawing && response.clicked() {
+        if select_tool && response.clicked() {
             select = Some(response.interact_pointer_pos().and_then(measurement_at));
         }
         // A right-click opens the menu for what is under it (and selects the measurement there).
@@ -2501,13 +2612,10 @@ impl App {
             select = Some(Some(i));
         }
         let mut added: Option<(f32, f32)> = None;
-        // The second click of a double-click whose first ended a drawing (a line's end, a polygon's first corner).
-        let now = ui.input(|i| i.time);
-        let ended_by_it = self.drawing_ended_at.is_some_and(|t| now - t < 0.5);
         if response.clicked() || response.double_clicked() {
             self.drawing_ended_at = None;
         }
-        if !drawing
+        if select_tool
             && !ended_by_it
             && response.double_clicked()
             && let Some(p) = response.interact_pointer_pos().and_then(to_thermal)
@@ -2517,7 +2625,7 @@ impl App {
         // What the pointer is on: highlighted, with a matching cursor.
         let active = match self.gesture {
             Gesture::Edit(i, handle) => Some((i, handle)),
-            _ => hover.filter(|_| self.gesture == Gesture::None && !drawing).and_then(grab_at),
+            _ => hover.filter(|_| self.gesture == Gesture::None && select_tool).and_then(grab_at),
         };
         // The profile shown: where along it the pointer is, when near it (marked on the plot).
         let profiled = self.profiled();
@@ -2649,6 +2757,61 @@ impl App {
                 self.cursor_reading = Some(format!("{label} at {px}, {py}{local}{humidity}"));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
+            // The tool's cursor: the system's hand to pan; a measurement tool's or the Zoom's drawn by planck, dark over
+            // a light colour of the picture and light over a dark one.
+            if tool == tools::Tool::Hand {
+                let held = matches!(self.gesture, Gesture::Pan) && response.dragged();
+                ui.ctx().set_cursor_icon(if held { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+            } else if let Some(mut c) = tool.cursor(alt).filter(|_| tool != tools::Tool::Wand || wand) {
+                if c == cursors::Cursor::Polygon
+                    && let Some(d) = self.drawing.as_ref().filter(|d| d.points.len() >= 3)
+                    && d.points.first().and_then(|&(x, y)| to_screen(x, y)).is_some_and(|f| f.distance(pos) <= GRAB_RADIUS)
+                {
+                    c = cursors::Cursor::PolygonClose;
+                }
+                ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+                let q = (pos - rect.min) / zoom;
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked to lie on the picture
+                let under = (q.x >= 0.0 && q.y >= 0.0 && (q.x as usize) < comp.width && (q.y as usize) < comp.height)
+                    .then(|| {
+                        let k = 4 * ((q.y as usize) * comp.width + q.x as usize);
+                        comp.rgba
+                            .get(k..k + 4)
+                            .and_then(|p| <[u8; 4]>::try_from(p).ok())
+                            .map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a))
+                    })
+                    .flatten()
+                    // Transparent, or off the picture: the canvas shows there.
+                    .filter(|c| c.a() > 127)
+                    .unwrap_or(theme::tokens(ui.ctx()).canvas);
+                let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("tool cursor"));
+                cursors::paint(&ui.ctx().layer_painter(layer), pos, c, cursors::is_light(under));
+            }
+        }
+        // The Zoom tool's rectangle, while dragged.
+        if let (Gesture::Zoom(a), Some(b)) = (self.gesture, hover) {
+            let r = Rect::from_two_pos(a, b);
+            painter.rect_stroke(r, 0.0, Stroke::new(3.0, Color32::from_black_alpha(140)), egui::StrokeKind::Middle);
+            painter.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Middle);
+        }
+        // A box or ellipse being drawn, or resized by a corner: its size in thermal pixels, beside the pointer.
+        if let (Gesture::Edit(i, Handle::Corner { .. }), Some(at)) = (self.gesture, hover)
+            && let Some(m) = self.session.doc().and_then(|d| d.measurements.get(i))
+        {
+            let size = match m.shape {
+                Shape::Area { w, h, .. } => Some((w, h)),
+                Shape::Ellipse { x1, y1, x2, y2 } => Some((x2 - x1, y2 - y1)),
+                _ => None,
+            };
+            if let Some((w, h)) = size {
+                let t = theme::tokens(ui.ctx());
+                let text = format!("{} × {} px", fmt_px(w), fmt_px(h));
+                let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), t.text);
+                let r = Rect::from_min_size(at + vec2(18.0, 22.0), galley.size() + vec2(10.0, 4.0));
+                painter.rect_filled(r, 4.0, t.panel);
+                painter.rect_stroke(r, 4.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+                painter.galley(r.min + vec2(5.0, 2.0), galley, t.text);
+            }
         }
 
         // Apply edits after drawing (the document was borrowed). A drag moves the shape directly; adding runs the
@@ -2670,18 +2833,22 @@ impl App {
             }
         }
         self.image_mark = image_mark;
-        if let Some((p, same, first)) = draw_click {
-            self.drawing_click(p, same, first);
-            if self.drawing.is_none() {
-                self.drawing_ended_at = Some(now);
-            }
+        if let Some((p, same, first)) = draw_click
+            && self.drawing_click(p, same, first)
+        {
+            self.drawing_ended_at = response.interact_pointer_pos().map(|at| (now, at));
+        }
+        if let Some((x, y)) = spot_at {
+            self.run("measure.add", &json!({ "items": [{ "shape": [x, y] }] }));
         }
         if let Some((x, y)) = wand_at {
             // As shown in the field (f32 carries float noise into JSON).
             let tolerance = (f64::from(self.wand_tolerance) * 1000.0).round() / 1000.0;
             self.run("measure.wand", &json!({ "x": x, "y": y, "tolerance": tolerance }));
         }
-        if draw_done && self.drawing.as_ref().is_some_and(|d| d.kind != profile::PathKind::Line) {
+        // (Not a double-click whose first click ended the shape, closing a polygon on its first corner: nothing is
+        // left to end.)
+        if draw_done && self.drawing_begun() && self.drawing.as_ref().is_some_and(|d| d.kind != profile::PathKind::Line) {
             self.finish_drawing();
         }
         if let Some((x, y)) = added {
@@ -3188,6 +3355,11 @@ fn thermogram_extensions() -> Vec<String> {
             [e.to_string(), e.to_ascii_uppercase(), cap]
         })
         .collect()
+}
+
+/// A size in thermal pixels: whole, as boxes snap to pixels, else to a tenth.
+fn fmt_px(v: f32) -> String {
+    if (v - v.round()).abs() < 0.05 { format!("{}", v.round()) } else { format!("{v:.1}") }
 }
 
 #[cfg(test)]
