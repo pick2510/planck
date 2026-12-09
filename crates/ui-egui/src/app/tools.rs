@@ -1,11 +1,15 @@
 //! The tool pane on the left: the tools that clicks and drags on the picture use (Select, Hand, Zoom and the
-//! measurement tools, each staying chosen until another is, or Esc). One-click actions stay in the ribbon.
+//! measurement tools, each staying chosen until another is, or Esc). One-click actions stay in the ribbon. While the
+//! Report tab shows, the report's blocks instead ([`App::block_pane`]).
 
 use eframe::egui::{self, Stroke, vec2};
 use serde_json::json;
 
+use planck_engine::report::Kind;
+
 use super::App;
 use super::profile::PathKind;
+use super::report_page::BLOCK_GROUPS;
 use crate::cursors::Cursor;
 use crate::icons::Icon;
 use crate::theme;
@@ -168,37 +172,75 @@ pub(super) const TOOL_GROUPS: [&[Tool]; 7] = [
 #[derive(Debug, Clone)]
 pub(super) struct Slots {
     pub tools: [Tool; TOOL_GROUPS.len()],
+    /// On the Report tab: the block kind each group's slot shows.
+    pub blocks: [Kind; BLOCK_GROUPS.len()],
 }
 
 impl Default for Slots {
     fn default() -> Self {
-        Slots { tools: TOOL_GROUPS.map(|g| g.first().copied().unwrap_or(Tool::Select)) }
+        Slots {
+            tools: TOOL_GROUPS.map(|g| g.first().copied().unwrap_or(Tool::Select)),
+            blocks: BLOCK_GROUPS.map(|g| g.first().copied().unwrap_or(Kind::Title)),
+        }
     }
 }
 
-/// A slot: the icon button, with a corner mark when its group holds more. The button's response, whether its
-/// flyout is asked for (a right click, a click on the mark, or the button held), and whether its tool is (a click
-/// elsewhere on it, not let go after a hold).
-fn slot(ui: &mut egui::Ui, look: Look<'_>, grouped: bool) -> (egui::Response, bool, bool) {
+/// A slot: the icon button, with a corner mark when its group holds more.
+pub(super) struct Slot {
+    pub response: egui::Response,
+    /// Its flyout is asked for: a right click, a click on the mark, or the button held.
+    pub open: bool,
+    /// Its tool or block is: a click elsewhere on it, not let go after a hold.
+    pub choose: bool,
+    /// It is being carried away (a report block, onto the page): pressed and moved, not held for its flyout first.
+    pub carried: bool,
+}
+
+/// How far the pointer moves before a pressed slot is carried away, points.
+const CARRY: f32 = 6.0;
+
+/// The pointer, pressed, has moved more than [`CARRY`] from where it was pressed (more than a click's wobble).
+pub(super) fn moved(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()).is_some_and(|(a, b)| a.distance(b) > CARRY))
+}
+
+/// A slot. `drag`: it can be carried too (a report block, onto the page).
+pub(super) fn slot(ui: &mut egui::Ui, look: Look<'_>, grouped: bool, drag: bool) -> Slot {
     let t = theme::tokens(ui.ctx());
+    let enabled = look.disabled.is_none();
     let r = widgets::icon_button(ui, look);
+    let r = if drag && enabled { r.interact(egui::Sense::click_and_drag()) } else { r };
+    // A press held for the flyout isn't also a click on the slot when let go, nor carried away; one carried away
+    // stays so until let go (brought back, it doesn't open the flyout).
+    let id = r.id.with("held");
+    let carry_id = r.id.with("carried");
+    let was_held = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    // (Moved, not only held: egui counts a press held long enough as a drag.)
+    let moved = moved(ui.ctx());
+    let carried = drag && r.dragged() && (ui.data(|d| d.get_temp::<bool>(carry_id)).unwrap_or(false) || (moved && !was_held));
+    if carried {
+        ui.data_mut(|d| d.insert_temp(carry_id, true));
+    } else {
+        ui.data_mut(|d| d.remove::<bool>(carry_id));
+    }
     if !grouped {
         let clicked = r.clicked();
-        return (r, false, clicked);
+        return Slot { response: r, open: false, choose: clicked, carried };
     }
     let c = r.rect.right_bottom() - vec2(3.0, 3.0);
     let mark = vec![c, c - vec2(5.0, 0.0), c - vec2(0.0, 5.0)];
     ui.painter().add(egui::Shape::convex_polygon(mark, t.muted, Stroke::NONE));
     let corner = egui::Rect::from_min_max(r.rect.right_bottom() - vec2(11.0, 11.0), r.rect.right_bottom());
     let on_mark = r.clicked() && r.interact_pointer_pos().is_some_and(|p| corner.contains(p));
+    // Carried away: no flyout.
+    if carried {
+        egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&r));
+    }
     // Held still a moment.
-    let held = r.is_pointer_button_down_on()
-        && ui.input(|i| i.pointer.press_start_time().is_some_and(|t0| i.time - t0 > HOLD) && !i.pointer.is_decidedly_dragging());
+    let held = !carried && r.is_pointer_button_down_on() && !moved && ui.input(|i| i.pointer.press_start_time().is_some_and(|t0| i.time - t0 > HOLD));
     if r.is_pointer_button_down_on() {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HOLD));
     }
-    // A press held for the flyout isn't also a click on the slot when let go.
-    let id = r.id.with("held");
     if held {
         ui.data_mut(|d| d.insert_temp(id, true));
     }
@@ -206,14 +248,16 @@ fn slot(ui: &mut egui::Ui, look: Look<'_>, grouped: bool) -> (egui::Response, bo
     if !r.is_pointer_button_down_on() && !r.clicked() {
         ui.data_mut(|d| d.remove::<bool>(id));
     }
-    (r.clone(), r.secondary_clicked() || on_mark || held, r.clicked() && !on_mark && !was_held)
+    let open = r.secondary_clicked() || on_mark || held;
+    let choose = r.clicked() && !on_mark && !was_held;
+    Slot { response: r, open, choose, carried }
 }
 
 /// How long a slot is held for its flyout, seconds.
 const HOLD: f64 = 0.4;
 
 /// A row of a flyout: the icon, the name, the key at the right; marked when it is the one the slot shows.
-fn row(ui: &mut egui::Ui, icon: Icon, label: &str, key: Option<&str>, chosen: bool, disabled: Option<&str>) -> egui::Response {
+pub(super) fn row(ui: &mut egui::Ui, icon: Icon, label: &str, key: Option<&str>, chosen: bool, disabled: Option<&str>) -> egui::Response {
     let t = theme::tokens(ui.ctx());
     let enabled = disabled.is_none();
     let (rect, r) = ui.allocate_exact_size(vec2(170.0, 26.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
@@ -242,7 +286,7 @@ fn row(ui: &mut egui::Ui, icon: Icon, label: &str, key: Option<&str>, chosen: bo
 }
 
 /// The flyout of a slot's group, beside it, open while asked.
-fn flyout<R>(r: &egui::Response, open: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+pub(super) fn flyout<R>(r: &egui::Response, open: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
     egui::Popup::from_response(r)
         .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
         .kind(egui::PopupKind::Menu)
@@ -312,6 +356,10 @@ impl App {
 
     /// The pane: the tools' slots (each group's others in its flyout).
     pub(super) fn tool_pane(&mut self, ui: &mut egui::Ui) {
+        if self.report_page.open {
+            self.block_pane(ui);
+            return;
+        }
         let t = theme::tokens(ui.ctx());
         self.place = "Tools".to_owned();
         ui.vertical_centered(|ui| {
@@ -332,7 +380,7 @@ impl App {
                 let more = if group.len() > 1 { " · right-click or hold for the others" } else { "" };
                 let hint = format!("{} ({}){more}", shown.hint(), shown.key().name());
                 let look = Look { icon: shown.icon(), label: &name, hint, disabled: self.tool_reason(shown), selected: group.contains(&self.tool) };
-                let (r, open, click) = slot(ui, look, group.len() > 1);
+                let Slot { response: r, open, choose: click, .. } = slot(ui, look, group.len() > 1, false);
                 if click {
                     chosen = Some(shown);
                 }
