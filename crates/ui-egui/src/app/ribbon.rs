@@ -70,6 +70,8 @@ impl App {
         let file = self.session.doc().is_none().then_some(NO_FILE);
         match id {
             _ if self.waits_for_answer(id) => Some(super::ANSWER_FIRST),
+            // As Ctrl+W: not behind the shortcuts, About or export window (the macOS menu's Close).
+            "file.close" if self.show_shortcuts || self.show_about || self.export_choice.is_some() => Some("Close the window over it first"),
             "ui.quit" if self.browser => Some("In a browser, close the tab to leave planck"),
             "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" | "ui.report" => file,
             "ui.rename" => file.or_else(|| self.session.disabled_reason("measure.remove")).or_else(|| self.selected.is_none().then_some(SELECT)),

@@ -4,8 +4,8 @@
 //!
 //! The menu bar takes the keys it lists: planck's Cmd+O, Cmd+S, Cmd+Shift+S, Cmd+W (Close: the file, as File ›
 //! Close in the window; the window itself closes by its button or Cmd+Q) and Cmd+Q, and the system items' Cmd+H,
-//! Cmd+Opt+H, Cmd+M and Ctrl+Cmd+F. Other keys (arrows, single letters, Cmd+V for pasting) stay with the window, where text
-//! fields need them too.
+//! Cmd+Opt+H, Cmd+M and Ctrl+Cmd+F. Other keys (arrows, single letters, Cmd+V for pasting) stay with the window,
+//! where text fields need them too.
 
 use std::sync::mpsc;
 

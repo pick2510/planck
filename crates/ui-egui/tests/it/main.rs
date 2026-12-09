@@ -4780,6 +4780,16 @@ fn the_thermal_image_tabs_x_closes_the_file_and_its_report_asking_first_to_save(
     h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::W);
     h.run_steps(2);
     assert!(h.state().session().doc().is_some());
+    // Behind the shortcuts window (as the macOS menu's Close too), nothing closes.
+    h.state_mut().command("ui.shortcuts", &serde_json::Value::Null).unwrap();
+    h.run_steps(2);
+    assert!(h.state().disabled_reason("file.close", &serde_json::Value::Null).is_some());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::W);
+    h.run_steps(2);
+    assert!(h.state().session().doc().is_some());
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().disabled_reason("file.close", &serde_json::Value::Null).is_none());
     // Ctrl+W closes it too (nothing to save: no question); then nothing to close.
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::W);
     h.run_steps(2);
