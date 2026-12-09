@@ -1821,7 +1821,12 @@ impl App {
             // this file has changes too.
             if let Some(leave) = self.leave.take() {
                 let anywhere = match &leave {
-                    Leave::Quit | Leave::Open(_) | Leave::Files(_) => true,
+                    Leave::Quit | Leave::Open(_) => true,
+                    // Files with a thermogram name their own way; an analysis alone was for the file before.
+                    Leave::Files(files) => files.iter().any(|(name, _)| {
+                        let ext = Path::new(name).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+                        planck_thermogram::EXTENSIONS.contains(&ext.as_str())
+                    }),
                     Leave::Run(id, _) => matches!(id.as_str(), "file.open" | "project.open"),
                     Leave::Apply(_) => false,
                 };

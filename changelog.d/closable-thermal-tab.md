@@ -12,3 +12,6 @@
   it) is dropped; quitting, or a file chosen or dropped to open, goes ahead at once. While the question is up,
   what would leave the file, save its analysis or paste into it waits for its answer (← / →, Ctrl+O, Ctrl+S,
   Ctrl+V, a dropped file, the macOS menu's items); quitting still goes ahead.
+- On macOS, File › *Close* (Cmd+W) in the menu bar closes the file, as in the window, and is greyed out with no file
+  open or while planck asks whether to save. Changes a default: Cmd+W closed the window, which quit planck; the
+  window still closes by its button or Cmd+Q. The menu's Close Window item is gone.

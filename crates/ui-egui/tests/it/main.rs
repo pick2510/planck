@@ -4659,7 +4659,11 @@ fn ask_while_a_browse_reads(name: &str, ask: impl FnOnce(&mut Harness<'_, App>, 
     std::fs::copy(dir.join("a.jpg"), dir.join("b.jpg")).unwrap();
     let mut h = harness(Start { file: Some(dir.join("a.jpg")), ..Start::default() });
     settle(&mut h);
+    // An analysis of a.jpg saved aside (for an analysis given alone), then a change not saved.
     h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "10,10" }] })).unwrap();
+    std::fs::create_dir_all(dir.join("aside")).unwrap();
+    h.state_mut().command("analysis.save", &json!({ "path": dir.join("aside/a.jpg.planck.json") })).unwrap();
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "20,20" }] })).unwrap();
     h.run_steps(2);
     // Next, its question let go of: b.jpg is being read (held so, however fast), a.jpg (with its changes) shown.
     h.state_mut().hold_background(true);
@@ -4699,6 +4703,15 @@ fn a_question_about_the_file_before_goes_when_a_browse_shows_the_next() {
     });
     assert!(h.query_by_label("Don't save").is_none());
     assert!(h.state().session().doc().is_some_and(|d| d.path.ends_with("c.jpg")), "{}", h.state().session().status);
+    let _ = std::fs::remove_dir_all(&dir);
+    // An analysis given alone (a browser's pick) was for a.jpg: it goes, not applied to b.jpg (the same picture).
+    let (h, dir) = ask_while_a_browse_reads("analysis-under-browse", |h, dir| {
+        let bytes = std::fs::read(dir.join("aside/a.jpg.planck.json")).unwrap();
+        h.state_mut().open_files(vec![("a.jpg.planck.json".to_owned(), bytes)]);
+    });
+    assert!(h.query_by_label("Don't save").is_none());
+    let doc = h.state().session().doc().unwrap();
+    assert!(doc.path.ends_with("b.jpg") && doc.measurements.is_empty(), "{}", h.state().session().status);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
