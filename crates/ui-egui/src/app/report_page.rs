@@ -530,7 +530,7 @@ impl App {
         // (A finger lifted leaves no pointer in the frame it is let go: then where it was let go.)
         let ctx = ui.ctx().clone();
         let carried = egui::DragAndDrop::payload::<NewBlock>(&ctx);
-        let released = ctx.input(|i| i.pointer.any_released());
+        let released = ctx.input(|i| i.pointer.primary_released());
         let at = if released { ctx.pointer_interact_pos() } else { ctx.pointer_latest_pos() };
         // (On the page, not under a window or a list over it.)
         let over = at.filter(|p| rect.contains(*p) && ctx.layer_id_at(*p) == Some(response.layer_id));
