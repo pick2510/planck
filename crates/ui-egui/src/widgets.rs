@@ -144,8 +144,9 @@ pub fn closable_tab(ui: &mut Ui, label: &str, active: bool, raised: egui::Color3
     p.line_segment([c + vec2(-d, d), c + vec2(d, -d)], Stroke::new(1.3, colour));
     let name = close.to_owned();
     xr.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, &name));
-    let closed = xr.clicked() || r.middle_clicked();
-    (r.on_hover_text(close), closed)
+    let closed = xr.clicked() || xr.middle_clicked() || r.middle_clicked();
+    xr.on_hover_text(close);
+    (r, closed)
 }
 
 /// A tab of the ribbon. The active one is raised and marked by a bar above its label.

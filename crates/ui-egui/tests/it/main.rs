@@ -3651,10 +3651,27 @@ fn the_report_is_a_tab_beside_the_thermal_image_laid_out_in_the_inspector_and_mo
     assert!(h.query_by_label("Blocks").is_none(), "the report's cards only on its tab");
     // No tabs until the report is opened.
     assert!(h.query_by_role_and_label(Role::Tab, "Thermal image").is_none());
+    // The inspector hidden and a line begun: opening the report stops the line (its keys are the page's now) and
+    // shows the inspector (its settings are there).
+    h.state_mut().command("ui.inspector", &json!({ "on": false })).unwrap();
+    h.state_mut().command("ui.drawLine", &serde_json::Value::Null).unwrap();
+    h.run_steps(2);
     // Opened: its tab, the page, and the report's cards in the inspector, the image's below them.
     h.get_by_role_and_label(Role::Tab, "Export").click();
     h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Report…").click();
+    h.run_steps(4);
+    let measurements = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
+    let before = measurements(&h);
+    h.get_by_role_and_label(Role::Tab, "Thermal image").click();
+    h.run_steps(2);
+    let canvas = h.get_by_role_and_label(Role::Tab, "Thermal image").rect().left_bottom() + egui::vec2(200.0, 200.0);
+    for p in [canvas, canvas + egui::vec2(80.0, 40.0)] {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    assert_eq!(measurements(&h), before, "no line drawn: it was stopped");
+    h.get_by_role_and_label(Role::Tab, "Report").click();
     h.run_steps(4);
     assert!(h.query_by_label("Report page").is_some());
     for card in ["Report", "Blocks", "Layout", "Notes on the report", "Image"] {

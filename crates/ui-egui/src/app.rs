@@ -179,8 +179,6 @@ pub struct App {
     report_format: ExportFormat,
     /// The Report tab (Export › Report, `ui.report`).
     report_page: report_page::ReportPage,
-    /// Where the picture was shown in the last frame (between the ribbon, the inspector and the status bar).
-    canvas_rect: Option<Rect>,
     temperature_format: ExportFormat,
     measurements_format: ExportFormat,
     humidity_format: ExportFormat,
@@ -649,7 +647,6 @@ impl App {
             picture_format: ExportFormat::Render(RenderFormat::Png),
             report_format: ExportFormat::ReportPdf,
             report_page: report_page::ReportPage::default(),
-            canvas_rect: None,
             temperature_format: ExportFormat::Temperatures(TemperatureFormat::Tiff),
             measurements_format: ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)),
             humidity_format: ExportFormat::Humidity(None),
@@ -1926,7 +1923,7 @@ impl App {
             self.run_ui(id, &Value::Null);
         }
         // On the Report tab with a block chosen, the arrows move it (`report_keys`), not through the folder.
-        let arrows_taken = self.report_has_arrows();
+        let arrows_taken = self.report_has_arrows(ctx);
         let keys = ctx.input(|i| {
             let k = |key| i.key_pressed(key);
             [
@@ -2154,7 +2151,6 @@ impl App {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
-        self.canvas_rect = Some(ui.max_rect());
         let area = ui.max_rect();
         // The inspector's resize handle reaches into the canvas: the canvas leaves it that strip, or a press there
         // would pan instead of resizing the pane.

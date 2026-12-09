@@ -153,10 +153,23 @@ fn new_block(kind: Kind, page: (f32, f32)) -> Block {
 
 impl App {
     /// Shows the Report tab, opened if closed, or the thermal image's (`ui.report`; the report's stays).
+    ///
+    /// Shown, what was being drawn on the picture stops (its keys are the page's now), and the inspector shows: the
+    /// report's settings are there.
     pub(super) fn toggle_report(&mut self, on: Option<bool>) {
         self.report_page.open = on.unwrap_or(!self.report_page.open);
         self.report_page.tab |= self.report_page.open;
         self.report_page.text = None;
+        if self.report_page.open {
+            self.cancel_drawing();
+            if self.wand {
+                self.wand = false;
+                self.session.status = String::new();
+            }
+            if !self.inspector {
+                self.run_ui("ui.inspector", &json!({ "on": true }));
+            }
+        }
     }
 
     /// Closes the Report tab (its ×, `ui.closeReport`): the thermal image shows, without tabs.
@@ -168,12 +181,12 @@ impl App {
         self.report_page.text = None;
     }
 
-    /// The file and analysis shown: the window's choices (the block chosen, a text being typed) belong to them.
+    /// The file and analysis shown: the tab's choices (the block chosen, a text being typed) belong to them.
     pub(super) fn report_shown(&self) -> (u64, u64) {
         (self.session.generation(), self.session.measurements_generation())
     }
 
-    /// The layout changed in the window: set by `report.set`.
+    /// The layout changed on the tab or in its cards: set by `report.set`.
     fn set_layout(&mut self, layout: &Layout) {
         self.run("report.set", &json!({ "layout": layout.to_json() }));
     }
@@ -197,7 +210,8 @@ impl App {
 
     /// The Report tab: the page, as large as the room allows.
     pub(super) fn report_tab(&mut self, ui: &mut egui::Ui) {
-        self.canvas_rect = Some(ui.max_rect());
+        // A card to bring into view only while the inspector shows (not later, when it is shown again).
+        self.report_page.reveal &= self.inspector;
         let Some(layout) = self.session.report_layout() else {
             ui.centered_and_justified(|ui| ui.label("Open a thermogram first: its report is laid out here."));
             return;
@@ -226,12 +240,11 @@ impl App {
     /// The chosen block moved by the arrow keys (1 mm, 10 mm with Shift) or removed by Delete or Backspace, unless a
     /// field, a list or a window has the keys.
     fn report_keys(&self, ctx: &egui::Context, layout: &Layout) -> Option<Action> {
-        let i = self.report_page.selected?;
-        let b = layout.blocks.get(i)?;
-        let window_open = self.show_shortcuts || self.show_about || self.export_choice.is_some();
-        if self.keyboard_busy || window_open || egui::Popup::is_any_open(ctx) || self.report_page.drag.is_some() {
+        if !self.report_has_arrows(ctx) {
             return None;
         }
+        let i = self.report_page.selected?;
+        let b = layout.blocks.get(i)?;
         let (remove, d) = ctx.input(|k| {
             let step = if k.modifiers.shift { 10.0 } else { 1.0 };
             let on = |key| if k.key_pressed(key) { step } else { 0.0 };
@@ -245,10 +258,16 @@ impl App {
         (d != Vec2::ZERO && to != b.at).then_some(Action::Place(i, to))
     }
 
-    /// Whether the arrow keys move the chosen block (on the Report tab, nothing else having them) rather than go
-    /// through the folder.
-    pub(super) fn report_has_arrows(&self) -> bool {
-        self.report_page.open && self.report_page.selected.is_some() && !self.keyboard_busy
+    /// Whether the keys move or remove the chosen block (on the Report tab, nothing else having them: a field, now
+    /// or last frame, a list, a window, a drag, a drawing); then the arrows don't go through the folder.
+    pub(super) fn report_has_arrows(&self, ctx: &egui::Context) -> bool {
+        let window_open = self.show_shortcuts || self.show_about || self.export_choice.is_some();
+        let focused = ctx.memory(|m| m.focused().is_some());
+        self.report_page.open
+            && self.report_page.selected.is_some()
+            && !(self.keyboard_busy || focused || window_open || egui::Popup::is_any_open(ctx))
+            && self.report_page.drag.is_none()
+            && self.drawing.is_none()
     }
 
     /// A block is chosen on the Report tab.
