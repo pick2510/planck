@@ -87,6 +87,21 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::Report, "Report…"),
         ],
     ),
+    (
+        "Report blocks",
+        &[
+            (Icon::BlockTitle, "Title"),
+            (Icon::BlockText, "Text"),
+            (Icon::BlockNotes, "Notes"),
+            (Icon::BlockColourBar, "Colour bar"),
+            (Icon::BlockMeasurements, "Measurements"),
+            (Icon::BlockDifferences, "Differences"),
+            (Icon::BlockFormulas, "Formulas"),
+            (Icon::BlockHistogram, "Histogram"),
+            (Icon::BlockParameters, "Parameters"),
+            (Icon::BlockProvenance, "Source"),
+        ],
+    ),
     ("Analysis", &[(Icon::SaveAnalysis, "Save analysis"), (Icon::ApplyAnalysis, "Apply analysis…"), (Icon::RevertAnalysis, "File's own")]),
     (
         "View",

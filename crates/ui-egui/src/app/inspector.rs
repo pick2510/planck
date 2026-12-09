@@ -536,11 +536,10 @@ impl App {
                     });
                     named(r.response, &format!("Which side of the limit raises {}", t.name));
                     // In the unit shown: a temperature, fRsi as it is, a difference as a span.
-                    let span = unit.span_from_celsius(1.0);
                     let mut limit = match t.on {
                         On::Temperature => unit.from_celsius_f64(t.limit),
                         On::Frsi => t.limit,
-                        On::InsideDifference => t.limit * f64::from(span),
+                        On::InsideDifference => unit.span_from_celsius_f64(t.limit),
                     };
                     let field = match t.on {
                         On::Temperature => egui::DragValue::new(&mut limit).speed(0.1).max_decimals(2).suffix(format!(" {}", unit.symbol())),
@@ -556,7 +555,7 @@ impl App {
                         let given = match t.on {
                             On::Temperature => unit.to_celsius_f64(limit),
                             On::Frsi => limit,
-                            On::InsideDifference => limit / f64::from(span),
+                            On::InsideDifference => unit.span_to_celsius_f64(limit),
                         };
                         let c = (given * 1e9).round() / 1e9;
                         set_alarm = Some(json!({ "index": k, "alarm": t.name, when.id(): c }));

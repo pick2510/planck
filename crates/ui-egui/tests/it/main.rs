@@ -4174,6 +4174,14 @@ fn an_alarm_checks_frsi_or_the_difference_to_the_inside_air_once_a_climate_is_gi
     h.run_steps(2);
     assert_eq!(h.get_by_label("The limit of T1").accesskit_node().value().as_deref(), Some("-14.4 °F"));
     assert_eq!(mark(&h, "Box"), None, "Box's min is 22 °C, 8 K below: at -8 K, not past it");
+    // Typed in °F, back in kelvin exactly: -18 °F is -10 K, not -10.000000265.
+    h.get_by_label("The limit of T1").click();
+    h.run_steps(2);
+    h.get_by_label("The limit of T1").type_text("-18");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(alarms(&h)[0].0.limit, -10.0);
+    assert_eq!(h.get_by_label("The limit of T1").accesskit_node().value().as_deref(), Some("-18.0 °F"));
     // Without the outside air, fRsi can't be chosen; without any climate the alarm says so.
     h.state_mut().command("climate.set", &json!({ "air": 30, "humidity": 50, "outside": null })).unwrap();
     h.run_steps(2);
@@ -4683,5 +4691,237 @@ fn the_thermal_image_tabs_x_closes_the_file_and_its_report_asking_first_to_save(
     h.run_steps(2);
     assert!(h.state().session().doc().is_none());
     assert!(h.state_mut().command("file.close", &serde_json::Value::Null).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn on_the_report_tab_the_pane_adds_blocks_by_a_click_or_dropped_on_the_page() {
+    use planck_engine::report::Kind;
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    h.set_size(egui::vec2(1200.0, 1000.0));
+    settle(&mut h);
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    // The page's blocks in place of the picture's tools.
+    assert!(h.query_by_role_and_label(Role::Button, "Spot tool").is_none());
+    assert!(h.get_by_role_and_label(Role::Button, "Select tool").rect().right() <= TOOL_PANE);
+    let layout = |h: &Harness<'_, App>| h.state().session().report_layout().unwrap();
+    let n = layout(&h).blocks.len();
+    // A click adds one where a new block goes; it is chosen.
+    h.get_by_role_and_label(Role::Button, "Add block: Title").click();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n + 1, "{}", h.state().session().status);
+    assert_eq!(layout(&h).blocks.last().unwrap().kind, Kind::Title);
+    assert!(h.query_by_label("Title block").is_some());
+    // The group's others in its flyout; the one added is what the slot shows next.
+    h.get_by_role_and_label(Role::Button, "Add block: Thermal image").click_secondary();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::MenuItemRadio, "Photo").click();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.last().unwrap().kind, Kind::Photo);
+    assert!(h.query_by_role_and_label(Role::Button, "Add block: Thermal image").is_none());
+    // Dragged onto the page: its top left corner where it is let go.
+    let page = h.get_by_label("Report page").rect();
+    let (pw, ph) = layout(&h).size_mm();
+    let scale = page.width() / pw;
+    let slot = h.get_by_role_and_label(Role::Button, "Add block: Photo").rect().center();
+    let to = page.min + egui::vec2(20.0, 40.0) * scale;
+    drag(&mut h, slot, to);
+    let l = layout(&h);
+    assert_eq!(l.blocks.len(), n + 3, "{}", h.state().session().status);
+    let b = l.blocks.last().unwrap();
+    assert_eq!(b.kind, Kind::Photo);
+    assert!((b.at[0] - 20.0).abs() <= 0.5 && (b.at[1] - 40.0).abs() <= 0.5, "{:?}", b.at);
+    // Near the page's corner: kept on the page.
+    drag(&mut h, slot, page.max - egui::vec2(2.0, 2.0));
+    let b = layout(&h).blocks.last().unwrap().clone();
+    assert_eq!(layout(&h).blocks.len(), n + 4);
+    assert!(b.at[0] + b.at[2] <= pw + 0.01 && b.at[1] + b.at[3] <= ph + 0.01, "{:?}", b.at);
+    // Let go off the page: nothing is added.
+    drag(&mut h, slot, egui::pos2(slot.x, slot.y + 200.0));
+    assert_eq!(layout(&h).blocks.len(), n + 4);
+    // The last group: the file's source.
+    h.get_by_role_and_label(Role::Button, "Add block: Parameters").click_secondary();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::MenuItemRadio, "Source").click();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.last().unwrap().kind, Kind::Provenance);
+    // The thermal image's tab: its tools again.
+    h.get_by_role_and_label(Role::Tab, "Thermal image").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Spot tool").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Add block: Title").is_none());
+}
+
+#[test]
+fn a_block_slot_held_still_opens_its_flyout_and_carries_nothing() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    h.set_size(egui::vec2(1200.0, 1000.0));
+    settle(&mut h);
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    let layout = |h: &Harness<'_, App>| h.state().session().report_layout().unwrap();
+    let n = layout(&h).blocks.len();
+    // Held still well past a click (egui counts that as a drag): the flyout opens and stays, nothing is carried.
+    let slot = h.get_by_role_and_label(Role::Button, "Add block: Thermal image").rect().center();
+    h.hover_at(slot);
+    h.run_steps(1);
+    h.drag_at(slot);
+    h.run_steps(6);
+    assert!(h.query_by_role_and_label(Role::MenuItemRadio, "Photo").is_some());
+    h.drop_at(slot);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n);
+    h.get_by_role_and_label(Role::MenuItemRadio, "Photo").click();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n + 1);
+}
+
+#[test]
+fn a_block_carried_away_and_back_opens_no_flyout_and_a_lifted_finger_drops_where_it_lifted() {
+    use planck_engine::report::Kind;
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    h.set_size(egui::vec2(1200.0, 1000.0));
+    settle(&mut h);
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    let layout = |h: &Harness<'_, App>| h.state().session().report_layout().unwrap();
+    let n = layout(&h).blocks.len();
+    let page = h.get_by_label("Report page").rect();
+    let scale = page.width() / layout(&h).size_mm().0;
+    let slot = h.get_by_role_and_label(Role::Button, "Add block: Thermal image").rect().center();
+    // Carried away, brought back to where it was pressed and kept there past a hold: no flyout.
+    h.hover_at(slot);
+    h.run_steps(1);
+    h.drag_at(slot);
+    h.run_steps(1);
+    h.hover_at(slot + egui::vec2(40.0, 0.0));
+    h.run_steps(1);
+    h.hover_at(slot);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::MenuItemRadio, "Photo").is_none());
+    // Onto the page, the last move and the lift in one frame, the pointer gone with the finger (as on a touch
+    // screen): it goes where the finger lifted.
+    let near = page.min + egui::vec2(20.0, 20.0) * scale;
+    h.hover_at(near);
+    h.run_steps(1);
+    let to = page.min + egui::vec2(30.0, 50.0) * scale;
+    let modifiers = egui::Modifiers::NONE;
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(to),
+        egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers },
+        egui::Event::PointerGone,
+    ]);
+    h.run_steps(2);
+    let l = layout(&h);
+    assert_eq!(l.blocks.len(), n + 1, "{}", h.state().session().status);
+    let b = l.blocks.last().unwrap();
+    assert_eq!(b.kind, Kind::Thermal);
+    assert!((b.at[0] - 30.0).abs() <= 0.5 && (b.at[1] - 50.0).abs() <= 0.5, "{:?}", b.at);
+    assert!(h.query_by_role_and_label(Role::MenuItemRadio, "Photo").is_none());
+}
+
+/// Carries a block from `from` (a slot, or a row of its open list) to `to`, holding the primary button down.
+fn carry_to(h: &mut Harness<'_, App>, from: egui::Pos2, to: egui::Pos2) {
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    h.run_steps(1);
+    for i in 1..=6 {
+        h.hover_at(from + (to - from) * (i as f32 / 6.0));
+        h.run_steps(1);
+    }
+}
+
+#[test]
+fn a_carried_block_outlasts_another_button_and_goes_with_esc_or_another_file() {
+    use planck_engine::report::Kind;
+    let dir = temp_dir("carry");
+    std::fs::copy(testfile("flir_c2.jpg"), dir.join("a.jpg")).unwrap();
+    std::fs::copy(testfile("flir_c2.jpg"), dir.join("b.jpg")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.jpg")), ..Start::default() });
+    h.set_size(egui::vec2(1200.0, 1000.0));
+    settle(&mut h);
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    let layout = |h: &Harness<'_, App>| h.state().session().report_layout().unwrap();
+    let n = layout(&h).blocks.len();
+    let page = h.get_by_label("Report page").rect();
+    let scale = page.width() / layout(&h).size_mm().0;
+    let to = page.min + egui::vec2(30.0, 50.0) * scale;
+    // Taken from the list, the right button pressed and let go on the way: still carried, and dropped.
+    h.get_by_role_and_label(Role::Button, "Add block: Thermal image").click_secondary();
+    h.run_steps(2);
+    let row = h.get_by_role_and_label(Role::MenuItemRadio, "Photo").rect().center();
+    carry_to(&mut h, row, to);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n + 1, "{}", h.state().session().status);
+    let b = layout(&h).blocks.last().unwrap().clone();
+    assert_eq!(b.kind, Kind::Photo);
+    assert!((b.at[0] - 30.0).abs() <= 0.5 && (b.at[1] - 50.0).abs() <= 0.5, "{:?}", b.at);
+    // Esc puts it down: nothing added, the block chosen stays chosen.
+    let slot = h.get_by_role_and_label(Role::Button, "Add block: Photo").rect().center();
+    carry_to(&mut h, slot, to);
+    h.key_press(Key::Escape);
+    h.run_steps(1);
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n + 1);
+    assert!(h.query_by_label("Photo block").is_some(), "Esc went to the carry, not the choice");
+    // With a field being typed in (a drag leaves it its focus): the first Esc puts the block down.
+    h.get_by_label("Report notes").focus();
+    h.run_steps(2);
+    carry_to(&mut h, slot, to);
+    h.key_press(Key::Escape);
+    h.run_steps(1);
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n + 1);
+    // A tool's letter while one is carried does nothing: it goes on to the page.
+    carry_to(&mut h, slot, to);
+    h.key_press(Key::L);
+    h.run_steps(1);
+    assert!(h.query_by_label("Report page").is_some());
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n + 2);
+    // Another file opened while one is carried (as a folder search's): not added to its page.
+    // (Saved first, so nothing asks, and the button stays down.)
+    h.state_mut().command("analysis.save", &serde_json::Value::Null).unwrap();
+    carry_to(&mut h, slot, to);
+    h.state_mut().command("file.open", &json!({ "path": dir.join("b.jpg") })).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session().doc().unwrap().path.file_name().unwrap(), "b.jpg");
+    let other = layout(&h).blocks.len();
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), other);
+    // Let go off the page and pressed again within one frame: the new press, dragged onto the page, adds nothing.
+    let blocks = layout(&h).blocks.len();
+    carry_to(&mut h, slot, egui::pos2(slot.x, slot.y + 200.0));
+    let off = egui::pos2(slot.x, slot.y + 200.0);
+    let modifiers = egui::Modifiers::NONE;
+    h.input_mut().events.extend([
+        egui::Event::PointerButton { pos: off, button: egui::PointerButton::Primary, pressed: false, modifiers },
+        egui::Event::PointerButton { pos: off, button: egui::PointerButton::Primary, pressed: true, modifiers },
+    ]);
+    h.run_steps(1);
+    for i in 1..=6 {
+        h.hover_at(off + (to - off) * (i as f32 / 6.0));
+        h.run_steps(1);
+    }
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), blocks);
+    // A tool's letter on the Report tab: the thermal image, with the tool.
+    h.key_press(Key::L);
+    h.run_steps(2);
+    assert!(h.query_by_label("Report page").is_none(), "{}", h.state().session().status);
+    assert!(h.query_by_role_and_label(Role::Button, "Line tool").is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
