@@ -4710,3 +4710,47 @@ fn a_block_slot_held_still_opens_its_flyout_and_carries_nothing() {
     h.run_steps(2);
     assert_eq!(layout(&h).blocks.len(), n + 1);
 }
+
+#[test]
+fn a_block_carried_away_and_back_opens_no_flyout_and_a_lifted_finger_drops_where_it_lifted() {
+    use planck_engine::report::Kind;
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    h.set_size(egui::vec2(1200.0, 1000.0));
+    settle(&mut h);
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    let layout = |h: &Harness<'_, App>| h.state().session().report_layout().unwrap();
+    let n = layout(&h).blocks.len();
+    let page = h.get_by_label("Report page").rect();
+    let scale = page.width() / layout(&h).size_mm().0;
+    let slot = h.get_by_role_and_label(Role::Button, "Add block: Thermal image").rect().center();
+    // Carried away, brought back to where it was pressed and kept there past a hold: no flyout.
+    h.hover_at(slot);
+    h.run_steps(1);
+    h.drag_at(slot);
+    h.run_steps(1);
+    h.hover_at(slot + egui::vec2(40.0, 0.0));
+    h.run_steps(1);
+    h.hover_at(slot);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::MenuItemRadio, "Photo").is_none());
+    // Onto the page, the last move and the lift in one frame, the pointer gone with the finger (as on a touch
+    // screen): it goes where the finger lifted.
+    let near = page.min + egui::vec2(20.0, 20.0) * scale;
+    h.hover_at(near);
+    h.run_steps(1);
+    let to = page.min + egui::vec2(30.0, 50.0) * scale;
+    let modifiers = egui::Modifiers::NONE;
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(to),
+        egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers },
+        egui::Event::PointerGone,
+    ]);
+    h.run_steps(2);
+    let l = layout(&h);
+    assert_eq!(l.blocks.len(), n + 1, "{}", h.state().session().status);
+    let b = l.blocks.last().unwrap();
+    assert_eq!(b.kind, Kind::Thermal);
+    assert!((b.at[0] - 30.0).abs() <= 0.5 && (b.at[1] - 50.0).abs() <= 0.5, "{:?}", b.at);
+    assert!(h.query_by_role_and_label(Role::MenuItemRadio, "Photo").is_none());
+}

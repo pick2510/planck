@@ -51,8 +51,6 @@ pub(super) struct ReportPage {
     chosen_on: Option<u64>,
     /// A block being moved or resized with the pointer.
     drag: Option<Drag>,
-    /// Where a block carried from the tool pane was last over the page (it goes there if let go by a finger lifted).
-    drop_over: Option<Pos2>,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
     text: Option<(usize, String)>,
@@ -146,11 +144,6 @@ fn carry(ctx: &egui::Context, kind: Kind) {
     if !egui::DragAndDrop::has_payload_of_type::<NewBlock>(ctx) {
         egui::DragAndDrop::set_payload(ctx, NewBlock(kind));
     }
-}
-
-/// The pointer, pressed, has moved from where it was pressed (more than a click's wobble).
-fn moved(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()).is_some_and(|(a, b)| a.distance(b) > 6.0))
 }
 
 fn paper_label(p: Paper) -> &'static str {
@@ -261,7 +254,7 @@ impl App {
                         let row = tools::row(ui, kind_icon(kind), kind_label(kind), None, kind == shown, disabled);
                         let row = if disabled.is_none() { row.interact(Sense::click_and_drag()) } else { row };
                         // Taken out of the flyout: it closes, the page is in view for the drop.
-                        if row.dragged() && moved(ui.ctx()) {
+                        if row.dragged() && tools::moved(ui.ctx()) {
                             carry(ui.ctx(), kind);
                             egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&r));
                         }
@@ -534,17 +527,15 @@ impl App {
         let mut action = None;
         // A block dragged from the tool pane: where it would go, outlined; let go, it goes there.
         let to_mm = |p: Pos2| [(p.x - rect.min.x) / scale, (p.y - rect.min.y) / scale];
-        // (A finger lifted leaves no pointer in the frame it is let go: where it was last is where it goes.)
+        // (A finger lifted leaves no pointer in the frame it is let go: then where it was let go.)
         let ctx = ui.ctx().clone();
         let carried = egui::DragAndDrop::payload::<NewBlock>(&ctx);
-        let over = match ctx.pointer_latest_pos() {
-            // (On the page, not under a window or a list over it.)
-            Some(p) => Some(p).filter(|p| rect.contains(*p) && ctx.layer_id_at(*p) == Some(response.layer_id)),
-            None => self.report_page.drop_over,
-        };
-        self.report_page.drop_over = over.filter(|_| carried.is_some());
+        let released = ctx.input(|i| i.pointer.any_released());
+        let at = if released { ctx.pointer_interact_pos() } else { ctx.pointer_latest_pos() };
+        // (On the page, not under a window or a list over it.)
+        let over = at.filter(|p| rect.contains(*p) && ctx.layer_id_at(*p) == Some(response.layer_id));
         if let (Some(p), Some(b)) = (over, carried) {
-            if ctx.input(|i| i.pointer.any_released()) {
+            if released {
                 egui::DragAndDrop::clear_payload(&ctx);
                 action = Some(Action::AddAt(b.0, to_mm(p)));
             } else {

@@ -199,18 +199,30 @@ pub(super) struct Slot {
 /// How far the pointer moves before a pressed slot is carried away, points.
 const CARRY: f32 = 6.0;
 
+/// The pointer, pressed, has moved more than [`CARRY`] from where it was pressed (more than a click's wobble).
+pub(super) fn moved(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()).is_some_and(|(a, b)| a.distance(b) > CARRY))
+}
+
 /// A slot. `drag`: it can be carried too (a report block, onto the page).
 pub(super) fn slot(ui: &mut egui::Ui, look: Look<'_>, grouped: bool, drag: bool) -> Slot {
     let t = theme::tokens(ui.ctx());
     let enabled = look.disabled.is_none();
     let r = widgets::icon_button(ui, look);
     let r = if drag && enabled { r.interact(egui::Sense::click_and_drag()) } else { r };
-    // A press held for the flyout isn't also a click on the slot when let go, nor carried away.
+    // A press held for the flyout isn't also a click on the slot when let go, nor carried away; one carried away
+    // stays so until let go (brought back, it doesn't open the flyout).
     let id = r.id.with("held");
+    let carry_id = r.id.with("carried");
     let was_held = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     // (Moved, not only held: egui counts a press held long enough as a drag.)
-    let moved = ui.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()).is_some_and(|(a, b)| a.distance(b) > CARRY));
-    let carried = drag && r.dragged() && moved && !was_held;
+    let moved = moved(ui.ctx());
+    let carried = drag && r.dragged() && (ui.data(|d| d.get_temp::<bool>(carry_id)).unwrap_or(false) || (moved && !was_held));
+    if carried {
+        ui.data_mut(|d| d.insert_temp(carry_id, true));
+    } else {
+        ui.data_mut(|d| d.remove::<bool>(carry_id));
+    }
     if !grouped {
         let clicked = r.clicked();
         return Slot { response: r, open: false, choose: clicked, carried };
