@@ -41,11 +41,14 @@ pub struct Page {
     h_mm: f32,
     content: Content,
     clipped: bool,
+    /// The clip in force, in millimetres: text wholly outside it is left out of the file (see [`Surface::text`]).
+    clip_at: Option<Rect>,
     /// The two fonts' glyphs used: the text font's, then the fallback's.
     used: [Used; 2],
-    /// The pictures embedded, by [`Picture::id`] (once each, as first drawn): the name drawn with, and the
-    /// picture (RGB, alpha) to embed.
-    pictures: HashMap<u64, (String, Embedded)>,
+    /// The pictures embedded, by [`Picture::id`], how often its pixels are repeated across and down, and whether
+    /// it is smoothed (once for each such way it is drawn): the name drawn with, and the picture (RGB, alpha) to
+    /// embed.
+    pictures: HashMap<(u64, usize, usize, bool), (String, Embedded)>,
 }
 
 /// A picture as it is embedded: its pixels, RGB, and its alpha where any pixel isn't opaque.
@@ -65,7 +68,15 @@ impl Page {
     /// A white page `w × h` millimetres.
     pub fn new(w_mm: f32, h_mm: f32) -> Result<Page, String> {
         fonts().ok_or("the bundled fonts could not be read")?;
-        Ok(Page { w_mm, h_mm, content: Content::new(), clipped: false, used: [Used::default(), Used::default()], pictures: HashMap::new() })
+        Ok(Page {
+            w_mm,
+            h_mm,
+            content: Content::new(),
+            clipped: false,
+            clip_at: None,
+            used: [Used::default(), Used::default()],
+            pictures: HashMap::new(),
+        })
     }
 
     /// A point on the page, millimetres from its top left, in PDF points from its bottom left.
@@ -87,12 +98,14 @@ impl Page {
             r
         };
         let (catalog, tree, page, contents, info) = (id(), id(), id(), id(), id());
-        // The file's identifier: a hash of everything it holds, so the same page is the same file and another page
-        // another one.
+        // The file's identifier: a hash of what it holds (the title, the page's size, the fonts, the pictures and
+        // the drawing), so the same page is the same file and another page another one.
         let mut hash = {
             use sha2::Digest;
             let mut h = sha2::Sha256::new();
             h.update(title.as_bytes());
+            h.update(self.w_mm.to_be_bytes());
+            h.update(self.h_mm.to_be_bytes());
             h
         };
         let mut pdf = Pdf::new();
@@ -243,6 +256,7 @@ impl Surface for Page {
             self.content.restore_state();
             self.clipped = false;
         }
+        self.clip_at = r;
         if let Some(r) = r {
             let (x, y) = self.at(r.x, r.bottom());
             self.content.save_state();
@@ -299,13 +313,11 @@ impl Surface for Page {
 
     fn picture(&mut self, picture: &Picture, r: Rect, smooth: bool) {
         let count = self.pictures.len();
+        let (rx, ry) = if smooth { (1, 1) } else { repeats(picture, r) };
         let name = self
             .pictures
-            .entry(picture.id())
-            .or_insert_with(|| {
-                let (rx, ry) = if smooth { (1, 1) } else { repeats(picture, r) };
-                (format!("Im{}", count + 1), embedded(picture, rx, ry, smooth))
-            })
+            .entry((picture.id(), rx, ry, smooth))
+            .or_insert_with(|| (format!("Im{}", count + 1), embedded(picture, rx, ry, smooth)))
             .0
             .clone();
         let (x, y) = self.at(r.x, r.bottom());
@@ -321,6 +333,22 @@ impl Surface for Page {
         if glyphs.is_empty() {
             return width;
         }
+        // A glyph wholly outside the clip is left out: the picture doesn't show it, so neither does the file's text
+        // (a title cut by its block can't be read back from the PDF). One cut through stays whole, as text.
+        let shown = |g: &super::draw::Placed| {
+            self.clip_at.is_none_or(|c| {
+                let font = f.font(g.fallback);
+                let advance = font.h_advance_unscaled(GlyphId(g.id)) / font.units_per_em().unwrap_or(1000.0) * size;
+                let (left, right) = (x + g.x, x + g.x + advance.max(0.0));
+                // The em's height above the baseline and a third of it below, more than any glyph here reaches.
+                let (top, bottom) = (y - size * 1.2, y + size * 0.4);
+                left < c.right() && right > c.x && top < c.bottom() && bottom > c.y
+            })
+        };
+        let placed: Vec<(super::draw::Placed, char)> = glyphs.into_iter().zip(text.chars()).filter(|(g, _)| shown(g)).collect();
+        if placed.is_empty() {
+            return width;
+        }
         let (cr, cg, cb) = rgb(c);
         let (px, py) = self.at(x, y);
         let pt = size * PT;
@@ -329,7 +357,6 @@ impl Surface for Page {
         // Runs of one font, each from where its first glyph is placed; within a run each glyph moved by what
         // separates where it is placed from where the previous one's advance ends (the kerning). One glyph a
         // character ([`place`]), so each glyph's character is known (for copying).
-        let placed: Vec<(super::draw::Placed, char)> = glyphs.into_iter().zip(text.chars()).collect();
         for run in placed.chunk_by(|a, b| a.0.fallback == b.0.fallback) {
             let Some(&(first, _)) = run.first() else { continue };
             let fallback = first.fallback;
@@ -435,4 +462,58 @@ fn embedded(picture: &Picture, rx: usize, ry: usize, smooth: bool) -> Embedded {
         }
     }
     Embedded { width, height, rgb, alpha, smooth }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn picture(w: usize, h: usize) -> Picture {
+        Picture::new(vec![255; w * h * 4], w, h).unwrap()
+    }
+
+    #[test]
+    fn a_coarse_picture_over_a_large_rectangle_is_repeated_to_at_most_the_cap() {
+        // 640 × 480 over a metre: 16 times each way would be 78.6 million pixels.
+        let p = picture(640, 480);
+        let (rx, ry) = repeats(&p, Rect::new(0.0, 0.0, 1000.0, 750.0));
+        assert!(rx > 1 || ry > 1, "still repeated where it can be: {rx} × {ry}");
+        assert!(640 * rx * 480 * ry <= MAX_EMBEDDED, "{rx} × {ry}");
+        // A finer one isn't repeated at all.
+        assert_eq!(repeats(&p, Rect::new(0.0, 0.0, 80.0, 60.0)), (1, 1));
+    }
+
+    #[test]
+    fn a_picture_drawn_at_two_sizes_is_embedded_for_each_and_once_at_the_same() {
+        let mut page = Page::new(200.0, 200.0).unwrap();
+        let p = picture(80, 60);
+        page.picture(&p, Rect::new(0.0, 0.0, 10.0, 7.5), false);
+        page.picture(&p, Rect::new(0.0, 10.0, 160.0, 120.0), false);
+        page.picture(&p, Rect::new(0.0, 150.0, 160.0, 120.0), false);
+        let mut sizes: Vec<_> = page.pictures.values().map(|(_, e)| (e.width, e.height)).collect();
+        sizes.sort_unstable();
+        // Small enough to be fine as it is, and repeated where it is large.
+        assert_eq!(sizes.len(), 2, "{sizes:?}");
+        assert_eq!(sizes.first(), Some(&(80, 60)));
+        assert!(sizes.last().is_some_and(|&(w, _)| w > 80), "{sizes:?}");
+    }
+
+    #[test]
+    fn text_wholly_outside_the_clip_is_left_out_of_the_file() {
+        let mut page = Page::new(200.0, 100.0).unwrap();
+        page.clip(Some(Rect::new(0.0, 0.0, 20.0, 50.0)));
+        page.text("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 2.0, 10.0, 5.0, Rgb(0, 0, 0));
+        let [used, _] = &page.used;
+        // A few letters fit in 20 mm at 5 mm; the rest are cut away and not kept.
+        assert!(used.glyphs.values().any(|&c| c == 'A'));
+        assert!(!used.glyphs.values().any(|&c| c == 'Z'), "{:?}", used.glyphs.values().collect::<String>());
+        // Below the clip: nothing at all.
+        page.text("hidden", 2.0, 90.0, 5.0, Rgb(0, 0, 0));
+        assert!(!page.used.iter().any(|u| u.glyphs.values().any(|&c| c == 'h')));
+        // Without a clip, all of it.
+        page.clip(None);
+        page.text("Z", 2.0, 90.0, 5.0, Rgb(0, 0, 0));
+        assert!(page.used.iter().any(|u| u.glyphs.values().any(|&c| c == 'Z')));
+    }
 }
