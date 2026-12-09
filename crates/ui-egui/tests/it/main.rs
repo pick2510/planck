@@ -4650,23 +4650,19 @@ impl egui::DroppedFile for Dropped {
     }
 }
 
-/// a.jpg (with changes) shown while b.png, browsed to, is read; then `ask` (which asks to save) is done.
+/// a.jpg (with changes) shown while b.jpg, browsed to, is read; then `ask` (which asks to save) is done.
 fn ask_while_a_browse_reads(name: &str, ask: impl FnOnce(&mut Harness<'_, App>, &Path)) -> (Harness<'static, App>, PathBuf) {
     let dir = temp_dir(name);
     let made = radiometric(&dir);
     std::fs::rename(&made, dir.join("a.jpg")).unwrap();
     std::fs::copy(dir.join("a.jpg"), dir.join("c.jpg")).unwrap();
-    // Large enough that reading it outlasts a few frames.
-    image::ImageBuffer::<image::Luma<u16>, _>::from_fn(3000, 2000, |x, y| {
-        image::Luma([29_000 + ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) % 2000) as u16])
-    })
-    .save(dir.join("b.png"))
-    .unwrap();
+    std::fs::copy(dir.join("a.jpg"), dir.join("b.jpg")).unwrap();
     let mut h = harness(Start { file: Some(dir.join("a.jpg")), ..Start::default() });
     settle(&mut h);
     h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "10,10" }] })).unwrap();
     h.run_steps(2);
-    // Next, its question let go of: b.png is being read, a.jpg (still with its changes) shown meanwhile.
+    // Next, its question let go of: b.jpg is being read (held so, however fast), a.jpg (with its changes) shown.
+    h.state_mut().hold_background(true);
     h.key_press(Key::PageDown);
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Don't save").click();
@@ -4677,6 +4673,7 @@ fn ask_while_a_browse_reads(name: &str, ask: impl FnOnce(&mut Harness<'_, App>, 
         h.state().session().doc().is_some_and(|d| d.path.ends_with("a.jpg")) && h.query_by_label("Don't save").is_some(),
         "the premise: the read outlasts the question"
     );
+    h.state_mut().hold_background(false);
     let start = std::time::Instant::now();
     while !h.state().session().doc().is_some_and(|d| !d.path.ends_with("a.jpg")) {
         assert!(start.elapsed() < std::time::Duration::from_secs(60), "the browse never ended");
@@ -4691,12 +4688,12 @@ fn ask_while_a_browse_reads(name: &str, ask: impl FnOnce(&mut Harness<'_, App>, 
 /// meanwhile opens then. While the question is up, → and Ctrl+S wait for it.
 #[test]
 fn a_question_about_the_file_before_goes_when_a_browse_shows_the_next() {
-    // Closing a.jpg: b.png, shown under the question, stays open.
+    // Closing a.jpg: b.jpg, shown under the question, stays open.
     let (h, dir) = ask_while_a_browse_reads("close-under-browse", |h, _| h.key_press_modifiers(egui::Modifiers::COMMAND, Key::W));
     assert!(h.query_by_label("Don't save").is_none(), "the question about a.jpg went with it");
-    assert!(h.state().session().doc().is_some_and(|d| d.path.ends_with("b.png")));
+    assert!(h.state().session().doc().is_some_and(|d| d.path.ends_with("b.jpg")));
     let _ = std::fs::remove_dir_all(&dir);
-    // A file dropped to open names its own way: it opens once b.png (without changes) is shown, asking nothing.
+    // A file dropped to open names its own way: it opens once b.jpg (without changes) is shown, asking nothing.
     let (h, dir) = ask_while_a_browse_reads("drop-under-browse", |h, dir| {
         h.input_mut().dropped_files.push(Arc::new(Dropped(dir.join("c.jpg"))));
     });
@@ -4737,6 +4734,9 @@ fn the_thermal_image_tabs_x_closes_the_file_and_its_report_asking_first_to_save(
     // Let go of: the file closes, its report and the tabs with it, and no folder is browsed.
     h.get_by_role_and_label(Role::Button, "Close the file").click();
     h.run_steps(3);
+    // → behind it doesn't swap the close asked about for the next file.
+    h.key_press(Key::PageDown);
+    h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Don't save").click();
     h.run_steps(2);
     assert!(h.state().session().doc().is_none(), "{}", h.state().session().status);

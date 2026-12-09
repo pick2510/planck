@@ -10,4 +10,5 @@
 - A save question about leaving a file is no longer left to act on the next one when a browse begun earlier shows
   that file under it. What was asked about the file before (browsing on from it, closing it, applying an analysis to
   it) is dropped; quitting, or a file chosen or dropped to open, goes ahead at once. While the question is up,
-  ← / →, Ctrl+O and Ctrl+S wait for its answer.
+  what would leave the file, save its analysis or paste into it waits for its answer (← / →, Ctrl+O, Ctrl+S,
+  Ctrl+V, a dropped file, the macOS menu's items); quitting still goes ahead.

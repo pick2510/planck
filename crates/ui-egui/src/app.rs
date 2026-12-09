@@ -230,6 +230,8 @@ pub struct App {
     cursor_reading: Option<String>,
     /// Quit was chosen: the window closes.
     quit: bool,
+    /// What background work finished is left waiting (for tests: a file read stays "being read").
+    background_held: bool,
     /// The inspector's cards hidden on the View tab.
     hidden_cards: Vec<Card>,
     /// Settings chosen in this window whose save failed, each with what the file held then (when it couldn't be
@@ -595,6 +597,9 @@ pub(crate) enum Project {
 }
 
 /// What leaves the file shown, held until its unsaved analysis is saved or let go.
+/// Why something waits while the question whether to save is up.
+const ANSWER_FIRST: &str = "Answer whether to save the analysis first";
+
 pub(crate) enum Leave {
     /// An engine command that opens another file.
     Run(String, Value),
@@ -704,6 +709,7 @@ impl App {
             logo: None,
             cursor_reading: None,
             quit: false,
+            background_held: false,
             unsaved: Vec::new(),
             last_read,
             transparent_to_save: false,
@@ -1132,6 +1138,9 @@ impl App {
 
     /// Runs an engine command, keeping the window's hold on measurements right when one is removed.
     fn run_engine(&mut self, id: &str, params: &Value) -> Result<String, String> {
+        if self.waits_for_answer(id) {
+            return Err(ANSWER_FIRST.to_owned());
+        }
         // At either end of the folder ← or → stays on the file, as a click on it in the strip does: nothing to ask.
         let at_end = match (id, self.session.position()) {
             ("file.previous", Some((i, _))) => i == 0,
@@ -1323,7 +1332,11 @@ impl App {
         // Held without a copy: the files may be large (asked only when there is something to save). A saved
         // analysis given alone is applied to the file shown: that too replaces the changes.
         if self.must_ask() {
-            self.leave = Some(Leave::Files(files));
+            if self.leave.is_some() {
+                self.session.status = ANSWER_FIRST.to_owned();
+            } else {
+                self.leave = Some(Leave::Files(files));
+            }
             return;
         }
         // A file or an analysis given now replaces what an emissivity pick still being read was asked for.
@@ -1393,10 +1406,17 @@ impl App {
         }
     }
 
+    /// For tests: leaves what background work finishes waiting until let go of, so "while a file is still being read"
+    /// lasts as long as a test needs, however fast the read.
+    #[doc(hidden)]
+    pub fn hold_background(&mut self, held: bool) {
+        self.background_held = held;
+    }
+
     /// Takes in what the background work finished (another file found in the folder, the alignment, …) without a
     /// frame, as when the window is minimised; `true` while some is still running.
     pub fn poll_background(&mut self) -> bool {
-        let running = self.session.poll();
+        let running = !self.background_held && self.session.poll();
         self.follow_session();
         running
     }
@@ -1409,6 +1429,10 @@ impl App {
 
     /// Asks where to save the analysis and saves it there, as the File menu's Save analysis as… does.
     pub fn show_save_analysis_dialog(&mut self) {
+        if self.waits_for_answer("analysis.save") {
+            self.session.status = ANSWER_FIRST.to_owned();
+            return;
+        }
         self.save_analysis_as();
     }
 
@@ -1482,8 +1506,32 @@ impl App {
         if !self.must_ask() {
             return false;
         }
+        // A question already asked is answered first: what it holds isn't swapped for this (quitting aside).
+        if self.leave.is_some() && !matches!(leave, Leave::Quit) {
+            self.session.status = ANSWER_FIRST.to_owned();
+            return true;
+        }
         self.leave = Some(leave);
         true
+    }
+
+    /// The question whether to save is up: what would leave the file, save it or change it waits for its answer.
+    fn waits_for_answer(&self, id: &str) -> bool {
+        self.leave.is_some()
+            && !self.leaving
+            && matches!(
+                id,
+                "file.previous"
+                    | "file.next"
+                    | "file.openAt"
+                    | "file.open"
+                    | "file.close"
+                    | "analysis.save"
+                    | "analysis.apply"
+                    | "analysis.revert"
+                    | "project.open"
+                    | "edit.paste"
+            )
     }
 
     /// Leaving the file shown now would lose changes to its analysis.
@@ -1863,7 +1911,7 @@ impl App {
         self.session.set_background([t.canvas.r(), t.canvas.g(), t.canvas.b()]);
         self.handle_input(&ctx);
         self.save_transparent_when_let_go(&ctx);
-        if self.session.poll() {
+        if !self.background_held && self.session.poll() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         self.follow_session();
