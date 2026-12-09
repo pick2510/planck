@@ -786,7 +786,8 @@ impl Session {
             (_, true) => v.climate_range,
             _ => (v.auto_range, v.climate_range, v.range) == (false, false, after.range),
         };
-        if range_kept && !by_hand {
+        // A mode chosen by hand stays while it is on: a range typed in afterwards goes back like any other.
+        if range_kept && !(by_hand && (v.auto_range || v.climate_range)) {
             self.view.auto_range = before.auto_range;
             self.view.climate_range = before.climate_range;
             self.view.range = before.range;

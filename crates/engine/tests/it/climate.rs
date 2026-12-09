@@ -382,6 +382,21 @@ fn a_range_following_the_climate_from_a_files_analysis_goes_with_that_file() {
     s.run("range.fit", &Value::Null).unwrap();
     s.open(&after, false).unwrap();
     assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
+    // A range typed in after a mode chosen by hand is like one typed in alone: the same as its file's analysis, it
+    // goes with the file.
+    let fixed = dir.join("fixed.jpg");
+    std::fs::copy(&plain, &fixed).unwrap();
+    let mut x = opened(&fixed);
+    let (lo, hi) = x.view().range;
+    x.run("range.set", &json!({ "low": lo - 1.0, "high": hi + 1.0 })).unwrap();
+    x.run("analysis.save", &Value::Null).unwrap();
+    s.open(&fixed, false).unwrap();
+    let (lo, hi) = s.view().range;
+    assert!(!s.view().auto_range);
+    s.run("range.fit", &Value::Null).unwrap();
+    s.run("range.set", &json!({ "low": lo, "high": hi })).unwrap();
+    s.open(&after, false).unwrap();
+    assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
     // A choice by hand that an analysis applied afterwards sets again is that analysis's: it goes with the file.
     s.open(&saved, false).unwrap();
     s.run("range.climate", &Value::Null).unwrap();
