@@ -4231,14 +4231,7 @@ fn on_the_visible_photo_only_the_measurement_tools_wait() {
 
 #[test]
 fn a_double_click_ending_a_line_begins_no_other_and_choosing_the_tool_again_keeps_a_shape() {
-    // Frames 50 ms apart, so two clicks a frame apart are as quick as a double-click.
-    let start = Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() };
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1200.0, 800.0))
-        .with_step_dt(0.05)
-        .allow_missing_glyphs()
-        .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(SystemFontProvider::new())))
-        .build_eframe(move |_| App::new(start));
+    let mut h = quick_harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
     settle(&mut h);
     let count = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
     h.key_press(Key::L);
@@ -4246,17 +4239,8 @@ fn a_double_click_ending_a_line_begins_no_other_and_choosing_the_tool_again_keep
     let (a, b) = (egui::pos2(300.0, 350.0), egui::pos2(450.0, 380.0));
     click_at(&mut h, a);
     h.run_steps(2);
-    // Its end double-clicked, as a mouse sends it (the second click a frame later): the first click ends it, the
-    // second, there at once, begins nothing.
-    h.event(egui::Event::PointerMoved(b));
-    h.run_steps(1);
-    for _ in 0..2 {
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-        }
-        h.step();
-    }
-    h.run_steps(2);
+    // Its end double-clicked: the first click ends it, the second, there at once, begins nothing.
+    quick_double_click(&mut h, b);
     assert_eq!(count(&h), 1);
     h.key_press(Key::Escape); // its profile
     h.run_steps(2);
@@ -4312,4 +4296,115 @@ fn the_wand_tolerance_changed_leaves_the_report_shown_and_a_field_keeps_its_lett
     h.key_press(Key::B);
     h.run_steps(2);
     assert_eq!(h.state().tool(), "wand");
+}
+
+/// A harness whose frames are 50 ms apart, so two clicks a frame apart are as quick as a double-click.
+fn quick_harness(start: Start) -> Harness<'static, App> {
+    Harness::builder()
+        .with_size(egui::vec2(1200.0, 800.0))
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(SystemFontProvider::new())))
+        .build_eframe(move |_| App::new(start))
+}
+
+/// A double-click as a mouse sends it to a `quick_harness`: the second click a frame after the first.
+fn quick_double_click(h: &mut Harness<'_, App>, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        h.step();
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn a_polygon_closed_by_a_double_click_on_its_first_corner_says_it_was_added() {
+    let mut h = quick_harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.key_press(Key::G);
+    h.run_steps(2);
+    let corners = [egui::pos2(300.0, 330.0), egui::pos2(460.0, 340.0), egui::pos2(470.0, 450.0)];
+    for p in corners {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    quick_double_click(&mut h, corners[0]);
+    let doc = h.state().session().doc().unwrap();
+    assert_eq!(doc.measurements.len(), 1);
+    assert!(h.state().session().status.starts_with("Added"), "{}", h.state().session().status);
+    assert_eq!(h.state().tool(), "polygon");
+    // Both clicks in one frame (as egui may see them): the same.
+    h.state_mut().command("measure.remove", &json!({ "index": 0 })).unwrap();
+    h.run_steps(2);
+    for p in corners {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    double_click_at(&mut h, corners[0]);
+    assert_eq!(h.state().session().doc().unwrap().measurements.len(), 1);
+    assert!(h.state().session().status.starts_with("Added"), "{}", h.state().session().status);
+}
+
+#[test]
+fn another_file_lets_a_shape_begun_go_quietly_and_a_held_zoom_click_zooms() {
+    let dir = temp_dir("tools-quiet");
+    png16(&dir.join("a.png"), 20.0);
+    png16(&dir.join("b.png"), 30.0);
+    let mut h = harness(Start { file: Some(dir.join("a.png")), ..Start::default() });
+    settle(&mut h);
+    h.key_press(Key::G);
+    h.run_steps(2);
+    for p in [egui::pos2(300.0, 330.0), egui::pos2(460.0, 340.0)] {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    h.state_mut().command("file.next", &json!(null)).unwrap();
+    settle(&mut h);
+    assert!(h.state().session().doc().unwrap().path.ends_with("b.png"));
+    assert!(!h.state().session().status.contains("cancelled"), "{}", h.state().session().status);
+    assert_eq!(h.state().tool(), "polygon");
+    // The Zoom tool, pressed and held still (a drag to egui): zooms in as a click does.
+    let zoom = |h: &Harness<'_, App>| -> f32 {
+        let texts: Vec<String> =
+            h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect();
+        let [one] = texts.as_slice() else { panic!("{texts:?}") };
+        one.trim_end_matches(" %").parse().unwrap()
+    };
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.key_press(Key::Z);
+    h.run_steps(2);
+    let before = zoom(&h);
+    let at = egui::pos2(450.0, 400.0);
+    h.hover_at(at);
+    h.run_steps(1);
+    h.drag_at(at);
+    h.run_steps(6);
+    h.drop_at(at + egui::vec2(1.0, 1.0));
+    h.run_steps(2);
+    assert!(zoom(&h) > before * 1.5, "{before} → {}", zoom(&h));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_measurement_tool_waits_while_a_folder_search_looks() {
+    let dir = temp_dir("tools-search");
+    let t = planck_thermogram::Thermogram::new(16, 10, vec![20.0; 160], planck_thermogram::SourceFormat::Tiff).unwrap();
+    planck_thermogram::plain::write_tiff(&t, &dir.join("a.tiff")).unwrap();
+    std::fs::write(dir.join("b.tiff"), b"not a thermogram").unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.tiff")), ..Start::default() });
+    settle(&mut h);
+    for (key, waits) in [(Key::S, true), (Key::B, true), (Key::L, true), (Key::H, false), (Key::Z, false)] {
+        h.key_press(key);
+        h.run_steps(2);
+        h.state_mut().command("file.next", &json!(null)).unwrap();
+        assert_eq!(!h.state().tool_ready(), waits, "{key:?} while the folder is searched");
+        settle(&mut h);
+        assert!(h.state().tool_ready(), "{key:?} after");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

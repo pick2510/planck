@@ -14,11 +14,11 @@
     and the magic wand used to draw one shape, or stay until stopped.
   - A tool stays across files and while the report shows; it goes back to Select where it can't be used (the visible
     photo shown, say).
-  - The magic wand waits while a folder search looks; it is no longer stopped by stopping the search or by another
-    file. Showing the report no longer stops it.
+  - The measurement tools and the magic wand wait while a folder search looks (a click would add to the file being
+    left). The wand is no longer stopped by stopping the search, by another file or by showing the report.
   - The ribbon no longer has Spot, Box, Ellipse, Polygon, Line, Polyline or Magic wand. They are in the pane;
-    `ui.drawLine`, `ui.drawPolyline`, `ui.drawPolygon` and `ui.wand` choose those tools (choosing one again no longer
-    stops it).
+    `ui.drawLine`, `ui.drawPolyline` and `ui.drawPolygon` choose those tools (choosing one again no longer stops it;
+    a shape begun stays); `ui.wand` turns the Magic wand tool on, or off to Select, as before.
   - Under the Box or Ellipse tool, a drag that starts on a measurement draws instead of moving it. Under Select
     nothing changed.
   - Esc, when nothing else is to close, goes back to the Select tool.

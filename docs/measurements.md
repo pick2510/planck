@@ -249,7 +249,7 @@ parameters to tell.
 
 The tool pane on the left holds the tools (View › Window › **Tools** shows or hides it). A tool stays chosen until
 another is, or Esc goes back to **Select**. It stays across files, but goes back to Select where it can't be used, for
-example when the visible photo is shown. A slot with a mark in its corner holds a group: it shows the tool last chosen
+example when the visible photo is shown, and a measurement tool waits while a folder search looks for the next file. A slot with a mark in its corner holds a group: it shows the tool last chosen
 of it, and a right click, a click on the mark, or holding it opens the others. Over the picture a measurement tool's
 cursor is drawn by planck: a crosshair open at its point, with the tool's sign beside it. The cursor is dark over
 light colours and light over dark ones.

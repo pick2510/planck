@@ -727,9 +727,9 @@ static COMMANDS: &[CommandSpec] = &[
             Ok(msg)
         },
     ),
-    spec("measure.addSpot", "Spot", "Measure › Add", "", &[], need_thermal, |s, _| s.add_spot_in_view()),
-    spec("measure.addBox", "Box", "Measure › Add", "", &[], need_thermal, |s, _| s.add_box_in_view()),
-    spec("measure.addEllipse", "Ellipse", "Measure › Add", "", &[], need_thermal, |s, _| s.add_ellipse_in_view()),
+    spec("measure.addSpot", "Spot", "Tool pane › Spot", "", &[], need_thermal, |s, _| s.add_spot_in_view()),
+    spec("measure.addBox", "Box", "Tool pane › Box", "", &[], need_thermal, |s, _| s.add_box_in_view()),
+    spec("measure.addEllipse", "Ellipse", "Tool pane › Ellipse", "", &[], need_thermal, |s, _| s.add_ellipse_in_view()),
     spec(
         "measure.wand",
         "Magic wand",

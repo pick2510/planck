@@ -286,7 +286,13 @@ impl App {
     /// The magic wand adds a region on a click now: chosen, and no folder search going on (a click would add to
     /// the file still shown while another is looked for).
     pub(super) fn wand_active(&self) -> bool {
-        self.tool == Tool::Wand && self.session.searching().is_none()
+        self.tool == Tool::Wand && self.tool_acts()
+    }
+
+    /// The chosen tool acts on a click now: not a measurement tool while a folder search looks for another file (a
+    /// click would add to the file being left).
+    pub(super) fn tool_acts(&self) -> bool {
+        !(self.tool.measures() && self.session.searching().is_some())
     }
 
     /// The tool the pointer has now: the Hand while Space is held (nothing typed), else the chosen one.

@@ -135,6 +135,11 @@ impl App {
         self.drawing = kind.map(|kind| Drawing { kind, points: Vec::new() });
     }
 
+    /// As `cancel_drawing`, saying nothing (the file or its measurements replaced: the status bar tells of that).
+    pub(super) fn drop_drawing(&mut self) {
+        self.drawing = self.tool.path().map(|kind| Drawing { kind, points: Vec::new() });
+    }
+
     /// Points of a shape are being clicked (at least one).
     pub(super) fn drawing_begun(&self) -> bool {
         self.drawing.as_ref().is_some_and(|d| !d.points.is_empty())

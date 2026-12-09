@@ -1262,6 +1262,11 @@ impl App {
         self.wand_active()
     }
 
+    /// The chosen tool acts on a click now (a measurement tool waits while a folder search looks).
+    pub fn tool_ready(&self) -> bool {
+        self.tool_acts()
+    }
+
     /// The temperature the status bar shows under the pointer, if it is over the picture.
     pub fn cursor_reading(&self) -> Option<&str> {
         self.cursor_reading.as_deref()
@@ -1720,8 +1725,8 @@ impl App {
             self.formula_edit.clear();
             self.alarm_edit = None;
             self.selected = None;
-            // The tool stays; a shape half drawn goes.
-            self.cancel_drawing();
+            // The tool stays; a shape half drawn goes (quietly: the status bar says what replaced them).
+            self.drop_drawing();
             self.gesture = match self.gesture {
                 Gesture::Edit(..) => Gesture::Stale,
                 g => g,
@@ -1733,7 +1738,7 @@ impl App {
             self.formula_edit.clear();
             self.alarm_edit = None;
             self.selected = None;
-            self.cancel_drawing();
+            self.drop_drawing();
             // A save of the old file's plot still waiting for the window's picture is dropped.
             self.plot_shot = None;
             self.gesture = match self.gesture {
@@ -2268,7 +2273,11 @@ impl App {
         let alt = ui.input(|i| i.modifiers.alt);
         // The Zoom tool: a click zooms in about it (Alt: out); a rectangle dragged fills the window (one barely
         // dragged is a click).
-        let zoom_click = (tool == tools::Tool::Zoom && response.clicked()).then(|| response.interact_pointer_pos()).flatten();
+        let zoom_click = (tool == tools::Tool::Zoom && response.clicked())
+            .then(|| response.interact_pointer_pos())
+            .flatten()
+            // A press held still long enough to count as a drag: as a click.
+            .or_else(|| zoom_to.filter(|r| r.width().max(r.height()) < 6.0).map(|r| r.max));
         if let Some(cursor) = zoom_click {
             let new_zoom = stepped_zoom(self.zoom, if alt { 0.5 } else { 2.0 }, fit_zoom);
             let center = area.center() + self.pan;
@@ -2416,7 +2425,10 @@ impl App {
         };
         // While the magic wand is on, clicks add regions (as clicks add points while drawing): handled alike.
         let wand = tool == tools::Tool::Wand && self.wand_active();
-        let path = tool.path().is_some() && self.drawing.is_some();
+        // While a folder search looks for another file, a measurement tool waits (as the wand does): a click would add
+        // to the file being left.
+        let waiting = tool.measures() && !self.tool_acts();
+        let path = tool.path().is_some() && self.drawing.is_some() && !waiting;
         let drawing = path || wand;
         let select_tool = tool == tools::Tool::Select;
 
@@ -2429,7 +2441,7 @@ impl App {
         if response.drag_started() {
             let origin = ui.input(|i| i.pointer.press_origin()).or(hover);
             let shift = ui.input(|i| i.modifiers.shift);
-            let shaped = matches!(tool, tools::Tool::Box | tools::Tool::Ellipse);
+            let shaped = matches!(tool, tools::Tool::Box | tools::Tool::Ellipse) && !waiting;
             new_ellipse = tool == tools::Tool::Ellipse || (shift && ui.input(|i| i.modifiers.command));
             let grab = origin.filter(|_| select_tool).and_then(grab_at);
             self.gesture = match (grab, origin.filter(|_| (shift && select_tool) || shaped).and_then(to_thermal)) {
@@ -2509,7 +2521,7 @@ impl App {
             .is_some_and(|(t, at)| now - t < 0.5 && response.interact_pointer_pos().is_some_and(|p| p.distance(at) <= profile::SAME_POINT));
         // The Spot tool: a click places one (a double-click's second click no other).
         let mut spot_at: Option<(f32, f32)> = None;
-        if tool == tools::Tool::Spot && response.clicked() && !response.double_clicked() {
+        if tool == tools::Tool::Spot && !waiting && response.clicked() && !response.double_clicked() {
             spot_at = response.interact_pointer_pos().and_then(to_thermal).filter(|&(x, y)| shown(x, y));
         }
         if wand {
@@ -2794,7 +2806,9 @@ impl App {
             let tolerance = (f64::from(self.wand_tolerance) * 1000.0).round() / 1000.0;
             self.run("measure.wand", &json!({ "x": x, "y": y, "tolerance": tolerance }));
         }
-        if draw_done && self.drawing.as_ref().is_some_and(|d| d.kind != profile::PathKind::Line) {
+        // (Not a double-click whose first click ended the shape, closing a polygon on its first corner: nothing is
+        // left to end.)
+        if draw_done && self.drawing_begun() && self.drawing.as_ref().is_some_and(|d| d.kind != profile::PathKind::Line) {
             self.finish_drawing();
         }
         if let Some((x, y)) = added {
