@@ -78,6 +78,8 @@ struct Sketch {
     from: [f32; 2],
     to: [f32; 2],
     on: (u64, u64),
+    /// The page's size it was begun on: another paper or orientation meanwhile lets go of it.
+    page: (f32, f32),
 }
 
 impl Sketch {
@@ -309,6 +311,10 @@ impl App {
         }
         self.report_page.tool = tool;
         self.report_cancel_sketch();
+        // A block being moved with Select (a tool chosen from the keyboard mid-drag) stays where it was.
+        if tool.is_some() {
+            self.report_page.drag = None;
+        }
     }
 
     /// Shows the Report tab, opened if closed, or the thermal image's (`ui.report`; the report's stays).
@@ -591,17 +597,26 @@ impl App {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
             let shown = self.report_shown();
-            if response.drag_started()
+            // From the primary button's press on the page to its release, whatever egui makes of it (a click, a
+            // drag, a drag ended by another button): what was drawn decides, in millimetres, so a short drag on a
+            // page shown small still draws.
+            let (pressed, released, at) =
+                ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released() || !i.pointer.primary_down(), i.pointer.interact_pos()));
+            if pressed
+                && response.hovered()
                 && let Some(p) = ui.input(|i| i.pointer.press_origin())
             {
-                self.report_page.sketch = Some(Sketch { from: to_mm(p), to: to_mm(p), on: shown });
+                self.report_page.sketch = Some(Sketch { from: to_mm(p), to: to_mm(p), on: shown, page: (pw, ph) });
+            }
+            if self.report_page.sketch.is_some_and(|s| s.page != (pw, ph)) {
+                self.report_page.sketch = None;
             }
             if let Some(s) = &mut self.report_page.sketch {
-                // (A finger lifted leaves no pointer in the frame it is let go: then where it was let go.)
-                if let Some(p) = response.interact_pointer_pos() {
+                // (A finger lifted leaves the pointer's last place in the frame it is let go.)
+                if let Some(p) = at {
                     s.to = to_mm(p);
                 }
-                if response.drag_stopped() {
+                if released {
                     let s = *s;
                     self.report_page.sketch = None;
                     if s.on == shown {
@@ -609,11 +624,6 @@ impl App {
                         action = Some(if s.tiny() { Action::AddAt(kind, s.from) } else { Action::AddRect(kind, s.rect((pw, ph))) });
                     }
                 }
-            }
-            if response.clicked()
-                && let Some(p) = response.interact_pointer_pos()
-            {
-                action = Some(Action::AddAt(kind, to_mm(p)));
             }
             // (Not while so small it would be a click: then it goes at its usual size, not as outlined.)
             if let Some(s) = self.report_page.sketch.filter(|s| !s.tiny()) {
@@ -1031,8 +1041,10 @@ impl App {
                 };
                 layout.blocks.push(b);
                 if self.run("report.set", &json!({ "layout": layout.to_json() })) {
-                    // The pane's slot for its group shows it now.
-                    if let Some(g) = BLOCK_GROUPS.iter().position(|g| g.contains(&k))
+                    // The pane's slot for its group shows it now, unless that group's tool is chosen (its slot
+                    // keeps showing it, pressed).
+                    let tool_here = |g: &&[Kind]| self.report_page.tool.is_some_and(|t| g.contains(&t));
+                    if let Some(g) = BLOCK_GROUPS.iter().position(|g| g.contains(&k) && !tool_here(g))
                         && let Some(slot) = self.slots.blocks.get_mut(g)
                     {
                         *slot = k;

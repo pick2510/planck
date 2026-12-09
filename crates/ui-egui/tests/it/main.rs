@@ -4983,6 +4983,78 @@ fn a_block_slot_held_still_opens_its_flyout_and_chooses_nothing() {
 }
 
 #[test]
+fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and_keeps_its_slot() {
+    use planck_engine::report::{Kind, Orientation, Paper};
+    let dir = temp_dir("sketch-more");
+    let file = dir.join("a.jpg");
+    std::fs::rename(radiometric(&dir), &file).unwrap();
+    let mut h = report_harness(&file);
+    h.get_by_role_and_label(Role::Button, "Thermal image block tool").click();
+    h.run_steps(2);
+    let n = layout(&h).blocks.len();
+    // Another button pressed and let go meanwhile: still drawing, the block drawn when the first is let go.
+    let (a, b, c) = (on_page(&h, [20.0, 30.0]), on_page(&h, [60.0, 60.0]), on_page(&h, [90.0, 80.0]));
+    press_and_move(&mut h, a, b);
+    let modifiers = egui::Modifiers::NONE;
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton { pos: b, button: egui::PointerButton::Secondary, pressed, modifiers });
+        h.run_steps(1);
+    }
+    assert_eq!(layout(&h).blocks.len(), n);
+    for i in 1..=4 {
+        h.hover_at(b + (c - b) * (i as f32 / 4.0));
+        h.run_steps(1);
+    }
+    h.drop_at(c);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n + 1);
+    let at = layout(&h).blocks.last().unwrap().at;
+    assert!(close_mm(at, [20.0, 30.0, 70.0, 50.0]), "{at:?}");
+    // The paper turned while drawing: let go of, nothing added.
+    press_and_move(&mut h, a, b);
+    let mut l = layout(&h);
+    (l.orientation, l.blocks) = (Orientation::Landscape, Vec::new());
+    h.state_mut().command("report.set", &json!({ "layout": l.to_json() })).unwrap();
+    h.run_steps(2);
+    h.drop_at(b);
+    h.run_steps(2);
+    assert!(layout(&h).blocks.is_empty());
+    // Added from *Add a block…* while a tool of its group is chosen: the slot keeps showing the tool.
+    h.get_by_role_and_label(Role::Button, "Title block tool").click();
+    h.run_steps(2);
+    h.get_by_label("Add a block").click();
+    h.run_steps(2);
+    h.get_by_label("Notes").click();
+    h.run_steps(3);
+    assert_eq!(layout(&h).blocks.last().unwrap().kind, Kind::Notes);
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Title block tool")
+            .is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+    );
+    // On a page shown small, a drag within a click's few points still draws, by its millimetres.
+    let mut l = layout(&h);
+    (l.paper, l.orientation) = (Paper::Custom { width: 1000.0, height: 1000.0 }, Orientation::Portrait);
+    (l.blocks, l.dpi) = (Vec::new(), 100);
+    h.state_mut().command("report.set", &json!({ "layout": l.to_json() })).unwrap();
+    h.run_steps(3);
+    let page = h.get_by_label("Report page").rect();
+    let per_mm = page.width() / layout(&h).size_mm().0;
+    assert!(per_mm < 1.0, "{per_mm}");
+    let from = on_page(&h, [100.0, 100.0]);
+    let to = from + egui::vec2(4.0, 0.0);
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    h.run_steps(1);
+    h.hover_at(to);
+    h.run_steps(1);
+    h.drop_at(to);
+    h.run_steps(2);
+    let at = layout(&h).blocks.last().unwrap().at;
+    assert!(close_mm(at, [100.0, 100.0, (4.0 / per_mm / 0.5).round() * 0.5, 5.0]), "{at:?} at {per_mm} pt/mm");
+}
+
+#[test]
 fn a_block_being_drawn_goes_with_esc_or_another_file_and_a_tool_letter_waits() {
     use planck_engine::report::Kind;
     let dir = temp_dir("sketch");
