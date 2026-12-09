@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use crate::humidity::Climate;
+use crate::building::Building;
 use crate::measure::{MAX_LABEL, Reading, check_name};
 use crate::radiometry::Radiometry;
 use crate::size::Size;
@@ -48,10 +48,15 @@ pub enum Quantity {
     /// The inside air's relative humidity at the measurement's coldest pixel (the highest it reaches there), per
     /// cent; none without the inside climate (`docs/building.md`).
     SurfaceRh,
+    /// The temperature factor at the measurement's coldest pixel (its lowest); none without the outside temperature.
+    Frsi,
+    /// The share of its temperatures at or below the critical surface temperature, per cent: at risk of mould or
+    /// condensation (`docs/building.md`); none without the inside climate.
+    AtRisk,
 }
 
 impl Quantity {
-    pub const ALL: [Quantity; 12] = [
+    pub const ALL: [Quantity; 14] = [
         Quantity::Max,
         Quantity::Min,
         Quantity::Mean,
@@ -64,6 +69,8 @@ impl Quantity {
         Quantity::Length,
         Quantity::Area,
         Quantity::SurfaceRh,
+        Quantity::Frsi,
+        Quantity::AtRisk,
     ];
 
     pub fn id(self) -> &'static str {
@@ -80,6 +87,8 @@ impl Quantity {
             Quantity::Length => "length",
             Quantity::Area => "area",
             Quantity::SurfaceRh => "surfaceRh",
+            Quantity::Frsi => "frsi",
+            Quantity::AtRisk => "atRisk",
         }
     }
 
@@ -108,7 +117,9 @@ impl Quantity {
             Quantity::Std => f64::from(r.std_dev) * span,
             Quantity::Var => f64::from(r.variance) * span * span,
             Quantity::Pixels => r.pixels as f64,
-            Quantity::SurfaceRh => x.climate?.surface_humidity_pct(r.min.into())?,
+            Quantity::SurfaceRh => x.building?.climate.surface_humidity_pct(r.min.into())?,
+            Quantity::Frsi => x.building?.frsi(r.min.into())?,
+            Quantity::AtRisk => x.at_risk.get(index).copied().flatten()?,
             Quantity::Length | Quantity::Area => return None,
         })
     }
@@ -145,17 +156,20 @@ pub enum Param {
     InsideHumidity,
     /// The inside air's dew point, a temperature.
     DewPoint,
+    /// The outside air's temperature, given by hand.
+    OutsideAir,
 }
 
 impl Param {
-    /// One of the inside climate's (added in planck 0.3, so a formula saved before may carry its name).
+    /// One of the inside climate's (added in planck 0.3, `outsideAir` in 0.4, so a formula saved before may carry its
+    /// name).
     pub fn is_climate(self) -> bool {
-        matches!(self, Param::InsideAir | Param::InsideHumidity | Param::DewPoint)
+        matches!(self, Param::InsideAir | Param::InsideHumidity | Param::DewPoint | Param::OutsideAir)
     }
 }
 
 impl Param {
-    pub const ALL: [Param; 10] = [
+    pub const ALL: [Param; 11] = [
         Param::Emissivity,
         Param::Distance,
         Param::Reflected,
@@ -166,6 +180,7 @@ impl Param {
         Param::InsideAir,
         Param::InsideHumidity,
         Param::DewPoint,
+        Param::OutsideAir,
     ];
 
     pub fn id(self) -> &'static str {
@@ -180,6 +195,7 @@ impl Param {
             Param::InsideAir => "insideAir",
             Param::InsideHumidity => "insideHumidity",
             Param::DewPoint => "dewPoint",
+            Param::OutsideAir => "outsideAir",
         }
     }
 
@@ -192,9 +208,10 @@ impl Param {
     fn of(self, x: &Inputs) -> Option<f64> {
         let unit = x.unit;
         if let Some(v) = match self {
-            Param::InsideAir => Some(x.climate.map(|c| temperature(c.air_c, unit))),
-            Param::InsideHumidity => Some(x.climate.map(|c| c.humidity_pct)),
-            Param::DewPoint => Some(x.climate.and_then(|c| c.dew_point_c()).map(|t| temperature(t, unit))),
+            Param::InsideAir => Some(x.building.map(|b| temperature(b.climate.air_c, unit))),
+            Param::InsideHumidity => Some(x.building.map(|b| b.climate.humidity_pct)),
+            Param::DewPoint => Some(x.building.and_then(|b| b.climate.dew_point_c()).map(|t| temperature(t, unit))),
+            Param::OutsideAir => Some(x.building.and_then(|b| b.outside_c).map(|t| temperature(t, unit))),
             _ => None,
         } {
             return v;
@@ -208,7 +225,7 @@ impl Param {
             Param::Humidity => r.humidity * 100.0,
             Param::Window => r.window_transmission,
             Param::WindowTemperature => temperature(r.window_c, unit),
-            Param::InsideAir | Param::InsideHumidity | Param::DewPoint => return None,
+            Param::InsideAir | Param::InsideHumidity | Param::DewPoint | Param::OutsideAir => return None,
         })
     }
 }
@@ -469,8 +486,10 @@ pub struct Inputs<'a> {
     pub readings: &'a [Option<Reading>],
     pub sizes: &'a [Option<(Size, f64)>],
     pub parameters: Option<&'a Radiometry>,
-    /// The inside air, given by hand (`None` without it).
-    pub climate: Option<&'a Climate>,
+    /// The inside climate given by hand, with the outside temperature and limits (`None` without it).
+    pub building: Option<&'a Building>,
+    /// Each measurement's share at risk, per cent ([`Quantity::AtRisk`]; `None` where it has none).
+    pub at_risk: &'a [Option<f64>],
     pub unit: Unit,
 }
 
@@ -648,6 +667,17 @@ impl Expr {
         }
     }
 
+    /// Whether it reads a measurement's share at risk (`.atRisk`), which is worked out only for formulas that do.
+    pub fn uses_risk(&self) -> bool {
+        match self {
+            Expr::Number(_) | Expr::Formula(_) | Expr::Param(_) => false,
+            Expr::Measurement { stat, .. } => matches!(stat, Some(Quantity::AtRisk)),
+            Expr::Neg(e) => e.uses_risk(),
+            Expr::Binary(_, a, b) => a.uses_risk() || b.uses_risk(),
+            Expr::Call(_, args) => args.iter().any(Expr::uses_risk),
+        }
+    }
+
     /// The formula with its references moved for a measurement or formula taken out of its list: `None` when it uses
     /// the one removed, else the places after it one nearer.
     pub fn after_removal(&self, measurement: Option<usize>, formula: Option<usize>) -> Option<Expr> {
@@ -698,7 +728,7 @@ pub fn check_formula_name(name: &str, index: usize, formulas: &[String], measure
 }
 
 /// [`check_formula_name`] for a formula read from a saved analysis: the name of a parameter added since planck 0.2
-/// ([`Param::is_climate`]: `insideAir`, `insideHumidity`, `dewPoint`) is kept, so an analysis saved before it was a
+/// ([`Param::is_climate`]: `insideAir`, `insideHumidity`, `dewPoint`, `outsideAir`) is kept, so an analysis saved before it was a
 /// parameter's still opens. Saved formulas refer to each other by place, so such a name reads back as itself; typed,
 /// it is the parameter's, and the formula is written `f[i]` or in quotes. Another parameter's name never was a
 /// formula's: refused as when typed.
@@ -1024,14 +1054,14 @@ impl Parser<'_> {
             self.at += 1;
             let Some((Tok::Ident(id), id_at)) = self.peek().cloned() else {
                 return Err(format!(
-                    "at character {}: a statistic follows the \".\" (max, min, mean, median, p5, p95, std, var, pixels, length, area or surfaceRh)",
+                    "at character {}: a statistic follows the \".\" (max, min, mean, median, p5, p95, std, var, pixels, length, area, surfaceRh, frsi or atRisk)",
                     self.here()
                 ));
             };
             self.at += 1;
             let q = Quantity::parse(&id).ok_or_else(|| {
                 format!(
-                    "at character {id_at}: {} is no statistic (max, min, mean, median, p5, p95, std, var, pixels, length, area or surfaceRh are)",
+                    "at character {id_at}: {} is no statistic (max, min, mean, median, p5, p95, std, var, pixels, length, area, surfaceRh, frsi or atRisk are)",
                     cut(&id)
                 )
             })?;

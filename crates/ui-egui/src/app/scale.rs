@@ -58,6 +58,8 @@ pub(super) struct Look {
     pub below: Option<f32>,
     pub above: Option<f32>,
     pub isotherm: Option<Isotherm>,
+    /// The critical temperature the surfaces at risk are shown at or below (`None`: not shown): `risk.set`.
+    pub risk: Option<f32>,
     /// The alarms' limits (°C), each with its name and rule, marked on the bar where they lie in the range.
     pub limits: Vec<(f32, String)>,
     /// Changes when another file is opened or an analysis replaces what it set (applied, or back to the file's
@@ -472,6 +474,19 @@ fn bar(ui: &mut egui::Ui, lut: &Lut, look: &Look, generation: u64) -> Option<Cha
             let x0 = x0.min(rect.right() - 2.0);
             let band = Rect::from_min_max(pos2(x0, rect.top()), pos2(x1.max(x0 + 2.0), rect.bottom()));
             let [r, g, b] = i.colour;
+            ui.painter().rect_filled(band, 0.0, Color32::from_rgb(r, g, b));
+        }
+    }
+    // The surfaces at risk: at or below the critical temperature, in their colour over everything (they come first).
+    if let Some(c) = look.risk.filter(|c| c.is_finite()) {
+        let (a, b) = (lo.min(hi), lo.max(hi));
+        if c >= a {
+            let (x0, x1) = (x_of(a), x_of(c.min(b)));
+            let (x0, x1) = (x0.min(x1).clamp(rect.left(), rect.right()), x0.max(x1).clamp(rect.left(), rect.right()));
+            // At least a line, inside the bar.
+            let x0 = x0.min(rect.right() - 2.0);
+            let band = Rect::from_min_max(pos2(x0, rect.top()), pos2(x1.max(x0 + 2.0), rect.bottom()));
+            let [r, g, b] = planck_thermogram::palette::RISK_COLOUR;
             ui.painter().rect_filled(band, 0.0, Color32::from_rgb(r, g, b));
         }
     }

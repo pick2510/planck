@@ -30,6 +30,9 @@ pub const UNCERTAINTY_DESCRIPTION: &str = "planck uncertainty map: standard unce
 /// The ImageDescription of planck's surface humidity map.
 pub const HUMIDITY_DESCRIPTION: &str =
     "planck surface humidity map: the inside air's relative humidity at each surface in per cent, not temperatures";
+/// The ImageDescription of planck's temperature factor map.
+pub const FRSI_DESCRIPTION: &str =
+    "planck fRsi map: each surface's temperature factor (0 at the outside air's temperature, 1 at the inside's), not temperatures";
 
 /// One of planck's maps of a quantity other than temperature, as a TIFF of 32-bit floats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,16 +41,19 @@ pub enum Map {
     Uncertainty,
     /// The inside air's relative humidity at each pixel's surface, per cent.
     SurfaceHumidity,
+    /// Each pixel's temperature factor fRsi, a ratio.
+    Frsi,
 }
 
 impl Map {
-    pub const ALL: [Map; 2] = [Map::Uncertainty, Map::SurfaceHumidity];
+    pub const ALL: [Map; 3] = [Map::Uncertainty, Map::SurfaceHumidity, Map::Frsi];
 
     /// The ImageDescription marking it.
     pub fn description(self) -> &'static str {
         match self {
             Map::Uncertainty => UNCERTAINTY_DESCRIPTION,
             Map::SurfaceHumidity => HUMIDITY_DESCRIPTION,
+            Map::Frsi => FRSI_DESCRIPTION,
         }
     }
 
@@ -56,6 +62,7 @@ impl Map {
         match self {
             Map::Uncertainty => "planck's uncertainty map (standard uncertainties in kelvin)",
             Map::SurfaceHumidity => "planck's surface humidity map (relative humidities in per cent)",
+            Map::Frsi => "planck's fRsi map (temperature factors)",
         }
     }
 }

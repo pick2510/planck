@@ -411,7 +411,7 @@ fn web_parity() -> Result<(), String> {
     // How the first difference came about, to say so.
     let mut first_difference = None;
     for s in &samples {
-        let jobs: [(String, Vec<String>); 17] = [
+        let jobs: [(String, Vec<String>); 19] = [
             (format!("{s}.json"), vec!["inspect".into(), s.clone(), "--json".into()]),
             (format!("{s}-histogram.json"), vec!["inspect".into(), s.clone(), "--histogram=16".into(), "--json".into()]),
             (
@@ -465,6 +465,29 @@ fn web_parity() -> Result<(), String> {
                 ["run", s.as_str(), "--cmd", r#"climate.set={"air":20,"humidity":55}"#, "--cmd", r#"export.surfaceHumidity={"path":"{OUT}"}"#]
                     .map(String::from)
                     .to_vec(),
+            ),
+            // The fRsi map with the outside air, and the picture with the surfaces at risk shown (the critical
+            // temperature from the inverted Magnus form).
+            (
+                format!("{s}-frsi.tiff"),
+                ["run", s.as_str(), "--cmd", r#"climate.set={"air":20,"humidity":55,"outside":-5}"#, "--cmd", r#"export.frsi={"path":"{OUT}"}"#]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+            (
+                format!("{s}-risk.png"),
+                [
+                    "run",
+                    s.as_str(),
+                    "--cmd",
+                    r#"climate.set={"air":20,"humidity":55,"outside":-5}"#,
+                    "--cmd",
+                    r#"risk.set={"humidity":70,"frsi":0.8,"show":true}"#,
+                    "--cmd",
+                    r#"export.render={"path":"{OUT}"}"#,
+                ]
+                .map(String::from)
+                .to_vec(),
             ),
             // The folder strip's thumbnail.
             (format!("{s}-thumbnail.png"), vec!["thumbnail".into(), s.clone(), "-o".into(), "OUT".into()]),

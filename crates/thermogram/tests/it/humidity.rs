@@ -83,3 +83,57 @@ fn outside_the_formulas_range_there_is_none() {
         assert_eq!(c.surface_humidity_pct(s), None, "{s}");
     }
 }
+
+/// The surface temperature at a humidity is the surface humidity inverted, the dew point at 100 %.
+#[test]
+fn the_surface_at_a_humidity_inverts_the_surface_humidity() {
+    for (air, rh) in [(20.0, 50.0), (-10.0, 80.0), (35.0, 30.0), (0.0, 99.0)] {
+        let c = Climate::new(air, rh).unwrap();
+        for limit in [50.0, 80.0, 95.0, 100.0] {
+            let Some(t) = c.surface_at_humidity_c(limit) else { continue };
+            assert!((c.surface_humidity_pct(t).unwrap() - limit).abs() < 1e-6, "{air} °C {rh} % at {limit} %: {t}");
+            // Above the air's temperature only where the air is more humid than the limit.
+            assert_eq!(t > air + 1e-9, limit < rh, "{air} °C {rh} % at {limit} %: {t}");
+        }
+        assert!((c.surface_at_humidity_c(100.0).unwrap() - c.dew_point_c().unwrap()).abs() < 1e-9);
+    }
+    let c = Climate::new(20.0, 50.0).unwrap();
+    assert_eq!(c.surface_at_humidity_c(0.0), None);
+    assert_eq!(c.surface_at_humidity_c(101.0), None);
+    assert_eq!(c.surface_at_humidity_c(f64::NAN), None);
+    // Above the range: its top, every surface the formula covers (40 °C saturated air reaches 50 % at about 54 °C).
+    assert_eq!(Climate::new(40.0, 100.0).unwrap().surface_at_humidity_c(50.0), Some(HIGHEST_C));
+    // Below the range: none.
+    assert_eq!(Climate::new(-35.0, 5.0).unwrap().surface_at_humidity_c(100.0), None);
+}
+
+/// fRsi and the critical temperature (EN ISO 13788's example climate of 20 °C and 50 %, 0 °C outside).
+#[test]
+fn frsi_and_the_critical_temperature() {
+    use planck_thermogram::building::{Building, Limits, check_outside};
+    let climate = Climate::new(20.0, 50.0).unwrap();
+    let b = Building { climate, outside_c: Some(0.0), limits: Limits::default() };
+    assert_eq!(b.frsi(20.0), Some(1.0));
+    assert_eq!(b.frsi(0.0), Some(0.0));
+    assert_eq!(b.frsi(13.0), Some(0.65));
+    assert_eq!(b.frsi(f64::NAN), None);
+    let crit = b.critical_c().unwrap();
+    assert!((crit - 12.6).abs() < 0.05, "{crit}");
+    assert!((b.frsi_min().unwrap() - 0.63).abs() < 0.005, "{:?}", b.frsi_min());
+    // An fRsi limit above the humidity's wins; below it, the humidity's.
+    let high = Building { limits: Limits::new(80.0, Some(0.75)).unwrap(), ..b };
+    assert_eq!(high.critical_c(), Some(15.0));
+    let low = Building { limits: Limits::new(80.0, Some(0.5)).unwrap(), ..b };
+    assert_eq!(low.critical_c(), Some(crit));
+    // Without the outside temperature, no fRsi, and the fRsi limit gives nothing.
+    let inside = Building { outside_c: None, ..high };
+    assert_eq!((inside.frsi(10.0), inside.frsi_min(), inside.critical_c()), (None, None, Some(crit)));
+    // Saturated hot air past the formula's top: everything at risk, no minimum fRsi to tell.
+    let sauna = Building { climate: Climate::new(40.0, 100.0).unwrap(), outside_c: Some(0.0), limits: Limits::new(50.0, None).unwrap() };
+    assert_eq!((sauna.critical_c(), sauna.frsi_min()), (Some(HIGHEST_C), None));
+    // Refused.
+    assert!(Limits::new(49.0, None).is_err() && Limits::new(100.5, None).is_err() && Limits::new(f64::NAN, None).is_err());
+    assert!(Limits::new(80.0, Some(1.0)).is_err() && Limits::new(80.0, Some(0.0)).is_err() && Limits::new(80.0, Some(f64::NAN)).is_err());
+    assert!(check_outside(&climate, 19.5).is_err() && check_outside(&climate, -41.0).is_err() && check_outside(&climate, f64::NAN).is_err());
+    assert_eq!(check_outside(&climate, 19.0), Ok(19.0));
+}

@@ -239,6 +239,12 @@ fn hostile_sidecars_are_refused_without_a_crash() {
         }
         g.to_string()
     };
+    // A risk setting, with a climate for it to go with.
+    let with_climate = |risk: Value| {
+        let mut g: Value = serde_json::from_str(&set("/climate", json!({ "air": 20, "humidity": 50, "outside": 0 }))).unwrap();
+        g["risk"] = risk;
+        g.to_string()
+    };
     let many: Vec<Value> = (0..600).map(|i| json!({"name": format!("S{i}"), "shape": [1, 1]})).collect();
     // An emissivity image of the file's size, its values as given (each a 32-bit float), packed as an analysis holds
     // them; `bytes` packs any bytes.
@@ -286,6 +292,18 @@ fn hostile_sidecars_are_refused_without_a_crash() {
         set("/climate", json!({ "air": "20", "humidity": 50 })),
         set("/climate", json!({ "air": 20, "humidity": 50, "extra": 1 })),
         set("/climate", json!([20, 50])),
+        set("/climate", json!({ "air": 20, "humidity": 50, "outside": 19.5 })),
+        set("/climate", json!({ "air": 20, "humidity": 50, "outside": -60 })),
+        set("/climate", json!({ "air": 20, "humidity": 50, "outside": "0" })),
+        set("/risk", json!({ "humidity": 80 })),
+        with_climate(json!({ "humidity": 40 })),
+        with_climate(json!({ "humidity": 1e300 })),
+        with_climate(json!({ "frsi": 1 })),
+        with_climate(json!({ "frsi": 0 })),
+        with_climate(json!({ "frsi": "0.7" })),
+        with_climate(json!({ "show": "yes" })),
+        with_climate(json!({ "show": true, "colour": "#00ffff" })),
+        with_climate(json!(80)),
         set("/emissivityImage", image("not base64!".to_owned())),
         set("/emissivityImage", image(base64(b"not zlib at all"))),
         set("/emissivityImage", image(bytes(&[0; 7]))),

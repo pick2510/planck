@@ -134,3 +134,157 @@ fn a_formula_saved_with_a_name_that_became_a_parameter_s_still_opens() {
     // A new one can't take such a name.
     assert!(s.run("measure.addFormula", &json!({ "name": "insideair", "formula": "1" })).is_err());
 }
+
+#[test]
+fn the_outside_air_gives_frsi_and_the_risk_its_critical_temperature() {
+    use planck_thermogram::building::{Building, Limits};
+    let dir = temp_dir("climate-risk");
+    let mut s = opened(&wall(&dir));
+    assert!(s.run("risk.set", &json!({ "show": true })).is_err(), "no climate");
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50 })).unwrap();
+    assert_eq!(s.frsi_at(5, 5), None, "no outside temperature");
+    assert!(s.run("export.frsi", &json!({ "path": dir.join("f.tif") })).is_err());
+    // Too warm outside, or out of range: refused.
+    for e in [19.5, 20.0, 30.0, -41.0] {
+        assert!(s.run("climate.set", &json!({ "air": 20, "humidity": 50, "outside": e })).is_err(), "{e}");
+    }
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50, "outside": 0 })).unwrap();
+    for (x, y) in [(0, 0), (20, 10), (39, 29)] {
+        let t = f64::from(s.temperature_at(x, y).unwrap());
+        assert!((s.frsi_at(x, y).unwrap() - t / 20.0).abs() < 1e-12, "({x}, {y}) at {t} °C");
+    }
+    // Kept when the climate is set again without it, let go of with null; refused once the inside is too cold for it.
+    s.run("climate.set", &json!({ "air": 21, "humidity": 50 })).unwrap();
+    assert_eq!(s.building().unwrap().outside_c, Some(0.0));
+    assert!(s.run("climate.set", &json!({ "air": 0.5, "humidity": 50 })).is_err());
+    assert_eq!(s.climate().unwrap().air_c, 21.0, "nothing changed");
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50, "outside": null })).unwrap();
+    assert_eq!(s.building().unwrap().outside_c, None);
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50, "outside": 0 })).unwrap();
+
+    // The critical temperature: 80 % surface humidity by default (12.6 °C for 20 °C and 50 %).
+    let b = s.building().unwrap();
+    assert_eq!(b.limits, Limits::default());
+    let critical = b.critical_c().unwrap();
+    assert!((critical - 12.6).abs() < 0.05, "{critical}");
+    assert!((b.climate.surface_humidity_pct(critical).unwrap() - 80.0).abs() < 1e-9);
+    // The minimum fRsi (as EN ISO 13788 works it out) is that surface's.
+    assert!((b.frsi_min().unwrap() - critical / 20.0).abs() < 1e-12);
+    // Air more humid than the limit: the critical temperature is above the air's, and the minimum fRsi above 1.
+    s.run("climate.set", &json!({ "air": 20, "humidity": 90, "outside": 0 })).unwrap();
+    let humid = s.building().unwrap();
+    assert!(humid.critical_c().unwrap() > 20.0 && humid.frsi_min().unwrap() > 1.0, "{:?}", humid.critical_c());
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50 })).unwrap();
+    // At 100 %, the dew point; with an fRsi limit above, the fRsi's.
+    s.run("risk.set", &json!({ "humidity": 100 })).unwrap();
+    assert!((s.building().unwrap().critical_c().unwrap() - b.climate.dew_point_c().unwrap()).abs() < 1e-9);
+    let msg = s.run("risk.set", &json!({ "humidity": 80, "frsi": 0.75 })).unwrap();
+    assert!(msg.contains("15.0 °C") && msg.contains("fRsi 0.75"), "{msg}");
+    assert_eq!(s.building().unwrap().critical_c(), Some(15.0));
+    for bad in [json!({ "humidity": 40 }), json!({ "humidity": 101 }), json!({ "frsi": 1 }), json!({ "frsi": 0 }), json!({ "show": "yes" })] {
+        assert!(s.run("risk.set", &bad).is_err(), "{bad}");
+    }
+
+    // A measurement's share at risk: its pixels at or below 15 °C.
+    s.run("measure.add", &json!({ "items": [{ "shape": [0, 0, 40, 30] }, { "shape": [36, 0, 4, 30] }] })).unwrap();
+    let shares = s.risk_shares();
+    let expected = |x0: usize, x1: usize| {
+        let all: Vec<f32> = (x0..x1).flat_map(|x| (0..30).map(move |y| (x, y))).map(|(x, y)| s.temperature_at(x, y).unwrap()).collect();
+        100.0 * all.iter().filter(|&&t| t <= 15.0).count() as f64 / all.len() as f64
+    };
+    assert!((shares[0].unwrap() - expected(0, 40)).abs() < 1e-9, "{shares:?}");
+    assert!(shares[0].unwrap() > 10.0 && shares[0].unwrap() < 90.0);
+    assert!((shares[1].unwrap() - expected(36, 40)).abs() < 1e-9, "{shares:?}");
+    s.run("measure.addFormula", &json!({ "name": "R", "formula": "m[0].atRisk" })).unwrap();
+    s.run("measure.addFormula", &json!({ "name": "F", "formula": "m[0].frsi" })).unwrap();
+    s.run("measure.addFormula", &json!({ "name": "E", "formula": "outsideAir" })).unwrap();
+    let f = s.formulas();
+    assert_eq!(f[0].value, shares[0]);
+    let min = f64::from(s.readings()[0].0.unwrap().min);
+    assert!((f[1].value.unwrap() - min / 20.0).abs() < 1e-12);
+    assert_eq!(f[2].value, Some(0.0));
+
+    // Shown on the picture: the pixels at or below it in the risk colour.
+    s.update_picture().unwrap();
+    let colour_at = |s: &planck_engine::Session, x: usize| {
+        let c = s.doc().unwrap().composite().unwrap();
+        let i = x * 4;
+        [c.rgba[i], c.rgba[i + 1], c.rgba[i + 2]]
+    };
+    assert_ne!(colour_at(&s, 0), planck_thermogram::palette::RISK_COLOUR, "not shown yet");
+    s.run("risk.set", &json!({ "show": true })).unwrap();
+    s.update_picture().unwrap();
+    assert_eq!(colour_at(&s, 0), planck_thermogram::palette::RISK_COLOUR);
+    assert_ne!(colour_at(&s, 39), planck_thermogram::palette::RISK_COLOUR);
+
+    // Saved, and back as saved; removing the climate takes the rest along.
+    let v = s.analysis_json().unwrap();
+    assert_eq!(v["climate"], json!({ "air": 20.0, "humidity": 50.0, "outside": 0.0 }));
+    assert_eq!(v["risk"], json!({ "humidity": 80.0, "frsi": 0.75, "show": true }));
+    let kept = s.building();
+    s.run("climate.clear", &Value::Null).unwrap();
+    assert!(!s.risk_shown());
+    assert_eq!(s.risk_shares()[0], None);
+    s.apply_analysis(&v.to_string()).unwrap();
+    assert_eq!(s.building(), kept);
+    assert!(s.risk_shown());
+    // An fRsi limit without the outside air is kept, and said to do nothing yet.
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50, "outside": null })).unwrap();
+    let msg = s.run("risk.set", &json!({ "frsi": 0.8 })).unwrap();
+    assert!(msg.contains("acts only with the outside air"), "{msg}");
+    assert!((s.building().unwrap().critical_c().unwrap() - critical).abs() < 1e-9);
+    s.run("climate.clear", &Value::Null).unwrap();
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50 })).unwrap();
+    let b = s.building().unwrap();
+    assert_eq!(b, Building { climate: b.climate, outside_c: None, limits: Limits::default() });
+    assert!(s.analysis_json().unwrap().get("risk").is_none(), "the defaults aren't saved");
+}
+
+#[test]
+fn the_frsi_map_is_exported_and_never_opened_as_temperatures() {
+    let dir = temp_dir("climate-frsi-export");
+    let mut s = opened(&wall(&dir));
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50, "outside": 0 })).unwrap();
+    let tif = dir.join("f.tif");
+    s.run("export.frsi", &json!({ "path": tif })).unwrap();
+    let data = std::fs::read(&tif).unwrap();
+    assert_eq!(planck_thermogram::plain::map_of(std::io::Cursor::new(&data)), Some(planck_thermogram::plain::Map::Frsi));
+    assert!(planck_thermogram::plain::read_tiff(&data).is_err());
+    let csv = dir.join("f.csv");
+    s.run("export.frsi", &json!({ "path": csv })).unwrap();
+    let first: f64 = std::fs::read_to_string(&csv).unwrap().lines().next().unwrap().split(',').next().unwrap().parse().unwrap();
+    assert!((first - s.frsi_at(0, 0).unwrap()).abs() < 1e-6, "{first}");
+    assert!(s.run("export.frsi", &json!({ "path": dir.join("f.png") })).is_err());
+    let e = planck_engine::Session::default().open(&tif, false).unwrap_err().to_string();
+    assert!(e.contains("fRsi map"), "{e}");
+}
+
+#[test]
+fn the_shares_at_risk_read_each_measurement_with_its_own_parameters() {
+    let dir = temp_dir("climate-risk-local");
+    let mut s = opened(&wall(&dir));
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50 })).unwrap();
+    // Boxes alternating between three emissivities and the image's, more sets than images are kept.
+    let items: Vec<serde_json::Value> = (0..40)
+        .map(|i| {
+            let shape = json!([i % 36, (i / 36) * 10, 4, 10]);
+            match i % 4 {
+                0 => json!({ "shape": shape }),
+                k => json!({ "shape": shape, "parameters": { "emissivity": 0.7 + 0.05 * f64::from(k) } }),
+            }
+        })
+        .collect();
+    s.run("measure.add", &json!({ "items": items })).unwrap();
+    let shares = s.risk_shares();
+    let critical = s.building().unwrap().critical_c().unwrap() as f32;
+    let doc = s.doc().unwrap();
+    for (i, m) in doc.measurements.iter().enumerate() {
+        let t = s.read_by(m).unwrap();
+        assert_eq!(shares[i], m.share_at_or_below(&t, critical), "measurement {i}");
+    }
+    // Local parameters change what is at risk.
+    assert!(shares.iter().any(|v| v.is_some_and(|p| p > 0.0)));
+    // A formula reading .atRisk gets the share.
+    s.run("measure.addFormula", &json!({ "name": "A", "formula": "m[0].atRisk" })).unwrap();
+    assert_eq!(s.formulas()[0].value, shares[0]);
+}

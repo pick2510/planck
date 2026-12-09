@@ -855,3 +855,23 @@ fn a_report_saved_as_pdf_keeps_text_as_text_and_pixels_as_measured() {
     };
     assert!(sizes(&pdf).iter().all(|&w| w <= 16_000), "{:?}", sizes(&pdf));
 }
+
+#[test]
+fn the_report_names_the_outside_air_and_what_the_cyan_marks() {
+    use planck_engine::climate::report_risk_lines;
+    use planck_thermogram::Unit;
+    use planck_thermogram::building::{Building, Limits};
+    use planck_thermogram::humidity::Climate;
+    let climate = Climate::new(20.0, 50.0).unwrap();
+    let inside = Building { climate, outside_c: None, limits: Limits::default() };
+    assert!(report_risk_lines(&inside, false, Unit::Celsius).is_empty());
+    assert_eq!(report_risk_lines(&inside, true, Unit::Celsius), ["Surfaces at risk, in cyan: at or below 12.6 °C (80 % surface humidity)"]);
+    let b = Building { outside_c: Some(0.0), limits: Limits::new(80.0, Some(0.75)).unwrap(), ..inside };
+    assert_eq!(
+        report_risk_lines(&b, true, Unit::Fahrenheit),
+        [
+            "Outside air: 32.0 °F (given by hand), minimum fRsi 0.63",
+            "Surfaces at risk, in cyan: at or below 59.0 °F (80 % surface humidity or fRsi 0.75)"
+        ]
+    );
+}

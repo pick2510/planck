@@ -403,6 +403,10 @@ fn the_surface_humidity_map_is_known_by_its_marker_and_never_read_as_temperature
     assert!(read_tiff(&b).unwrap_err().to_string().contains("surface humidity map"));
     assert!(read_uncertainty_tiff(&b).is_err());
     assert!(!planck_thermogram::probe_bytes("h.tif", &b));
+    let f = map_tiff_bytes(&t, Map::Frsi).unwrap();
+    assert_eq!(map_of(std::io::Cursor::new(&f)), Some(Map::Frsi));
+    assert!(read_tiff(&f).unwrap_err().to_string().contains("fRsi map"));
+    assert!(!planck_thermogram::probe_bytes("f.tif", &f));
     let u = map_tiff_bytes(&t, Map::Uncertainty).unwrap();
     assert_eq!(map_of(std::io::Cursor::new(&u)), Some(Map::Uncertainty));
     assert_eq!(read_uncertainty_tiff(&u).unwrap().at(1, 0), Some(101.5));
