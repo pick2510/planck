@@ -806,6 +806,15 @@ impl Session {
         }
     }
 
+    /// A range mode chosen by hand (follow the image, follow the climate) goes on with the next files, even when it
+    /// is the one an applied analysis set: by the view alone, [`Session::leave_analysis`] can't tell them apart.
+    pub(crate) fn range_mode_chosen(&mut self) {
+        let v = self.view;
+        if let Some((before, _)) = self.doc.as_mut().and_then(|d| d.applied.as_mut()) {
+            (before.auto_range, before.climate_range, before.range) = (v.auto_range, v.climate_range, v.range);
+        }
+    }
+
     pub(crate) fn snapshot(&self) -> Option<Snapshot> {
         let doc = self.doc.as_ref()?;
         let v = &self.view;

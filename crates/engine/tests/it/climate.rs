@@ -358,6 +358,26 @@ fn a_range_following_the_climate_from_a_files_analysis_goes_with_that_file() {
     assert_eq!((s.view().range, s.view().climate_range), ((-5.0, 22.0), true));
     s.open(&after, false).unwrap();
     assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
+    // Turned off and on again by hand on that file, it is a choice like any other: it goes on to the next file.
+    s.open(&saved, false).unwrap();
+    s.run("range.fit", &Value::Null).unwrap();
+    s.run("range.climate", &Value::Null).unwrap();
+    let span = s.view().range;
+    s.open(&after, false).unwrap();
+    assert_eq!((s.view().range, s.view().climate_range, s.view().auto_range), (span, true, false));
+    // Likewise following the image, chosen again by hand on a file whose analysis follows the image.
+    let fits = dir.join("fits.jpg");
+    std::fs::copy(&plain, &fits).unwrap();
+    let mut f = opened(&fits);
+    f.run("range.fit", &Value::Null).unwrap();
+    f.run("analysis.save", &Value::Null).unwrap();
+    s.run("climate.set", &json!({ "air": 21, "humidity": 50, "outside": -3 })).unwrap();
+    s.run("range.climate", &Value::Null).unwrap();
+    s.open(&fits, false).unwrap();
+    assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
+    s.run("range.fit", &Value::Null).unwrap();
+    s.open(&after, false).unwrap();
+    assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
     // Switched on by hand, it goes on to the next file, keeping its span there without a climate.
     s.run("climate.set", &json!({ "air": 21, "humidity": 50, "outside": -3 })).unwrap();
     s.run("range.climate", &Value::Null).unwrap();
