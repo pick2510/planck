@@ -881,15 +881,18 @@ fn home() -> Option<PathBuf> {
 /// folder or the file system's root) would open everything below: the current folder is refused when it is the
 /// home folder, holds it (`/home`) or is the file system's root (`/`, `C:\`), and when it can't be told where
 /// the home folder is (`HOME`, `USERPROFILE` on Windows, unset or empty). Only that variable says where it is: under
-/// `sudo` it may be another user's. The folder taken is the one checked, resolved, so a folder swapped for a link
-/// meanwhile isn't taken in its place.
+/// `sudo` it may be another user's. The folder taken is the one checked, resolved, so swapping the current folder's
+/// path for a link after the check doesn't change it (someone able to change its parent folders still can, as
+/// [`planck_mcp::access`] says of every path).
 fn mcp_roots(read: Option<PathBuf>, write: Option<PathBuf>, here: Option<&Path>, home: Option<&Path>) -> Result<(PathBuf, PathBuf), String> {
     if let (Some(read), Some(write)) = (&read, &write) {
         return Ok((read.clone(), write.clone()));
     }
     let given = |f: &str| format!("{USAGE}give --read-root and --write-root, or start planck-cli mcp in the folder the agent may use ({f})");
     let here = here.ok_or_else(|| given("the current folder can't be read"))?;
-    let home = home.ok_or_else(|| given("HOME isn't set, so it can't be told whether this is the home folder"))?;
+    let home = home.ok_or_else(|| {
+        given(&format!("{} isn't set, so it can't be told whether this is the home folder", if cfg!(windows) { "USERPROFILE" } else { "HOME" }))
+    })?;
     let resolved = std::fs::canonicalize(here).map_err(|e| given(&format!("{}: {e}", here.display())))?;
     // Compared as given and as resolved, so one that doesn't resolve (a home folder that is missing) is still
     // compared in the same spelling (on Windows a resolved path is verbatim, `\\?\C:\…`, which a plain one never

@@ -1143,8 +1143,10 @@ fn mcp_without_roots_uses_the_folder_it_starts_in_but_never_one_holding_home() {
     let other = dir().join("mcp-other");
     std::fs::create_dir_all(here.join("sub")).unwrap();
     std::fs::create_dir_all(&other).unwrap();
-    // Resolved, as the server's current folder is (a temporary folder reached through a link, as on macOS).
-    let (here, other) = (std::fs::canonicalize(&here).unwrap(), std::fs::canonicalize(&other).unwrap());
+    // Resolved, as the server's current folder is (a temporary folder reached through a link, as on macOS). Not on
+    // Windows, where a resolved path is verbatim (`\\?\C:\…`), which isn't taken as a process's current folder.
+    let resolve = |p: PathBuf| if cfg!(windows) { p } else { std::fs::canonicalize(p).unwrap() };
+    let (here, other) = (resolve(here), resolve(other));
     // The input closed at once: the server says which folders it uses, then ends.
     let mcp = |cwd: &Path, home: &Path, args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_planck-cli"));
