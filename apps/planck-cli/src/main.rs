@@ -247,12 +247,12 @@ enum Command {
         #[command(flatten)]
         u: UncertaintyArgs,
     },
-    /// Save FILE's report page as a picture (docs/report.md): laid out by a template given, else as its saved
-    /// analysis keeps it, else as built in; at the layout's dpi (300 unless set).
+    /// Save FILE's report page as a picture or a PDF (docs/report.md): laid out by a template given, else as its
+    /// saved analysis keeps it, else as built in; a picture at the layout's dpi (300 unless set).
     Report {
         file: PathBuf,
-        /// Output image: .png, .jpg or .jpeg.
-        #[arg(short, long, value_parser = parse_render_output)]
+        /// Output: .png, .jpg or .jpeg (a picture), or .pdf (text as text, pictures at their own resolution).
+        #[arg(short, long, value_parser = parse_report_output)]
         output: PathBuf,
         /// A report template to lay the page out with (….planck-report.json), instead of the analysis's.
         #[arg(long)]
@@ -751,6 +751,14 @@ fn parse_percent_f32(s: &str) -> Result<f32, String> {
 fn parse_render_output(s: &str) -> Result<PathBuf, String> {
     let p = PathBuf::from(s);
     palette::RenderFormat::from_path(&p).map(|_| p).map_err(|e| e.to_string())
+}
+
+fn parse_report_output(s: &str) -> Result<PathBuf, String> {
+    let p = PathBuf::from(s);
+    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+        return Ok(p);
+    }
+    palette::RenderFormat::from_path(&p).map(|_| p).map_err(|_| format!("{s}: a report is saved as .png, .jpg, .jpeg or .pdf"))
 }
 
 fn parse_paper(s: &str) -> Result<planck_engine::report::Paper, String> {

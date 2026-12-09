@@ -1,6 +1,6 @@
 # Report page
 
-A **report page** is one picture of the open thermogram, laid out on A4, US Letter or paper of any size, at 300 dpi unless set otherwise. It shows any of:
+A **report page** is one page of the open thermogram, laid out on A4, US Letter or paper of any size, saved as a picture (at 300 dpi unless set otherwise) or as a PDF ([PDF](#pdf)). It shows any of:
 
 - the thermal image with its measurements;
 - the photo;
@@ -127,11 +127,11 @@ A template file holds a layout to use on other images. It has the layout's keys 
 | `report.loadTemplate` | `path`: a template's layout for the open file |
 | `report.saveTemplate` | `path`: the open file's layout as a template |
 | `report.setDefault` | `on` (default `true`): the open file's layout becomes the default for files without one of their own; `false`: the built-in one is again |
-| `export.report` | `path`: the page as `.png`, `.jpg` or `.jpeg`. Never over the open thermogram, a saved analysis or a camera's file |
+| `export.report` | `path`: the page as `.png`, `.jpg`, `.jpeg` or `.pdf`. Never over the open thermogram, a saved analysis or a camera's file |
 
 ### `planck-cli report`
 
-`planck-cli report FILE -o page.png` saves the page. It takes the layout from the analysis, or from `--template T.planck-report.json`. It takes these flags:
+`planck-cli report FILE -o page.png` (or `page.jpg`, `page.pdf`) saves the page. It takes the layout from the analysis, or from `--template T.planck-report.json`. It takes these flags:
 - `--paper a4|letter|WxH` (`WxH`: millimetres, e.g. `120x90`);
 - `--landscape`;
 - `--notes TEXT`;
@@ -142,7 +142,7 @@ A template file holds a layout to use on other images. It has the layout's keys 
 ## In the viewer
 
 **Export › Report…** opens the report window: the page as it will be saved, and beside it:
-- **Save report…**: PNG or JPEG (in a browser, a download);
+- **Save report…**: PDF (preselected), PNG or JPEG (in a browser, a download);
 - **Paper**: A4, US Letter or Custom (its width and height, set when let go), *Fit to blocks*, portrait or landscape, the resolution and the page's text size;
 - **Layout**: *Reset* to the default layout, *Make default*, *Built-in default*, *Use template…* and *Save template…* (in a browser, the page's picker and a download);
 - the chosen block: its place and size in millimetres, a title's or text's text, whether the thermal image names its measurements, the measurement a profile or histogram shows, its text size; *To front*, *Remove*;
@@ -153,7 +153,17 @@ On the page, a click chooses a block, dragging it moves it and dragging its corn
 
 ## Drawing
 
-The blocks draw through one interface in millimetres (`report::draw::Surface`): rectangles, lines, ellipses, dots, pictures and text, each glyph placed from the bundled fonts' metrics (`report::draw::place`). The PNG, the JPEG and the viewer's preview come from its pixel implementation (`report::raster`). A PDF can implement the same interface with vectors, real text in the same fonts and the pictures embedded, and then lays out exactly as the picture does.
+The blocks draw through one interface in millimetres (`report::draw::Surface`): rectangles, lines, ellipses, dots, pictures and text, each glyph placed from the bundled fonts' metrics (`report::draw::place`). The PNG, the JPEG and the viewer's preview come from its pixel implementation (`report::raster`), the PDF from its vector one (`report::pdf`); both place every glyph where `place` says, so the PDF lays out exactly as the picture does.
+
+## PDF
+
+A report saved as `.pdf` is one page of the paper's size. The layout's `dpi` doesn't change it, though a layout is still checked to be one that can be saved as a picture at its `dpi` (for very large paper, set fewer):
+- **Text** is text, in the same fonts, embedded as subsets of the glyphs the page uses, each glyph mapped back to its character, so the text can be searched and copied. Text a block cuts off is cut from the file too: a character none of whose outline lies inside its block is left out, one cut through is kept whole, and a space is kept between characters kept (or where its width, from the font's ascent to its descent, lies inside). Blocks drawn over others hide them only on the page: text under a later block stays in the file, searchable and copyable, so covering text is no way to remove it (remove the block, or change its text). Lines, outlines, the colour bar's frame, plots and histograms are vectors, sharp at any zoom.
+- **Pictures** (the thermal image, the photo, the overlay) are embedded losslessly (zlib), at their own resolution: the photo as the file stores it, a thermal image with one value a pixel. A picture with transparent parts carries its alpha along.
+- **A thermal image's pixels stay squares.** PDF readers often smooth a small picture they enlarge, which would blend measured pixels into values nobody measured. So a picture drawn sharp is marked not to be smoothed, and along a side where it has fewer than 150 pixels an inch as drawn, its pixels are repeated to 300 (at most 16 times, and to 16 million pixels in all). A picture is embedded once for each way it is drawn: a template showing the thermal image twice, small and large, embeds it as it is and repeated. A thermal image is so repeated; a photo-sized overlay is fine enough as it is. The photo is smoothed, as on the picture.
+- **Reproducible:** the same page gives the same bytes. The PDF's metadata holds no date and no path, only the file's name in its title and planck's version as its producer (the page itself shows what its blocks show, such as the capture date in the title); its identifier is a hash of the title, the page's size, the fonts, the pictures and the drawing.
+
+The MCP `report` tool returns the page as an image, for an agent to look at; a PDF is saved with `export.report` and a `.pdf` path in the write root.
 
 ## Fonts
 
@@ -161,4 +171,4 @@ Text is drawn from the outlines of the fonts egui ships, through the `epaint_def
 - Ubuntu Light (Ubuntu Font Licence 1.0);
 - for characters Ubuntu Light lacks, Hack (MIT, with Bitstream Vera parts).
 
-The fonts are not stored in this repository. Characters neither font has, such as Chinese, Japanese or Korean, show as an empty box.
+A PDF embeds the subsets it uses; both licences allow fonts to be embedded in documents. The fonts are not stored in this repository. Characters neither font has, such as Chinese, Japanese or Korean, show as an empty box.

@@ -6,6 +6,7 @@
 
 mod blocks;
 pub mod draw;
+pub mod pdf;
 pub mod raster;
 
 use std::path::Path;
@@ -797,12 +798,31 @@ impl Session {
         planck_thermogram::palette::encode_rgba_on(w, h, rgba, format, [255, 255, 255]).map_err(|e| e.to_string())
     }
 
-    /// Saves the page as PNG or JPEG, by extension.
+    /// The page as a PDF: text as text, shapes as shapes, pictures embedded at their own resolution
+    /// (`docs/report.md`, PDF). The fit is waited for as for [`Session::report_bytes`].
+    pub fn report_pdf(&mut self) -> Result<Vec<u8>, String> {
+        if self.report_uses_alignment() {
+            self.settle_fit();
+        }
+        let layout = self.report_layout().ok_or("no file is open")?;
+        let (w, h) = layout.size_mm();
+        let mut page = pdf::Page::new(w, h)?;
+        self.draw_report(&mut page, &layout)?;
+        let title = self.doc().and_then(|d| d.path.file_name()).map(|n| format!("planck report: {}", n.to_string_lossy())).unwrap_or_default();
+        page.finish(&title, &format!("planck {}", env!("CARGO_PKG_VERSION")))
+    }
+
+    /// Saves the page as PNG, JPEG or PDF, by extension.
     pub fn export_report(&mut self, path: &Path) -> Result<String, String> {
         self.refuse_input(path)?;
-        let format = planck_thermogram::palette::RenderFormat::from_path(path)
-            .map_err(|_| format!("{}: a report is saved as .png, .jpg or .jpeg", path.display()))?;
-        let bytes = self.report_bytes(format)?;
+        let pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+        let bytes = if pdf {
+            self.report_pdf()?
+        } else {
+            let format = planck_thermogram::palette::RenderFormat::from_path(path)
+                .map_err(|_| format!("{}: a report is saved as .png, .jpg, .jpeg or .pdf", path.display()))?;
+            self.report_bytes(format)?
+        };
         std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(format!("Saved {}", path.display()))
     }
@@ -818,12 +838,18 @@ impl Session {
         let layout = self.report_layout().ok_or("no file is open")?;
         let (w, h) = layout.size_mm();
         let mut canvas = raster::Canvas::at(w, h, k)?;
-        let mut pictures = blocks::Pictures::default();
-        for b in &layout.blocks {
-            blocks::draw(self, &mut canvas, b, layout.text_scale, &mut pictures)?;
-        }
+        self.draw_report(&mut canvas, &layout)?;
         let (pw, ph) = canvas.size();
         Ok((pw, ph, canvas.rgba()))
+    }
+
+    /// Every block of `layout` drawn on `surface`, in order.
+    fn draw_report(&self, surface: &mut dyn draw::Surface, layout: &Layout) -> Result<(), String> {
+        let mut pictures = blocks::Pictures::default();
+        for b in &layout.blocks {
+            blocks::draw(self, surface, b, layout.text_scale, &mut pictures)?;
+        }
+        Ok(())
     }
 }
 
