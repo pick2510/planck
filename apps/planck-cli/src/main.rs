@@ -136,12 +136,12 @@ enum Command {
         smooth: bool,
         #[command(flatten)]
         alignment: Alignment,
-        /// Coldest temperature of the palette in °C (default: the saved analysis's fixed range, else the image
-        /// minimum).
+        /// Coldest temperature of the palette in °C (default: the saved analysis's fixed range or its climate's
+        /// outside air, else the image minimum).
         #[arg(long, allow_negative_numbers = true, value_parser = parse_finite_f32)]
         min: Option<f32>,
-        /// Hottest temperature of the palette in °C (default: the saved analysis's fixed range, else the image
-        /// maximum).
+        /// Hottest temperature of the palette in °C (default: the saved analysis's fixed range or its climate's
+        /// inside air, else the image maximum).
         #[arg(long, allow_negative_numbers = true, value_parser = parse_finite_f32)]
         max: Option<f32>,
         /// The palette in this many flat colours (2–64), with even breaks over the range (default: smooth).

@@ -25,6 +25,7 @@ pub enum Icon {
     Palette,
     Unit,
     RangeFit,
+    RangeClimate,
     ZoomFit,
     ZoomIn,
     ZoomOut,
@@ -93,7 +94,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 74] = [
+    pub const ALL: [Icon; 75] = [
         Icon::Open,
         Icon::Previous,
         Icon::Next,
@@ -104,6 +105,7 @@ impl Icon {
         Icon::Palette,
         Icon::Unit,
         Icon::RangeFit,
+        Icon::RangeClimate,
         Icon::ZoomFit,
         Icon::ZoomIn,
         Icon::ZoomOut,
@@ -710,6 +712,13 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.arrow((14.5, 19.2), (14.5, 15.0));
             g.action(&[(11.5, 5.5), (17.5, 5.5)]);
             g.action(&[(11.5, 14.5), (17.5, 14.5)]);
+        }
+        Icon::RangeClimate => {
+            // The colour bar, its ends set by the building's climate (a house, the accent).
+            g.bands(3.0, 5.5, 9.5, 14.5, true);
+            g.frame(3.0, 5.5, 9.5, 14.5, 0.6, OUTLINE, c.ink);
+            g.action(&[(11.0, 9.5), (14.5, 6.0), (18.0, 9.5)]);
+            g.action(&[(12.0, 8.5), (12.0, 14.5), (17.0, 14.5), (17.0, 8.5)]);
         }
         Icon::ZoomFit => {
             g.nav(&[(2.0, 6.5), (2.0, 2.0), (6.5, 2.0)]);

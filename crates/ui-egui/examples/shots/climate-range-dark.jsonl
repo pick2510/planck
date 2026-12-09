@@ -1,0 +1,13 @@
+# Fit to climate on the FLIR sample, dark theme: with the inside climate (40 °C, 30 %) and the outside air (5 °C), the
+# colour range runs from 5 °C to 40 °C (fRsi 0 to 1); Fit to climate is on, on the ribbon's Range group and on the
+# inspector's colour scale, beside Fit to image.
+{"width": 1366, "height": 860, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../testfiles/flir_c2.jpg"}
+{"cmd": "climate.set", "params": {"air": 40, "humidity": 30, "outside": 5}}
+{"cmd": "range.climate", "params": null}
+{"cmd": "ui.card", "params": {"card": "measurements", "on": false}}
+{"cmd": "ui.card", "params": {"card": "climate", "on": false}}
+{"cmd": "ui.card", "params": {"card": "histogram", "on": false}}
+{"cmd": "ui.card", "params": {"card": "parameters", "on": false}}
+{"steps": 3}
+{"shot": "climate-range-dark.png"}

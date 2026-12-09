@@ -52,6 +52,9 @@ pub struct View {
     pub unit: Unit,
     /// The temperature range follows the image's minimum and maximum.
     pub auto_range: bool,
+    /// The temperature range runs from the outside air (fRsi 0) to the inside air (fRsi 1), and follows the climate:
+    /// pictures taken on different days, with their own climates, compare by colour. Not with `auto_range`.
+    pub climate_range: bool,
     /// Displayed temperature span, °C.
     pub range: (f32, f32),
     pub mode: Mode,
@@ -83,6 +86,7 @@ impl Default for View {
             palette: Palette::default(),
             unit: Unit::default(),
             auto_range: true,
+            climate_range: false,
             range: (0.0, 40.0),
             mode: Mode::Thermal,
             edges: 0.0,
@@ -184,6 +188,9 @@ pub struct Doc {
     /// the first one, and as the last one left them. What the analysis set and nobody changed since is its file's,
     /// not the session's, and doesn't go on to the next file.
     applied: Option<(analysis::Snapshot, analysis::Snapshot)>,
+    /// The range mode was chosen by hand since the last analysis was applied: it is the session's, and goes on to the
+    /// next file as it is then, even when it is the mode the analysis set.
+    range_by_hand: bool,
     fit: FitJob,
     edge_plane: Option<Plane>,
     composite: Option<Composite>,
@@ -225,6 +232,7 @@ impl Doc {
             file_state: None,
             sidecar: analysis::SidecarState::None,
             applied: None,
+            range_by_hand: false,
             fit: FitJob::NotNeeded,
             edge_plane: None,
             composite: None,
@@ -696,6 +704,7 @@ impl Session {
     /// Notices a changed picture (a measurement with local parameters added, moved, changed or removed): it is
     /// composed again, and a range following the image follows it.
     pub(crate) fn follow_picture(&mut self) {
+        self.follow_climate();
         let key = self.doc.as_ref().map(|d| self.picture_key(d));
         if key == self.drawn {
             return;
@@ -1117,6 +1126,7 @@ impl Session {
     /// The range follows the image again.
     pub fn fit_range(&mut self) {
         self.view.auto_range = true;
+        self.view.climate_range = false;
         if let Some(s) = self.picture_stats() {
             self.view.range = if s.max > s.min { (s.min, s.max) } else { (s.min - 0.5, s.max + 0.5) };
         }
@@ -1307,6 +1317,7 @@ impl Session {
             return Err(format!("range {lo} to {hi} °C is empty"));
         }
         self.view.auto_range = false;
+        self.view.climate_range = false;
         if (lo, hi) != self.view.range {
             self.view.range = (lo, hi);
             self.invalidate();

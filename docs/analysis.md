@@ -236,6 +236,10 @@ pixel.
 - **`scale`**: the colour scale. It has these keys:
   - `palette`: a name as `view.palette` takes it.
   - `auto`: `true` makes the range follow the image. When `false`, `low` and `high` give the range.
+  - `climate`: `true` makes the range follow the climate, from the outside air to the inside air (`docs/building.md`,
+    A colour range from the climate), with `auto` `false` and `low` and `high` its span when saved; left out when
+    off (planck versions from before it refuse an analysis with it). Opened, the climate's span replaces `low` and
+    `high`; without a climate (or its outside air) they are the range until one is given.
   - `colours` or `breaks`, never both:
     - `colours`: 0 for smooth colours, else 2 to 64 flat colours;
     - `breaks`: breaks placed by hand, rising.

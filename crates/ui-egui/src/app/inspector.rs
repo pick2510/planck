@@ -78,6 +78,7 @@ impl App {
             let look = scale::Look {
                 range: view.range,
                 auto: view.auto_range,
+                climate: (view.climate_range || self.session.climate_span().is_some()).then_some(view.climate_range),
                 colours: view.colours,
                 breaks: self.session.breaks(),
                 placed: self.session.breaks_placed(),
@@ -1079,6 +1080,9 @@ impl App {
             }
             Some(scale::Change::Fit) => {
                 self.run("range.fit", &Value::Null);
+            }
+            Some(scale::Change::FitClimate) => {
+                self.run("range.climate", &Value::Null);
             }
             Some(scale::Change::Transparent(below, above, dragged)) => {
                 // A field dragged sends a change every frame: saved once let go.

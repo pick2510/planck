@@ -464,6 +464,19 @@ impl App {
             if view.auto_range {
                 this.record("range.set");
             }
+            // On: from the outside air to the inside air, as the climate changes (range.climate). Off again: stays.
+            let id = if view.climate_range { "range.set" } else { "range.climate" };
+            let fit = this.toggle(ui, Size::Big, id, Icon::RangeClimate, "Fit to climate", view.climate_range);
+            if fit {
+                if view.climate_range {
+                    this.run(id, &json!({ "low": view.range.0, "high": view.range.1 }));
+                } else {
+                    this.run(id, &Value::Null);
+                }
+            }
+            if view.climate_range {
+                this.record("range.climate");
+            }
             let unit = view.unit;
             let (mut lo, mut hi) = (unit.from_celsius(view.range.0), unit.from_celsius(view.range.1));
             let suffix = format!(" {}", unit.symbol());

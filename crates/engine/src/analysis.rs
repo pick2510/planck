@@ -57,6 +57,7 @@ pub enum SidecarState {
 pub(crate) struct Snapshot {
     palette: Palette,
     auto_range: bool,
+    climate_range: bool,
     range: (f32, f32),
     colours: u8,
     breaks: Option<Vec<f32>>,
@@ -364,7 +365,7 @@ pub mod keys {
     /// `parameters`: the radiometry.
     pub const PARAMETERS: &[&str] = &["emissivity", "distance", "reflected", "air", "humidity", "window"];
     /// `scale`: the colour scale.
-    pub const SCALE: &[&str] = &["palette", "auto", "low", "high", "colours", "breaks", "below", "above", "isotherm"];
+    pub const SCALE: &[&str] = &["palette", "auto", "climate", "low", "high", "colours", "breaks", "below", "above", "isotherm"];
     /// `alignment`: the visible photo's.
     pub const ALIGNMENT: &[&str] = &["auto", "shift"];
     /// Each of `differences`.
@@ -400,6 +401,8 @@ struct Parsed {
     palette: Palette,
     /// `None`: the range follows the image.
     range: Option<(f32, f32)>,
+    /// The range follows the climate (`range` its span when saved).
+    climate_range: bool,
     colours: u8,
     breaks: Option<Vec<f32>>,
     below: Option<f32>,
@@ -469,6 +472,10 @@ impl Session {
         if !v.auto_range {
             scale.insert("low".to_owned(), num(v.range.0));
             scale.insert("high".to_owned(), num(v.range.1));
+        }
+        // Only when on: a file without it stays as earlier versions of planck read it.
+        if v.climate_range {
+            scale.insert("climate".to_owned(), Value::Bool(true));
         }
         if self.breaks_placed() {
             scale.insert("breaks".to_owned(), Value::Array(self.breaks().into_iter().map(num).collect()));
@@ -718,6 +725,7 @@ impl Session {
         {
             let first = doc.applied.take().map_or(before, |(first, _)| first);
             doc.applied = Some((first, after));
+            doc.range_by_hand = false;
         }
         self.replaced = self.replaced.wrapping_add(1);
         // Its source is named by the callers that know it (a file applied, a file given); a sidecar or project
@@ -752,6 +760,7 @@ impl Session {
         self.restore(s);
         if let Some(doc) = self.doc.as_mut() {
             doc.applied = None;
+            doc.range_by_hand = false;
             doc.analysis_from = None;
         }
         self.follow_picture();
@@ -763,15 +772,24 @@ impl Session {
     /// and that wasn't changed since, goes back to what it was before (so it doesn't go on to the next file). One
     /// chosen after the analysis was applied stays, as any choice goes on with the folder's next file.
     pub(crate) fn leave_analysis(&mut self) {
-        let Some((before, after)) = self.doc.as_ref().and_then(|d| d.applied.clone()) else { return };
+        let Some(doc) = self.doc.as_ref() else { return };
+        let Some((before, after)) = doc.applied.clone() else { return };
+        let by_hand = doc.range_by_hand;
         let v = self.view;
         if v.palette == after.palette {
             self.set_palette(before.palette);
         }
         // A range following the image moves with it (new parameters): only whether it follows counts then.
-        let range_kept = if after.auto_range { v.auto_range } else { (v.auto_range, v.range) == (false, after.range) };
-        if range_kept {
+        // So does one following the climate (another climate).
+        let range_kept = match (after.auto_range, after.climate_range) {
+            (true, _) => v.auto_range,
+            (_, true) => v.climate_range,
+            _ => (v.auto_range, v.climate_range, v.range) == (false, false, after.range),
+        };
+        // A mode chosen by hand stays while it is on: a range typed in afterwards goes back like any other.
+        if range_kept && !(by_hand && (v.auto_range || v.climate_range)) {
             self.view.auto_range = before.auto_range;
+            self.view.climate_range = before.climate_range;
             self.view.range = before.range;
         }
         if (v.colours, &self.breaks) == (after.colours, &after.breaks) {
@@ -793,12 +811,22 @@ impl Session {
         }
     }
 
+    /// A range mode chosen by hand (follow the image, follow the climate) goes on with the next files as it is then,
+    /// even when it is the one an applied analysis set: by the view alone, [`Session::leave_analysis`] can't tell
+    /// them apart.
+    pub(crate) fn range_mode_chosen(&mut self) {
+        if let Some(doc) = self.doc.as_mut() {
+            doc.range_by_hand = doc.applied.is_some();
+        }
+    }
+
     pub(crate) fn snapshot(&self) -> Option<Snapshot> {
         let doc = self.doc.as_ref()?;
         let v = &self.view;
         Some(Snapshot {
             palette: v.palette,
             auto_range: v.auto_range,
+            climate_range: v.climate_range,
             range: v.range,
             colours: v.colours,
             breaks: self.breaks.clone(),
@@ -828,6 +856,7 @@ impl Session {
             palette: s.palette,
             unit,
             auto_range: s.auto_range,
+            climate_range: s.climate_range,
             range: s.range,
             mode,
             edges,
@@ -859,10 +888,10 @@ impl Session {
             doc.emissivity = s.emissivity;
         }
         if recompute && let Some(r) = s.radiometry {
-            let auto = self.view.auto_range;
+            let (auto, climate) = (self.view.auto_range, self.view.climate_range);
             self.apply_radiometry(r);
             // The range restored stays (apply_radiometry fits a following one, which is the same image's fit).
-            self.view.auto_range = auto;
+            (self.view.auto_range, self.view.climate_range) = (auto, climate);
             if !auto {
                 self.view.range = s.range;
             }
@@ -995,6 +1024,10 @@ impl Session {
             (false, Some(lo), Some(hi)) => return Err(format!("range {lo} to {hi} °C is empty")),
             _ => return Err("scale: low and high exactly when auto is false".to_owned()),
         };
+        let climate_range = bool_of(s, "climate")?.unwrap_or(false);
+        if climate_range && auto {
+            return Err("scale: a range following the climate has auto false".to_owned());
+        }
         let (colours, breaks) = match (s.get("breaks").filter(|b| !b.is_null()), s.get("colours").filter(|c| !c.is_null())) {
             (Some(_), Some(_)) => return Err("scale: colours or breaks, not both".to_owned()),
             (Some(b), None) => {
@@ -1058,6 +1091,7 @@ impl Session {
             params,
             palette,
             range,
+            climate_range,
             colours,
             breaks,
             below,
@@ -1106,6 +1140,8 @@ impl Session {
             None => self.fit_range(),
             Some((lo, hi)) => {
                 self.set_range(lo, hi)?;
+                // Its climate, applied with the rest, gives the span again.
+                self.view.climate_range = p.climate_range;
             }
         }
         match p.breaks {

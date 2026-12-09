@@ -132,6 +132,22 @@ has a menu for it (temperature, fRsi, − inside air) once a climate is given; t
 difference in kelvin (°F with °F shown). No limit is suggested: EN ISO 13788 works out a minimum fRsi for a climate
 (above), and national rules set their own.
 
+## A colour range from the climate
+
+**Fit to climate** (Home › Range, and on the inspector's colour scale; `range.climate`) sets the colour range from
+the outside air to the inside air: the colours then stand for fRsi 0 at the cold end to 1 at the warm one, whatever
+the day's temperatures. Two thermograms taken on different days, each with its own climate, compare by colour: with
+smooth colours or even bands, a surface the same colour in both has the same fRsi (breaks placed by hand, the
+transparency thresholds and the isotherm stay at their temperatures, so they don't). It needs both air temperatures
+(`climate.set` with `outside`).
+
+The range follows the climate: changed, or the next file's climate, given by hand or by its saved analysis, the range
+moves with it. Without a climate (cleared, or a file without one) it stays where it was until one is given. Fit to
+image, or a range set by hand, ends it. Switched on by hand, it goes on to the next files, as any colour scale
+setting does; a file's saved analysis brings its own colour scale, which goes with that file (`docs/analysis.md`):
+following the climate only where that analysis was saved so. It is saved with the colour scale (`scale`'s
+`climate`), and `planck-cli render` uses the span of the analysis's climate unless `--min` or `--max` say otherwise.
+
 ## Where they are
 
 - **Under the pointer**: the status bar adds "· surface RH 78 %", and with the outside temperature "· fRsi 0.62".

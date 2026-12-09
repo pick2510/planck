@@ -46,6 +46,36 @@ impl Session {
         Ok(msg)
     }
 
+    /// The range from the climate: the outside air (fRsi 0) to the inside air (fRsi 1), °C; `None` without both.
+    pub fn climate_span(&self) -> Option<(f32, f32)> {
+        let b = self.building()?;
+        #[allow(clippy::cast_possible_truncation)] // air temperatures are bounded far inside f32
+        Some((b.outside_c? as f32, b.climate.air_c as f32))
+    }
+
+    /// The range follows the climate: from the outside air to the inside air, as the climate changes and as other
+    /// files bring theirs. Needs both (`climate.set` with `outside`).
+    pub fn fit_range_to_climate(&mut self) -> Result<String, String> {
+        let (lo, hi) = self.climate_span().ok_or("give the inside climate and the outside air first (climate.set)")?;
+        self.view.auto_range = false;
+        self.view.climate_range = true;
+        self.follow_climate();
+        let u = self.view.unit;
+        Ok(format!("Range from the outside air to the inside air: {} to {} (fRsi 0 to 1)", u.format(Some(lo)), u.format(Some(hi))))
+    }
+
+    /// A range following the climate takes its span, where there is one; without, it stays as it was until one is
+    /// given.
+    pub(crate) fn follow_climate(&mut self) {
+        if self.view.climate_range
+            && let Some(span) = self.climate_span()
+            && span != self.view.range
+        {
+            self.view.range = span;
+            self.invalidate();
+        }
+    }
+
     /// Removes the inside climate, and with it the outside temperature and the risk settings.
     pub fn clear_climate(&mut self) -> Result<String, String> {
         let doc = self.doc_mut()?;

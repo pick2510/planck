@@ -288,3 +288,137 @@ fn the_shares_at_risk_read_each_measurement_with_its_own_parameters() {
     s.run("measure.addFormula", &json!({ "name": "A", "formula": "m[0].atRisk" })).unwrap();
     assert_eq!(s.formulas()[0].value, shares[0]);
 }
+
+#[test]
+fn the_range_follows_the_climate_from_the_outside_air_to_the_inside_air() {
+    let dir = temp_dir("climate-range");
+    let path = wall(&dir);
+    let mut s = opened(&path);
+    // It needs both air temperatures, and says which is missing.
+    assert_eq!(s.disabled_reason("range.climate"), Some("No inside climate is given"));
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50 })).unwrap();
+    assert_eq!(s.disabled_reason("range.climate"), Some("No outside air temperature is given"));
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50, "outside": 0 })).unwrap();
+    let msg = s.run("range.climate", &Value::Null).unwrap();
+    let unit = s.view().unit;
+    assert!(msg.contains(&format!("{} to {}", unit.format(Some(0.0)), unit.format(Some(20.0)))), "{msg}");
+    assert_eq!((s.view().range, s.view().climate_range, s.view().auto_range), ((0.0, 20.0), true, false));
+    // It follows the climate; without one it stays where it was until one is given again.
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50, "outside": -10 })).unwrap();
+    assert_eq!(s.view().range, (-10.0, 20.0));
+    s.run("climate.clear", &Value::Null).unwrap();
+    assert_eq!((s.view().range, s.view().climate_range), ((-10.0, 20.0), true));
+    s.run("climate.set", &json!({ "air": 21, "humidity": 50, "outside": 1 })).unwrap();
+    assert_eq!(s.view().range, (1.0, 21.0));
+    // Saved with its span, and opened following it.
+    let scale = s.analysis_json().unwrap()["scale"].clone();
+    assert_eq!((&scale["auto"], &scale["climate"], &scale["low"], &scale["high"]), (&json!(false), &json!(true), &json!(1.0), &json!(21.0)));
+    s.run("analysis.save", &Value::Null).unwrap();
+    let again = opened(&path);
+    assert_eq!((again.view().range, again.view().climate_range), ((1.0, 21.0), true));
+    // Another file with its own climate: the range takes that one's span, so the two compare by colour.
+    let other = dir.join("other.jpg");
+    std::fs::copy(&path, &other).unwrap();
+    let mut b = opened(&other);
+    b.run("climate.set", &json!({ "air": 22, "humidity": 50, "outside": -5 })).unwrap();
+    b.run("range.climate", &Value::Null).unwrap();
+    b.run("analysis.save", &Value::Null).unwrap();
+    s.open(&other, false).unwrap();
+    assert_eq!((s.view().range, s.view().climate_range), ((-5.0, 22.0), true));
+    // A range set or fitted to the image ends it; saved without it.
+    s.run("range.set", &json!({ "low": 0, "high": 30 })).unwrap();
+    assert!(!s.view().climate_range);
+    assert!(s.analysis_json().unwrap()["scale"].get("climate").is_none());
+    s.run("range.climate", &Value::Null).unwrap();
+    s.run("range.fit", &Value::Null).unwrap();
+    assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
+    // Refused as saved where it doesn't fit.
+    let mut v = s.analysis_json().unwrap();
+    for bad in [json!(true), json!("yes")] {
+        v["scale"]["climate"] = bad.clone();
+        assert!(s.apply_analysis(&v.to_string()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_range_following_the_climate_from_a_files_analysis_goes_with_that_file() {
+    let dir = temp_dir("climate-range-file");
+    let plain = wall(&dir);
+    let (saved, after) = (dir.join("saved.jpg"), dir.join("after.jpg"));
+    std::fs::copy(&plain, &saved).unwrap();
+    std::fs::copy(&plain, &after).unwrap();
+    let mut b = opened(&saved);
+    b.run("climate.set", &json!({ "air": 22, "humidity": 50, "outside": -5 })).unwrap();
+    b.run("range.climate", &Value::Null).unwrap();
+    b.run("analysis.save", &Value::Null).unwrap();
+    // Brought by its analysis, it goes when the next file has none: the range follows the image again.
+    let mut s = opened(&plain);
+    assert!(s.view().auto_range);
+    s.open(&saved, false).unwrap();
+    assert_eq!((s.view().range, s.view().climate_range), ((-5.0, 22.0), true));
+    s.open(&after, false).unwrap();
+    assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
+    // Turned off and on again by hand on that file, it is a choice like any other: it goes on to the next file.
+    s.open(&saved, false).unwrap();
+    s.run("range.fit", &Value::Null).unwrap();
+    s.run("range.climate", &Value::Null).unwrap();
+    // It goes on as last shown: with the span of a climate changed after it was chosen.
+    let chosen = s.view().range;
+    s.run("climate.set", &json!({ "air": 25, "humidity": 50, "outside": 1 })).unwrap();
+    let span = s.view().range;
+    assert_ne!(span, chosen);
+    s.open(&after, false).unwrap();
+    assert_eq!((s.view().range, s.view().climate_range, s.view().auto_range), (span, true, false));
+    // Likewise following the image, chosen again by hand on a file whose analysis follows the image.
+    let fits = dir.join("fits.jpg");
+    std::fs::copy(&plain, &fits).unwrap();
+    let mut f = opened(&fits);
+    f.run("range.fit", &Value::Null).unwrap();
+    f.run("analysis.save", &Value::Null).unwrap();
+    s.run("climate.set", &json!({ "air": 21, "humidity": 50, "outside": -3 })).unwrap();
+    s.run("range.climate", &Value::Null).unwrap();
+    s.open(&fits, false).unwrap();
+    assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
+    s.run("range.fit", &Value::Null).unwrap();
+    s.open(&after, false).unwrap();
+    assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
+    // A range typed in after a mode chosen by hand is like one typed in alone: the same as its file's analysis, it
+    // goes with the file.
+    let fixed = dir.join("fixed.jpg");
+    std::fs::copy(&plain, &fixed).unwrap();
+    let mut x = opened(&fixed);
+    let (lo, hi) = x.view().range;
+    x.run("range.set", &json!({ "low": lo - 1.0, "high": hi + 1.0 })).unwrap();
+    x.run("analysis.save", &Value::Null).unwrap();
+    s.open(&fixed, false).unwrap();
+    let (lo, hi) = s.view().range;
+    assert!(!s.view().auto_range);
+    s.run("range.fit", &Value::Null).unwrap();
+    s.run("range.set", &json!({ "low": lo, "high": hi })).unwrap();
+    s.open(&after, false).unwrap();
+    assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
+    // A choice by hand that an analysis applied afterwards sets again is that analysis's: it goes with the file.
+    s.open(&saved, false).unwrap();
+    s.run("range.climate", &Value::Null).unwrap();
+    s.apply_analysis(&b.analysis_json().unwrap().to_string()).unwrap();
+    assert!(s.view().climate_range);
+    s.open(&after, false).unwrap();
+    assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
+    // Switched on by hand, it goes on to the next file, keeping its span there without a climate.
+    s.run("climate.set", &json!({ "air": 21, "humidity": 50, "outside": -3 })).unwrap();
+    s.run("range.climate", &Value::Null).unwrap();
+    s.open(&plain, false).unwrap();
+    assert_eq!((s.view().range, s.view().climate_range), ((-3.0, 21.0), true));
+    // Read back without a climate: its low and high are the range until one is given, which it then takes.
+    let mut v = s.analysis_json().unwrap();
+    v["scale"]["low"] = json!(3.0);
+    v["scale"]["high"] = json!(7.0);
+    assert!(v.get("climate").is_none());
+    s.apply_analysis(&v.to_string()).unwrap();
+    assert_eq!((s.view().range, s.view().climate_range), ((3.0, 7.0), true));
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50, "outside": 2 })).unwrap();
+    assert_eq!(s.view().range, (2.0, 20.0));
+    // Reverted: as it was when the file opened, following the climate with the span it came with.
+    s.run("analysis.revert", &Value::Null).unwrap();
+    assert_eq!((s.view().range, s.view().climate_range, s.climate()), ((-3.0, 21.0), true, None));
+}
