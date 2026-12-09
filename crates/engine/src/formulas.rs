@@ -87,7 +87,18 @@ impl Session {
             Vec::new()
         };
         let parameters = doc.t.metadata.radiometry.filter(|_| doc.t.is_radiometric());
-        let x = Inputs { readings: &readings, sizes: &sizes, parameters: parameters.as_ref(), climate: doc.climate.as_ref(), unit: self.view.unit };
+        let building = self.building();
+        // Each measurement's share at risk, for `.atRisk`: only when a formula reads one.
+        let at_risk: std::sync::Arc<[Option<f64>]> =
+            if doc.formulas.iter().any(|f| f.expr.uses_risk()) { self.risk_shares() } else { std::sync::Arc::from([]) };
+        let x = Inputs {
+            readings: &readings,
+            sizes: &sizes,
+            parameters: parameters.as_ref(),
+            building: building.as_ref(),
+            at_risk: &at_risk,
+            unit: self.view.unit,
+        };
         let values = formula::values(&doc.formulas, &x);
         let texts = texts(&doc.measurements, &doc.formulas);
         doc.formulas.iter().zip(texts).zip(values).map(|((f, text), value)| Shown { name: f.name.clone(), text, value }).collect()

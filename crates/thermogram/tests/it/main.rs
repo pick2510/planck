@@ -510,6 +510,7 @@ fn overlay_maps_thermal_points_onto_the_photo_and_back() {
         below: None,
         above: None,
         isotherm: None,
+        risk: None,
         edges: 0.0,
         geometry: Geometry::stored(&t),
         edge_plane: None,
@@ -540,6 +541,7 @@ fn edges_in_thermal_mode_upscale_and_change_the_picture() {
         below: None,
         above: None,
         isotherm: None,
+        risk: None,
         edges,
         geometry: Geometry::stored(&t),
         edge_plane: Some(&plane),
@@ -571,6 +573,7 @@ fn without_smoothing_each_thermal_pixel_is_a_block() {
         below: None,
         above: None,
         isotherm: None,
+        risk: None,
         edges: 1.0,
         geometry: Geometry::stored(&t),
         edge_plane: Some(&flat),
@@ -996,6 +999,7 @@ fn hostile_input_sweep_never_panics() {
                             below: None,
                             above: None,
                             isotherm: None,
+                            risk: None,
                             edges: 0.5,
                             geometry: Some(g),
                             edge_plane: None,
@@ -1214,6 +1218,7 @@ fn temperatures_past_a_threshold_have_no_colour_and_show_what_lies_behind() {
         below,
         above: None,
         isotherm: None,
+        risk: None,
         edges: 0.0,
         geometry: Geometry::stored(&t),
         edge_plane: None,
@@ -1292,4 +1297,24 @@ fn an_isotherm_colours_its_band_before_the_palette_and_the_transparency() {
         // A band of one temperature.
         assert_eq!(Scale::new(&lut, 0.0, 40.0, breaks).with_isotherm(Some(band(Some(7.0), Some(7.0)))).color(7.0), Some(pink));
     }
+}
+
+#[test]
+fn the_surfaces_at_risk_are_coloured_at_or_below_the_critical_temperature_and_never_where_none_is() {
+    use planck_thermogram::palette::{Isotherm, Palette, RISK_COLOUR, Scale};
+    let lut = Palette::Turbo.lut();
+    let s = Scale::new(&lut, 0.0, 40.0, &[])
+        .with_transparent(Some(20.0), None)
+        .with_isotherm(Some(Isotherm { from: Some(10.0), to: Some(15.0), colour: Isotherm::COLOUR }))
+        .with_risk(Some(12.0));
+    // Over the isotherm and the transparency, up to and with the critical temperature.
+    assert_eq!(s.color(12.0), Some(RISK_COLOUR));
+    assert_eq!(s.color(-30.0), Some(RISK_COLOUR));
+    assert_eq!(s.color(12.5), Some(Isotherm::COLOUR));
+    // A missing temperature, or an infinity a file holds, is none.
+    for c in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
+        assert_ne!(s.color(c), Some(RISK_COLOUR), "{c}");
+    }
+    // Not finite: no risk at all.
+    assert_eq!(Scale::new(&lut, 0.0, 40.0, &[]).with_risk(Some(f32::NAN)).color(5.0), Scale::new(&lut, 0.0, 40.0, &[]).color(5.0));
 }

@@ -71,7 +71,7 @@ pub(crate) struct Snapshot {
     formulas: Vec<Formula>,
     thresholds: Vec<Threshold>,
     size: crate::size::SizeSet,
-    climate: Option<planck_thermogram::humidity::Climate>,
+    climate: Option<crate::climate::Saved>,
     mask: Vec<Measurement>,
     notes: String,
     report: Option<crate::report::Layout>,
@@ -326,6 +326,7 @@ pub mod keys {
         ("threshold", THRESHOLD),
         ("size", SIZE),
         ("climate", CLIMATE),
+        ("risk", RISK),
         ("mask region", MASK),
         ("report", REPORT),
         ("report block", REPORT_BLOCK),
@@ -346,6 +347,7 @@ pub mod keys {
         "thresholds",
         "size",
         "climate",
+        "risk",
         "mask",
         "notes",
         "report",
@@ -373,8 +375,12 @@ pub mod keys {
     pub const THRESHOLD: &[&str] = &["name", "above", "below", "of", "only"];
     /// `size`: the field of view (°) and the object distance (m) given by hand for the measurements' size.
     pub const SIZE: &[&str] = &["fov", "distance"];
-    /// `climate`: the inside air given by hand, its temperature (°C) and relative humidity (%).
-    pub const CLIMATE: &[&str] = &["air", "humidity"];
+    /// `climate`: the inside air given by hand, its temperature (°C) and relative humidity (%), and the outside air's
+    /// temperature (°C) for fRsi.
+    pub const CLIMATE: &[&str] = &["air", "humidity", "outside"];
+    /// `risk`: when a surface is at risk of mould or condensation (the surface humidity limit, %, and an fRsi limit),
+    /// and whether those at risk are shown.
+    pub const RISK: &[&str] = &["humidity", "frsi", "show"];
     /// Each of `mask` (its `parameters` as a measurement's).
     pub const MASK: &[&str] = &["name", "shape", "parameters"];
     /// `report`: the report page's layout (`docs/report.md`).
@@ -404,7 +410,7 @@ struct Parsed {
     formulas: Vec<Formula>,
     thresholds: Vec<Threshold>,
     size: crate::size::SizeSet,
-    climate: Option<planck_thermogram::humidity::Climate>,
+    climate: Option<crate::climate::Saved>,
     mask: Vec<Measurement>,
     notes: String,
     report: Option<crate::report::Layout>,
@@ -492,7 +498,10 @@ impl Session {
             core.insert("size".to_owned(), size);
         }
         if let Some(c) = &doc.climate {
-            core.insert("climate".to_owned(), crate::climate::to_json(c));
+            core.insert("climate".to_owned(), crate::climate::to_json(c, doc.outside_c));
+            if let Some(risk) = crate::climate::risk_to_json(&doc.limits, doc.show_risk) {
+                core.insert("risk".to_owned(), risk);
+            }
         }
         if !doc.mask.is_empty() {
             core.insert("mask".to_owned(), crate::masks::to_json(&doc.mask));
@@ -804,7 +813,7 @@ impl Session {
             formulas: doc.formulas.clone(),
             thresholds: doc.thresholds.clone(),
             size: doc.size,
-            climate: doc.climate,
+            climate: crate::climate::Saved::of(doc),
             mask: doc.mask.clone(),
             notes: doc.notes.clone(),
             report: doc.report.clone(),
@@ -843,7 +852,7 @@ impl Session {
             doc.formulas = s.formulas;
             doc.thresholds = s.thresholds;
             doc.size = s.size;
-            doc.climate = s.climate;
+            crate::climate::Saved::put(s.climate, doc);
             doc.mask = s.mask;
             doc.notes = s.notes;
             doc.report = s.report;
@@ -1039,7 +1048,7 @@ impl Session {
         let formulas = crate::formulas::from_json(o.get("formulas"), &measurements)?;
         let thresholds = crate::thresholds::from_json(o.get("thresholds"), measurements.len())?;
         let size = crate::size::from_json(o.get("size"), doc)?;
-        let climate = crate::climate::from_json(o.get("climate"))?;
+        let climate = crate::climate::Saved::from_json(o.get("climate"), o.get("risk"))?;
         let mask = crate::masks::from_json(self, o.get("mask"))?;
         let notes = crate::report::notes_from_json(o.get("notes"))?;
         let report = crate::report::layout_from_json(o.get("report"))?;
@@ -1120,7 +1129,7 @@ impl Session {
             doc.formulas = p.formulas;
             doc.thresholds = p.thresholds;
             doc.size = p.size;
-            doc.climate = p.climate;
+            crate::climate::Saved::put(p.climate, doc);
             doc.mask = p.mask;
             doc.notes = p.notes;
             doc.report = p.report;

@@ -4037,6 +4037,81 @@ fn the_climate_card_gives_the_dew_point_and_the_surface_humidity_map_downloads()
 }
 
 #[test]
+fn the_climate_card_gives_frsi_and_shows_the_surfaces_at_risk() {
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.state_mut().open_files(vec![("wall.jpg".to_owned(), std::fs::read(testfile("flir_c2.jpg")).unwrap())]);
+    settle(&mut h);
+    for card in ["image", "histogram", "parameters"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": [0, 0, 80, 60], "name": "Wall" }] })).unwrap();
+    h.state_mut().command("climate.set", &json!({ "air": 35, "humidity": 60 })).unwrap();
+    h.run_steps(3);
+    let session = |h: &Harness<'_, App>| h.state().session().building().unwrap();
+    // No outside air yet: no fRsi, its limit can't be given, and nothing to export.
+    h.get_by_role_and_label(Role::Tab, "Export").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("fRsi\nmap…").is_none());
+    assert!(h.query_by_label_contains("Minimum fRsi").is_none());
+    assert!(h.get_by_label("Give an fRsi limit").accesskit_node().is_disabled());
+    // Switched on: 0 °C, 35 K below the inside air; the minimum fRsi shows, and the export.
+    h.get_by_label("Give the outside air temperature").click();
+    h.run_steps(3);
+    assert_eq!(session(&h).outside_c, Some(0.0), "{}", h.state().session().status);
+    assert!(h.query_by_label_contains("Minimum fRsi").is_some());
+    assert!(h.query_by_label("fRsi\nmap…").is_some());
+    // Each measurement's share at risk is in its row, the critical temperature under the limits.
+    let crit = session(&h).critical_c().unwrap();
+    assert!(h.query_by_label_contains(&format!("At risk at or below {crit:.1} °C")).is_some());
+    let share = h.state().session().risk_shares()[0].unwrap();
+    assert!(h.query_by_label_contains(&format!("at risk {share:.0} %")).is_some(), "{share}");
+    // Shown on the picture.
+    assert!(!h.state().session().risk_shown());
+    h.get_by_label("Show the surfaces at risk").click();
+    h.run_steps(3);
+    assert!(h.state().session().risk_shown());
+    // An fRsi limit: 0.7 to start with.
+    h.get_by_label("Give an fRsi limit").click();
+    h.run_steps(3);
+    assert_eq!(session(&h).limits.frsi, Some(0.7));
+    // A limit given by command past the field's steps is kept as it is when the card is drawn.
+    h.state_mut().command("risk.set", &json!({ "frsi": 0.999, "humidity": 99.95 })).unwrap();
+    h.run_steps(4);
+    assert_eq!((session(&h).limits.frsi, session(&h).limits.humidity_pct), (Some(0.999), 99.95));
+    h.state_mut().command("risk.set", &json!({ "frsi": 0.7, "humidity": 80 })).unwrap();
+    h.run_steps(2);
+    // Export › fRsi map…: the TIFF.
+    h.get_by_role_and_label(Role::Button, "fRsi\nmap…").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "TIFF, fRsi (32-bit float)").click();
+    h.get_by_role_and_label(Role::Button, "Download").click();
+    h.run_steps(2);
+    let d = h.state_mut().take_downloads();
+    assert_eq!(d.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["wall-frsi.tiff"]);
+    assert_eq!(d[0].bytes, h.state().session().frsi_bytes(None).unwrap());
+    // A new inside air typed keeps the outside air: "21" is given at Enter, not as 2 °C on the way (which is too cold
+    // for 0 °C outside and would be refused).
+    h.get_by_label("Inside air temperature").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Inside air temperature").type_text("21");
+    h.run_steps(2);
+    assert_eq!(session(&h).climate.air_c, 35.0, "not given while typing");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!((session(&h).climate.air_c, session(&h).outside_c), (21.0, Some(0.0)), "{}", h.state().session().status);
+    // Switched off: the outside air goes, the export with it; the fRsi limit given stays, and can still be removed.
+    h.get_by_label("Give the outside air temperature").click();
+    h.run_steps(3);
+    assert_eq!(session(&h).outside_c, None);
+    assert!(h.query_by_label("fRsi\nmap…").is_none());
+    assert_eq!(session(&h).limits.frsi, Some(0.7), "kept");
+    h.get_by_label("Give an fRsi limit").click();
+    h.run_steps(3);
+    assert_eq!(session(&h).limits.frsi, None);
+}
+
+#[test]
 fn the_about_window_names_the_version_copyright_and_licence() {
     let mut h = harness(Start::default());
     h.run_steps(2);

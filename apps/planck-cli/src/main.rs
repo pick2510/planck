@@ -1425,8 +1425,9 @@ struct Inspect<'a> {
     /// gives an emissivity and their range.
     #[serde(skip_serializing_if = "Option::is_none")]
     emissivity_image: Option<EmissivityImageReport>,
-    /// The inside climate (from the file's saved analysis): air °C, humidity %, and its dew point °C (null below the
-    /// formula's range).
+    /// The inside climate (from the file's saved analysis): air °C, humidity %, its dew point °C (null below the
+    /// formula's range), the outside air °C, the minimum fRsi and when a surface is at risk (each measurement's share
+    /// at risk is its `at_risk`).
     #[serde(skip_serializing_if = "Option::is_none")]
     climate: Option<serde_json::Value>,
     /// The standard uncertainties assumed for the parameters, with --u-….
@@ -1500,6 +1501,9 @@ struct MeasurementReport {
     /// (only where there is a scale).
     #[serde(skip_serializing_if = "Option::is_none")]
     size: Option<serde_json::Value>,
+    /// Its share at risk of mould or condensation, % (only with the saved analysis's inside climate).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at_risk: Option<f64>,
 }
 
 fn run(command: Command) -> Result<String, String> {
@@ -1561,6 +1565,7 @@ fn run(command: Command) -> Result<String, String> {
             let provenances = s.provenances();
             let uncertain = d.propagation.is_some() || readings.iter().any(|r| r.1.is_some());
             let sizes = s.sizes();
+            let at_risk = s.risk_shares();
             let scale = s.scale().ok_or("no file is open")?;
             // As the measurements export: each measurement's (null where it has none) and the scale, when any has one.
             let sized = sizes.iter().any(Result::is_ok);
@@ -1590,6 +1595,7 @@ fn run(command: Command) -> Result<String, String> {
                         uncertainty: (uncertain && celsius.is_some()).then(|| budget.clone()),
                         histogram: bins.map(|b| s.read_by(m).and_then(|t| m.histogram(&t, b))),
                         size: sized.then(|| planck_engine::size::size_json(size)),
+                        at_risk: at_risk.get(i).copied().flatten(),
                     })
                     .collect(),
                 histogram_celsius: bins.map(|b| s.histogram(None, b).map(|h| (*h).clone())),
@@ -1616,7 +1622,7 @@ fn run(command: Command) -> Result<String, String> {
                         max: range.map(|r| r.1),
                     }
                 }),
-                climate: d.climate.as_ref().map(planck_engine::climate::inspect_json),
+                climate: s.building().map(|b| planck_engine::climate::inspect_json(&b, s.risk_shown())),
                 uncertainties: u.uncertainties(),
                 size: (sized || scale.is_ok() || !d.size.is_empty()).then(|| planck_engine::size::scale_json(&scale, &d.size)),
             };
@@ -1663,6 +1669,10 @@ fn run(command: Command) -> Result<String, String> {
                     /// climate; absent without one.
                     #[serde(skip_serializing_if = "Option::is_none")]
                     surface_humidity: Option<f64>,
+                    /// This pixel's temperature factor, with the saved analysis's outside temperature; absent without
+                    /// one.
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    frsi: Option<f64>,
                 }
                 let (local_parameters_of, mask) = (s.local_parameters_at(x, y), s.mask_at(x, y));
                 let emissivity_image = s.emissivity_image_at(x, y);
@@ -1679,6 +1689,7 @@ fn run(command: Command) -> Result<String, String> {
                     mask,
                     emissivity_image,
                     surface_humidity,
+                    frsi: s.frsi_at(x, y),
                 })
             } else {
                 let text = match budget {
@@ -1694,8 +1705,12 @@ fn run(command: Command) -> Result<String, String> {
                         None => text,
                     },
                 };
-                Ok(match s.surface_humidity_at(x, y) {
+                let text = match s.surface_humidity_at(x, y) {
                     Some(h) => format!("{text}\nsurface humidity {h:.0} % with the inside climate"),
+                    None => text,
+                };
+                Ok(match s.frsi_at(x, y) {
+                    Some(f) => format!("{text}\nfRsi {f:.2} with the outside temperature"),
                     None => text,
                 })
             }
@@ -2188,8 +2203,26 @@ fn inspect_text(s: &Session, bins: Option<usize>) -> String {
     if let Some(e) = &d.emissivity {
         lines.push(planck_engine::emissivity::describe(e).replacen("Emissivity image", "emissivity image", 1));
     }
-    if let Some(c) = &d.climate {
-        lines.push(format!("inside climate: {} °C, {} %, {}", c.air_c, c.humidity_pct, planck_engine::climate::dew_point_text(c)));
+    if let Some(b) = s.building() {
+        let c = &b.climate;
+        let mut line = format!("inside climate: {} °C, {} %, {}", c.air_c, c.humidity_pct, planck_engine::climate::dew_point_text(c));
+        if let Some(e) = b.outside_c {
+            line += &format!("; outside air {e} °C");
+            if let Some(f) = b.frsi_min() {
+                line += &format!(", minimum fRsi {f:.2}");
+            }
+        }
+        lines.push(line);
+        if let Some(t) = b.critical_c() {
+            let shares = s.risk_shares();
+            let each: Vec<String> =
+                measurements.iter().zip(shares.iter()).filter_map(|(m, p)| p.map(|p| format!("{} {p:.0} %", m.display_label()))).collect();
+            let mut line = format!("at risk at or below {t:.1} °C ({})", planck_engine::climate::criteria_text(&b));
+            if !each.is_empty() {
+                line += &format!(": {}", each.join(", "));
+            }
+            lines.push(line);
+        }
     }
     for (t, verdicts) in s.alarms() {
         let each: Vec<String> =

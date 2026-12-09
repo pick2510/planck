@@ -60,7 +60,9 @@ file, and hovering it says why).*
   typed in the card's Size line, each measurement's hover text gives its length or area on the object
   ([size](docs/measurements.md#size)). With the inside air's temperature and humidity typed in the Climate card, the
   dew point, each surface's relative humidity under the pointer, the formulas' `dewPoint` and `.surfaceRh`, and a
-  surface humidity map to export ([building physics](docs/building.md)). Drag a spot, or a box's border or
+  surface humidity map to export; with the outside air's too, each surface's temperature factor fRsi and an fRsi map.
+  The surfaces at risk of mould or condensation (80 % surface humidity by default, or an fRsi limit) can be shown in
+  cyan, with each measurement's share at risk ([building physics](docs/building.md)). Drag a spot, or a box's border or
   label, to move it; drag a box's corner to resize it. This works for the camera's boxes too, in the Thermal and
   Overlay views, for every file planck opens. Click a measurement on the image or its name in the inspector to select
   it (Measure tab: Rename, Remove); click its name in the inspector to rename it (Enter or clicking elsewhere applies

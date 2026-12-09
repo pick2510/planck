@@ -269,6 +269,19 @@ impl Measurement {
         acc.finish()
     }
 
+    /// The share (per cent) of the temperatures this measurement reads that are at or below `c` °C, counted as
+    /// [`Measurement::read`] counts them; `None` if it reads none.
+    pub fn share_at_or_below(&self, t: &Thermogram, c: f32) -> Option<f64> {
+        let (mut all, mut below) = (0usize, 0usize);
+        self.for_each_pixel(t, |x, y| {
+            if let Some(v) = t.at(x, y) {
+                all += 1;
+                below += usize::from(v <= c);
+            }
+        });
+        (all > 0).then(|| 100.0 * below as f64 / all as f64)
+    }
+
     /// Calls `f` with each pixel the measurement reads, in order; a line's or polyline's pixels once per sample
     /// along it (so some more than once), and points outside the image as they are (`t.at` gives none there).
     /// A box or ellipse is clamped to the image; a box stored backwards is read the right way round. Nothing for a

@@ -273,7 +273,15 @@ pub struct Scale<'a> {
     below: Option<f32>,
     above: Option<f32>,
     isotherm: Option<Isotherm>,
+    /// Temperatures at or below this (°C) are at risk of mould or condensation, shown in [`RISK_COLOUR`]
+    /// (`crate::building`).
+    risk: Option<f32>,
 }
+
+/// The colour of the surfaces at risk of mould or condensation: a pure cyan, which the iron, grey and hot palettes
+/// don't have, nor the isotherm's green. Rainbow palettes have blues near it at their cold end, where the surfaces at
+/// risk are: with those, it stands out less (`docs/building.md`).
+pub const RISK_COLOUR: [u8; 3] = [0, 255, 255];
 
 /// An isotherm: the temperatures in a band, `from` to `to` °C (both included; `None`: open on that side), shown in
 /// one colour instead of the palette's. It comes before the transparency thresholds: a temperature in the band is
@@ -324,7 +332,7 @@ impl<'a> Scale<'a> {
                 .map(|w| color_of(lut, middle(w.first().copied().unwrap_or(a), w.get(1).copied().unwrap_or(b)), lo, hi).unwrap_or([0, 0, 0]))
                 .collect()
         };
-        Scale { lut, lo, hi, breaks, bands, below: None, above: None, isotherm: None }
+        Scale { lut, lo, hi, breaks, bands, below: None, above: None, isotherm: None, risk: None }
     }
 
     /// The same scale with temperatures below `below` or above `above` °C transparent (each `None`: off; not
@@ -344,14 +352,26 @@ impl<'a> Scale<'a> {
         self
     }
 
+    /// The same scale with temperatures at or below `critical` °C shown in [`RISK_COLOUR`], over the isotherm and the
+    /// transparency (`None`, or not finite: none).
+    #[must_use]
+    pub fn with_risk(mut self, critical: Option<f32>) -> Self {
+        self.risk = critical.filter(|v| v.is_finite());
+        self
+    }
+
     /// Whether temperature `c` is past a transparency threshold (a temperature on one is not).
     pub fn transparent(&self, c: f32) -> bool {
         self.below.is_some_and(|b| c < b) || self.above.is_some_and(|a| c > a)
     }
 
-    /// The colour of temperature `c`: the isotherm's in its band, else `None` for a missing temperature or one past
+    /// The colour of temperature `c`: the risk colour at or below the critical temperature, the isotherm's in its band, else `None` for a missing temperature or one past
     /// a transparency threshold, else the palette's.
     pub fn color(&self, c: f32) -> Option<[u8; 3]> {
+        // A missing temperature (NaN, or an infinity a file holds) is never at risk.
+        if c.is_finite() && self.risk.is_some_and(|r| c <= r) {
+            return Some(RISK_COLOUR);
+        }
         if let Some(i) = self.isotherm.filter(|i| i.contains(c)) {
             return Some(i.colour);
         }

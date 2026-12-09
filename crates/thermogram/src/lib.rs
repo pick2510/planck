@@ -17,6 +17,7 @@
 #![deny(clippy::indexing_slicing)]
 
 pub mod align;
+pub mod building;
 mod bytes;
 pub mod compare;
 pub mod compose;

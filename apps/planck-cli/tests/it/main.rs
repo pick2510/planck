@@ -1269,6 +1269,42 @@ fn the_saved_inside_climate_gives_inspect_and_at_the_surface_humidity() {
 }
 
 #[test]
+fn the_saved_outside_air_gives_inspect_frsi_and_the_shares_at_risk() {
+    let file = thermal_png();
+    let ok = |o: &Output| {
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    ok(&cli(&[
+        "run",
+        &file,
+        "--cmd",
+        r#"measure.add={"items":[{"shape":[0,0,4,4],"name":"Corner"}]}"#,
+        "--cmd",
+        r#"climate.set={"air":20,"humidity":50,"outside":0}"#,
+        "--cmd",
+        r#"risk.set={"frsi":0.75}"#,
+        "--cmd",
+        "analysis.save",
+    ]));
+    let text = ok(&cli(&["inspect", &file]));
+    assert!(text.contains("outside air 0 °C, minimum fRsi 0.63"), "{text}");
+    assert!(text.contains("at risk at or below 15.0 °C (80 % surface humidity or fRsi 0.75): Corner "), "{text}");
+    let v: serde_json::Value = serde_json::from_str(&ok(&cli(&["inspect", &file, "--json"]))).unwrap();
+    assert_eq!(v["climate"]["outside"], 0.0);
+    assert_eq!(v["climate"]["risk"]["critical"], 15.0);
+    assert_eq!(v["measurements"][0]["label"], "Corner");
+    assert!(v["measurements"][0]["at_risk"].as_f64().is_some(), "{v}");
+    let at = ok(&cli(&["at", &file, "5", "1"]));
+    assert!(at.contains("fRsi ") && at.contains("with the outside temperature"), "{at}");
+    let v: serde_json::Value = serde_json::from_str(&ok(&cli(&["at", &file, "5", "1", "--json"]))).unwrap();
+    assert!(v["frsi"].as_f64().is_some(), "{v}");
+    // Without the analysis, none of it.
+    let v: serde_json::Value = serde_json::from_str(&ok(&cli(&["inspect", &file, "--json", "--no-analysis"]))).unwrap();
+    assert!(v.get("climate").is_none() && v["measurements"][0].get("at_risk").is_none(), "{v}");
+}
+
+#[test]
 fn report_saves_the_page_on_the_paper_asked_and_refuses_bad_flags() {
     let input = thermal_png();
     // A page's pixels: its millimetres at its dots per inch.
