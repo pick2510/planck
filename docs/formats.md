@@ -269,7 +269,8 @@ Not used yet: `FileInfo/DateTime` (seconds since 1970 of the camera's local time
     know only the uncertainty map's marker: they would read a surface humidity map as temperatures;
   - the fRsi map (`docs/building.md`), each pixel's temperature factor (a ratio), `NaN` where there is none: "planck
     fRsi map: each surface's temperature factor (0 at the outside air's temperature, 1 at the inside's), not
-    temperatures". Its CSV form is plain text as the temperatures' above. planck 0.3 and earlier know only the other two markers: they would read an fRsi map as temperatures.
+    temperatures". Its CSV form is plain text as the temperatures' above. planck 0.3 and earlier know only the other
+    two markers: they would read an fRsi map as temperatures.
 
 These are planck's own conventions, documented here so other tools can read the files.
 

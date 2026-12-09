@@ -883,6 +883,9 @@ fn parameters(s: &Session, c: &mut dyn Surface, r: Rect) {
     if let Some(c) = s.climate() {
         lines.push(crate::climate::report_text(&c, unit));
     }
+    if let Some(b) = s.building() {
+        lines.extend(crate::climate::report_risk_lines(&b, s.risk_shown(), unit));
+    }
     if let Some(Ok(scale)) = s.scale() {
         lines.push(format!(
             "Size: field of view {}° ({}), distance {} m ({}), 1 px = {}",

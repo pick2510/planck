@@ -7,7 +7,8 @@
   surface humidity limit (80 % for mould by default, EN ISO 13788's critical surface humidity; 100 % the dew point), or with an fRsi limit given,
   where fRsi falls to it (`risk.set`). The surfaces at risk can be shown in cyan on the picture and the colour bar, and
   each measurement gives its share at risk (its row, formulas' `.atRisk`). Saved in the analysis (`climate`'s
-  `outside`, `risk`). MCP `inspect` and `planck-cli inspect` give the outside air, the minimum fRsi, the critical
+  `outside`, `risk`); the report shows the cyan too, and its parameters block names the outside air, the minimum fRsi
+  and what the cyan marks. MCP `inspect` and `planck-cli inspect` give the outside air, the minimum fRsi, the critical
   temperature and each measurement's share at risk; `temperature_at` and `planck-cli at` give fRsi
   (`docs/building.md`). Changed: `outsideAir` is a parameter's name in formulas, as `insideAir` is (a saved formula so
   named still opens); the Climate card, once a climate is given, has the outside air and the risk settings; the

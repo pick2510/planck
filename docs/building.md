@@ -52,8 +52,8 @@ coefficients (within the 0.4 % above).
 
 The surface temperature is the temperature planck shows at the pixel: read with the file's parameters, the
 emissivity mask and image, and the measurements' local parameters, as everywhere. A wrong emissivity gives a wrong
-surface humidity. No uncertainty is propagated into these yet (roadmap P2). Nor do alarms check fRsi yet; a formula's value can be
-read instead (`m[0].frsi`, `m[0].atRisk`).
+surface humidity. No uncertainty is propagated into these yet (roadmap P2). Nor do alarms check fRsi yet; a
+formula's value can be read instead (`m[0].frsi`, `m[0].atRisk`).
 
 ## The temperature factor fRsi
 
@@ -121,7 +121,9 @@ defaults.
   plain numbers, unmarked: what reads a CSV of temperatures (`planck-cli compare`) would take it for one.
 - **The fRsi map**: `export.frsi` (Export › fRsi…, with the outside temperature), each pixel's fRsi as the surface
   humidity map is written: a TIFF marked as planck's fRsi map, or CSV.
-- **The report**: the `parameters` block names the climate and its dew point, in the unit shown (`docs/report.md`).
+- **The report**: the `parameters` block names the climate and its dew point, the outside air and the minimum fRsi,
+  and, with the surfaces at risk shown, what the cyan marks, in the unit shown (`docs/report.md`). The thermal block
+  and the colour bar show the cyan as the viewer does.
 - **MCP**: `inspect` gives `climate` (`air`, `humidity`, `dewPoint`, `outside`, `frsiMin`, and `risk`: the limits,
   the `critical` temperature and whether those at risk are `show`n) and each measurement's `at_risk`;
   `temperature_at` gives `surface_humidity` and `frsi`.

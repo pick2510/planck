@@ -238,6 +238,23 @@ pub fn report_text(c: &Climate, unit: planck_thermogram::Unit) -> String {
     format!("Inside climate: {}, {rh} % (given by hand), {dew}", t(c.air_c))
 }
 
+/// The report's lines after the climate's, temperatures in `unit`: the outside air and the minimum fRsi ("Outside
+/// air: 0.0 °C, minimum fRsi 0.63"), and, where the surfaces at risk are shown (`shown`), what the cyan marks
+/// ("Surfaces at risk, in cyan: at or below 12.6 °C (80 % surface humidity)").
+pub fn report_risk_lines(b: &Building, shown: bool, unit: planck_thermogram::Unit) -> Vec<String> {
+    #[allow(clippy::cast_possible_truncation)]
+    let t = |v: f64| unit.format(Some(v as f32));
+    let mut lines = Vec::new();
+    if let Some(e) = b.outside_c {
+        let min = b.frsi_min().map(|f| format!(", minimum fRsi {f:.2}")).unwrap_or_default();
+        lines.push(format!("Outside air: {} (given by hand){min}", t(e)));
+    }
+    if shown && let Some(c) = b.critical_c() {
+        lines.push(format!("Surfaces at risk, in cyan: at or below {} ({})", t(c), criteria_text(b)));
+    }
+    lines
+}
+
 /// As an analysis saves it, and as `inspect` writes it with the dew point (`dewPoint`, null where none).
 pub fn to_json(c: &Climate, outside_c: Option<f64>) -> Value {
     let mut v = json!({ "air": c.air_c, "humidity": c.humidity_pct });
