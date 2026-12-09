@@ -4807,6 +4807,23 @@ fn a_carried_block_outlasts_another_button_and_goes_with_esc_or_another_file() {
     h.run_steps(2);
     assert_eq!(layout(&h).blocks.len(), n + 1);
     assert!(h.query_by_label("Photo block").is_some(), "Esc went to the carry, not the choice");
+    // With a field being typed in (a drag leaves it its focus): the first Esc puts the block down.
+    h.get_by_label("Report notes").focus();
+    h.run_steps(2);
+    carry_to(&mut h, slot, to);
+    h.key_press(Key::Escape);
+    h.run_steps(1);
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n + 1);
+    // A tool's letter while one is carried does nothing: it goes on to the page.
+    carry_to(&mut h, slot, to);
+    h.key_press(Key::L);
+    h.run_steps(1);
+    assert!(h.query_by_label("Report page").is_some());
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n + 2);
     // Another file opened while one is carried (as a folder search's): not added to its page.
     // (Saved first, so nothing asks, and the button stays down.)
     h.state_mut().command("analysis.save", &serde_json::Value::Null).unwrap();

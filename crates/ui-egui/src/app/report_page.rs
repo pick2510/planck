@@ -300,6 +300,10 @@ impl App {
     pub(super) fn toggle_report(&mut self, on: Option<bool>) {
         self.report_page.open = on.unwrap_or(!self.report_page.open);
         self.report_page.tab |= self.report_page.open;
+        // Hidden, a block being moved on it stays where it was.
+        if !self.report_page.open {
+            self.report_page.drag = None;
+        }
         self.report_page.text = None;
         if self.report_page.open {
             self.cancel_drawing();
@@ -420,6 +424,11 @@ impl App {
             self.report_page.carrying = None;
             self.report_page.put_down = false;
         }
+    }
+
+    /// The pointer is busy on the Report tab: a block being moved or resized on the page, or carried to it.
+    pub(super) fn report_pointer_busy(&self) -> bool {
+        self.report_page.drag.is_some() || self.report_page.carrying.is_some()
     }
 
     /// Esc while a block is carried from the tool pane: put down, nothing added. Whether one was.

@@ -1959,6 +1959,12 @@ impl App {
         if shortcuts {
             self.run_ui("ui.shortcuts", &Value::Null);
         }
+        // Esc while a block is carried to the report's page puts it down, nothing else (a field keeps its focus
+        // while the block is dragged, as a drag isn't a click: before the field's keys).
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.report_cancel_carry() {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            return;
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -2014,7 +2020,8 @@ impl App {
         // The tools' keys act on the thermal image (not under the Report tab).
         let free = !self.keyboard_busy && !window_open && !self.report_page.open && self.session.doc().is_some();
         // A tool's letter works on the Report tab too: it shows the thermal image, to use the tool on.
-        let letters = !self.keyboard_busy && !window_open && self.session.doc().is_some();
+        // (Not while a block is moved on the page or carried to it.)
+        let letters = !self.keyboard_busy && !window_open && self.session.doc().is_some() && !self.report_pointer_busy();
         let drawing = free && self.drawing_begun();
         // (Not while a folder search looks: the shape would go to the file being left. Esc still lets it go.)
         if drawing && enter && self.tool_acts() {
@@ -2030,9 +2037,7 @@ impl App {
         }
         // Esc lets go of a shape half drawn; then closes the shortcuts, About, format or profile window; then lets a
         // report block go; then stops a search; then goes back to the Select tool.
-        if escape && self.report_cancel_carry() {
-            // A block carried to the report's page is put down, nothing else.
-        } else if escape && drawing {
+        if escape && drawing {
             self.cancel_drawing();
         } else if escape && egui::Popup::is_any_open(ctx) {
             // The popup (a list opened in a window) closes, not the window under it.
