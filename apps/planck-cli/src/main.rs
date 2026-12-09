@@ -304,12 +304,15 @@ enum Command {
     /// Serve planck to an AI agent over the Model Context Protocol, on standard input and output (docs/mcp.md).
     /// stdout carries only the protocol; messages go to stderr. Runs until the client closes the input.
     Mcp {
-        /// The folder the agent may read thermograms and analyses from (nothing outside it).
+        /// The folder the agent may read thermograms and analyses from (nothing outside it). Without it, the
+        /// folder the server is started in (an agent starts it in its project's folder), unless that is the home
+        /// folder or holds it.
         #[arg(long, value_name = "DIR")]
-        read_root: PathBuf,
-        /// The folder the agent may write exports and saved analyses to (nothing outside it).
+        read_root: Option<PathBuf>,
+        /// The folder the agent may write exports and saved analyses to (nothing outside it). Without it, the
+        /// folder the server is started in, as for --read-root.
         #[arg(long, value_name = "DIR")]
-        write_root: PathBuf,
+        write_root: Option<PathBuf>,
         /// Open this thermogram (inside the read root; a relative path is from the current folder) before the
         /// first message.
         #[arg(long, value_name = "FILE")]
@@ -866,6 +869,29 @@ fn main() -> ExitCode {
             }
         },
     }
+}
+
+/// The user's home folder (`HOME`, on Windows `USERPROFILE`), if set.
+fn home() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|h| !h.is_empty()).map(PathBuf::from)
+}
+
+/// `mcp`'s folders: those given, and for each not given the current folder `here`. An agent starts the server in
+/// its project's folder, so one setup serves every project. A client that starts it elsewhere (often the home
+/// folder or the disk's root) would open everything below: the current folder is refused when it is the home
+/// folder, holds it (`/home`, `/`) or is a disk's root.
+fn mcp_roots(read: Option<PathBuf>, write: Option<PathBuf>, here: Option<&Path>, home: Option<&Path>) -> Result<(PathBuf, PathBuf), String> {
+    if let (Some(read), Some(write)) = (&read, &write) {
+        return Ok((read.clone(), write.clone()));
+    }
+    let given = |f: &str| format!("{USAGE}give --read-root and --write-root, or start planck-cli mcp in the folder the agent may use ({f})");
+    let here = here.ok_or_else(|| given("the current folder can't be read"))?;
+    let resolved = std::fs::canonicalize(here).unwrap_or_else(|_| here.to_owned());
+    let home = home.map(|h| std::fs::canonicalize(h).unwrap_or_else(|_| h.to_owned()));
+    if resolved.parent().is_none() || home.is_some_and(|h| h.starts_with(&resolved)) {
+        return Err(given(&format!("{} is the home folder, holds it or is a disk's root", here.display())));
+    }
+    Ok((read.unwrap_or_else(|| here.to_owned()), write.unwrap_or_else(|| here.to_owned())))
 }
 
 /// `mcp`: one JSON-RPC message per line on stdin, each reply on its own line on stdout, until stdin ends.
@@ -1930,9 +1956,13 @@ fn run(command: Command) -> Result<String, String> {
             }
             report(&done)
         }
-        Command::Mcp { read_root, write_root, open, listen: None, .. } => mcp(&read_root, &write_root, open.as_deref()).map(|()| String::new()),
-        Command::Mcp { read_root, write_root, open, listen: Some(addr), allow_remote } => {
-            mcp_http(&read_root, &write_root, open.as_deref(), addr, allow_remote).map(|()| String::new())
+        Command::Mcp { read_root, write_root, open, listen, allow_remote } => {
+            let (read_root, write_root) = mcp_roots(read_root, write_root, std::env::current_dir().ok().as_deref(), home().as_deref())?;
+            match listen {
+                None => mcp(&read_root, &write_root, open.as_deref()),
+                Some(addr) => mcp_http(&read_root, &write_root, open.as_deref(), addr, allow_remote),
+            }
+            .map(|()| String::new())
         }
         Command::Commands { json: as_json } => {
             #[derive(Serialize)]

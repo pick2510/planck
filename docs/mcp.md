@@ -6,20 +6,29 @@ the viewer's commands, read temperatures and measurements, and look at the pictu
 the model; planck calls no model and needs no key.
 
 ```sh
+planck-cli mcp                                          # the folder it is started in
 planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms/out
 planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms --open ~/thermograms/IR_0001.jpg
 ```
 
+The agent reads thermograms and analyses only in the **read root** and writes exports, saved analyses and
+templates only in the **write root**. Each one not given is the folder the server is started in. A server
+started without either flag in the home folder, in a folder holding it (`/home`, `/`) or at a disk's root
+refuses to start (exit code 2), as that would open everything below; give the folders there.
+
 `--open` takes its path like any other `planck-cli` argument: a relative one is from the current folder. A path
 an agent gives a tool is different: a relative one is from the root concerned.
 
-The server is not started by hand: the agent is given the command and starts it itself:
+The server is not started by hand: the agent is given the command and starts it itself. Claude Code starts it in
+the project's folder, so one setup for your user serves every project, each reading and writing in its own
+folder:
 
 ```sh
-claude mcp add planck -- planck-cli mcp --read-root /abs/path/thermograms --write-root /abs/path/out
+claude mcp add --scope user planck -- planck-cli mcp
 ```
 
-For clients that read an `mcpServers` object (Claude Desktop, Cursor):
+For clients that read an `mcpServers` object (Claude Desktop, Cursor), and others that may start the server in
+another folder (often the home folder, where it refuses to start), give the folders as absolute paths:
 
 ```json
 {
@@ -32,7 +41,8 @@ For clients that read an `mcpServers` object (Claude Desktop, Cursor):
 }
 ```
 
-Use absolute paths: clients may start the server in another working folder.
+The folders are set when the server starts, not taken from the client's MCP *roots*: these are deprecated as of
+protocol version 2026-07-28, which asks servers to take folders from their configuration.
 
 ## Over HTTP
 

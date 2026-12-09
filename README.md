@@ -225,7 +225,8 @@ planck-cli inspect IR_0001.jpg --box Door=10,10,20,15 --difference "Door max - S
 planck-cli inspect IR_0001.jpg --box Door=10,10,20,15 --formula "Index=(Sp1 - reflected) / (Door.max - reflected)" --unit k
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
-planck-cli mcp --read-root ~/thermograms --write-root ~/out   # serve planck to an AI agent (docs/mcp.md)
+planck-cli mcp                                                # serve planck to an AI agent, in this folder (docs/mcp.md)
+planck-cli mcp --read-root ~/thermograms --write-root ~/out   # the same, reading and writing in the folders given
 planck-cli mcp --read-root ~/thermograms --write-root ~/out --listen 127.0.0.1:8765   # the same over HTTP (token in PLANCK_MCP_TOKEN)
 ```
 
