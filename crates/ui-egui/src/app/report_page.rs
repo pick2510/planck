@@ -1,12 +1,14 @@
-//! The report window (Export › Report): the page as it will be saved, its blocks moved and resized on it with the
-//! pointer, and beside it the paper, the blocks, the notes, the templates and Save. Every change is a command
-//! (`report.set`, `report.paper`, `notes.set`, …), so the page is the one `planck-cli report` and MCP make.
+//! The Report tab (beside the thermal image; Export › Report): the page as it will be saved, its blocks moved and
+//! resized on it with the pointer or the keys, and in the inspector the paper, the layout, the blocks, the chosen
+//! block, the notes and Save. Every change is a command (`report.set`, `report.paper`, `notes.set`, …), so the page is
+//! the one `planck-cli report` and MCP make.
 
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use planck_engine::report::{self, Block, Kind, Layout, Orientation, Paper, Target};
 use planck_thermogram::measure::Shape;
 use serde_json::{Value, json};
 
+use super::inspector::card;
 use super::{App, Export, named};
 use crate::theme;
 
@@ -16,14 +18,15 @@ const HANDLE: f32 = 9.0;
 const MIN_MM: f32 = 5.0;
 /// Blocks snap to this, millimetres.
 const SNAP_MM: f32 = 0.5;
-/// The width of the controls beside the page, points.
-const SIDE: f32 = 250.0;
 /// The preview is drawn again at most this often while the page keeps changing, seconds.
 const REDRAW: f64 = 0.2;
 
-/// The report window's state.
+/// The Report tab's state.
 #[derive(Default)]
 pub(super) struct ReportPage {
+    /// The Report tab is there (opened by Export › Report or `ui.report`, closed by its ×).
+    pub tab: bool,
+    /// The Report tab is shown (else the thermal image's).
     pub open: bool,
     /// The preview, the pixels a millimetre it was drawn at, and the page it shows
     /// ([`planck_engine::Session::report_fingerprint`]).
@@ -38,6 +41,11 @@ pub(super) struct ReportPage {
     asked_before: f64,
     /// The block chosen, by its place in the layout.
     selected: Option<usize>,
+    /// The chosen block's card is to be scrolled into view (it was chosen on the page).
+    reveal: bool,
+    /// The layout the block was chosen on, or left by the tab's own last change ([`layout_hash`]): replaced
+    /// otherwise (a script's `report.set`), the number may name another block, so the choice goes.
+    chosen_on: Option<u64>,
     /// A block being moved or resized with the pointer.
     drag: Option<Drag>,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
@@ -122,6 +130,16 @@ fn dragged(from: [f32; 4], d: Vec2, resize: bool, page: (f32, f32)) -> [f32; 4] 
     }
 }
 
+/// `[x, y, w, h]` moved by `d` millimetres (the keys: a block placed off the grid stays off it, to a hundredth of a
+/// millimetre), kept on a `page` (width, height). Only the side moved is kept on it: a block partly off the page
+/// (a smaller paper) isn't pulled across by a key moving it the other way.
+fn nudged([x, y, w, h]: [f32; 4], d: Vec2, page: (f32, f32)) -> [f32; 4] {
+    // Rounded to a hundredth of a millimetre, so steps don't gather float error (`+ 0.0`: never -0).
+    let r = |v: f32| (v * 100.0).round() / 100.0 + 0.0;
+    let along = |at: f32, by: f32, room: f32| if by == 0.0 { at } else { r(at + by).clamp(0.0, room.max(0.0)) + 0.0 };
+    [along(x, d.x, page.0 - w), along(y, d.y, page.1 - h), w, h]
+}
+
 /// Where a new block of `kind` goes on a page (width, height): in the middle, of a size that suits it.
 fn new_block(kind: Kind, page: (f32, f32)) -> Block {
     // 15 mm from the edges, less on a small page (a fitted one): never without a size.
@@ -147,29 +165,50 @@ fn new_block(kind: Kind, page: (f32, f32)) -> Block {
 }
 
 impl App {
-    /// Opens or closes the report window (`ui.report`).
+    /// Shows the Report tab, opened if closed, or the thermal image's (`ui.report`; the report's stays).
+    ///
+    /// Shown, what was being drawn on the picture stops (its keys are the page's now), and the inspector shows: the
+    /// report's settings are there.
     pub(super) fn toggle_report(&mut self, on: Option<bool>) {
         self.report_page.open = on.unwrap_or(!self.report_page.open);
+        self.report_page.tab |= self.report_page.open;
+        self.report_page.text = None;
+        if self.report_page.open {
+            self.cancel_drawing();
+            // Nor does it come back when a search begun with it on ends without a file.
+            self.wand_resume = false;
+            if self.wand {
+                self.wand = false;
+                self.session.status = String::new();
+            }
+            if !self.inspector {
+                self.run_ui("ui.inspector", &json!({ "on": true }));
+            }
+        }
+    }
+
+    /// Closes the Report tab (its ×, `ui.closeReport`): the thermal image shows, without tabs.
+    pub(super) fn close_report(&mut self) {
+        self.report_page.tab = false;
+        self.report_page.open = false;
+        self.report_page.selected = None;
+        self.report_page.drag = None;
         self.report_page.text = None;
     }
 
-    /// The file and analysis shown: the window's choices (the block chosen, a text being typed) belong to them.
+    /// The file and analysis shown: the tab's choices (the block chosen, a text being typed) belong to them.
     pub(super) fn report_shown(&self) -> (u64, u64) {
         (self.session.generation(), self.session.measurements_generation())
     }
 
-    /// The layout changed in the window: set by `report.set`.
+    /// The layout changed on the tab or in its cards: set by `report.set`.
     fn set_layout(&mut self, layout: &Layout) {
         self.run("report.set", &json!({ "layout": layout.to_json() }));
     }
 
-    /// The report window, when open.
-    pub(super) fn report_window(&mut self, ctx: &egui::Context) {
-        if !self.report_page.open {
-            return;
-        }
-        // Another file, or an analysis applied or gone back from: the choices made for what was shown go. (Nothing
-        // typed waits to be set: each change is set as it is made.)
+    /// The choices made on the Report tab (the block chosen, a text being typed) belong to the file and analysis
+    /// shown: another file, or an analysis applied or gone back from, drops them. Each frame, whichever tab shows.
+    pub(super) fn report_follow(&mut self) {
         if self.report_page.shown != self.report_shown() {
             self.report_page.selected = None;
             self.report_page.drag = None;
@@ -178,70 +217,112 @@ impl App {
             self.report_page.page = None;
             self.report_page.shown = self.report_shown();
         }
-        let Some(layout) = self.session.report_layout() else {
-            let mut open = true;
-            egui::Window::new("Report").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-                ui.label("Open a thermogram first: its report is laid out here.");
-            });
-            if !open {
-                self.toggle_report(Some(false));
+        // The layout changed but by the tab, or the block gone: the choice goes with it.
+        if self.report_page.selected.is_some() {
+            let layout = self.session.report_layout();
+            let gone = self.report_page.selected.zip(layout.as_ref().map(|l| l.blocks.len())).is_none_or(|(i, n)| i >= n);
+            if gone || layout.as_ref().map(layout_hash) != self.report_page.chosen_on {
+                self.report_deselect();
             }
+        }
+    }
+
+    /// The Report tab: the page, as large as the room allows.
+    pub(super) fn report_tab(&mut self, ui: &mut egui::Ui) {
+        // A card to bring into view only while the inspector shows (not later, when it is shown again).
+        self.report_page.reveal &= self.inspector;
+        let Some(layout) = self.session.report_layout() else {
+            ui.centered_and_justified(|ui| ui.label("Open a thermogram first: its report is laid out here."));
             return;
         };
-        if self.report_page.selected.is_some_and(|i| i >= layout.blocks.len()) {
-            self.report_page.selected = None;
-        }
-        let t = theme::tokens(ctx);
-        let mut open = true;
+        let t = theme::tokens(ui.ctx());
         let mut action = None;
-        // At first over the picture, below the ribbon, as tall as it and wide enough for an upright page.
-        let area = self.canvas_rect.unwrap_or_else(|| ctx.content_rect());
-        let height = (area.height() - 24.0).max(420.0);
-        let width = (SIDE + 40.0 + (height - 60.0) * 0.75).min(area.width().max(SIDE + 300.0));
-        egui::Window::new("Report")
-            .id(egui::Id::unique("report window"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_pos(area.left_top() + vec2(12.0, 12.0))
-            .default_size(vec2(width, height))
-            .min_size(vec2(SIDE + 240.0, 360.0))
-            .show(ctx, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(vec2(SIDE, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.set_width(SIDE);
-                        egui::ScrollArea::vertical().id_salt("report controls").show(ui, |ui| {
-                            action = self.report_controls(ui, &layout);
-                        });
-                    });
-                    ui.separator();
-                    if let Some(a) = self.report_preview(ui, &layout, &t) {
-                        action = Some(a);
-                    }
-                });
-            });
+        egui::Frame::new().inner_margin(egui::Margin::same(16)).show(ui, |ui| {
+            ui.vertical_centered(|ui| action = self.report_preview(ui, &layout, &t));
+        });
+        if action.is_none() {
+            action = self.report_keys(ui.ctx(), &layout);
+        }
         if let Some(a) = action {
-            self.report_action(a, layout);
-            // The page and its outlines drawn as they are now, without waiting for the pointer to move: asked at once
-            // unless asked within the last REDRAW (a field dragged changes it every frame), when the repaint already
-            // due at the interval's end asks for the last change.
-            // (The preview, drawn before, may have asked in this frame: then the ask before that counts.)
-            let now = ctx.input(|i| i.time);
-            let last = match self.report_page.page {
-                Some((_, at)) if at == now => self.report_page.asked_before,
-                Some((_, at)) => at,
-                None => f64::NEG_INFINITY,
-            };
-            if now - last >= REDRAW {
-                // Asked again next frame, its time kept as the ask before (so a field dragged waits).
-                self.report_page.asked_before = now;
-                self.report_page.page = None;
-            }
-            ctx.request_repaint();
+            self.report_do(ui.ctx(), a, layout);
         }
-        if !open {
-            self.toggle_report(Some(false));
+    }
+
+    /// The report's cards, first in the inspector while the Report tab shows.
+    pub(super) fn report_cards(&mut self, ui: &mut egui::Ui, hidden: &[super::Card]) {
+        let Some(layout) = self.session.report_layout() else { return };
+        if let Some(a) = self.report_controls(ui, &layout, hidden) {
+            self.report_do(&ui.ctx().clone(), a, layout);
         }
+    }
+
+    /// The chosen block moved by the arrow keys (1 mm, 10 mm with Shift) or removed by Delete or Backspace, unless a
+    /// field, a list or a window has the keys.
+    fn report_keys(&self, ctx: &egui::Context, layout: &Layout) -> Option<Action> {
+        if !self.report_has_arrows(ctx) {
+            return None;
+        }
+        let i = self.report_page.selected?;
+        let b = layout.blocks.get(i)?;
+        let (remove, d) = ctx.input(|k| {
+            let step = if k.modifiers.shift { 10.0 } else { 1.0 };
+            let on = |key| if k.key_pressed(key) { step } else { 0.0 };
+            let d = vec2(on(egui::Key::ArrowRight) - on(egui::Key::ArrowLeft), on(egui::Key::ArrowDown) - on(egui::Key::ArrowUp));
+            (k.key_pressed(egui::Key::Delete) || k.key_pressed(egui::Key::Backspace), d)
+        });
+        if remove {
+            return Some(Action::Remove(i));
+        }
+        let to = nudged(b.at, d, layout.size_mm());
+        (d != Vec2::ZERO && to != b.at).then_some(Action::Place(i, to))
+    }
+
+    /// Whether the keys move or remove the chosen block (on the Report tab, nothing else having them: a field, now
+    /// or last frame, a list, a window, a drag, a drawing); then the arrows don't go through the folder.
+    pub(super) fn report_has_arrows(&self, ctx: &egui::Context) -> bool {
+        // (Asked to save the analysis before leaving a file: the question has the keys.)
+        let window_open = self.show_shortcuts || self.show_about || self.export_choice.is_some() || self.leave.is_some();
+        let focused = ctx.memory(|m| m.focused().is_some());
+        self.report_page.open
+            && self.report_page.selected.is_some()
+            && !(self.keyboard_busy || focused || window_open || egui::Popup::is_any_open(ctx))
+            && self.report_page.drag.is_none()
+            && self.drawing.is_none()
+    }
+
+    /// A block is chosen on the Report tab.
+    pub(super) fn report_page_selected(&self) -> bool {
+        self.report_page.selected.is_some()
+    }
+
+    /// No block chosen any more (Esc).
+    pub(super) fn report_deselect(&mut self) {
+        self.report_page.selected = None;
+        self.report_page.text = None;
+        self.report_page.reveal = false;
+    }
+
+    /// Does what was chosen on the tab or in its cards, and has the page drawn again.
+    fn report_do(&mut self, ctx: &egui::Context, a: Action, layout: Layout) {
+        self.report_action(a, layout);
+        // The layout as the tab left it: the block chosen (one added, brought to the front) is on it.
+        self.report_page.chosen_on = self.session.report_layout().as_ref().map(layout_hash);
+        // The page and its outlines drawn as they are now, without waiting for the pointer to move: asked at once
+        // unless asked within the last REDRAW (a field dragged changes it every frame), when the repaint already
+        // due at the interval's end asks for the last change.
+        // (The preview, drawn before, may have asked in this frame: then the ask before that counts.)
+        let now = ctx.input(|i| i.time);
+        let last = match self.report_page.page {
+            Some((_, at)) if at == now => self.report_page.asked_before,
+            Some((_, at)) => at,
+            None => f64::NEG_INFINITY,
+        };
+        if now - last >= REDRAW {
+            // Asked again next frame, its time kept as the ask before (so a field dragged waits).
+            self.report_page.asked_before = now;
+            self.report_page.page = None;
+        }
+        ctx.request_repaint();
     }
 
     /// The page, its blocks outlined; dragging one moves it, its corner's handle resizes it.
@@ -339,11 +420,15 @@ impl App {
         let started = if response.drag_started() { ui.input(|i| i.pointer.press_origin()).and_then(hit) } else { None };
         if let Some(on) = clicked {
             self.report_page.selected = on.map(|(i, _)| i);
+            self.report_page.chosen_on = Some(layout_hash(layout));
+            self.report_page.reveal = on.is_some();
         }
         if let Some((i, resize)) = started
             && let Some(b) = layout.blocks.get(i)
         {
+            self.report_page.reveal |= self.report_page.selected != Some(i);
             self.report_page.selected = Some(i);
+            self.report_page.chosen_on = Some(layout_hash(layout));
             self.report_page.drag = Some(Drag { block: i, resize, from: b.at, to: b.at, layout: layout_hash(layout) });
         }
         if let Some(d) = &mut self.report_page.drag {
@@ -376,33 +461,122 @@ impl App {
     }
 
     /// The controls beside the page; what was chosen, done after the window is drawn.
-    fn report_controls(&mut self, ui: &mut egui::Ui, layout: &Layout) -> Option<Action> {
+    fn report_controls(&mut self, ui: &mut egui::Ui, layout: &Layout, hidden: &[super::Card]) -> Option<Action> {
         let mut action = None;
         let t = theme::tokens(ui.ctx());
-        let heading = |ui: &mut egui::Ui, s: &str| {
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(s).strong());
-        };
-        let save = egui::Button::new(egui::RichText::new("Save report…").strong()).min_size(vec2(SIDE - 16.0, 28.0));
+        card(ui, "Report", hidden, false, |ui| self.paper_controls(ui, layout, &mut action));
+        card(ui, "Blocks", hidden, false, |ui| {
+            ui.label(egui::RichText::new("Click one on the page or here; drag it to move it, its corner to resize it, or move it with the arrow keys (Shift: 10 mm); Delete removes it.").color(t.muted).size(11.0));
+            let width = ui.available_width();
+            let r = egui::ComboBox::from_id_salt("report add").selected_text("Add a block…").width(width).height(420.0).show_ui(ui, |ui| {
+                for k in Kind::ALL {
+                    if ui.selectable_label(false, kind_label(k)).clicked() {
+                        action = Some(Action::Add(k));
+                    }
+                }
+            });
+            named(r.response, "Add a block");
+            // In a box of its own, so a long list doesn't push the rest out of sight.
+            let mut chosen = None;
+            egui::ScrollArea::vertical().id_salt("report blocks").max_height(150.0).show(ui, |ui| {
+                ui.set_width(width);
+                for (i, b) in layout.blocks.iter().enumerate() {
+                    let mut name = kind_label(b.kind).to_owned();
+                    if let Some(text) = b.text.as_deref().filter(|_| matches!(b.kind, Kind::Title | Kind::Text)) {
+                        let short: String = text.chars().take(24).collect();
+                        name = format!("{name}: {short}");
+                    }
+                    if ui.selectable_label(Some(i) == self.report_page.selected, name).clicked() {
+                        chosen = Some(i);
+                    }
+                }
+            });
+            if let Some(i) = chosen {
+                self.report_page.selected = Some(i);
+                self.report_page.chosen_on = Some(layout_hash(layout));
+            }
+        });
+        // The chosen block, named by its kind ("Thermal image block": not an image card's name).
+        if let Some(i) = self.report_page.selected
+            && let Some(b) = layout.blocks.get(i)
+        {
+            let title = format!("{} block", kind_label(b.kind));
+            let shown = card(ui, &title, hidden, false, |ui| {
+                if let Some(a) = self.block_controls(ui, i, b) {
+                    action = Some(a);
+                }
+            });
+            // Chosen on the page: its card scrolled into view.
+            if std::mem::take(&mut self.report_page.reveal)
+                && let Some(r) = shown
+            {
+                r.header_response.scroll_to_me(None);
+            }
+        }
+        card(ui, "Layout", hidden, false, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Reset").on_hover_text("The default layout (the one chosen with Make default, else the built-in one)").clicked() {
+                    action = Some(Action::Reset);
+                }
+                if ui
+                    .button("Make default")
+                    .on_hover_text(Self::hint("report.setDefault", "Use this layout for every file without one of its own"))
+                    .clicked()
+                {
+                    action = Some(Action::Default(true));
+                }
+                if self.session.has_default_report()
+                    && ui.button("Built-in default").on_hover_text("Files without a layout of their own get the built-in one again").clicked()
+                {
+                    action = Some(Action::Default(false));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Use template…").on_hover_text(Self::hint("report.loadTemplate", "Lay the page out from a template file")).clicked() {
+                    action = Some(Action::LoadTemplate);
+                }
+                if ui.button("Save template…").on_hover_text(Self::hint("report.saveTemplate", "Save this layout as a template file")).clicked() {
+                    action = Some(Action::SaveTemplate);
+                }
+            });
+        });
+        card(ui, "Notes on the report", hidden, false, |ui| {
+            // Set as typed: nothing waits in the pane to be lost when another file opens.
+            let mut notes = self.session.notes().unwrap_or("").to_owned();
+            let r = ui.add(
+                egui::TextEdit::multiline(&mut notes)
+                    .desired_rows(4)
+                    .desired_width(ui.available_width())
+                    .hint_text("About the image, for its report"),
+            );
+            if named(r, "Report notes").on_hover_text("Kept with the analysis").changed() {
+                action = Some(Action::Notes(notes));
+            }
+        });
+        action
+    }
+
+    /// The Report card: Save, and the paper.
+    fn paper_controls(&mut self, ui: &mut egui::Ui, layout: &Layout, action: &mut Option<Action>) {
+        let save = egui::Button::new(egui::RichText::new("Save report…").strong()).min_size(vec2(ui.available_width(), 28.0));
         let (px_w, px_h) = layout.pixels();
         let tip = format!("Save the page as a PDF, or as a PNG or JPEG picture ({px_w} × {px_h} pixels at {} dpi)", layout.dpi);
         if ui.add(save).on_hover_text(Self::hint("export.report", &tip)).clicked() {
-            action = Some(Action::Save);
+            *action = Some(Action::Save);
         }
         ui.add_space(4.0);
-        heading(ui, "Paper");
         ui.horizontal(|ui| {
             let r = egui::ComboBox::from_id_salt("report paper").selected_text(paper_label(layout.paper)).width(96.0).show_ui(ui, |ui| {
                 for p in [Paper::A4, Paper::Letter] {
                     if ui.selectable_label(layout.paper == p, paper_label(p)).clicked() && p != layout.paper {
-                        action = Some(Action::Paper(p, layout.orientation));
+                        *action = Some(Action::Paper(p, layout.orientation));
                     }
                 }
                 // Custom: the size it has now, to be changed below.
                 let (w, h) = layout.paper.portrait_mm();
                 let custom = matches!(layout.paper, Paper::Custom { .. });
                 if ui.selectable_label(custom, "Custom").clicked() && !custom {
-                    action = Some(Action::Paper(Paper::Custom { width: w, height: h }, layout.orientation));
+                    *action = Some(Action::Paper(Paper::Custom { width: w, height: h }, layout.orientation));
                 }
             });
             named(r.response, "Paper");
@@ -414,7 +588,7 @@ impl App {
                 ))
                 .clicked()
             {
-                action = Some(Action::Fit);
+                *action = Some(Action::Fit);
             }
         });
         if matches!(layout.paper, Paper::Custom { .. }) {
@@ -438,7 +612,7 @@ impl App {
                 && (w, h) != layout.size_mm()
             {
                 let (w, h) = if layout.orientation == Orientation::Landscape { (h, w) } else { (w, h) };
-                action = Some(Action::Paper(Paper::Custom { width: w, height: h }, layout.orientation));
+                *action = Some(Action::Paper(Paper::Custom { width: w, height: h }, layout.orientation));
             }
         }
         ui.horizontal(|ui| {
@@ -446,7 +620,7 @@ impl App {
                 if ui.radio(layout.orientation == o, label).on_hover_text(Self::hint("report.paper", "Report paper")).clicked()
                     && o != layout.orientation
                 {
-                    action = Some(Action::Paper(layout.paper, o));
+                    *action = Some(Action::Paper(layout.paper, o));
                 }
             }
         });
@@ -454,89 +628,15 @@ impl App {
             let mut dpi = layout.dpi;
             let r = ui.add(egui::DragValue::new(&mut dpi).range(report::MIN_DPI..=report::MAX_DPI).speed(1.0).suffix(" dpi"));
             if named(r, "Resolution").on_hover_text(Self::hint("report.dpi", "The saved picture's resolution")).changed() {
-                action = Some(Action::Dpi(dpi));
+                *action = Some(Action::Dpi(dpi));
             }
             ui.label("Text size");
             let mut pct = (layout.text_scale * 100.0).round();
             let r = ui.add(egui::DragValue::new(&mut pct).range(25.0..=400.0).speed(1.0).suffix(" %"));
             if named(r, "Page text size").on_hover_text(Self::hint("report.textScale", "Every block's text larger or smaller")).changed() {
-                action = Some(Action::TextScale(None, pct / 100.0));
+                *action = Some(Action::TextScale(None, pct / 100.0));
             }
         });
-
-        heading(ui, "Layout");
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Reset").on_hover_text("The default layout (the one chosen with Make default, else the built-in one)").clicked() {
-                action = Some(Action::Reset);
-            }
-            if ui
-                .button("Make default")
-                .on_hover_text(Self::hint("report.setDefault", "Use this layout for every file without one of its own"))
-                .clicked()
-            {
-                action = Some(Action::Default(true));
-            }
-            if self.session.has_default_report()
-                && ui.button("Built-in default").on_hover_text("Files without a layout of their own get the built-in one again").clicked()
-            {
-                action = Some(Action::Default(false));
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Use template…").on_hover_text(Self::hint("report.loadTemplate", "Lay the page out from a template file")).clicked() {
-                action = Some(Action::LoadTemplate);
-            }
-            if ui.button("Save template…").on_hover_text(Self::hint("report.saveTemplate", "Save this layout as a template file")).clicked() {
-                action = Some(Action::SaveTemplate);
-            }
-        });
-
-        if let Some(i) = self.report_page.selected
-            && let Some(b) = layout.blocks.get(i)
-        {
-            heading(ui, kind_label(b.kind));
-            if let Some(a) = self.block_controls(ui, i, b) {
-                action = Some(a);
-            }
-        }
-
-        heading(ui, "Blocks");
-        ui.label(egui::RichText::new("Click one on the page or here; drag it to move it, its corner to resize it.").color(t.muted).size(11.0));
-        let r = egui::ComboBox::from_id_salt("report add").selected_text("Add a block…").width(SIDE - 16.0).height(420.0).show_ui(ui, |ui| {
-            for k in Kind::ALL {
-                if ui.selectable_label(false, kind_label(k)).clicked() {
-                    action = Some(Action::Add(k));
-                }
-            }
-        });
-        named(r.response, "Add a block");
-        // In a box of its own, so a long list doesn't push the rest out of sight.
-        let mut chosen = None;
-        egui::ScrollArea::vertical().id_salt("report blocks").max_height(150.0).show(ui, |ui| {
-            ui.set_width(SIDE - 16.0);
-            for (i, b) in layout.blocks.iter().enumerate() {
-                let mut name = kind_label(b.kind).to_owned();
-                if let Some(text) = b.text.as_deref().filter(|_| matches!(b.kind, Kind::Title | Kind::Text)) {
-                    let short: String = text.chars().take(24).collect();
-                    name = format!("{name}: {short}");
-                }
-                if ui.selectable_label(Some(i) == self.report_page.selected, name).clicked() {
-                    chosen = Some(i);
-                }
-            }
-        });
-        if let Some(i) = chosen {
-            self.report_page.selected = Some(i);
-        }
-
-        heading(ui, "Notes");
-        // Set as typed: nothing waits in the window to be lost when another file opens.
-        let mut notes = self.session.notes().unwrap_or("").to_owned();
-        let r = ui.add(egui::TextEdit::multiline(&mut notes).desired_rows(4).desired_width(SIDE - 16.0).hint_text("About the image, for its report"));
-        if named(r, "Report notes").on_hover_text("Kept with the analysis").changed() {
-            action = Some(Action::Notes(notes));
-        }
-        action
     }
 
     /// The chosen block's place and size, and its own options.
@@ -567,7 +667,7 @@ impl App {
                     _ => b.text.clone().unwrap_or_default(),
                 };
                 let hint = if b.kind == Kind::Title { "The file's name and date" } else { "Text on the page" };
-                let r = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).desired_width(SIDE - 16.0).hint_text(hint));
+                let r = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).desired_width(ui.available_width()).hint_text(hint));
                 let r = named(r, if b.kind == Kind::Title { "Title text" } else { "Block text" });
                 // Set as typed; a text block only with text (it holds some).
                 if r.changed() && !(b.kind == Kind::Text && text.trim().is_empty()) {
@@ -611,7 +711,7 @@ impl App {
                         |(_, l)| l.clone(),
                     ),
                 };
-                let r = egui::ComboBox::from_id_salt("report measurement").selected_text(shown).width(SIDE - 16.0).show_ui(ui, |ui| {
+                let r = egui::ComboBox::from_id_salt("report measurement").selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
                     if ui.selectable_label(b.measurement.is_none(), none).clicked() {
                         action = Some(Action::Measurement(i, None));
                     }
@@ -700,6 +800,7 @@ impl App {
                 layout.blocks.push(new_block(k, page));
                 if self.run("report.set", &json!({ "layout": layout.to_json() })) {
                     self.report_page.selected = Some(layout.blocks.len() - 1);
+                    self.report_page.reveal = true;
                 }
             }
             Action::Front(i) => {
@@ -724,6 +825,10 @@ impl App {
                 self.run("report.set", &json!({ "layout": Value::Null }));
             }
             Action::Default(on) => {
+                // Back to the built-in default: a file without a layout of its own shows another page.
+                if !on {
+                    self.report_page.selected = None;
+                }
                 self.run("report.setDefault", &json!({ "on": on }));
             }
             Action::LoadTemplate => {
@@ -842,6 +947,17 @@ enum Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_moved_by_the_keys_moves_exactly_and_stays_on_the_page() {
+        let page = (210.0, 297.0);
+        assert_eq!(nudged([10.1, 20.1, 30.0, 40.0], vec2(1.0, 0.0), page), [11.1, 20.1, 30.0, 40.0]);
+        assert_eq!(nudged([10.1, 20.1, 30.0, 40.0], vec2(0.0, -10.0), page), [10.1, 10.1, 30.0, 40.0]);
+        assert_eq!(nudged([175.0, 0.5, 30.0, 40.0], vec2(10.0, -10.0), page), [180.0, 0.0, 30.0, 40.0]);
+        // Never -0; a block partly off the page isn't pulled across by a key moving it the other way.
+        assert!(nudged([0.998, 5.0, 30.0, 40.0], vec2(-1.0, 0.0), page)[0].is_sign_positive());
+        assert_eq!(nudged([200.0, 5.0, 30.0, 40.0], vec2(0.0, 1.0), page), [200.0, 6.0, 30.0, 40.0]);
+    }
 
     #[test]
     fn a_dragged_block_stays_on_the_page_and_snaps() {

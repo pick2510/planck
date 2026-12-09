@@ -14,7 +14,7 @@ A **report page** is one page of the open thermogram, laid out on A4, US Letter 
 
 Each of these is a **block** placed and sized freely on the page.
 
-The engine draws the page in software, with the same code everywhere, so `planck-cli report`, the MCP server's `report` tool and the viewer's report window give the same pixels. A page takes well under a second.
+The engine draws the page in software, with the same code everywhere, so `planck-cli report`, the MCP server's `report` tool and the viewer's Report tab give the same pixels. A page takes well under a second.
 
 The page is drawn from what is open: the readings, the parameters as set, the view's palette, range, colours, transparency, isotherm, edges and smoothing, the photo alignment shown (with automatic alignment on, a saved page that shows the alignment, an overlay or edges, waits for the fit, so the viewer, `planck-cli` and MCP place the thermal image the same; the viewer's preview may show the stored alignment until its fit is done), the unit shown, and the analysis's notes. It is therefore reproducible: the same thermogram (under the same file name) with the same saved analysis, and no changes made since it was saved, shown in the same unit (°C, °F or K), with the same edges and smoothing, the same parameter uncertainties assumed and, when the analysis has no `report`, the same default layout, gives the same page. The analysis keeps none of these: the unit and the default layout are the viewer's preferences, edges and smoothing are how it is viewed, and the uncertainties are set for the session (`planck-cli` and MCP start with no edges, no smoothing and the built-in layout). The provenance block also says where the analysis is kept and which planck drew the page, so a page from another place or another planck version differs there.
 
@@ -141,15 +141,14 @@ A template file holds a layout to use on other images. It has the layout's keys 
 
 ## In the viewer
 
-**Export › Report…** opens the report window: the page as it will be saved, and beside it:
-- **Save report…**: PDF (preselected), PNG or JPEG (in a browser, a download);
-- **Paper**: A4, US Letter or Custom (its width and height, set when let go), *Fit to blocks*, portrait or landscape, the resolution and the page's text size;
-- **Layout**: *Reset* to the default layout, *Make default*, *Built-in default*, *Use template…* and *Save template…* (in a browser, the page's picker and a download);
-- the chosen block: its place and size in millimetres, a title's or text's text, whether the thermal image names its measurements, the measurement a profile or histogram shows, its text size; *To front*, *Remove*;
+**Export › Report…** (or `ui.report`) opens the report as a tab beside the thermal image: **Thermal image** and **Report** over the picture, the Report tab closed by its × (or a middle click, `ui.closeReport`), which leaves the thermal image without tabs. The report's tab stays open from file to file, showing each one's page. Showing it stops a drawing begun on the picture (its keys are the page's then) and shows the inspector if it was hidden, as the report's settings are there. The Report tab shows the page as it will be saved, and the inspector beside it holds the report's cards, before the image's (the palette, range and parameters change the page too):
+- **Report**: *Save report…* (PDF, preselected, PNG or JPEG; in a browser, a download); the paper: A4, US Letter or Custom (its width and height, set when let go), *Fit to blocks*, portrait or landscape, the resolution and the page's text size;
 - **Blocks**: *Add a block…*, and the blocks, to choose one;
-- **Notes**, set as typed.
+- the chosen block (*Thermal image block*, …): its place and size in millimetres, a title's or text's text, whether the thermal image names its measurements, the measurement a profile or histogram shows, its text size; *To front*, *Remove*. Chosen on the page, its card scrolls into view;
+- **Layout**: *Reset* to the default layout, *Make default*, *Built-in default*, *Use template…* and *Save template…* (in a browser, the page's picker and a download);
+- **Notes on the report**, set as typed.
 
-On the page, a click chooses a block, dragging it moves it and dragging its corner's handle resizes it, in steps of 0.5 mm and kept on the page. Each change, typing included, is one of the commands above as it is made, so nothing waits in the window: it is kept with the analysis at once, and undone as the analysis's other changes are (by reverting it). The page shown is drawn again whenever what it shows changes, however that happened.
+On the page, a click chooses a block, dragging it moves it and dragging its corner's handle resizes it, in steps of 0.5 mm and kept on the page. The arrow keys move the chosen block 1 mm (10 mm with Shift; with no block chosen they go through the folder, as on the thermal image), Delete or Backspace removes it, and Esc lets it go. Choosing a measuring tool (Line, Polyline, Polygon, the magic wand) shows the thermal image again, to draw on. Each change, typing included, is one of the commands above as it is made, so nothing waits in the pane: it is kept with the analysis at once, and undone as the analysis's other changes are (by reverting it). The page shown is drawn again whenever what it shows changes, however that happened.
 
 ## Drawing
 
