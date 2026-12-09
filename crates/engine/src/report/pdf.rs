@@ -339,7 +339,8 @@ impl Surface for Page {
             self.clip_at.is_none_or(|c| {
                 let font = f.font(g.fallback);
                 let advance = font.h_advance_unscaled(GlyphId(g.id)) / font.units_per_em().unwrap_or(1000.0) * size;
-                let (left, right) = (x + g.x, x + g.x + advance.max(0.0));
+                // Half an em more each side: some glyphs' ink reaches past their advance (Hack's up to 0.47 em).
+                let (left, right) = (x + g.x - size * 0.5, x + g.x + advance.max(0.0) + size * 0.5);
                 // The em's height above the baseline and a third of it below, more than any glyph here reaches.
                 let (top, bottom) = (y - size * 1.2, y + size * 0.4);
                 left < c.right() && right > c.x && top < c.bottom() && bottom > c.y
