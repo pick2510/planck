@@ -4627,3 +4627,62 @@ fn a_wand_command_refused_changes_neither_tolerance_nor_tool() {
     assert_ne!(field(&h), before, "taken when all of it is good");
     assert_eq!(h.state().tool(), "wand");
 }
+
+#[test]
+fn on_the_report_tab_the_pane_adds_blocks_by_a_click_or_dropped_on_the_page() {
+    use planck_engine::report::Kind;
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    h.set_size(egui::vec2(1200.0, 1000.0));
+    settle(&mut h);
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    // The page's blocks in place of the picture's tools.
+    assert!(h.query_by_role_and_label(Role::Button, "Spot tool").is_none());
+    assert!(h.get_by_role_and_label(Role::Button, "Select tool").rect().right() <= TOOL_PANE);
+    let layout = |h: &Harness<'_, App>| h.state().session().report_layout().unwrap();
+    let n = layout(&h).blocks.len();
+    // A click adds one where a new block goes; it is chosen.
+    h.get_by_role_and_label(Role::Button, "Add block: Title").click();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n + 1, "{}", h.state().session().status);
+    assert_eq!(layout(&h).blocks.last().unwrap().kind, Kind::Title);
+    assert!(h.query_by_label("Title block").is_some());
+    // The group's others in its flyout; the one added is what the slot shows next.
+    h.get_by_role_and_label(Role::Button, "Add block: Thermal image").click_secondary();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::MenuItemRadio, "Photo").click();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.last().unwrap().kind, Kind::Photo);
+    assert!(h.query_by_role_and_label(Role::Button, "Add block: Thermal image").is_none());
+    // Dragged onto the page: its top left corner where it is let go.
+    let page = h.get_by_label("Report page").rect();
+    let (pw, ph) = layout(&h).size_mm();
+    let scale = page.width() / pw;
+    let slot = h.get_by_role_and_label(Role::Button, "Add block: Photo").rect().center();
+    let to = page.min + egui::vec2(20.0, 40.0) * scale;
+    drag(&mut h, slot, to);
+    let l = layout(&h);
+    assert_eq!(l.blocks.len(), n + 3, "{}", h.state().session().status);
+    let b = l.blocks.last().unwrap();
+    assert_eq!(b.kind, Kind::Photo);
+    assert!((b.at[0] - 20.0).abs() <= 0.5 && (b.at[1] - 40.0).abs() <= 0.5, "{:?}", b.at);
+    // Near the page's corner: kept on the page.
+    drag(&mut h, slot, page.max - egui::vec2(2.0, 2.0));
+    let b = layout(&h).blocks.last().unwrap().clone();
+    assert_eq!(layout(&h).blocks.len(), n + 4);
+    assert!(b.at[0] + b.at[2] <= pw + 0.01 && b.at[1] + b.at[3] <= ph + 0.01, "{:?}", b.at);
+    // Let go off the page: nothing is added.
+    drag(&mut h, slot, egui::pos2(slot.x, slot.y + 200.0));
+    assert_eq!(layout(&h).blocks.len(), n + 4);
+    // The last group: the file's source.
+    h.get_by_role_and_label(Role::Button, "Add block: Parameters").click_secondary();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::MenuItemRadio, "Source").click();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.last().unwrap().kind, Kind::Provenance);
+    // The thermal image's tab: its tools again.
+    h.get_by_role_and_label(Role::Tab, "Thermal image").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Spot tool").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Add block: Title").is_none());
+}
