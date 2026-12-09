@@ -1,0 +1,6 @@
+- The report is a tab beside the thermal image (Thermal image | Report over the picture; Export › Report… and
+  `ui.report` open it, its × or a middle click closes it, as `ui.closeReport` does), its settings in the inspector as cards before the image's: Report (Save report… and the
+  paper), Blocks, the chosen block, Layout and Notes on the report. A block chosen on the page has its card scrolled
+  into view; the arrow keys move it 1 mm (10 mm with Shift), Delete removes it, Esc lets it go. Choosing a measuring
+  tool shows the thermal image again. Changed defaults: Export › Report… opens a Report tab with its settings in the
+  inspector, instead of a floating window; Esc on it lets the chosen block go instead of closing it.

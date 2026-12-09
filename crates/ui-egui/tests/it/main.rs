@@ -3547,6 +3547,8 @@ fn the_report_window_moves_adds_and_removes_blocks_and_keeps_a_default_page() {
     let dir = temp_dir("report-window");
     let prefs = dir.join("prefs.json");
     let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), prefs: Some(prefs.clone()), ..Start::default() });
+    // Tall enough for the inspector's report cards and the image's below them.
+    h.set_size(egui::vec2(1200.0, 2000.0));
     settle(&mut h);
     h.get_by_role_and_label(Role::Tab, "Export").click();
     h.run_steps(2);
@@ -3614,10 +3616,94 @@ fn the_report_window_moves_adds_and_removes_blocks_and_keeps_a_default_page() {
     h.get_by_role_and_label(Role::Button, "Built-in default").click();
     h.run_steps(2);
     assert_eq!(planck_engine::Prefs::load(&prefs).report_template, Some(None));
-    // Esc closes the window.
+    // Esc lets the chosen block go; the tab stays.
+    // (Chosen on the page: the title, the built-in page's first block.)
+    let page = h.get_by_label("Report page").rect();
+    let [x, y, w, h0] = h.state().session().report_layout().unwrap().blocks[0].at;
+    click_at(&mut h, page.min + egui::vec2(x + w / 2.0, y + h0 / 2.0) * (page.width() / pw));
+    h.run_steps(2);
+    assert!(h.query_by_label("To front").is_some());
     h.key_press(Key::Escape);
     h.run_steps(2);
+    assert!(h.query_by_label("To front").is_none());
+    assert!(h.query_by_label("Report page").is_some());
+    // The thermal image's tab shows the picture again.
+    h.get_by_role_and_label(Role::Tab, "Thermal image").click();
+    h.run_steps(2);
     assert!(h.query_by_label("Report page").is_none());
+}
+
+#[test]
+fn the_report_is_a_tab_beside_the_thermal_image_laid_out_in_the_inspector_and_moved_by_the_keys() {
+    // No file: no tabs.
+    let mut h = harness(Start::default());
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Tab, "Report").is_none());
+    // A folder of two thermograms, so the arrows have somewhere to go.
+    let dir = temp_dir("report-tab");
+    std::fs::copy(testfile("flir_c2.jpg"), dir.join("a.jpg")).unwrap();
+    std::fs::copy(testfile("flir_c2.jpg"), dir.join("b.jpg")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.jpg")), ..Start::default() });
+    h.set_size(egui::vec2(1200.0, 2000.0));
+    settle(&mut h);
+    let shown = |h: &Harness<'_, App>| h.state().session().doc().unwrap().path.file_name().unwrap().to_owned();
+    assert!(h.query_by_label("Report page").is_none());
+    assert!(h.query_by_label("Blocks").is_none(), "the report's cards only on its tab");
+    // No tabs until the report is opened.
+    assert!(h.query_by_role_and_label(Role::Tab, "Thermal image").is_none());
+    // Opened: its tab, the page, and the report's cards in the inspector, the image's below them.
+    h.get_by_role_and_label(Role::Tab, "Export").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Report…").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Report page").is_some());
+    for card in ["Report", "Blocks", "Layout", "Notes on the report", "Image"] {
+        assert!(h.query_all_by_label(card).count() > 0, "the {card} card");
+    }
+    // A block chosen on the page: its card; the arrows move it (not to the folder's next file), Shift by 10 mm.
+    let page = h.get_by_label("Report page").rect();
+    let layout = |h: &Harness<'_, App>| h.state().session().report_layout().unwrap();
+    let (pw, _) = layout(&h).size_mm();
+    let [x, y, w, h0] = layout(&h).blocks[0].at;
+    click_at(&mut h, page.min + egui::vec2(x + w / 2.0, y + h0 / 2.0) * (page.width() / pw));
+    h.run_steps(2);
+    assert!(h.query_by_label("Title block").is_some(), "{:?}", h.state().session().status);
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::ArrowDown);
+    h.run_steps(2);
+    let [x2, y2, _, _] = layout(&h).blocks[0].at;
+    assert!((x2 - x - 1.0).abs() < 0.01 && (y2 - y - 10.0).abs() < 0.01, "{:?} → {:?}", [x, y], [x2, y2]);
+    assert_eq!(shown(&h), "a.jpg");
+    // Delete removes it; with none chosen, the arrows go through the folder again.
+    let count = layout(&h).blocks.len();
+    h.key_press(Key::Delete);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), count - 1);
+    // (Saved first: with changes not saved, the viewer would ask before leaving the file.)
+    h.state_mut().command("analysis.save", &serde_json::Value::Null).unwrap();
+    h.key_press(Key::ArrowRight);
+    settle(&mut h);
+    assert_eq!(shown(&h), "b.jpg");
+    // A measuring tool draws on the thermal image: its tab comes back, the report's stays.
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(2);
+    h.state_mut().command("ui.drawLine", &serde_json::Value::Null).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("Report page").is_none());
+    assert!(h.query_by_label("Blocks").is_none());
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    // Its tab again, then closed by its ×: no tabs.
+    h.get_by_role_and_label(Role::Tab, "Report").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Report page").is_some());
+    h.get_by_role_and_label(Role::Button, "Close the report").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Report page").is_none());
+    assert!(h.query_by_role_and_label(Role::Tab, "Report").is_none());
+    assert!(h.query_by_role_and_label(Role::Tab, "Thermal image").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -3634,23 +3720,12 @@ fn the_report_windows_typing_is_set_at_once_and_never_written_back_over_an_analy
         s.save_analysis(Some(&other), false).unwrap();
     }
     let mut h = harness(Start { file: Some(file.clone()), ..Start::default() });
+    // Tall enough for the inspector's report cards and the image's below them.
+    h.set_size(egui::vec2(1200.0, 2000.0));
     settle(&mut h);
     h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
     h.run_steps(4);
     // Notes typed are set as typed.
-    // (Below the paper's and the layout's controls: the wheel over them scrolls them into view.)
-    let over = h.get_by_role_and_label(Role::Button, "Make default").rect().center();
-    for _ in 0..6 {
-        h.event(egui::Event::PointerMoved(over));
-        h.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -120.0),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-            modifiers: egui::Modifiers::NONE,
-        });
-        h.run_steps(2);
-    }
     h.get_by_label("Report notes").click();
     h.run_steps(1);
     h.get_by_label("Report notes").type_text("Damp corner");
@@ -3676,8 +3751,12 @@ fn the_report_windows_typing_is_set_at_once_and_never_written_back_over_an_analy
     // A title typed, then To front: the title stays.
     h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
     h.run_steps(4);
-    h.get_by_label("Title").click();
-    h.run_steps(2);
+    // Chosen on the page (the built-in page's first block): its card comes into view.
+    let page = h.get_by_label("Report page").rect();
+    let [x, y, w, h0] = h.state().session().report_layout().unwrap().blocks[0].at;
+    let pw = h.state().session().report_layout().unwrap().size_mm().0;
+    click_at(&mut h, page.min + egui::vec2(x + w / 2.0, y + h0 / 2.0) * (page.width() / pw));
+    h.run_steps(3);
     h.get_by_label("Title text").click();
     h.run_steps(1);
     h.get_by_label("Title text").type_text("Survey");
@@ -3738,6 +3817,8 @@ fn the_report_windows_measurement_choices_suit_the_block_and_tell_same_names_apa
     let path = dir.join("c.jpg");
     std::fs::write(&path, b.jpeg()).unwrap();
     let mut h = harness(Start { file: Some(path), ..Start::default() });
+    // Tall enough for the inspector's report cards and the image's below them.
+    h.set_size(egui::vec2(1200.0, 2000.0));
     settle(&mut h);
     let added = h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "2,25;35,25", "name": "Edge" }] }));
     let blocks = json!([{ "kind": "profile", "at": [10, 10, 90, 60] }, { "kind": "histogram", "at": [10, 80, 90, 60] }]);
@@ -3752,8 +3833,8 @@ fn the_report_windows_measurement_choices_suit_the_block_and_tell_same_names_apa
     h.get_by_label("The profile's measurement").click();
     h.run_steps(2);
     assert!(h.query_by_label("Sp1 (#1)").is_none() && h.query_by_label("Sp1 (#2)").is_none(), "spots are no profile");
-    // (The popup's: the last of the nodes so named, over the inspector's list.)
-    h.get_all_by_label("Edge").last().unwrap().click();
+    // (The popup's item, a button; the inspector's list below names it too.)
+    h.get_by_role_and_label(Role::Button, "Edge").click();
     h.run_steps(2);
     assert_eq!(h.state().session().report_layout().unwrap().blocks[0].measurement, Some(Target::Name("Edge".to_owned())));
     // The histogram: every measurement; the two named alike told apart, kept by place.

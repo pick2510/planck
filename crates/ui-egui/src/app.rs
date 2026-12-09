@@ -177,7 +177,7 @@ pub struct App {
     picture_format: ExportFormat,
     /// The report's format last chosen.
     report_format: ExportFormat,
-    /// The report window (Export › Report).
+    /// The Report tab (Export › Report, `ui.report`).
     report_page: report_page::ReportPage,
     /// Where the picture was shown in the last frame (between the ribbon, the inspector and the status bar).
     canvas_rect: Option<Rect>,
@@ -510,7 +510,13 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ui_cmd("ui.uncertainties", "Show the parameters' uncertainties, to give them (each temperature then shows ±)", None, ""),
     ui_cmd("ui.shortcuts", "Keyboard shortcuts", Some("F1"), ""),
     ui_cmd("ui.about", "About planck", None, ""),
-    ui_cmd("ui.report", "Report: lay out the file's report page and save it", None, "on?: bool (default: toggle)"),
+    ui_cmd(
+        "ui.report",
+        "Report: show the report tab (opened if closed), to lay out the file's report page and save it; off: the thermal image's",
+        None,
+        "on?: bool (default: toggle)",
+    ),
+    ui_cmd("ui.closeReport", "Close the report tab", None, ""),
     ui_cmd("ui.quit", "Quit", None, ""),
 ];
 
@@ -817,6 +823,8 @@ impl App {
                 if self.drawing.as_ref().is_some_and(|d| d.kind == kind) {
                     self.cancel_drawing();
                 } else {
+                    // Drawn on the thermal image: its tab shows.
+                    self.toggle_report(Some(false));
                     self.session.status = self.start_drawing(kind);
                 }
                 Ok(String::new())
@@ -837,6 +845,7 @@ impl App {
                 }
                 if on {
                     self.cancel_drawing();
+                    self.toggle_report(Some(false));
                     self.session.status = format!(
                         "Click on the image: the pixels connected to it within ±{} K are added as a polygon (Esc stops)",
                         self.wand_tolerance
@@ -882,6 +891,10 @@ impl App {
             }
             "ui.about" => {
                 self.show_about = true;
+                Ok(String::new())
+            }
+            "ui.closeReport" => {
+                self.close_report();
                 Ok(String::new())
             }
             "ui.report" => {
@@ -1787,6 +1800,7 @@ impl App {
         self.status_bar(root);
         // Above the status bar, the window's full width.
         self.strip(root);
+        self.report_follow();
         if self.session.doc().is_some() && self.inspector {
             // At most half the window, so the picture keeps room however narrow it gets.
             let width = root.available_width();
@@ -1802,7 +1816,6 @@ impl App {
         }
         self.windows(&ctx);
         self.profile_window(&ctx);
-        self.report_window(&ctx);
         // Closed by the window's close button or the system: what is still to be saved goes first.
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.hold(Leave::Quit) {
@@ -1815,10 +1828,36 @@ impl App {
             self.save_before_closing();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas)).show(root, |ui| self.canvas(ui));
+        // The thermal image or the report, as tabs over it.
+        if self.session.doc().is_some() && self.report_page.tab {
+            egui::Panel::top("view tabs")
+                .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin { left: 6, right: 8, top: 4, bottom: 0 }))
+                .show(root, |ui| self.view_tabs(ui));
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(t.canvas))
+            .show(root, |ui| if self.report_page.open && self.session.doc().is_some() { self.report_tab(ui) } else { self.canvas(ui) });
         // egui drops focus when Esc is pressed before the next frame's input handling sees it; remember whether a
         // field or popup had the keyboard, so that Esc only leaves the field and does not also stop a search.
         self.keyboard_busy = ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(&ctx);
+    }
+
+    /// The tabs over the picture: the thermal image, or its report page (`ui.report`).
+    fn view_tabs(&mut self, ui: &mut egui::Ui) {
+        let t = theme::tokens(ui.ctx());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+            let r = crate::widgets::tab(ui, "Thermal image", !self.report_page.open, t.canvas).on_hover_text("The thermogram");
+            if r.clicked() && self.report_page.open {
+                self.run_ui("ui.report", &json!({ "on": false }));
+            }
+            let (r, closed) = crate::widgets::closable_tab(ui, "Report", self.report_page.open, t.canvas, "Close the report");
+            if closed {
+                self.run_ui("ui.closeReport", &Value::Null);
+            } else if r.clicked() && !self.report_page.open {
+                self.run_ui("ui.report", &json!({ "on": true }));
+            }
+        });
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
@@ -1886,14 +1925,16 @@ impl App {
         {
             self.run_ui(id, &Value::Null);
         }
+        // On the Report tab with a block chosen, the arrows move it (`report_keys`), not through the folder.
+        let arrows_taken = self.report_has_arrows();
         let keys = ctx.input(|i| {
             let k = |key| i.key_pressed(key);
             [
                 i.modifiers.command && k(egui::Key::O),
                 i.modifiers.command && !i.modifiers.shift && k(egui::Key::S),
                 i.modifiers.command && i.modifiers.shift && k(egui::Key::S),
-                k(egui::Key::ArrowLeft) || k(egui::Key::PageUp),
-                k(egui::Key::ArrowRight) || k(egui::Key::PageDown),
+                (k(egui::Key::ArrowLeft) && !arrows_taken) || k(egui::Key::PageUp),
+                (k(egui::Key::ArrowRight) && !arrows_taken) || k(egui::Key::PageDown),
                 k(egui::Key::F),
                 k(egui::Key::T),
                 k(egui::Key::O) && !i.modifiers.command,
@@ -1930,8 +1971,8 @@ impl App {
             self.export_choice = None;
         } else if escape && !self.keyboard_busy && self.profile.is_some() {
             self.profile = None;
-        } else if escape && !self.keyboard_busy && self.report_page.open {
-            self.run_ui("ui.report", &json!({ "on": false }));
+        } else if escape && !self.keyboard_busy && self.report_page.open && self.report_page_selected() {
+            self.report_deselect();
         } else if escape && !self.keyboard_busy && self.session.searching().is_some() {
             self.run("file.stopSearch", &Value::Null);
         }

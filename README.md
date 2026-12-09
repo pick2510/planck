@@ -138,7 +138,7 @@ file, and hovering it says why).*
   photo, the colour bar, the measurements' table, differences, formulas, a profile, a histogram, the parameters and
   where they come from, the file's provenance (with its SHA-256) and notes, each block placed freely; the layout and
   the notes are kept with the analysis, and layouts in template files (`planck-cli report`, commands `export.report`,
-  `report.set`, `notes.set`; [docs/report.md](docs/report.md)). In the viewer, Export › Report… shows the page:
+  `report.set`, `notes.set`; [docs/report.md](docs/report.md)). In the viewer, the Report tab beside the thermal image shows the page, laid out in the inspector:
   blocks are moved and resized on it with the pointer, added and removed, and a layout can be made the default
 - **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, a report page, check alignment,
   profiles along lines, and run any of the viewer's actions by id
