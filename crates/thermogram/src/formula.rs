@@ -161,7 +161,8 @@ pub enum Param {
 }
 
 impl Param {
-    /// One of the inside climate's (added in planck 0.3, so a formula saved before may carry its name).
+    /// One of the inside climate's (added in planck 0.3, `outsideAir` in 0.4, so a formula saved before may carry its
+    /// name).
     pub fn is_climate(self) -> bool {
         matches!(self, Param::InsideAir | Param::InsideHumidity | Param::DewPoint | Param::OutsideAir)
     }

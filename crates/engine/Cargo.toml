@@ -16,6 +16,9 @@ image.workspace = true
 tiny-skia.workspace = true
 ab_glyph.workspace = true
 epaint_default_fonts.workspace = true
+pdf-writer.workspace = true
+subsetter.workspace = true
+sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -23,7 +26,6 @@ libc.workspace = true
 [dev-dependencies]
 # For the reading crate's synthetic test files (tests/it/fixture.rs there).
 image.workspace = true
-sha2.workspace = true
 
 [lints]
 workspace = true

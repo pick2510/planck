@@ -337,8 +337,8 @@ Rules that the grammar does not express:
   identifier (`Box 1`, `Pipe - in`) is written in quotes.
 - The parameters' names are those above: the file's and the inside climate's. A new formula can't be named as a
   parameter. A saved formula refers to measurements, formulas and parameters by place, so it reads back whatever they
-  are named. One saved with `insideAir`, `insideHumidity`, `dewPoint` or `outsideAir` as its name (by planck 0.2 or
-  earlier, before these were parameters) keeps it, and other formulas show it in quotes (`"dewPoint"`), as typed text must too;
+  are named. One saved with `insideAir`, `insideHumidity` or `dewPoint` as its name (by planck 0.2 or earlier), or
+  with `outsideAir` (by planck 0.3 or earlier), before these were parameters, keeps it, and other formulas show it in quotes (`"dewPoint"`), as typed text must too;
   saved with an older parameter's name (`air`), it is refused, as it always was.
   A *measurement* so named is likewise written in quotes: bare, the name is the parameter.
 - At most 1000 tokens (numbers, names, operators, brackets, commas: a count that is the same however the formula is

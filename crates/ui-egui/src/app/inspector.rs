@@ -18,7 +18,13 @@ use crate::theme;
 
 /// A card: a collapsible section, open at first; `open` opens it (something in it was asked for). A card hidden
 /// on the View tab is left out, unless something in it was asked for.
-fn card<R>(ui: &mut egui::Ui, title: &str, hidden: &[Card], open: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<egui::CollapsingResponse<R>> {
+pub(super) fn card<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    hidden: &[Card],
+    open: bool,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<egui::CollapsingResponse<R>> {
     if !open && hidden.iter().any(|c| c.label() == title) {
         return None;
     }
@@ -50,6 +56,10 @@ impl App {
         let params_menu = self.values_menu(Place::Parameters);
         let mut chosen: Option<values::Chosen> = None;
         self.follow_formulas();
+        // On the Report tab, the report's cards first; the image's follow, as they change the page too.
+        if self.report_page.open {
+            self.report_cards(ui, hidden);
+        }
         let Some(doc) = self.session.doc() else { return };
         let t = &doc.t;
         let mut scale_change = None;

@@ -6,6 +6,8 @@
 
 mod blocks;
 pub mod draw;
+pub mod pdf;
+pub mod raster;
 
 use std::path::Path;
 
@@ -20,28 +22,62 @@ pub const MAX_BLOCKS: usize = 100;
 pub const MAX_TEXT: usize = 10_000;
 /// The largest template file read.
 const MAX_TEMPLATE: u64 = 1 << 20;
+/// The largest default layout, bytes of JSON (the viewer's settings hold at most 64 KiB in all).
+const MAX_DEFAULT: usize = 32 * 1024;
 /// A template file's mark, and the version of its layout.
 const TEMPLATE_MARK: &str = "planckReport";
 pub const TEMPLATE_SUFFIX: &str = ".planck-report.json";
 
 /// The paper a page is laid out on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Paper {
     #[default]
     A4,
     Letter,
+    /// Any size, millimetres ([`MIN_PAPER`] to [`MAX_PAPER`] a side): as given upright, its sides swapped
+    /// landscape.
+    Custom {
+        width: f32,
+        height: f32,
+    },
 }
 
+/// A custom paper's shortest and longest side, millimetres.
+pub const MIN_PAPER: f32 = 10.0;
+pub const MAX_PAPER: f32 = 1000.0;
+/// The resolutions a page is saved at, dots per inch, and the default.
+pub const MIN_DPI: u32 = 72;
+pub const MAX_DPI: u32 = 600;
+pub const DPI: u32 = 300;
+/// The most pixels a saved page has (a page that large at its dpi is refused).
+pub const MAX_PIXELS: f64 = 64e6;
+/// A text size factor's range (the page's, a block's).
+pub const MIN_TEXT_SCALE: f32 = 0.25;
+pub const MAX_TEXT_SCALE: f32 = 4.0;
+
 impl Paper {
+    /// `a4`, `letter` or `custom`.
     pub fn id(self) -> &'static str {
         match self {
             Paper::A4 => "a4",
             Paper::Letter => "letter",
+            Paper::Custom { .. } => "custom",
         }
     }
 
+    /// A paper named (`a4`, `letter`).
     pub fn parse(s: &str) -> Option<Paper> {
         [Paper::A4, Paper::Letter].into_iter().find(|p| p.id().eq_ignore_ascii_case(s))
+    }
+
+    /// A custom paper, if both sides are within [`MIN_PAPER`] and [`MAX_PAPER`].
+    pub fn custom(width: f32, height: f32) -> Result<Paper, String> {
+        let ok = |v: f32| (MIN_PAPER..=MAX_PAPER).contains(&v);
+        if ok(width) && ok(height) {
+            Ok(Paper::Custom { width: (width * 10.0).round() / 10.0, height: (height * 10.0).round() / 10.0 })
+        } else {
+            Err(format!("a custom paper's sides are {MIN_PAPER} to {MAX_PAPER} mm, not {width} × {height}"))
+        }
     }
 
     /// Its width and height upright, millimetres.
@@ -49,6 +85,34 @@ impl Paper {
         match self {
             Paper::A4 => (210.0, 297.0),
             Paper::Letter => (215.9, 279.4),
+            Paper::Custom { width, height } => (width, height),
+        }
+    }
+
+    /// As a layout saves it: its name, or `{width, height}`.
+    fn to_json(self) -> Value {
+        match self {
+            Paper::Custom { width, height } => json!({ "width": crate::analysis::num(width), "height": crate::analysis::num(height) }),
+            p => json!(p.id()),
+        }
+    }
+
+    fn from_json(v: &Value) -> Result<Paper, String> {
+        const WHAT: &str = "paper: a4, letter or {width, height} in millimetres";
+        match v {
+            Value::String(s) => Paper::parse(s).ok_or_else(|| format!("{WHAT}, not {}", short(s))),
+            Value::Object(o) => {
+                if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "width" | "height")) {
+                    return Err(format!("{WHAT}, not with {}", short(format!("{k:?}"))));
+                }
+                #[allow(clippy::cast_possible_truncation)] // checked: at most 1000
+                let side = |k: &str| o.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()).map(|v| v as f32);
+                match (side("width"), side("height")) {
+                    (Some(w), Some(h)) => Paper::custom(w, h),
+                    _ => Err(format!("{WHAT}, both given")),
+                }
+            }
+            v => Err(format!("{WHAT}, not {}", short(v))),
         }
     }
 }
@@ -80,6 +144,8 @@ pub enum Kind {
     Title,
     Thermal,
     Photo,
+    /// The photo with the thermal image inset, as the Overlay view shows it.
+    Overlay,
     ColourBar,
     Measurements,
     Differences,
@@ -93,10 +159,11 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 14] = [
         Kind::Title,
         Kind::Thermal,
         Kind::Photo,
+        Kind::Overlay,
         Kind::ColourBar,
         Kind::Measurements,
         Kind::Differences,
@@ -114,6 +181,7 @@ impl Kind {
             Kind::Title => "title",
             Kind::Thermal => "thermal",
             Kind::Photo => "photo",
+            Kind::Overlay => "overlay",
             Kind::ColourBar => "colourBar",
             Kind::Measurements => "measurements",
             Kind::Differences => "differences",
@@ -136,7 +204,7 @@ impl Kind {
         match self {
             Kind::Title => &["text"],
             Kind::Text => &["text"],
-            Kind::Thermal => &["labels"],
+            Kind::Thermal | Kind::Overlay => &["labels"],
             Kind::Profile | Kind::Histogram => &["measurement"],
             _ => &[],
         }
@@ -162,20 +230,33 @@ pub struct Block {
     pub labels: bool,
     /// A profile's or histogram's measurement; `None`: the first line (a profile), the whole image (a histogram).
     pub measurement: Option<Target>,
+    /// Its text's size, as a factor of the page's (default 1): everything in it (text, lines, the gaps between)
+    /// drawn that much larger, so it shows that much less.
+    pub text_scale: f32,
 }
 
 impl Block {
     pub fn new(kind: Kind, at: [f32; 4]) -> Block {
-        Block { kind, at, text: None, labels: true, measurement: None }
+        Block { kind, at, text: None, labels: true, measurement: None, text_scale: 1.0 }
     }
 }
 
 /// A page: its paper and its blocks, drawn in order (a later one over an earlier where they overlap).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Layout {
     pub paper: Paper,
     pub orientation: Orientation,
     pub blocks: Vec<Block>,
+    /// The saved page's resolution, dots per inch ([`MIN_DPI`] to [`MAX_DPI`]).
+    pub dpi: u32,
+    /// Every block's text size, as a factor (each block's own multiplies it).
+    pub text_scale: f32,
+}
+
+impl Default for Layout {
+    fn default() -> Layout {
+        Layout { paper: Paper::A4, orientation: Orientation::Portrait, blocks: Vec::new(), dpi: DPI, text_scale: 1.0 }
+    }
 }
 
 impl Layout {
@@ -192,7 +273,7 @@ impl Layout {
     /// colour bar; the measurements' table; the differences and the formulas, a profile and a histogram, the
     /// parameters and the provenance, each two side by side; the notes.
     pub fn default_for(paper: Paper, orientation: Orientation) -> Layout {
-        let mut l = Layout { paper, orientation, blocks: Vec::new() };
+        let mut l = Layout { paper, orientation, ..Layout::default() };
         let (w, h) = l.size_mm();
         let margin = 15.0;
         let (cw, ch) = (w - 2.0 * margin, h - 2.0 * margin);
@@ -250,7 +331,7 @@ impl Layout {
     /// The same blocks on other paper, each scaled with the page.
     pub fn on(&self, paper: Paper, orientation: Orientation) -> Layout {
         let (w0, h0) = self.size_mm();
-        let mut l = Layout { paper, orientation, blocks: self.blocks.clone() };
+        let mut l = Layout { paper, orientation, blocks: self.blocks.clone(), dpi: self.dpi, text_scale: self.text_scale };
         let (w1, h1) = l.size_mm();
         let (sx, sy) = (w1 / w0, h1 / h0);
         for b in &mut l.blocks {
@@ -261,6 +342,54 @@ impl Layout {
             b.at = [x, y, w.max(0.1).min(w1 - x), h.max(0.1).min(h1 - y)];
         }
         l
+    }
+
+    /// The page shrunk (or grown) to its blocks with `margin` millimetres around them: custom paper, upright, the
+    /// blocks moved with it. A page of only the thermal image and its colour bar becomes a picture of just those.
+    pub fn fitted(&self, margin: f32) -> Result<Layout, String> {
+        let margin = if margin.is_finite() { margin.clamp(0.0, 50.0) } else { 0.0 };
+        let left = self.blocks.iter().map(|b| b.at[0]).fold(f32::INFINITY, f32::min);
+        let top = self.blocks.iter().map(|b| b.at[1]).fold(f32::INFINITY, f32::min);
+        let right = self.blocks.iter().map(|b| b.at[0] + b.at[2]).fold(f32::NEG_INFINITY, f32::max);
+        let bottom = self.blocks.iter().map(|b| b.at[1] + b.at[3]).fold(f32::NEG_INFINITY, f32::max);
+        if !(left.is_finite() && top.is_finite()) {
+            return Err("the page has no blocks to fit".to_owned());
+        }
+        let r = |v: f32| (v * 10.0).round() / 10.0;
+        // A margin as given, less where the page would be over the largest paper.
+        let margin = margin.min((MAX_PAPER - (right - left).max(bottom - top)) / 2.0).max(0.0);
+        let (w, h) = (r(right - left + 2.0 * margin).max(MIN_PAPER), r(bottom - top + 2.0 * margin).max(MIN_PAPER));
+        let paper = Paper::custom(w, h)?;
+        let mut l = Layout { paper, orientation: Orientation::Portrait, blocks: self.blocks.clone(), dpi: self.dpi, text_scale: self.text_scale };
+        let (pw, ph) = l.size_mm();
+        for b in &mut l.blocks {
+            let [x, y, bw, bh] = b.at;
+            let (x, y) = (r(x - left + margin).clamp(0.0, pw - 0.1), r(y - top + margin).clamp(0.0, ph - 0.1));
+            b.at = [x, y, bw.min(pw - x), bh.min(ph - y)];
+        }
+        l.check_pixels()?;
+        Ok(l)
+    }
+
+    /// The saved page's size in pixels at its dpi.
+    pub fn pixels(&self) -> (f32, f32) {
+        let (w, h) = self.size_mm();
+        #[allow(clippy::cast_precision_loss)] // at most 600
+        let k = self.dpi as f32 / 25.4;
+        ((w * k).round(), (h * k).round())
+    }
+
+    /// Refused when the saved page would have more than [`MAX_PIXELS`].
+    fn check_pixels(&self) -> Result<(), String> {
+        let (w, h) = self.pixels();
+        if f64::from(w) * f64::from(h) > MAX_PIXELS {
+            return Err(format!(
+                "the page would be {w} × {h} pixels at {} dpi: at most {} million; a smaller page or fewer dpi",
+                self.dpi,
+                MAX_PIXELS / 1e6
+            ));
+        }
+        Ok(())
     }
 
     /// The layout as saved (in an analysis, or in a template after its mark).
@@ -275,7 +404,7 @@ impl Layout {
                 if let Some(t) = &b.text {
                     o.insert("text".to_owned(), json!(t));
                 }
-                if b.kind == Kind::Thermal && !b.labels {
+                if matches!(b.kind, Kind::Thermal | Kind::Overlay) && !b.labels {
                     o.insert("labels".to_owned(), json!(false));
                 }
                 match &b.measurement {
@@ -287,10 +416,24 @@ impl Layout {
                     }
                     None => {}
                 }
+                if (b.text_scale - 1.0).abs() > f32::EPSILON {
+                    o.insert("textScale".to_owned(), crate::analysis::num(b.text_scale));
+                }
                 Value::Object(o)
             })
             .collect();
-        json!({ "paper": self.paper.id(), "orientation": self.orientation.id(), "blocks": blocks })
+        let mut o = Map::new();
+        o.insert("paper".to_owned(), self.paper.to_json());
+        o.insert("orientation".to_owned(), json!(self.orientation.id()));
+        // Written only when not the defaults, so a layout of before reads and writes the same.
+        if self.dpi != DPI {
+            o.insert("dpi".to_owned(), json!(self.dpi));
+        }
+        if (self.text_scale - 1.0).abs() > f32::EPSILON {
+            o.insert("textScale".to_owned(), crate::analysis::num(self.text_scale));
+        }
+        o.insert("blocks".to_owned(), Value::Array(blocks));
+        Value::Object(o)
     }
 
     /// A layout as given, checked: known keys, a paper, every block on the page.
@@ -301,9 +444,17 @@ impl Layout {
         }
         let paper = match o.get("paper") {
             None => Paper::A4,
-            Some(Value::String(s)) => Paper::parse(s).ok_or_else(|| format!("paper: a4 or letter, not {}", short(s)))?,
-            Some(v) => return Err(format!("paper: a4 or letter, not {}", short(v))),
+            Some(v) => Paper::from_json(v)?,
         };
+        let dpi = match o.get("dpi") {
+            None => DPI,
+            Some(v) => v
+                .as_u64()
+                .and_then(|d| u32::try_from(d).ok())
+                .filter(|d| (MIN_DPI..=MAX_DPI).contains(d))
+                .ok_or_else(|| format!("dpi: a whole number from {MIN_DPI} to {MAX_DPI}, not {}", short(v)))?,
+        };
+        let text_scale = parse_text_scale(o.get("textScale"), "textScale")?;
         let orientation = match o.get("orientation") {
             None => Orientation::Portrait,
             Some(Value::String(s)) => Orientation::parse(s).ok_or_else(|| format!("orientation: portrait or landscape, not {}", short(s)))?,
@@ -313,7 +464,8 @@ impl Layout {
         if items.len() > MAX_BLOCKS {
             return Err(format!("at most {MAX_BLOCKS} blocks, not {}", items.len()));
         }
-        let mut l = Layout { paper, orientation, blocks: Vec::with_capacity(items.len()) };
+        let mut l = Layout { paper, orientation, blocks: Vec::with_capacity(items.len()), dpi, text_scale };
+        l.check_pixels()?;
         let (pw, ph) = l.size_mm();
         let mut text_left = MAX_TEXT;
         for (i, item) in items.iter().enumerate() {
@@ -325,7 +477,7 @@ impl Layout {
                 }
                 _ => return Err(format!("block {n}: a kind is required ({})", Kind::ALL.map(Kind::id).join(", "))),
             };
-            if let Some(k) = b.keys().find(|k| !matches!(k.as_str(), "kind" | "at") && !kind.options().contains(&k.as_str())) {
+            if let Some(k) = b.keys().find(|k| !matches!(k.as_str(), "kind" | "at" | "textScale") && !kind.options().contains(&k.as_str())) {
                 let takes = if kind.options().is_empty() { "nothing else".to_owned() } else { kind.options().join(", ") };
                 return Err(format!("block {n} ({}): {} is not one of its options (it takes {takes})", kind.id(), short(format!("{k:?}"))));
             }
@@ -389,9 +541,23 @@ impl Layout {
                     None => return Err(format!("block {n}: measurement is its place (from 0) or its name, not {}", short(v))),
                 },
             };
-            l.blocks.push(Block { kind, at, text, labels, measurement });
+            let text_scale = parse_text_scale(b.get("textScale"), &format!("block {n}: textScale"))?;
+            l.blocks.push(Block { kind, at, text, labels, measurement, text_scale });
         }
         Ok(l)
+    }
+}
+
+/// A text size factor given (1 when not), [`MIN_TEXT_SCALE`] to [`MAX_TEXT_SCALE`].
+fn parse_text_scale(v: Option<&Value>, what: &str) -> Result<f32, String> {
+    match v {
+        None => Ok(1.0),
+        #[allow(clippy::cast_possible_truncation)] // checked: at most 4
+        Some(v) => v
+            .as_f64()
+            .map(|f| f as f32)
+            .filter(|f| (MIN_TEXT_SCALE..=MAX_TEXT_SCALE).contains(f))
+            .ok_or_else(|| format!("{what}: a factor from {MIN_TEXT_SCALE} to {MAX_TEXT_SCALE}, not {}", short(v))),
     }
 }
 
@@ -422,9 +588,67 @@ pub(crate) fn layout_from_json(v: Option<&Value>) -> Result<Option<Layout>, Stri
 }
 
 impl Session {
-    /// The open file's page: its analysis's layout, else the built-in one.
+    /// The open file's page: its analysis's layout, else the default one.
     pub fn report_layout(&self) -> Option<Layout> {
-        self.doc.as_ref().map(|d| d.report.clone().unwrap_or_default_layout())
+        self.doc.as_ref().map(|d| d.report.clone().unwrap_or_else(|| self.default_report()))
+    }
+
+    /// The page a file without a layout of its own gets: the one chosen ([`Session::set_default_report`]), else
+    /// the built-in one (A4 upright).
+    pub fn default_report(&self) -> Layout {
+        self.default_report.clone().unwrap_or_else(|| Layout::default_for(Paper::A4, Orientation::Portrait))
+    }
+
+    /// Chooses the page a file without a layout of its own gets; `None`: the built-in one. A layout that can't be
+    /// saved (as [`Session::set_report`] checks) is refused.
+    pub fn set_default_report(&mut self, layout: Option<Layout>) -> Result<(), String> {
+        let layout = layout.map(|l| Layout::from_json(&l.to_json())).transpose()?;
+        self.default_report = layout.filter(|l| *l != Layout::default_for(Paper::A4, Orientation::Portrait));
+        Ok(())
+    }
+
+    /// Whether a default page was chosen (not the built-in one).
+    pub fn has_default_report(&self) -> bool {
+        self.default_report.is_some()
+    }
+
+    /// The open file's page becomes the default one (`on`), or the built-in one does. The file keeps its own
+    /// layout, as its analysis has it: a saved analysis draws the same page wherever it is opened.
+    pub fn use_report_as_default(&mut self, on: bool) -> Result<String, String> {
+        if !on {
+            self.default_report = None;
+            return Ok("Reports of files without a layout of their own laid out as built in".to_owned());
+        }
+        let layout = self.report_layout().ok_or("no file is open")?;
+        // Kept in the viewer's settings, which hold at most 64 KiB in all.
+        let size = layout.to_json().to_string().len();
+        if size > MAX_DEFAULT {
+            return Err(format!("this layout is too large to keep as the default ({} KiB; at most {} KiB)", size.div_ceil(1024), MAX_DEFAULT / 1024));
+        }
+        self.set_default_report(Some(layout))?;
+        Ok("This layout is the default for files without one of their own".to_owned())
+    }
+
+    /// Changes whenever the report page would: the file, its analysis (the layout, the notes, the measurements, the
+    /// parameters, …), the view, the uncertainties assumed, the alignment, where the analysis comes from, whether it
+    /// is saved, and the default layout. Cheap enough to ask every frame (as [`Session::unsaved`] is), so a preview is drawn again
+    /// after any change, however it was made.
+    pub fn report_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        // Saved or not (the provenance says so): a save changes nothing else when it goes where the last one went.
+        (self.generation, self.replaced, self.unsaved()).hash(&mut h);
+        format!("{:?}", self.analysis_state()).hash(&mut h);
+        let doc = self.doc.as_ref().map(|d| (&d.analysis_from, &d.sidecar));
+        let project = self.project.as_ref().map(|p| &p.path);
+        format!("{:?} {:?} {:?} {:?} {:?} {:?}", self.view, self.uncertainties, self.fit_status(), self.default_report, doc, project).hash(&mut h);
+        h.finish()
+    }
+
+    /// The page at `k` pixels a millimetre, for a preview (the saved page has its layout's dpi): width, height,
+    /// RGBA.
+    pub fn report_preview(&self, k: f32) -> Result<(usize, usize, Vec<u8>), String> {
+        self.report_rgba_at(k)
     }
 
     /// The open file's notes.
@@ -449,24 +673,61 @@ impl Session {
         };
         // Checked as a layout read back is (an engine caller may build one by hand), so it saves and loads again.
         let layout = layout.map(|l| Layout::from_json(&l.to_json())).transpose()?;
+        // The built-in layout of A4 upright, where it is the default, is the one an analysis without `report` has:
+        // not written. Any other is written, even the default chosen here: another planck has another default.
+        let builtin = self.default_report.is_none();
         let doc = self.doc_mut()?;
-        // The built-in layout of A4 upright is the one an analysis without `report` has: not written.
-        doc.report = layout.filter(|l| *l != Layout::default_for(Paper::A4, Orientation::Portrait));
+        doc.report = layout.filter(|l| !(builtin && *l == Layout::default_for(Paper::A4, Orientation::Portrait)));
         Ok(msg)
     }
 
-    /// The page on other paper: the built-in layout for it, or the analysis's blocks scaled to it.
+    /// The page on other paper: the built-in layout for it, or the blocks laid out (the file's or the default's)
+    /// scaled to it.
     pub fn set_report_paper(&mut self, paper: Paper, orientation: Orientation) -> Result<String, String> {
-        let doc = self.doc_mut()?;
-        let layout = match &doc.report {
-            // The built-in layout (as set, or as a paper change left it): the built-in one for the new paper.
-            None => Layout::default_for(paper, orientation),
-            Some(l) if *l == Layout::default_for(l.paper, l.orientation) => Layout::default_for(paper, orientation),
+        let layout = match self.report_layout() {
+            None => return Err("no file is open".to_owned()),
+            // The built-in layout (as set, or as a paper change left it): the built-in one for the new paper (a custom
+            // one gets the blocks scaled, as it may be too small for the built-in margins).
+            // (Its blocks: the resolution and text size set are kept.)
+            Some(l) if !matches!(paper, Paper::Custom { .. }) && l.blocks == Layout::default_for(l.paper, l.orientation).blocks => {
+                Layout { dpi: l.dpi, text_scale: l.text_scale, ..Layout::default_for(paper, orientation) }
+            }
             // Blocks laid out by hand: scaled, and checked as a layout read back is (so the analysis still saves).
             Some(l) => Layout::from_json(&l.on(paper, orientation).to_json())?,
         };
         self.set_report(Some(layout))?;
         Ok(format!("Report on {} {}", paper.id(), orientation.id()))
+    }
+
+    /// Shrinks (or grows) the page to its blocks, `margin` millimetres around them (custom paper, upright).
+    pub fn fit_report_page(&mut self, margin: f32) -> Result<String, String> {
+        let l = self.report_layout().ok_or("no file is open")?.fitted(margin)?;
+        let (w, h) = l.size_mm();
+        self.set_report(Some(l))?;
+        Ok(format!("Report page fitted to its blocks: {w} × {h} mm"))
+    }
+
+    /// Sets the saved page's resolution, dots per inch.
+    pub fn set_report_dpi(&mut self, dpi: u32) -> Result<String, String> {
+        let mut l = self.report_layout().ok_or("no file is open")?;
+        l.dpi = dpi;
+        // Checked (the range, the page's pixels) as a layout read back is.
+        self.set_report(Some(l))?;
+        Ok(format!("Report saved at {dpi} dpi"))
+    }
+
+    /// Sets the text size of the page, or (`block`) of one block, as a factor.
+    pub fn set_report_text_scale(&mut self, scale: f32, block: Option<usize>) -> Result<String, String> {
+        let mut l = self.report_layout().ok_or("no file is open")?;
+        match block {
+            None => l.text_scale = scale,
+            Some(i) => {
+                let n = l.blocks.len();
+                l.blocks.get_mut(i).ok_or_else(|| format!("block: the layout has {n} blocks (0 to {})", n.saturating_sub(1)))?.text_scale = scale;
+            }
+        }
+        self.set_report(Some(l))?;
+        Ok(format!("Report text at {:.0} %", scale * 100.0))
     }
 
     /// Reads a template file into the open file's layout.
@@ -480,14 +741,26 @@ impl Session {
     pub fn save_report_template(&self, path: &Path) -> Result<String, String> {
         let layout = self.report_layout().ok_or("no file is open")?;
         self.refuse_for_template(path)?;
-        let mut v = layout.to_json();
-        if let Value::Object(o) = &mut v {
-            o.insert(TEMPLATE_MARK.to_owned(), json!(1));
-        }
-        let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+        let text = template_text(&layout)?;
         // Through a temporary file renamed over it once whole: a failed write leaves the template as it was.
-        crate::analysis::write_replacing(path, (text + "\n").as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::analysis::write_replacing(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(format!("Saved {}", path.display()))
+    }
+
+    /// Reads a template given as bytes (a browser's pick) into the open file's layout.
+    pub fn load_report_template_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<String, String> {
+        let layout = parse_template(bytes).map_err(|e| format!("{name}: {e}"))?;
+        self.set_report(Some(layout))?;
+        Ok(format!("Report laid out from {name}"))
+    }
+
+    /// The open file's layout as a template file, for a browser download: its name (`<file>.planck-report.json`)
+    /// and bytes.
+    pub fn report_template_download(&self) -> Result<(String, Vec<u8>), String> {
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
+        let layout = self.report_layout().ok_or("no file is open")?;
+        let stem = doc.path.file_stem().and_then(|s| s.to_str()).unwrap_or("report");
+        Ok((format!("{stem}{TEMPLATE_SUFFIX}"), template_text(&layout)?.into_bytes()))
     }
 
     /// A template is saved only under a name ending in `.planck-report.json`, and only over another template.
@@ -509,18 +782,47 @@ impl Session {
         }
     }
 
-    /// The page as `format` (PNG or JPEG).
-    pub fn report_bytes(&self, format: planck_thermogram::palette::RenderFormat) -> Result<Vec<u8>, String> {
+    /// Whether the page shows the photo alignment: an overlay, or the thermal image with edges.
+    pub(crate) fn report_uses_alignment(&self) -> bool {
+        let edges = self.view().edges > 0.0;
+        self.report_layout().is_some_and(|l| l.blocks.iter().any(|b| b.kind == Kind::Overlay || (b.kind == Kind::Thermal && edges)))
+    }
+
+    /// The page as `format` (PNG or JPEG). With automatic alignment on and the alignment shown, the fit is waited
+    /// for first: every saved page (the viewer's, `planck-cli`'s, MCP's) places the thermal image the same.
+    pub fn report_bytes(&mut self, format: planck_thermogram::palette::RenderFormat) -> Result<Vec<u8>, String> {
+        if self.report_uses_alignment() {
+            self.settle_fit();
+        }
         let (w, h, rgba) = self.report_rgba()?;
         planck_thermogram::palette::encode_rgba_on(w, h, rgba, format, [255, 255, 255]).map_err(|e| e.to_string())
     }
 
-    /// Saves the page as PNG or JPEG, by extension.
-    pub fn export_report(&self, path: &Path) -> Result<String, String> {
+    /// The page as a PDF: text as text, shapes as shapes, pictures embedded at their own resolution
+    /// (`docs/report.md`, PDF). The fit is waited for as for [`Session::report_bytes`].
+    pub fn report_pdf(&mut self) -> Result<Vec<u8>, String> {
+        if self.report_uses_alignment() {
+            self.settle_fit();
+        }
+        let layout = self.report_layout().ok_or("no file is open")?;
+        let (w, h) = layout.size_mm();
+        let mut page = pdf::Page::new(w, h)?;
+        self.draw_report(&mut page, &layout)?;
+        let title = self.doc().and_then(|d| d.path.file_name()).map(|n| format!("planck report: {}", n.to_string_lossy())).unwrap_or_default();
+        page.finish(&title, &format!("planck {}", env!("CARGO_PKG_VERSION")))
+    }
+
+    /// Saves the page as PNG, JPEG or PDF, by extension.
+    pub fn export_report(&mut self, path: &Path) -> Result<String, String> {
         self.refuse_input(path)?;
-        let format = planck_thermogram::palette::RenderFormat::from_path(path)
-            .map_err(|_| format!("{}: a report is saved as .png, .jpg or .jpeg", path.display()))?;
-        let bytes = self.report_bytes(format)?;
+        let pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+        let bytes = if pdf {
+            self.report_pdf()?
+        } else {
+            let format = planck_thermogram::palette::RenderFormat::from_path(path)
+                .map_err(|_| format!("{}: a report is saved as .png, .jpg, .jpeg or .pdf", path.display()))?;
+            self.report_bytes(format)?
+        };
         std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(format!("Saved {}", path.display()))
     }
@@ -528,24 +830,26 @@ impl Session {
     /// The page's pixels: width, height, RGBA.
     pub fn report_rgba(&self) -> Result<(usize, usize, Vec<u8>), String> {
         let layout = self.report_layout().ok_or("no file is open")?;
+        #[allow(clippy::cast_precision_loss)] // at most 600
+        self.report_rgba_at(layout.dpi as f32 / 25.4)
+    }
+
+    fn report_rgba_at(&self, k: f32) -> Result<(usize, usize, Vec<u8>), String> {
+        let layout = self.report_layout().ok_or("no file is open")?;
         let (w, h) = layout.size_mm();
-        let mut canvas = draw::Canvas::new(w, h)?;
-        let mut pictures = blocks::Pictures::default();
-        for b in &layout.blocks {
-            blocks::draw(self, &mut canvas, b, &mut pictures)?;
-        }
-        let (pw, ph) = (canvas.pixmap.width() as usize, canvas.pixmap.height() as usize);
+        let mut canvas = raster::Canvas::at(w, h, k)?;
+        self.draw_report(&mut canvas, &layout)?;
+        let (pw, ph) = canvas.size();
         Ok((pw, ph, canvas.rgba()))
     }
-}
 
-trait OrDefault {
-    fn unwrap_or_default_layout(self) -> Layout;
-}
-
-impl OrDefault for Option<Layout> {
-    fn unwrap_or_default_layout(self) -> Layout {
-        self.unwrap_or_else(|| Layout::default_for(Paper::A4, Orientation::Portrait))
+    /// Every block of `layout` drawn on `surface`, in order.
+    fn draw_report(&self, surface: &mut dyn draw::Surface, layout: &Layout) -> Result<(), String> {
+        let mut pictures = blocks::Pictures::default();
+        for b in &layout.blocks {
+            blocks::draw(self, surface, b, layout.text_scale, &mut pictures)?;
+        }
+        Ok(())
     }
 }
 
@@ -560,14 +864,31 @@ fn read_template(path: &Path) -> Result<Layout, String> {
         crate::Peek::Missing => return Err(format!("{}: no such file", path.display())),
         _ => return Err(format!("{}: not a report template (unreadable, or larger than {MAX_TEMPLATE} bytes)", path.display())),
     };
-    let mut v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: not JSON: {e}", path.display()))?;
-    let o = v.as_object_mut().ok_or_else(|| format!("{}: not a report template", path.display()))?;
+    parse_template(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A template's layout, from its bytes.
+fn parse_template(bytes: &[u8]) -> Result<Layout, String> {
+    if bytes.len() as u64 > MAX_TEMPLATE {
+        return Err(format!("not a report template (larger than {MAX_TEMPLATE} bytes)"));
+    }
+    let mut v: Value = serde_json::from_slice(bytes).map_err(|e| format!("not JSON: {e}"))?;
+    let o = v.as_object_mut().ok_or("not a report template")?;
     match o.remove(TEMPLATE_MARK) {
         Some(Value::Number(n)) if n.as_u64() == Some(1) => {}
-        Some(_) => return Err(format!("{}: a report template of a version this planck does not read", path.display())),
-        None => return Err(format!("{}: not a report template (no {TEMPLATE_MARK:?} mark)", path.display())),
+        Some(_) => return Err("a report template of a version this planck does not read".to_owned()),
+        None => return Err(format!("not a report template (no {TEMPLATE_MARK:?} mark)")),
     }
-    Layout::from_json(&v).map_err(|e| format!("{}: {e}", path.display()))
+    Layout::from_json(&v)
+}
+
+/// A layout as a template file's text.
+fn template_text(layout: &Layout) -> Result<String, String> {
+    let mut v = layout.to_json();
+    if let Value::Object(o) = &mut v {
+        o.insert(TEMPLATE_MARK.to_owned(), json!(1));
+    }
+    Ok(serde_json::to_string_pretty(&v).map_err(|e| e.to_string())? + "\n")
 }
 
 /// Rows down `[x, y, w, h]`, `gap` apart, each a part of the height (the parts sum to 1), of one block across or two

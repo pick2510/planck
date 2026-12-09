@@ -102,7 +102,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "report",
             "title": "Look at the report page",
-            "description": "The open file's report page as an image (docs/report.md): the layout inspect's report gives (null: the built-in one), on A4 or US Letter at 300 dpi, with the measurements, plots, parameters, provenance and notes. report.set, report.paper and notes.set change it; export.report saves it.",
+            "description": "The open file's report page as an image (docs/report.md): the layout inspect's report gives (null: the built-in one), on A4, US Letter or custom paper at its dpi (300 unless set), with the measurements, plots, parameters, provenance and notes. report.set, report.paper, report.fitPage, report.dpi, report.textScale and notes.set change it; export.report saves it.",
             "inputSchema": { "type": "object", "properties": {
                 "format": { "type": "string", "enum": ["png", "jpeg"], "description": "png (default) or jpeg (smaller)." }
             } },
@@ -146,7 +146,7 @@ pub(crate) fn call(server: &mut Server, name: &str, args: &Map<String, Value>) -
                 c
             })
         }
-        "report" => report(&server.session, args),
+        "report" => report(&mut server.session, args),
         // `exists` above admits only the names listed.
         _ => Err(format!("unknown tool {name:?}")),
     };
@@ -658,7 +658,7 @@ fn view_format(args: &Map<String, Value>) -> Result<(RenderFormat, &'static str)
 }
 
 /// The report page; its errors, as every tool's, are returned for the reply to pass on with the news (`call`).
-fn report(s: &Session, args: &Map<String, Value>) -> Result<Vec<Value>, String> {
+fn report(s: &mut Session, args: &Map<String, Value>) -> Result<Vec<Value>, String> {
     let (format, mime) = view_format(args)?;
     doc(s)?;
     let bytes = s.report_bytes(format)?;

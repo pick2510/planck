@@ -247,17 +247,17 @@ enum Command {
         #[command(flatten)]
         u: UncertaintyArgs,
     },
-    /// Save FILE's report page as a picture (docs/report.md): laid out by a template given, else as its saved
-    /// analysis keeps it, else as built in; at 300 dpi.
+    /// Save FILE's report page as a picture or a PDF (docs/report.md): laid out by a template given, else as its
+    /// saved analysis keeps it, else as built in; a picture at the layout's dpi (300 unless set).
     Report {
         file: PathBuf,
-        /// Output image: .png, .jpg or .jpeg.
-        #[arg(short, long, value_parser = parse_render_output)]
+        /// Output: .png, .jpg or .jpeg (a picture), or .pdf (text as text, pictures at their own resolution).
+        #[arg(short, long, value_parser = parse_report_output)]
         output: PathBuf,
         /// A report template to lay the page out with (….planck-report.json), instead of the analysis's.
         #[arg(long)]
         template: Option<PathBuf>,
-        /// The paper: a4 or letter (default: the layout's).
+        /// The paper: a4, letter or WIDTHxHEIGHT in millimetres, e.g. 120x90 (default: the layout's).
         #[arg(long, value_parser = parse_paper)]
         paper: Option<planck_engine::report::Paper>,
         /// Lay the page out across (default: the layout's way up).
@@ -266,6 +266,16 @@ enum Command {
         /// Notes for the page, instead of the analysis's.
         #[arg(long)]
         notes: Option<String>,
+        /// The picture's resolution, dots per inch: 72 to 600 (default: the layout's).
+        #[arg(long)]
+        dpi: Option<u32>,
+        /// Every block's text this many times larger, 0.25 to 4 (default: the layout's).
+        #[arg(long)]
+        text_scale: Option<f32>,
+        /// Shrink the page to its blocks, this many millimetres around them (after --paper, before --dpi): with a template of only
+        /// the thermal image and its colour bar, a picture of just those.
+        #[arg(long, value_name = "MARGIN_MM")]
+        fit: Option<f32>,
         #[command(flatten)]
         params: Params,
         #[command(flatten)]
@@ -294,12 +304,15 @@ enum Command {
     /// Serve planck to an AI agent over the Model Context Protocol, on standard input and output (docs/mcp.md).
     /// stdout carries only the protocol; messages go to stderr. Runs until the client closes the input.
     Mcp {
-        /// The folder the agent may read thermograms and analyses from (nothing outside it).
+        /// The folder the agent may read thermograms and analyses from (nothing outside it). Without it, the
+        /// folder the server is started in (an agent starts it in its project's folder), unless that is the home
+        /// folder, holds it or is the file system's root.
         #[arg(long, value_name = "DIR")]
-        read_root: PathBuf,
-        /// The folder the agent may write exports and saved analyses to (nothing outside it).
+        read_root: Option<PathBuf>,
+        /// The folder the agent may write exports and saved analyses to (nothing outside it). Without it, the
+        /// folder the server is started in, as for --read-root.
         #[arg(long, value_name = "DIR")]
-        write_root: PathBuf,
+        write_root: Option<PathBuf>,
         /// Open this thermogram (inside the read root; a relative path is from the current folder) before the
         /// first message.
         #[arg(long, value_name = "FILE")]
@@ -743,8 +756,22 @@ fn parse_render_output(s: &str) -> Result<PathBuf, String> {
     palette::RenderFormat::from_path(&p).map(|_| p).map_err(|e| e.to_string())
 }
 
+fn parse_report_output(s: &str) -> Result<PathBuf, String> {
+    let p = PathBuf::from(s);
+    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+        return Ok(p);
+    }
+    palette::RenderFormat::from_path(&p).map(|_| p).map_err(|_| format!("{s}: a report is saved as .png, .jpg, .jpeg or .pdf"))
+}
+
 fn parse_paper(s: &str) -> Result<planck_engine::report::Paper, String> {
-    planck_engine::report::Paper::parse(s).ok_or_else(|| format!("{s:?}: a4 or letter"))
+    let bad = || format!("{s:?}: a4, letter or WIDTHxHEIGHT in millimetres (e.g. 120x90)");
+    if let Some(p) = planck_engine::report::Paper::parse(s) {
+        return Ok(p);
+    }
+    let (w, h) = s.split_once(['x', 'X', '×']).ok_or_else(bad)?;
+    let (w, h) = (w.trim().parse::<f32>().map_err(|_| bad())?, h.trim().parse::<f32>().map_err(|_| bad())?);
+    planck_engine::report::Paper::custom(w, h)
 }
 
 fn parse_export_output(s: &str) -> Result<PathBuf, String> {
@@ -852,12 +879,64 @@ fn main() -> ExitCode {
     }
 }
 
+/// The user's home folder (`HOME`, on Windows `USERPROFILE`), if set.
+fn home() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|h| !h.is_empty()).map(PathBuf::from)
+}
+
+/// `mcp`'s folders: those given, and for each not given the current folder `here`. An agent starts the server in
+/// its project's folder, so one setup serves every project. A client that starts it elsewhere (often the home
+/// folder or the file system's root) would open everything below: the current folder is refused when it is the
+/// home folder, holds it (`/home`) or is the file system's root (`/`, `C:\`), and when it can't be told where
+/// the home folder is (`HOME`, `USERPROFILE` on Windows, unset or empty). Only that variable says where it is: under
+/// `sudo` it may be another user's. The folder taken is the one checked, resolved, so swapping the current folder's
+/// path for a link after the check doesn't change it (someone able to change its parent folders still can, as
+/// [`planck_mcp::access`] says of every path).
+///
+/// A folder taken so keeps `spelled` (the shell's `PWD`) as another spelling of it, when that leads to it: a path
+/// the agent spells through it (a link elsewhere to the project) works as it would with the folder given.
+fn mcp_roots(
+    read: Option<PathBuf>,
+    write: Option<PathBuf>,
+    here: Option<&Path>,
+    home: Option<&Path>,
+    spelled: Option<&Path>,
+) -> Result<planck_mcp::Access, String> {
+    if let (Some(read), Some(write)) = (&read, &write) {
+        return planck_mcp::Access::new(read, write);
+    }
+    let given = |f: &str| format!("{USAGE}give --read-root and --write-root, or start planck-cli mcp in the folder the agent may use ({f})");
+    let here = here.ok_or_else(|| given("the current folder can't be read"))?;
+    let home = home.ok_or_else(|| {
+        given(&format!("{} isn't set, so it can't be told whether this is the home folder", if cfg!(windows) { "USERPROFILE" } else { "HOME" }))
+    })?;
+    let resolved = std::fs::canonicalize(here).map_err(|e| given(&format!("{}: {e}", here.display())))?;
+    // Compared as given and as resolved, so one that doesn't resolve is still compared in the same spelling (on
+    // Windows a resolved path is verbatim, `\\?\C:\…`, which a plain one never starts with). A home folder that is
+    // missing is resolved as far as it exists (a link on its way followed), the rest added as it is.
+    let holds_home = {
+        let given = std::path::absolute(home).unwrap_or_else(|_| home.to_owned());
+        let as_far = given.ancestors().find_map(|a| Some(std::fs::canonicalize(a).ok()?.join(given.strip_prefix(a).ok()?)));
+        given.starts_with(here) || as_far.is_some_and(|c| c.starts_with(&resolved))
+    };
+    if resolved.parent().is_none() || here.parent().is_none() || holds_home {
+        return Err(given(&format!("{} is the home folder, holds it or is the file system's root", here.display())));
+    }
+    let (implicit_read, implicit_write) = (read.is_none(), write.is_none());
+    let mut access = planck_mcp::Access::new(&read.unwrap_or_else(|| resolved.clone()), &write.unwrap_or_else(|| resolved.clone()))?;
+    for (implicit, kind) in [(implicit_read, planck_mcp::access::Kind::Read), (implicit_write, planck_mcp::access::Kind::Write)] {
+        if let Some(alias) = spelled.filter(|_| implicit) {
+            access.also_spelled(kind, alias);
+        }
+    }
+    Ok(access)
+}
+
 /// `mcp`: one JSON-RPC message per line on stdin, each reply on its own line on stdout, until stdin ends.
-fn mcp(read_root: &Path, write_root: &Path, open: Option<&Path>) -> Result<(), String> {
+fn mcp(access: &planck_mcp::Access, open: Option<&Path>) -> Result<(), String> {
     use std::io::{BufRead, Read, Write};
-    let access = planck_mcp::Access::new(read_root, write_root)?;
     let open = open.map(open_path).transpose()?;
-    let mut server = mcp_server(&access, open.as_deref())?;
+    let mut server = mcp_server(access, open.as_deref())?;
     eprintln!("planck MCP server: reading from {}, writing to {}", server.access().read_root().display(), server.access().write_root().display());
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
@@ -924,7 +1003,7 @@ fn mcp_server(access: &planck_mcp::Access, open: Option<&str>) -> Result<planck_
 
 /// `mcp --listen`: MCP's Streamable HTTP, one connection after another, each carrying one request
 /// ([`planck_mcp::http`]). A client's `initialize` starts a new session, with `--open`'s file opened in it.
-fn mcp_http(read_root: &Path, write_root: &Path, open: Option<&Path>, addr: std::net::SocketAddr, allow_remote: bool) -> Result<(), String> {
+fn mcp_http(access: &planck_mcp::Access, open: Option<&Path>, addr: std::net::SocketAddr, allow_remote: bool) -> Result<(), String> {
     if !addr.ip().is_loopback() && !allow_remote {
         return Err(format!(
             "{USAGE}{addr} is reachable from other machines, and the token would cross the network unencrypted; listen on 127.0.0.1 (an SSH tunnel reaches it), or add --allow-remote with TLS in front"
@@ -937,10 +1016,9 @@ fn mcp_http(read_root: &Path, write_root: &Path, open: Option<&Path>, addr: std:
         )
     })?;
     planck_mcp::http::check_token(&token).map_err(|e| format!("{USAGE}PLANCK_MCP_TOKEN: {e}"))?;
-    let access = planck_mcp::Access::new(read_root, write_root)?;
     let open = open.map(open_path).transpose()?;
     // Checked now, so a file that doesn't open stops the start, as without --listen.
-    mcp_server(&access, open.as_deref())?;
+    mcp_server(access, open.as_deref())?;
     let listener = std::net::TcpListener::bind(addr).map_err(|e| format!("listening on {addr}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| format!("listening on {addr}: {e}"))?;
     // On a loopback address only this machine's names (a page can't reach the server through DNS rebinding).
@@ -1832,19 +1910,35 @@ fn run(command: Command) -> Result<String, String> {
             }
             Ok(String::new())
         }
-        Command::Report { file, output, template, paper, landscape, notes, params, u } => {
+        Command::Report { file, output, template, paper, landscape, notes, dpi, text_scale, fit, params, u } => {
             let mut s = load(&file, &params)?;
             u.apply(&mut s)?;
             if let Some(t) = template {
                 s.load_report_template(&t)?;
+            }
+            // The paper, the fit and the resolution checked together: the page changed at the fewest dpi (any page is
+            // small enough there), then the resolution asked for, else the layout's, checked for the page it ends as.
+            let resize = paper.is_some() || landscape || fit.is_some();
+            let dpi = dpi.or_else(|| resize.then(|| s.report_layout().map(|l| l.dpi)).flatten());
+            if resize {
+                s.set_report_dpi(planck_engine::report::MIN_DPI)?;
             }
             if paper.is_some() || landscape {
                 let layout = s.report_layout().ok_or("no file is open")?;
                 let orientation = if landscape { planck_engine::report::Orientation::Landscape } else { layout.orientation };
                 s.set_report_paper(paper.unwrap_or(layout.paper), orientation)?;
             }
+            if let Some(m) = fit {
+                s.fit_report_page(m)?;
+            }
+            if let Some(d) = dpi {
+                s.set_report_dpi(d)?;
+            }
             if let Some(n) = notes {
                 s.set_notes(&n)?;
+            }
+            if let Some(t) = text_scale {
+                s.set_report_text_scale(t, None)?;
             }
             s.export_report(&output)?;
             Ok(String::new())
@@ -1913,9 +2007,15 @@ fn run(command: Command) -> Result<String, String> {
             }
             report(&done)
         }
-        Command::Mcp { read_root, write_root, open, listen: None, .. } => mcp(&read_root, &write_root, open.as_deref()).map(|()| String::new()),
-        Command::Mcp { read_root, write_root, open, listen: Some(addr), allow_remote } => {
-            mcp_http(&read_root, &write_root, open.as_deref(), addr, allow_remote).map(|()| String::new())
+        Command::Mcp { read_root, write_root, open, listen, allow_remote } => {
+            let here = std::env::current_dir().ok();
+            let spelled = std::env::var_os("PWD").map(PathBuf::from);
+            let access = mcp_roots(read_root, write_root, here.as_deref(), home().as_deref(), spelled.as_deref())?;
+            match listen {
+                None => mcp(&access, open.as_deref()),
+                Some(addr) => mcp_http(&access, open.as_deref(), addr, allow_remote),
+            }
+            .map(|()| String::new())
         }
         Command::Commands { json: as_json } => {
             #[derive(Serialize)]

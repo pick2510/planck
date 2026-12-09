@@ -121,6 +121,7 @@ defaults.
   plain numbers, unmarked: what reads a CSV of temperatures (`planck-cli compare`) would take it for one.
 - **The fRsi map**: `export.frsi` (Export › fRsi…, with the outside temperature), each pixel's fRsi as the surface
   humidity map is written: a TIFF marked as planck's fRsi map, or CSV.
+- **The report**: the `parameters` block names the climate and its dew point, in the unit shown (`docs/report.md`).
 - **MCP**: `inspect` gives `climate` (`air`, `humidity`, `dewPoint`, `outside`, `frsiMin`, and `risk`: the limits,
   the `critical` temperature and whether those at risk are `show`n) and each measurement's `at_risk`;
   `temperature_at` gives `surface_humidity` and `frsi`.

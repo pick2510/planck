@@ -277,6 +277,34 @@ fn the_roots_must_be_folders() {
     assert!(a.check(Path::new("new.png"), Kind::Read).is_err());
 }
 
+/// A folder reached through a link elsewhere (a project opened by another path): a path spelled through that link
+/// works once the link is known as another spelling of the root, and only one leading to the root is taken.
+#[cfg(unix)]
+#[test]
+fn a_root_can_also_be_spelled_through_a_link_to_it() {
+    let d = dir("spelled");
+    std::fs::create_dir_all(d.0.join("real")).unwrap();
+    std::fs::create_dir_all(d.0.join("elsewhere")).unwrap();
+    std::fs::create_dir_all(d.0.join("other")).unwrap();
+    thermogram(&d.0.join("real/t.png"));
+    std::os::unix::fs::symlink(d.0.join("real"), d.0.join("elsewhere/alias")).unwrap();
+    std::os::unix::fs::symlink(d.0.join("other"), d.0.join("elsewhere/wrong")).unwrap();
+    let through = d.0.join("elsewhere/alias/t.png");
+    let mut a = Access::new(&d.0.join("real"), &d.0.join("real")).unwrap();
+    assert!(a.check(&through, Kind::Read).is_err(), "the link's folder lies off the way to the root");
+    // A spelling leading elsewhere, or relative, changes nothing.
+    a.also_spelled(Kind::Read, &d.0.join("elsewhere/wrong"));
+    a.also_spelled(Kind::Read, Path::new("elsewhere/alias"));
+    assert!(a.check(&through, Kind::Read).is_err());
+    a.also_spelled(Kind::Read, &d.0.join("elsewhere/alias"));
+    let real = std::fs::canonicalize(d.0.join("real/t.png")).unwrap();
+    assert_eq!(a.check(&through, Kind::Read).unwrap(), real);
+    // For reading only: writing still takes the folder's own spelling.
+    assert!(a.check(&d.0.join("elsewhere/alias/new.png"), Kind::Write).is_err());
+    a.also_spelled(Kind::Write, &d.0.join("elsewhere/alias"));
+    assert!(a.check(&d.0.join("elsewhere/alias/new.png"), Kind::Write).is_ok());
+}
+
 fn decode_base64(s: &str) -> Vec<u8> {
     const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let vals: Vec<u32> = s.bytes().filter(|&b| b != b'=').map(|b| A.iter().position(|&a| a == b).unwrap() as u32).collect();
@@ -795,8 +823,9 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     run(&mut s, "mask.add", json!({ "items": [{ "shape": "2,2,4,4", "name": "Glass", "parameters": { "emissivity": 0.5 } }] })).unwrap();
     run(&mut s, "notes.set", json!({ "text": "Checked after the repair" })).unwrap();
     let blocks = json!([{ "kind": "thermal", "at": [10, 10, 100, 80], "labels": false }, { "kind": "histogram", "at": [10, 95, 90, 60], "measurement": "A" },
-        { "kind": "text", "at": [10, 160, 90, 20], "text": "Seen from the street" }]);
-    run(&mut s, "report.set", json!({ "layout": { "paper": "letter", "orientation": "portrait", "blocks": blocks } })).unwrap();
+        { "kind": "text", "at": [10, 160, 90, 20], "text": "Seen from the street", "textScale": 1.5 }]);
+    let layout = json!({ "paper": "letter", "orientation": "portrait", "dpi": 150, "textScale": 0.8, "blocks": blocks });
+    run(&mut s, "report.set", json!({ "layout": layout })).unwrap();
     // An emissivity image of the image's size: 0.8 in the first row, the image's elsewhere.
     let (w, h) = (s.session().doc().unwrap().t.width(), s.session().doc().unwrap().t.height());
     let rows: Vec<String> = (0..h).map(|y| vec![if y == 0 { "0.8" } else { "0" }; w].join(";")).collect();
@@ -953,7 +982,17 @@ fn inspect_shows_everything_an_analysis_can_hold() {
         ("climate", keys::CLIMATE, &[("air", Ok("/climate/air")), ("humidity", Ok("/climate/humidity")), ("outside", Ok("/climate/outside"))]),
         ("risk", keys::RISK, &[("humidity", Ok("/climate/risk/humidity")), ("frsi", Ok("/climate/risk/frsi")), ("show", Ok("/climate/risk/show"))]),
         ("mask region", keys::MASK, &[("name", Ok("/mask/0/name")), ("shape", Ok("/mask/0/shape")), ("parameters", Ok("/mask/0/parameters"))]),
-        ("report", keys::REPORT, &[("paper", Ok("/report/paper")), ("orientation", Ok("/report/orientation")), ("blocks", Ok("/report/blocks"))]),
+        (
+            "report",
+            keys::REPORT,
+            &[
+                ("paper", Ok("/report/paper")),
+                ("orientation", Ok("/report/orientation")),
+                ("dpi", Ok("/report/dpi")),
+                ("textScale", Ok("/report/textScale")),
+                ("blocks", Ok("/report/blocks")),
+            ],
+        ),
         (
             "report block",
             keys::REPORT_BLOCK,
@@ -963,6 +1002,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("labels", Ok("/report/blocks/0/labels")),
                 ("measurement", Ok("/report/blocks/1/measurement")),
                 ("text", Ok("/report/blocks/2/text")),
+                ("textScale", Ok("/report/blocks/2/textScale")),
             ],
         ),
         (

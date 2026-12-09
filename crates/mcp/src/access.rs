@@ -39,6 +39,20 @@ impl Access {
         Ok(Access { read: folder(read, "read root")?, write: folder(write, "write root")?, read_given: given(read), write_given: given(write) })
     }
 
+    /// `alias` as another spelling of the folder for `kind`, if it is absolute and leads to that folder (through
+    /// links): a path an agent spells through it is then taken from the folder, as one spelled through the folder
+    /// as given is. It only names the folder: what may be read or written stays what the folder holds. Otherwise
+    /// nothing changes.
+    pub fn also_spelled(&mut self, kind: Kind, alias: &Path) {
+        let (root, given) = match kind {
+            Kind::Read => (&self.read, &mut self.read_given),
+            Kind::Write => (&self.write, &mut self.write_given),
+        };
+        if alias.is_absolute() && std::fs::canonicalize(alias).is_ok_and(|c| c == *root) {
+            *given = alias.to_owned();
+        }
+    }
+
     pub fn read_root(&self) -> &Path {
         &self.read
     }

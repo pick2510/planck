@@ -2603,6 +2603,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73072a9470554c8e794778acece2312661218aaabb635600957d952cf01c716e"
 
 [[package]]
+name = "pdf-writer"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5e456864a7a304047bff84977dc6fb162bd956475d40ba50b2dcecaada7f753"
+dependencies = [
+ "bitflags 2.13.2",
+ "itoa",
+ "memchr",
+ "ryu",
+]
+
+[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2726,7 +2738,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "planck"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "eframe",
@@ -2740,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "planck-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "image",
@@ -2753,23 +2765,25 @@ dependencies = [
 
 [[package]]
 name = "planck-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "epaint_default_fonts",
  "image",
  "libc",
  "miniz_oxide 0.8.9",
+ "pdf-writer",
  "planck-thermogram",
  "serde",
  "serde_json",
  "sha2",
+ "subsetter",
  "tiny-skia",
 ]
 
 [[package]]
 name = "planck-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "planck-engine",
@@ -2780,7 +2794,7 @@ dependencies = [
 
 [[package]]
 name = "planck-thermogram"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "colorous",
@@ -2793,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "planck-ui-egui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -2807,7 +2821,7 @@ dependencies = [
 
 [[package]]
 name = "planck-web"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "js-sys",
@@ -3119,6 +3133,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "ryu"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3423,6 +3443,15 @@ name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+
+[[package]]
+name = "subsetter"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38803281d1c23166c5ebcb455439a5d2afe711cc909cf88af72448c297756ad6"
+dependencies = [
+ "rustc-hash 2.1.3",
+]
 
 [[package]]
 name = "syn"
@@ -4619,7 +4648,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
 ]

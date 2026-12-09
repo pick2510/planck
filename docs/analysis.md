@@ -136,7 +136,7 @@ it belongs to, what is refused) holds for it.
 {
   "planck": "project",
   "version": 1,
-  "savedBy": "planck 0.2.0",
+  "savedBy": "planck 0.3.0",
   "files": [
     { "path": "images/IR_0001.jpg", "analysis": { "planck": "analysis", "version": 1, "…": "as a sidecar" } },
     { "path": "images/IR_0002.jpg", "analysis": null }
@@ -178,7 +178,7 @@ image.
 {
   "planck": "analysis",
   "version": 1,
-  "savedBy": "planck 0.2.0",
+  "savedBy": "planck 0.3.0",
   "file": { "name": "IR_0001.jpg", "width": 320, "height": 240, "fingerprint": "fnv1a64:6fb444d5ec0f21c5" },
   "measurements": [
     { "name": "Sp1", "shape": [160.0, 120.0], "camera": true },

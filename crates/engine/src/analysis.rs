@@ -384,9 +384,9 @@ pub mod keys {
     /// Each of `mask` (its `parameters` as a measurement's).
     pub const MASK: &[&str] = &["name", "shape", "parameters"];
     /// `report`: the report page's layout (`docs/report.md`).
-    pub const REPORT: &[&str] = &["paper", "orientation", "blocks"];
+    pub const REPORT: &[&str] = &["paper", "orientation", "dpi", "textScale", "blocks"];
     /// Each of `report.blocks`: `kind` and `at`, and the options its kind takes.
-    pub const REPORT_BLOCK: &[&str] = &["kind", "at", "text", "labels", "measurement"];
+    pub const REPORT_BLOCK: &[&str] = &["kind", "at", "text", "labels", "measurement", "textScale"];
     /// `emissivityImage`: one emissivity per pixel, compressed (`docs/analysis.md`).
     pub const EMISSIVITY_IMAGE: &[&str] = &["name", "width", "height", "values"];
     /// `scale.isotherm`.

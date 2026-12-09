@@ -1,6 +1,6 @@
 //! CLI conventions: exit 0 on success, 1 on failure, 2 on usage errors; `--json` prints only JSON.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn cli(args: &[&str]) -> Output {
@@ -1138,10 +1138,71 @@ fn a_project_gives_its_files_their_analyses_and_run_saves_into_it() {
 }
 
 #[test]
-fn mcp_needs_both_roots_and_speaks_only_the_protocol_on_stdout() {
-    // Without the folders it may use: a usage error, before anything is read.
-    let o = cli(&["mcp"]);
-    assert_eq!(o.status.code(), Some(2));
+fn mcp_without_roots_uses_the_folder_it_starts_in_but_never_one_holding_home() {
+    // Its own folder, removed however the test ends.
+    struct Gone(PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let own = dir().join("mcp-default-roots");
+    let _gone = Gone(own.clone());
+    let _ = std::fs::remove_dir_all(&own);
+    let here = own.join("here");
+    let other = own.join("other");
+    std::fs::create_dir_all(here.join("sub")).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    // Resolved, as the server's current folder is (a temporary folder reached through a link, as on macOS). Not on
+    // Windows, where a resolved path is verbatim (`\\?\C:\…`), which isn't taken as a process's current folder.
+    let resolve = |p: PathBuf| if cfg!(windows) { p } else { std::fs::canonicalize(p).unwrap() };
+    let (here, other) = (resolve(here), resolve(other));
+    // The input closed at once: the server says which folders it uses, then ends.
+    let mcp = |cwd: &Path, home: &Path, args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_planck-cli"));
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        // An empty home: not known.
+        if home.as_os_str().is_empty() {
+            c.env_remove(var)
+        } else {
+            c.env(var, home)
+        };
+        c.current_dir(cwd).arg("mcp").args(args);
+        c.output().unwrap()
+    };
+    let stderr = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let resolved = |p: &Path| std::fs::canonicalize(p).unwrap().display().to_string();
+    // No flags: both folders are the one it starts in, as an agent starting it in its project does.
+    let o = mcp(&here, &other, &[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let h = resolved(&here);
+    assert!(stderr(&o).contains(&format!("reading from {h}, writing to {h}")), "{}", stderr(&o));
+    // One flag: the other is still the current folder.
+    let o = mcp(&here, &other, &["--write-root", other.to_str().unwrap()]);
+    assert!(stderr(&o).contains(&format!("reading from {h}, writing to {}", resolved(&other))), "{}", stderr(&o));
+    // Started in the home folder (one that is missing too), in one holding it, at the file system's root, or where
+    // the home folder isn't known: refused (a client that starts servers
+    // there would open everything below), with what to do.
+    let root = here.ancestors().last().unwrap().to_owned();
+    for (cwd, home) in [(&here, &here), (&here, &here.join("sub")), (&here, &here.join("missing")), (&root, &other), (&here, &PathBuf::new())] {
+        let o = mcp(cwd, home, &[]);
+        assert_eq!(o.status.code(), Some(2), "{}: {}", cwd.display(), stderr(&o));
+        assert!(stderr(&o).contains("give --read-root and --write-root"), "{}", stderr(&o));
+    }
+    // A home folder that is missing, spelled through a link to where it is started: refused too.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&here, other.join("link")).unwrap();
+        let o = mcp(&here, &other.join("link/missing"), &[]);
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    }
+    // Given, the home folder is taken: the user chose it.
+    let o = mcp(&here, &here, &["--read-root", ".", "--write-root", "."]);
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+#[test]
+fn mcp_speaks_only_the_protocol_on_stdout() {
     let root = dir().join("mcp-root");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::copy(thermal_png(), root.join("t.png")).unwrap();
@@ -1246,7 +1307,19 @@ fn the_saved_outside_air_gives_inspect_frsi_and_the_shares_at_risk() {
 #[test]
 fn report_saves_the_page_on_the_paper_asked_and_refuses_bad_flags() {
     let input = thermal_png();
-    for (extra, size) in [(vec![], (2480, 3508)), (vec!["--paper", "letter"], (2550, 3300)), (vec!["--landscape"], (3508, 2480))] {
+    // A page's pixels: its millimetres at its dots per inch.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let px = |(w, h): (f64, f64), dpi: f64| ((w * dpi / 25.4).round() as u32, (h * dpi / 25.4).round() as u32);
+    let (a4, letter) = ((210.0, 297.0), (215.9, 279.4));
+    for (extra, size) in [
+        (vec![], px(a4, 300.0)),
+        (vec!["--paper", "letter"], px(letter, 300.0)),
+        (vec!["--landscape"], px((a4.1, a4.0), 300.0)),
+        (vec!["--paper", "100x60", "--dpi", "150"], px((100.0, 60.0), 150.0)),
+        (vec!["--text-scale", "1.5", "--dpi", "72"], px(a4, 72.0)),
+        // A paper too large at the layout's 300 dpi, saved at the dpi given.
+        (vec!["--paper", "800x800", "--dpi", "100"], px((800.0, 800.0), 100.0)),
+    ] {
         let out = dir().join(format!("report{}.png", extra.join("")));
         let mut args = vec!["report", input.as_str(), "-o", out.to_str().unwrap(), "--notes", "Seen from the garden"];
         args.extend(extra.iter().copied());
@@ -1260,11 +1333,60 @@ fn report_saves_the_page_on_the_paper_asked_and_refuses_bad_flags() {
     let out = dir().join("from-template.jpg");
     let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", template.to_str().unwrap()]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(image::image_dimensions(&out).unwrap(), (2550, 3300));
+    assert_eq!(image::image_dimensions(&out).unwrap(), px(letter, 300.0));
+    // A paper and a resolution asked for together, whatever the template's: 800 × 800 mm at 100 dpi to A4 at 600.
+    let large = dir().join("large.planck-report.json");
+    std::fs::write(
+        &large,
+        r#"{"planckReport": 1, "paper": {"width": 800, "height": 800}, "dpi": 100, "blocks": [{"kind": "thermal", "at": [10, 10, 100, 80]}]}"#,
+    )
+    .unwrap();
+    let out = dir().join("a4-600.png");
+    let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", large.to_str().unwrap(), "--paper", "a4", "--dpi", "600"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(image::image_dimensions(&out).unwrap(), px(a4, 600.0));
+    // Fitted likewise: the dpi asked for the fitted page, not the template's 800 mm. Fitted: the block (100 × 80 mm)
+    // and the margin on each side.
+    let fitted = |margin: f64| (100.0 + 2.0 * margin, 80.0 + 2.0 * margin);
+    let out = dir().join("fit-600.png");
+    let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", large.to_str().unwrap(), "--fit", "2", "--dpi", "600"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(image::image_dimensions(&out).unwrap(), px(fitted(2.0), 600.0));
+    // Without --dpi: fitted from a paper too large at the layout's 300 dpi, then saved at those 300 dpi.
+    let out = dir().join("fit-paper.png");
+    let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", template.to_str().unwrap(), "--paper", "700x700", "--fit", "5"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // (The block scaled with the paper, from Letter to 700 mm, then the page fitted to it, 5 mm around; to 0.1 mm.)
+    let (w, h) = image::image_dimensions(&out).unwrap();
+    let (ew, eh) = px((100.0 * 700.0 / letter.0 + 10.0, 80.0 * 700.0 / letter.1 + 10.0), 300.0);
+    assert!(w.abs_diff(ew) <= 3 && h.abs_diff(eh) <= 3, "{w} × {h}, not about {ew} × {eh}");
+    // Fitted to the template's one block, 2 mm around it.
+    let out = dir().join("fitted.png");
+    let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", template.to_str().unwrap(), "--fit", "2"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(image::image_dimensions(&out).unwrap(), px(fitted(2.0), 300.0));
+    // As a PDF, by its extension (on the fitted paper: its size in points, 72 an inch).
+    let out = dir().join("fitted.pdf");
+    let o = cli(&["report", &input, "-o", out.to_str().unwrap(), "--template", template.to_str().unwrap(), "--fit", "2"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let pdf = std::fs::read(&out).unwrap();
+    assert!(pdf.starts_with(b"%PDF-"));
+    let media = format!("/MediaBox [0 0 {}", (fitted(2.0).0 * 72.0 / 25.4 * 100.0).floor() / 100.0);
+    assert!(pdf.windows(media.len()).any(|w| w == media.as_bytes()), "{media}");
     // Usage errors exit 2; a template that isn't one, 1.
-    for args in [vec!["report", input.as_str(), "-o", "/tmp/x.tif"], vec!["report", input.as_str(), "-o", "/tmp/x.png", "--paper", "a3"]] {
+    for args in [
+        vec!["report", input.as_str(), "-o", "/tmp/x.tif"],
+        vec!["report", input.as_str(), "-o", "/tmp/x.png", "--paper", "a3"],
+        vec!["report", input.as_str(), "-o", "/tmp/x.png", "--paper", "5x60"],
+    ] {
         assert_eq!(cli(&args).status.code(), Some(2), "{args:?}");
     }
+    let o = cli(&["report", &input, "-o", "/tmp/x.tif"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains(".png, .jpg, .jpeg or .pdf"), "{}", String::from_utf8_lossy(&o.stderr));
+    // A resolution out of range: refused (1), nothing written.
+    let out = dir().join("z.png");
+    assert_eq!(cli(&["report", &input, "-o", out.to_str().unwrap(), "--dpi", "1200"]).status.code(), Some(1));
+    assert!(!out.exists());
     let o = cli(&["report", &input, "-o", dir().join("y.png").to_str().unwrap(), "--template", input.as_str()]);
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("not"), "{}", String::from_utf8_lossy(&o.stderr));

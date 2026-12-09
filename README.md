@@ -135,11 +135,13 @@ file, and hovering it says why).*
   run)
 - **Export:** the current view as PNG or JPEG (exactly what is shown: view, palette, range, edges, alignment), and
   the temperatures as 32-bit float TIFF (°C), 16-bit PNG (centikelvin) or CSV text (°C, for spreadsheets)
-- **Report page:** one picture on A4 or US Letter paper at 300 dpi with the thermal image and its measurements, the
+- **Report page:** one page on A4, US Letter or paper of any size (or fitted to its blocks), as a picture at 72 to 600 dpi or as a
+  PDF (text as text, pictures at their own resolution), with the thermal image and its measurements, the
   photo, the colour bar, the measurements' table, differences, formulas, a profile, a histogram, the parameters and
   where they come from, the file's provenance (with its SHA-256) and notes, each block placed freely; the layout and
   the notes are kept with the analysis, and layouts in template files (`planck-cli report`, commands `export.report`,
-  `report.set`, `notes.set`; [docs/report.md](docs/report.md)). The viewer's page editor comes next
+  `report.set`, `notes.set`; [docs/report.md](docs/report.md)). In the viewer, the Report tab beside the thermal image shows the page, laid out in the inspector:
+  blocks are moved and resized on it with the pointer, added and removed, and a layout can be made the default
 - **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, a report page, check alignment,
   profiles along lines, and run any of the viewer's actions by id
 - **AI agents** (`planck-cli mcp`): a Model Context Protocol server, so an agent such as Claude Code can open
@@ -226,7 +228,8 @@ planck-cli inspect IR_0001.jpg --box Door=10,10,20,15 --difference "Door max - S
 planck-cli inspect IR_0001.jpg --box Door=10,10,20,15 --formula "Index=(Sp1 - reflected) / (Door.max - reflected)" --unit k
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
-planck-cli mcp --read-root ~/thermograms --write-root ~/out   # serve planck to an AI agent (docs/mcp.md)
+planck-cli mcp                                                # serve planck to an AI agent, in this folder (docs/mcp.md)
+planck-cli mcp --read-root ~/thermograms --write-root ~/out   # the same, reading and writing in the folders given
 planck-cli mcp --read-root ~/thermograms --write-root ~/out --listen 127.0.0.1:8765   # the same over HTTP (token in PLANCK_MCP_TOKEN)
 ```
 

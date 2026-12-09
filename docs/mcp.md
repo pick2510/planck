@@ -6,20 +6,33 @@ the viewer's commands, read temperatures and measurements, and look at the pictu
 the model; planck calls no model and needs no key.
 
 ```sh
+planck-cli mcp                                          # the folder it is started in
 planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms/out
 planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms --open ~/thermograms/IR_0001.jpg
 ```
 
+The agent reads thermograms and analyses only in the **read root** and writes exports, saved analyses and
+templates only in the **write root**. Each one not given is the folder the server is started in. A server
+started without one of the flags in the home folder, in a folder holding it (`/home`) or at the file system's root
+(`/`, `C:\`) refuses to start (exit code 2), as that would open everything below; give the folders there. It
+also refuses when it can't tell where the home folder is (`HOME`, on Windows `USERPROFILE`, unset or empty). Any
+other folder is taken as it is, a system folder too: start it where the agent should work. A folder so taken is
+also known by the shell's spelling of it (`PWD`), so a path through a link to the project works as through the
+project's own path.
+
 `--open` takes its path like any other `planck-cli` argument: a relative one is from the current folder. A path
 an agent gives a tool is different: a relative one is from the root concerned.
 
-The server is not started by hand: the agent is given the command and starts it itself:
+The server is not started by hand: the agent is given the command and starts it itself. Claude Code starts it in
+the project's folder, so one setup for your user serves every project, each reading and writing in its own
+folder:
 
 ```sh
-claude mcp add planck -- planck-cli mcp --read-root /abs/path/thermograms --write-root /abs/path/out
+claude mcp add --scope user planck -- planck-cli mcp
 ```
 
-For clients that read an `mcpServers` object (Claude Desktop, Cursor):
+For clients that read an `mcpServers` object (Claude Desktop, Cursor), and others that may start the server in
+another folder (often the home folder, where it refuses to start), give the folders as absolute paths:
 
 ```json
 {
@@ -32,7 +45,8 @@ For clients that read an `mcpServers` object (Claude Desktop, Cursor):
 }
 ```
 
-Use absolute paths: clients may start the server in another working folder.
+The folders are set when the server starts, not taken from the client's MCP *roots*: these are deprecated as of
+protocol version 2026-07-28, which asks servers to take folders from their configuration.
 
 ## Over HTTP
 
@@ -174,7 +188,7 @@ agent, not other users of the machine.
 | `temperature_at` | One thermal pixel's temperature (°C), its raw value where the file has one, its uncertainty when one was set, and `local_parameters_of`: the measurement whose local parameters read it (the one listed last where several cover it), `null` where the image's parameters read it (the file's, or as `params.set` changed them), and `mask`: the emissivity mask's region that reads it, `null` for none (a measurement's local parameters win over the mask), `emissivity_image`: the emissivity the emissivity image gives it where that reads it, `null` where none does (the mask and a measurement's local parameters win over it), `surface_humidity`: the inside air's relative humidity (%) at its surface with `climate.set`'s climate, `null` without one, and `frsi`: its temperature factor with the outside temperature, `null` without one (`docs/building.md`). |
 | `profile` | The temperatures along a line or polyline (`index` or `name`), and whether they reach its end (`complete`: a very long one is cut short, as in the viewer). |
 | `histogram` | The temperatures of a measurement, or of the whole image, counted in equal bins. |
-| `report` | The open file's report page (`docs/report.md`), as a PNG (or JPEG) image: the layout `inspect` gives as `report` (`null`: the built-in one), with its `notes`. |
+| `report` | The open file's report page (`docs/report.md`), as a PNG (or JPEG) image: the layout `inspect` gives as `report` (`null`: the built-in one), with its `notes`. As a PDF, the page is saved with `export.report` (a `.pdf` path in the write root). |
 | `view` | The picture as the viewer composes it, as a PNG (or JPEG) image, once background work has ended (waiting up to 10 seconds, as `run_command`; the outcome of that work is reported before the picture, and any work still running is reported after it). |
 
 New features reach agents without a change here when they are engine commands, settings of the view, or statistics

@@ -74,6 +74,7 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::ExportHumidity, "Surface humidity…"),
             (Icon::ExportFrsi, "fRsi map…"),
             (Icon::ExportMeasurements, "Measurements…"),
+            (Icon::Report, "Report…"),
         ],
     ),
     ("Analysis", &[(Icon::SaveAnalysis, "Save analysis"), (Icon::ApplyAnalysis, "Apply analysis…"), (Icon::RevertAnalysis, "File's own")]),

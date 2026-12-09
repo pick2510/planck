@@ -2,7 +2,7 @@
 //! buttons, tabs and captioned groups. Colours come from the theme's tokens; every control has an accessible
 //! role and name, and a disabled one says why on hover.
 
-use eframe::egui::{self, Align2, FontId, Rect, Response, Sense, Stroke, StrokeKind, Theme, Ui, accesskit::Role, vec2};
+use eframe::egui::{self, Align2, FontId, Rect, Response, Sense, Stroke, StrokeKind, Theme, Ui, accesskit::Role, pos2, vec2};
 
 use crate::icons::{self, Icon, IconColors};
 use crate::theme::{self, Tokens};
@@ -125,12 +125,41 @@ pub fn icon_button(ui: &mut Ui, look: Look<'_>) -> Response {
     hover(r, &look)
 }
 
+/// A tab over the picture that can be closed: [`tab`] with a × at its right (named `close` for a screen reader), and
+/// closed by a middle click too. The tab's response, and whether it was closed.
+pub fn closable_tab(ui: &mut Ui, label: &str, active: bool, raised: egui::Color32, close: &str) -> (Response, bool) {
+    let t = theme::tokens(ui.ctx());
+    let r = tab_sized(ui, label, active, raised, 18.0);
+    // Over the tab (added after it, so it takes the clicks there).
+    let x = Rect::from_center_size(pos2(r.rect.right() - 16.0, r.rect.center().y + 1.0), vec2(16.0, 16.0));
+    let xr = ui.interact(x, r.id.with("close"), Sense::click());
+    let p = ui.painter();
+    if xr.hovered() {
+        p.rect_filled(x, 4.0, t.field);
+    }
+    let colour = if xr.hovered() || active { t.text } else { t.muted };
+    let c = x.center();
+    let d = 3.5;
+    p.line_segment([c + vec2(-d, -d), c + vec2(d, d)], Stroke::new(1.3, colour));
+    p.line_segment([c + vec2(-d, d), c + vec2(d, -d)], Stroke::new(1.3, colour));
+    let name = close.to_owned();
+    xr.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, &name));
+    let closed = xr.clicked() || xr.middle_clicked() || r.middle_clicked();
+    xr.on_hover_text(close);
+    (r, closed)
+}
+
 /// A tab of the ribbon. The active one is raised and marked by a bar above its label.
 pub fn tab(ui: &mut Ui, label: &str, active: bool, raised: egui::Color32) -> Response {
+    tab_sized(ui, label, active, raised, 0.0)
+}
+
+/// [`tab`], `extra` points wider at its right (for a ×), its label kept left of it.
+fn tab_sized(ui: &mut Ui, label: &str, active: bool, raised: egui::Color32, extra: f32) -> Response {
     let t = theme::tokens(ui.ctx());
     let font = FontId::proportional(13.0);
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, if active { t.text } else { t.muted });
-    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 24.0, 28.0), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 24.0 + extra, 28.0), Sense::click());
     let p = ui.painter();
     if active {
         p.rect_filled(rect, egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, raised);
@@ -142,7 +171,7 @@ pub fn tab(ui: &mut Ui, label: &str, active: bool, raised: egui::Color32) -> Res
         p.rect_stroke(rect, 6.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
     }
     let color = if active || r.hovered() { t.text } else { t.muted };
-    p.galley(rect.center() - galley.size() / 2.0 + vec2(0.0, 1.0), galley, color);
+    p.galley(rect.center() - vec2(extra / 2.0, 0.0) - galley.size() / 2.0 + vec2(0.0, 1.0), galley, color);
     let name = label.to_owned();
     r.widget_info(|| egui::WidgetInfo::selected(Role::Tab, true, active, &name));
     r
