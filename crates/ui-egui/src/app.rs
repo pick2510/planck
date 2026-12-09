@@ -2091,6 +2091,9 @@ impl App {
         if smooth {
             self.run("view.smooth", &Value::Null);
         }
+        // While the question whether to save is up, the keys that open, save or browse wait for its answer.
+        let asking = self.leave.is_some();
+        let (open, save, save_as, prev, next) = (open && !asking, save && !asking, save_as && !asking, prev && !asking, next && !asking);
         if open {
             self.open_dialog();
         }

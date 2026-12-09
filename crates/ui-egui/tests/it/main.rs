@@ -4637,8 +4637,6 @@ fn a_wand_command_refused_changes_neither_tolerance_nor_tool() {
     assert_eq!(h.state().tool(), "wand");
 }
 
-/// A close asked about while an earlier browse still reads the next file: when that file shows, the question about
-/// the one before goes, and the file now shown is not closed by an answer meant for the other.
 /// A file dropped on the window, as from the desktop.
 #[derive(Debug)]
 struct Dropped(PathBuf);
@@ -4681,13 +4679,16 @@ fn ask_while_a_browse_reads(name: &str, ask: impl FnOnce(&mut Harness<'_, App>, 
     );
     let start = std::time::Instant::now();
     while !h.state().session().doc().is_some_and(|d| !d.path.ends_with("a.jpg")) {
-        assert!(start.elapsed() < std::time::Duration::from_secs(60), "b.png never opened");
+        assert!(start.elapsed() < std::time::Duration::from_secs(60), "the browse never ended");
         h.run_steps(1);
     }
     settle(&mut h);
     (h, dir)
 }
 
+/// A close asked about while an earlier browse still reads the next file: when that file shows, the question about
+/// the one before goes, and the file now shown is not closed by an answer meant for the other. A file dropped to open
+/// meanwhile opens then. While the question is up, → and Ctrl+S wait for it.
 #[test]
 fn a_question_about_the_file_before_goes_when_a_browse_shows_the_next() {
     // Closing a.jpg: b.png, shown under the question, stays open.
@@ -4723,6 +4724,12 @@ fn the_thermal_image_tabs_x_closes_the_file_and_its_report_asking_first_to_save(
     // A frame to ask, one for the question to show.
     h.run_steps(3);
     assert!(h.state().session().doc().is_some());
+    // Behind the question, → and Ctrl+S wait for its answer.
+    h.key_press(Key::PageDown);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    assert!(h.state().session().doc().is_some_and(|d| d.path.ends_with("a.jpg")));
+    assert!(h.state().session().unsaved());
     h.get_by_role_and_label(Role::Button, "Cancel").click();
     h.run_steps(2);
     assert!(h.state().session().doc().is_some());

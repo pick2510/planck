@@ -9,5 +9,5 @@
   close the file (in a text field Ctrl+W stays the field's; in a browser the browser's tab closes, as before).
 - A save question about leaving a file is no longer left to act on the next one when a browse begun earlier shows
   that file under it. What was asked about the file before (browsing on from it, closing it, applying an analysis to
-  it) is dropped; quitting, or a file chosen or dropped to open, goes ahead at once (or is asked again, if the file
-  now shown has changes too).
+  it) is dropped; quitting, or a file chosen or dropped to open, goes ahead at once. While the question is up,
+  ← / →, Ctrl+O and Ctrl+S wait for its answer.
