@@ -1945,7 +1945,8 @@ impl App {
         let [open, save, save_as, prev, next, fit, thermal, overlay, visible, smooth, escape, enter, backspace] = keys;
         // While drawing: Enter ends it, Backspace takes back a point, Esc cancels it (before anything else), unless a
         // window over the picture (shortcuts, About, export) has the keys.
-        let window_open = self.show_shortcuts || self.show_about || self.export_choice.is_some();
+        // (Asked to save the analysis before leaving a file, the question has the keys too.)
+        let window_open = self.show_shortcuts || self.show_about || self.export_choice.is_some() || self.leave.is_some();
         let drawing = self.drawing.is_some() && !self.keyboard_busy && !window_open;
         if drawing && enter {
             self.finish_drawing();

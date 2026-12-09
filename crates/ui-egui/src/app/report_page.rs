@@ -130,12 +130,14 @@ fn dragged(from: [f32; 4], d: Vec2, resize: bool, page: (f32, f32)) -> [f32; 4] 
     }
 }
 
-/// `[x, y, w, h]` moved by `d` millimetres exactly (the keys: a block placed off the grid stays off it), kept on a
-/// `page` (width, height).
+/// `[x, y, w, h]` moved by `d` millimetres (the keys: a block placed off the grid stays off it, to a hundredth of a
+/// millimetre), kept on a `page` (width, height). Only the side moved is kept on it: a block partly off the page
+/// (a smaller paper) isn't pulled across by a key moving it the other way.
 fn nudged([x, y, w, h]: [f32; 4], d: Vec2, page: (f32, f32)) -> [f32; 4] {
-    // Rounded to a hundredth of a millimetre, so steps don't gather float error.
-    let r = |v: f32| (v * 100.0).round() / 100.0;
-    [r(x + d.x).clamp(0.0, (page.0 - w).max(0.0)), r(y + d.y).clamp(0.0, (page.1 - h).max(0.0)), w, h]
+    // Rounded to a hundredth of a millimetre, so steps don't gather float error (`+ 0.0`: never -0).
+    let r = |v: f32| (v * 100.0).round() / 100.0 + 0.0;
+    let along = |at: f32, by: f32, room: f32| if by == 0.0 { at } else { r(at + by).clamp(0.0, room.max(0.0)) + 0.0 };
+    [along(x, d.x, page.0 - w), along(y, d.y, page.1 - h), w, h]
 }
 
 /// Where a new block of `kind` goes on a page (width, height): in the middle, of a size that suits it.
@@ -295,6 +297,7 @@ impl App {
     pub(super) fn report_deselect(&mut self) {
         self.report_page.selected = None;
         self.report_page.text = None;
+        self.report_page.reveal = false;
     }
 
     /// Does what was chosen on the tab or in its cards, and has the page drawn again.
@@ -820,6 +823,10 @@ impl App {
                 self.run("report.set", &json!({ "layout": Value::Null }));
             }
             Action::Default(on) => {
+                // Back to the built-in default: a file without a layout of its own shows another page.
+                if !on {
+                    self.report_page.selected = None;
+                }
                 self.run("report.setDefault", &json!({ "on": on }));
             }
             Action::LoadTemplate => {
@@ -945,6 +952,9 @@ mod tests {
         assert_eq!(nudged([10.1, 20.1, 30.0, 40.0], vec2(1.0, 0.0), page), [11.1, 20.1, 30.0, 40.0]);
         assert_eq!(nudged([10.1, 20.1, 30.0, 40.0], vec2(0.0, -10.0), page), [10.1, 10.1, 30.0, 40.0]);
         assert_eq!(nudged([175.0, 0.5, 30.0, 40.0], vec2(10.0, -10.0), page), [180.0, 0.0, 30.0, 40.0]);
+        // Never -0; a block partly off the page isn't pulled across by a key moving it the other way.
+        assert!(nudged([0.998, 5.0, 30.0, 40.0], vec2(-1.0, 0.0), page)[0].is_sign_positive());
+        assert_eq!(nudged([200.0, 5.0, 30.0, 40.0], vec2(0.0, 1.0), page), [200.0, 6.0, 30.0, 40.0]);
     }
 
     #[test]
