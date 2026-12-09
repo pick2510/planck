@@ -1159,10 +1159,10 @@ fn mcp_without_roots_uses_the_folder_it_starts_in_but_never_one_holding_home() {
     // One flag: the other is still the current folder.
     let o = mcp(&here, &other, &["--write-root", other.to_str().unwrap()]);
     assert!(stderr(&o).contains(&format!("reading from {h}, writing to {}", resolved(&other))), "{}", stderr(&o));
-    // Started in the home folder, in one holding it, or at the disk's root: refused (a client that starts servers
+    // Started in the home folder (one that is missing too), in one holding it, or at the file system's root: refused (a client that starts servers
     // there would open everything below), with what to do.
     let root = here.ancestors().last().unwrap().to_owned();
-    for (cwd, home) in [(&here, &here), (&here, &here.join("sub")), (&root, &other)] {
+    for (cwd, home) in [(&here, &here), (&here, &here.join("sub")), (&here, &here.join("missing")), (&root, &other)] {
         let o = mcp(cwd, home, &[]);
         assert_eq!(o.status.code(), Some(2), "{}: {}", cwd.display(), stderr(&o));
         assert!(stderr(&o).contains("give --read-root and --write-root"), "{}", stderr(&o));
