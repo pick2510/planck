@@ -4435,3 +4435,29 @@ fn a_measurement_tool_waits_while_a_folder_search_looks() {
     assert_eq!(count(&h), 1, "{}", h.state().session().status);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_zoom_rectangle_begun_on_one_file_is_not_zoomed_to_on_the_next() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let zoom = |h: &Harness<'_, App>| -> String {
+        h.query_all_by_label_contains(" %").filter_map(|n| n.value().or_else(|| n.accesskit_node().label().map(|l| l.to_string()))).collect()
+    };
+    h.key_press(Key::Z);
+    h.run_steps(2);
+    let (a, b) = (egui::pos2(400.0, 380.0), egui::pos2(470.0, 430.0));
+    h.hover_at(a);
+    h.run_steps(1);
+    h.drag_at(a);
+    h.run_steps(1);
+    h.hover_at(b);
+    h.run_steps(1);
+    // Another file while the button is held; let go after.
+    h.state_mut().command("file.next", &json!(null)).unwrap();
+    settle(&mut h);
+    let fitted = zoom(&h);
+    h.drop_at(b);
+    h.run_steps(2);
+    assert_eq!(zoom(&h), fitted, "the next file stays fitted");
+    assert_eq!(h.state().tool(), "zoom");
+}

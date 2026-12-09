@@ -22,7 +22,7 @@
   - Under the Box or Ellipse tool, a drag that starts on a measurement draws instead of moving it. Under Select
     nothing changed.
   - The image's own gestures are the Select tool's: a double-click adds a spot, Shift+drag draws a box,
-    Ctrl+Shift+drag an ellipse, and a drag moves a measurement only under Select. Under Hand a drag pans, under Zoom
+    Ctrl+Shift+drag (Cmd+Shift+drag on a Mac) an ellipse, and a drag moves a measurement only under Select. Under Hand a drag pans, under Zoom
     it zooms, under Spot a click places one.
   - `ui.wand {"tolerance": …}` without `on` only sets the tolerance. Before, it also turned the wand on (showing
     the thermal image) or off.

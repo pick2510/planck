@@ -1742,7 +1742,8 @@ impl App {
             // A save of the old file's plot still waiting for the window's picture is dropped.
             self.plot_shot = None;
             self.gesture = match self.gesture {
-                Gesture::Edit(..) => Gesture::Stale,
+                // (A Zoom rectangle begun on the file before isn't zoomed to on this one either.)
+                Gesture::Edit(..) | Gesture::Zoom(_) => Gesture::Stale,
                 g => g,
             };
             self.fit_view = true;
@@ -2454,6 +2455,11 @@ impl App {
                 (None, None) if tool == tools::Tool::Zoom => origin.map_or(Gesture::None, Gesture::Zoom),
                 (None, None) => Gesture::Pan,
             };
+        }
+        // A box or ellipse a measurement tool is drawing stops following the pointer while a folder search looks (as
+        // the tool waits to begin one): a change would go to the file being left.
+        if waiting && matches!(self.gesture, Gesture::Edit(..)) {
+            self.gesture = Gesture::Stale;
         }
         if response.dragged() {
             match self.gesture {
