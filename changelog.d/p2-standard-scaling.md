@@ -6,4 +6,5 @@
   `climate` (planck versions from before it refuse such an analysis); `planck-cli render` uses the saved climate's
   span. The default range is unchanged: it follows the image.
 - Choosing Fit to image or Fit to climate by hand on a file whose analysis set that same mode now counts as a
-  choice: it goes on to the next file. Before, the next file went back to the mode from before the analysis.
+  choice: it goes on to the next file as last shown (with a climate changed since). Before, the next file went back
+  to the mode from before the analysis.

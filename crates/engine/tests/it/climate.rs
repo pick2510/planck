@@ -362,7 +362,11 @@ fn a_range_following_the_climate_from_a_files_analysis_goes_with_that_file() {
     s.open(&saved, false).unwrap();
     s.run("range.fit", &Value::Null).unwrap();
     s.run("range.climate", &Value::Null).unwrap();
+    // It goes on as last shown: with the span of a climate changed after it was chosen.
+    let chosen = s.view().range;
+    s.run("climate.set", &json!({ "air": 25, "humidity": 50, "outside": 1 })).unwrap();
     let span = s.view().range;
+    assert_ne!(span, chosen);
     s.open(&after, false).unwrap();
     assert_eq!((s.view().range, s.view().climate_range, s.view().auto_range), (span, true, false));
     // Likewise following the image, chosen again by hand on a file whose analysis follows the image.
@@ -376,6 +380,13 @@ fn a_range_following_the_climate_from_a_files_analysis_goes_with_that_file() {
     s.open(&fits, false).unwrap();
     assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
     s.run("range.fit", &Value::Null).unwrap();
+    s.open(&after, false).unwrap();
+    assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
+    // A choice by hand that an analysis applied afterwards sets again is that analysis's: it goes with the file.
+    s.open(&saved, false).unwrap();
+    s.run("range.climate", &Value::Null).unwrap();
+    s.apply_analysis(&b.analysis_json().unwrap().to_string()).unwrap();
+    assert!(s.view().climate_range);
     s.open(&after, false).unwrap();
     assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
     // Switched on by hand, it goes on to the next file, keeping its span there without a climate.

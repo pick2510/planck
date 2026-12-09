@@ -188,6 +188,9 @@ pub struct Doc {
     /// the first one, and as the last one left them. What the analysis set and nobody changed since is its file's,
     /// not the session's, and doesn't go on to the next file.
     applied: Option<(analysis::Snapshot, analysis::Snapshot)>,
+    /// The range mode was chosen by hand since the last analysis was applied: it is the session's, and goes on to the
+    /// next file as it is then, even when it is the mode the analysis set.
+    range_by_hand: bool,
     fit: FitJob,
     edge_plane: Option<Plane>,
     composite: Option<Composite>,
@@ -229,6 +232,7 @@ impl Doc {
             file_state: None,
             sidecar: analysis::SidecarState::None,
             applied: None,
+            range_by_hand: false,
             fit: FitJob::NotNeeded,
             edge_plane: None,
             composite: None,
