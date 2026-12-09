@@ -879,26 +879,29 @@ fn home() -> Option<PathBuf> {
 /// `mcp`'s folders: those given, and for each not given the current folder `here`. An agent starts the server in
 /// its project's folder, so one setup serves every project. A client that starts it elsewhere (often the home
 /// folder or the file system's root) would open everything below: the current folder is refused when it is the
-/// home folder, holds it (`/home`) or is the file system's root (`/`, `C:\`). Only `HOME` (`USERPROFILE`) says
-/// where the home folder is: under `sudo` it may be another user's.
+/// home folder, holds it (`/home`) or is the file system's root (`/`, `C:\`), and when it can't be told where
+/// the home folder is (`HOME`, `USERPROFILE` on Windows, unset or empty). Only that variable says where it is: under
+/// `sudo` it may be another user's. The folder taken is the one checked, resolved, so a folder swapped for a link
+/// meanwhile isn't taken in its place.
 fn mcp_roots(read: Option<PathBuf>, write: Option<PathBuf>, here: Option<&Path>, home: Option<&Path>) -> Result<(PathBuf, PathBuf), String> {
     if let (Some(read), Some(write)) = (&read, &write) {
         return Ok((read.clone(), write.clone()));
     }
     let given = |f: &str| format!("{USAGE}give --read-root and --write-root, or start planck-cli mcp in the folder the agent may use ({f})");
     let here = here.ok_or_else(|| given("the current folder can't be read"))?;
-    let resolved = std::fs::canonicalize(here).unwrap_or_else(|_| here.to_owned());
+    let home = home.ok_or_else(|| given("HOME isn't set, so it can't be told whether this is the home folder"))?;
+    let resolved = std::fs::canonicalize(here).map_err(|e| given(&format!("{}: {e}", here.display())))?;
     // Compared as given and as resolved, so one that doesn't resolve (a home folder that is missing) is still
     // compared in the same spelling (on Windows a resolved path is verbatim, `\\?\C:\…`, which a plain one never
     // starts with).
-    let holds_home = home.is_some_and(|h| {
-        let given = std::path::absolute(h).unwrap_or_else(|_| h.to_owned());
-        given.starts_with(here) || std::fs::canonicalize(h).is_ok_and(|c| c.starts_with(&resolved))
-    });
+    let holds_home = {
+        let given = std::path::absolute(home).unwrap_or_else(|_| home.to_owned());
+        given.starts_with(here) || std::fs::canonicalize(home).is_ok_and(|c| c.starts_with(&resolved))
+    };
     if resolved.parent().is_none() || here.parent().is_none() || holds_home {
         return Err(given(&format!("{} is the home folder, holds it or is the file system's root", here.display())));
     }
-    Ok((read.unwrap_or_else(|| here.to_owned()), write.unwrap_or_else(|| here.to_owned())))
+    Ok((read.unwrap_or_else(|| resolved.clone()), write.unwrap_or(resolved)))
 }
 
 /// `mcp`: one JSON-RPC message per line on stdin, each reply on its own line on stdout, until stdin ends.

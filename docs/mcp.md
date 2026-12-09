@@ -14,7 +14,8 @@ planck-cli mcp --read-root ~/thermograms --write-root ~/thermograms --open ~/the
 The agent reads thermograms and analyses only in the **read root** and writes exports, saved analyses and
 templates only in the **write root**. Each one not given is the folder the server is started in. A server
 started without either flag in the home folder, in a folder holding it (`/home`) or at the file system's root
-(`/`, `C:\`) refuses to start (exit code 2), as that would open everything below; give the folders there. Any
+(`/`, `C:\`) refuses to start (exit code 2), as that would open everything below; give the folders there. It
+also refuses when it can't tell where the home folder is (`HOME`, on Windows `USERPROFILE`, unset or empty). Any
 other folder is taken as it is, a system folder too: start it where the agent should work.
 
 `--open` takes its path like any other `planck-cli` argument: a relative one is from the current folder. A path

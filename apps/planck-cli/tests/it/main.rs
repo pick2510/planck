@@ -1143,10 +1143,19 @@ fn mcp_without_roots_uses_the_folder_it_starts_in_but_never_one_holding_home() {
     let other = dir().join("mcp-other");
     std::fs::create_dir_all(here.join("sub")).unwrap();
     std::fs::create_dir_all(&other).unwrap();
+    // Resolved, as the server's current folder is (a temporary folder reached through a link, as on macOS).
+    let (here, other) = (std::fs::canonicalize(&here).unwrap(), std::fs::canonicalize(&other).unwrap());
     // The input closed at once: the server says which folders it uses, then ends.
     let mcp = |cwd: &Path, home: &Path, args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_planck-cli"));
-        c.current_dir(cwd).env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, home).arg("mcp").args(args);
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        // An empty home: not known.
+        if home.as_os_str().is_empty() {
+            c.env_remove(var)
+        } else {
+            c.env(var, home)
+        };
+        c.current_dir(cwd).arg("mcp").args(args);
         c.output().unwrap()
     };
     let stderr = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
@@ -1159,10 +1168,11 @@ fn mcp_without_roots_uses_the_folder_it_starts_in_but_never_one_holding_home() {
     // One flag: the other is still the current folder.
     let o = mcp(&here, &other, &["--write-root", other.to_str().unwrap()]);
     assert!(stderr(&o).contains(&format!("reading from {h}, writing to {}", resolved(&other))), "{}", stderr(&o));
-    // Started in the home folder (one that is missing too), in one holding it, or at the file system's root: refused (a client that starts servers
+    // Started in the home folder (one that is missing too), in one holding it, at the file system's root, or where
+    // the home folder isn't known: refused (a client that starts servers
     // there would open everything below), with what to do.
     let root = here.ancestors().last().unwrap().to_owned();
-    for (cwd, home) in [(&here, &here), (&here, &here.join("sub")), (&here, &here.join("missing")), (&root, &other)] {
+    for (cwd, home) in [(&here, &here), (&here, &here.join("sub")), (&here, &here.join("missing")), (&root, &other), (&here, &PathBuf::new())] {
         let o = mcp(cwd, home, &[]);
         assert_eq!(o.status.code(), Some(2), "{}: {}", cwd.display(), stderr(&o));
         assert!(stderr(&o).contains("give --read-root and --write-root"), "{}", stderr(&o));
