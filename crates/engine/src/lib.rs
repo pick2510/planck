@@ -993,6 +993,39 @@ impl Session {
         Ok(String::new())
     }
 
+    /// Closes the file shown (`file.close`): nothing is shown and no folder is browsed; an open project stays open.
+    /// Its analysis's changes not saved are let go of (the viewer asks first); the view goes back to what it was
+    /// before the file's saved analysis was applied, as when another file opens.
+    pub fn close_file(&mut self) -> Result<String, String> {
+        let doc = self.doc.as_mut().ok_or("no file is open")?;
+        doc.cancel_fit();
+        let name = file_name(&doc.path);
+        self.leave_analysis();
+        // A folder search, and a choice waiting to be opened, end with it.
+        if let Some(search) = self.search.take() {
+            search.cancel.store(true, Ordering::Relaxed);
+        }
+        self.next_open = None;
+        self.doc = None;
+        self.folder.clear();
+        // Nothing of it kept: the files given in a browser, and what was worked out from it.
+        self.files = folder::Files::Disk(self.read_guard.clone());
+        self.thumbs.set_files(&self.files, &self.folder);
+        self.readings.take();
+        self.risk.take();
+        self.provenance.take();
+        self.own.take();
+        self.picture.take();
+        self.by_emissivity.take();
+        self.histogram.take();
+        self.saved_lens.take();
+        self.resume = None;
+        self.generation = self.generation.wrapping_add(1);
+        self.view.shift = (0.0, 0.0);
+        self.follow_picture();
+        Ok(format!("Closed {name}"))
+    }
+
     /// Stops a running folder search.
     pub fn stop_search(&mut self) -> Option<String> {
         let waiting = self.next_open.take().is_some();

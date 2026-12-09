@@ -2,9 +2,10 @@
 //! items does what its ribbon control does (a command by id; Open… shows the file dialog) and is greyed out when it
 //! can't now; the system's own items (Hide, Minimise, Full Screen, …) are macOS's.
 //!
-//! The menu bar takes the keys it lists: planck's Cmd+O, Cmd+S, Cmd+Shift+S and Cmd+Q, and the system items' Cmd+H, Cmd+Opt+H, Cmd+W,
-//! Cmd+M and Ctrl+Cmd+F. Other keys (arrows, single letters, Cmd+V for pasting) stay with the window, where text
-//! fields need them too.
+//! The menu bar takes the keys it lists: planck's Cmd+O, Cmd+S, Cmd+Shift+S, Cmd+W (Close: the file, as File ›
+//! Close in the window; the window itself closes by its button or Cmd+Q) and Cmd+Q, and the system items' Cmd+H,
+//! Cmd+Opt+H, Cmd+M and Ctrl+Cmd+F. Other keys (arrows, single letters, Cmd+V for pasting) stay with the window,
+//! where text fields need them too.
 
 use std::sync::mpsc;
 
@@ -49,6 +50,7 @@ impl MenuBar {
         let open = item("Open…", OPEN_DIALOG, Value::Null, Some(Code::KeyO));
         let save = item("Save Analysis", "analysis.save", Value::Null, Some(Code::KeyS));
         let save_as = item("Save Analysis As…", SAVE_AS_DIALOG, Value::Null, Some(Code::KeyS));
+        let close = item("Close", "file.close", Value::Null, Some(Code::KeyW));
         let previous = item("Previous File", "file.previous", Value::Null, None);
         let next = item("Next File", "file.next", Value::Null, None);
         let thermal = item("Thermal", "view.mode", json!({ "mode": "thermal" }), None);
@@ -79,9 +81,7 @@ impl MenuBar {
             ],
         )
         .ok()?;
-        let file =
-            Submenu::with_items("File", true, &[&open, &save, &save_as, &sep(), &previous, &next, &sep(), &PredefinedMenuItem::close_window(None)])
-                .ok()?;
+        let file = Submenu::with_items("File", true, &[&open, &close, &sep(), &save, &save_as, &sep(), &previous, &next]).ok()?;
         let view = Submenu::with_items(
             "View",
             true,

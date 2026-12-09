@@ -313,13 +313,15 @@ impl App {
         }
     }
 
-    /// Closes the Report tab (its ×, `ui.closeReport`): the thermal image shows, without tabs.
+    /// Closes the Report tab (its ×, `ui.closeReport`): the thermal image shows, its tab alone.
     pub(super) fn close_report(&mut self) {
         self.report_page.tab = false;
         self.report_page.open = false;
         self.report_page.selected = None;
         self.report_page.drag = None;
         self.report_page.text = None;
+        // (Its page's picture too: drawn again when it opens.)
+        self.report_page.texture = None;
     }
 
     /// The file and analysis shown: the tab's choices (the block chosen, a text being typed) belong to them.

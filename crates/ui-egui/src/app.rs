@@ -230,6 +230,8 @@ pub struct App {
     cursor_reading: Option<String>,
     /// Quit was chosen: the window closes.
     quit: bool,
+    /// What background work finished is left waiting (for tests: a file read stays "being read").
+    background_held: bool,
     /// The inspector's cards hidden on the View tab.
     hidden_cards: Vec<Card>,
     /// Settings chosen in this window whose save failed, each with what the file held then (when it couldn't be
@@ -594,6 +596,9 @@ pub(crate) enum Project {
     Add,
 }
 
+/// Why something waits while the question whether to save is up.
+const ANSWER_FIRST: &str = "Answer whether to save the analysis first";
+
 /// What leaves the file shown, held until its unsaved analysis is saved or let go.
 pub(crate) enum Leave {
     /// An engine command that opens another file.
@@ -704,6 +709,7 @@ impl App {
             logo: None,
             cursor_reading: None,
             quit: false,
+            background_held: false,
             unsaved: Vec::new(),
             last_read,
             transparent_to_save: false,
@@ -1132,6 +1138,9 @@ impl App {
 
     /// Runs an engine command, keeping the window's hold on measurements right when one is removed.
     fn run_engine(&mut self, id: &str, params: &Value) -> Result<String, String> {
+        if self.waits_for_answer(id) {
+            return Err(ANSWER_FIRST.to_owned());
+        }
         // At either end of the folder ← or → stays on the file, as a click on it in the strip does: nothing to ask.
         let at_end = match (id, self.session.position()) {
             ("file.previous", Some((i, _))) => i == 0,
@@ -1139,8 +1148,10 @@ impl App {
             ("file.openAt", Some((i, _))) => params.get("index").and_then(Value::as_u64) == Some(i as u64),
             _ => false,
         };
-        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open" | "analysis.apply" | "analysis.revert" | "project.open")
-            && !at_end
+        if matches!(
+            id,
+            "file.previous" | "file.next" | "file.openAt" | "file.open" | "file.close" | "analysis.apply" | "analysis.revert" | "project.open"
+        ) && !at_end
             && self.hold(Leave::Run(id.to_owned(), params.clone()))
         {
             return Ok(String::new());
@@ -1321,7 +1332,11 @@ impl App {
         // Held without a copy: the files may be large (asked only when there is something to save). A saved
         // analysis given alone is applied to the file shown: that too replaces the changes.
         if self.must_ask() {
-            self.leave = Some(Leave::Files(files));
+            if self.leave.is_some() {
+                self.session.status = ANSWER_FIRST.to_owned();
+            } else {
+                self.leave = Some(Leave::Files(files));
+            }
             return;
         }
         // A file or an analysis given now replaces what an emissivity pick still being read was asked for.
@@ -1391,10 +1406,17 @@ impl App {
         }
     }
 
+    /// For tests: leaves what background work finishes waiting until let go of, so "while a file is still being read"
+    /// lasts as long as a test needs, however fast the read.
+    #[doc(hidden)]
+    pub fn hold_background(&mut self, held: bool) {
+        self.background_held = held;
+    }
+
     /// Takes in what the background work finished (another file found in the folder, the alignment, …) without a
     /// frame, as when the window is minimised; `true` while some is still running.
     pub fn poll_background(&mut self) -> bool {
-        let running = self.session.poll();
+        let running = !self.background_held && self.session.poll();
         self.follow_session();
         running
     }
@@ -1402,11 +1424,19 @@ impl App {
     /// Shows the file dialog to open a thermogram, as the ribbon's Open… does (a dialog is no command: commands
     /// take the path).
     pub fn show_open_dialog(&mut self) {
+        if self.waits_for_answer("file.open") {
+            self.session.status = ANSWER_FIRST.to_owned();
+            return;
+        }
         self.open_dialog();
     }
 
     /// Asks where to save the analysis and saves it there, as the File menu's Save analysis as… does.
     pub fn show_save_analysis_dialog(&mut self) {
+        if self.waits_for_answer("analysis.save") {
+            self.session.status = ANSWER_FIRST.to_owned();
+            return;
+        }
         self.save_analysis_as();
     }
 
@@ -1480,8 +1510,32 @@ impl App {
         if !self.must_ask() {
             return false;
         }
+        // A question already asked is answered first: what it holds isn't swapped for this (quitting aside).
+        if self.leave.is_some() && !matches!(leave, Leave::Quit) {
+            self.session.status = ANSWER_FIRST.to_owned();
+            return true;
+        }
         self.leave = Some(leave);
         true
+    }
+
+    /// The question whether to save is up: what would leave the file, save it or change it waits for its answer.
+    fn waits_for_answer(&self, id: &str) -> bool {
+        self.leave.is_some()
+            && !self.leaving
+            && matches!(
+                id,
+                "file.previous"
+                    | "file.next"
+                    | "file.openAt"
+                    | "file.open"
+                    | "file.close"
+                    | "analysis.save"
+                    | "analysis.apply"
+                    | "analysis.revert"
+                    | "project.open"
+                    | "edit.paste"
+            )
     }
 
     /// Leaving the file shown now would lose changes to its analysis.
@@ -1761,6 +1815,27 @@ impl App {
         }
         if self.session.generation() != self.generation {
             self.generation = self.session.generation();
+            // A question about leaving the file before (a browse begun earlier opened another under it) is no
+            // longer asked of it. What it held about that file (the next one, closing it, an analysis for it) goes
+            // with it; what names its own way (quitting, a path or files to open) is done now, or asked again if
+            // this file has changes too.
+            if let Some(leave) = self.leave.take() {
+                let anywhere = match &leave {
+                    Leave::Quit | Leave::Open(_) => true,
+                    // Files with a thermogram name their own way; an analysis alone was for the file before.
+                    Leave::Files(files) => files.iter().any(|(name, _)| {
+                        let ext = Path::new(name).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+                        planck_thermogram::EXTENSIONS.contains(&ext.as_str())
+                    }),
+                    Leave::Run(id, _) => matches!(id.as_str(), "file.open" | "project.open"),
+                    Leave::Apply(_) => false,
+                };
+                if anywhere && self.must_ask() {
+                    self.leave = Some(leave);
+                } else if anywhere {
+                    self.go(leave);
+                }
+            }
             self.renaming = None;
             self.formula_edit.clear();
             self.alarm_edit = None;
@@ -1776,6 +1851,14 @@ impl App {
             self.fit_view = true;
             // A zoom chosen for the old file and not yet drawn is not taken to the new one.
             self.zoom_by = None;
+            // The file closed: its report and profile go with it (the next file opens on its thermal image).
+            if self.session.doc().is_none() {
+                self.close_report();
+                self.profile = None;
+                // (Its picture and the strip's thumbnails are let go of on the graphics card too.)
+                self.texture = None;
+                self.strip_state = strip::StripState::default();
+            }
         }
     }
 
@@ -1837,7 +1920,7 @@ impl App {
         self.session.set_background([t.canvas.r(), t.canvas.g(), t.canvas.b()]);
         self.handle_input(&ctx);
         self.save_transparent_when_let_go(&ctx);
-        if self.session.poll() {
+        if !self.background_held && self.session.poll() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         self.follow_session();
@@ -1888,8 +1971,8 @@ impl App {
             self.save_before_closing();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        // The thermal image or the report, as tabs over it.
-        if self.session.doc().is_some() && self.report_page.tab {
+        // The thermal image, and the report when open, as tabs over it.
+        if self.session.doc().is_some() {
             egui::Panel::top("view tabs")
                 .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin { left: 6, right: 8, top: 4, bottom: 0 }))
                 .show(root, |ui| self.view_tabs(ui));
@@ -1903,20 +1986,25 @@ impl App {
         self.keyboard_busy = ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(&ctx);
     }
 
-    /// The tabs over the picture: the thermal image, or its report page (`ui.report`).
+    /// The tabs over the picture: the thermal image, and its report page while open (`ui.report`). The thermal
+    /// image's × closes the file (`file.close`), its report with it; the report's closes the report.
     fn view_tabs(&mut self, ui: &mut egui::Ui) {
         let t = theme::tokens(ui.ctx());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
-            let r = crate::widgets::tab(ui, "Thermal image", !self.report_page.open, t.canvas).on_hover_text("The thermogram");
-            if r.clicked() && self.report_page.open {
+            let (r, closed) = crate::widgets::closable_tab(ui, "Thermal image", !self.report_page.open, t.canvas, "Close the file");
+            if closed {
+                self.run("file.close", &Value::Null);
+            } else if r.on_hover_text("The thermogram").clicked() && self.report_page.open {
                 self.run_ui("ui.report", &json!({ "on": false }));
             }
-            let (r, closed) = crate::widgets::closable_tab(ui, "Report", self.report_page.open, t.canvas, "Close the report");
-            if closed {
-                self.run_ui("ui.closeReport", &Value::Null);
-            } else if r.clicked() && !self.report_page.open {
-                self.run_ui("ui.report", &json!({ "on": true }));
+            if self.report_page.tab {
+                let (r, closed) = crate::widgets::closable_tab(ui, "Report", self.report_page.open, t.canvas, "Close the report");
+                if closed {
+                    self.run_ui("ui.closeReport", &Value::Null);
+                } else if r.clicked() && !self.report_page.open {
+                    self.run_ui("ui.report", &json!({ "on": true }));
+                }
             }
         });
     }
@@ -2000,6 +2088,7 @@ impl App {
                 i.modifiers.command && k(egui::Key::O),
                 i.modifiers.command && !i.modifiers.shift && k(egui::Key::S),
                 i.modifiers.command && i.modifiers.shift && k(egui::Key::S),
+                i.modifiers.command && !i.modifiers.shift && !i.modifiers.alt && k(egui::Key::W),
                 (k(egui::Key::ArrowLeft) && !arrows_taken) || k(egui::Key::PageUp),
                 (k(egui::Key::ArrowRight) && !arrows_taken) || k(egui::Key::PageDown),
                 k(egui::Key::F),
@@ -2012,7 +2101,7 @@ impl App {
                 k(egui::Key::Backspace),
             ]
         });
-        let [open, save, save_as, prev, next, fit, thermal, overlay, visible, smooth, escape, enter, backspace] = keys;
+        let [open, save, save_as, close, prev, next, fit, thermal, overlay, visible, smooth, escape, enter, backspace] = keys;
         // While drawing: Enter ends it, Backspace takes back a point, Esc cancels it (before anything else), unless a
         // window over the picture (shortcuts, About, export) has the keys.
         // (Asked to save the analysis before leaving a file, the question has the keys too.)
@@ -2059,11 +2148,18 @@ impl App {
         if smooth {
             self.run("view.smooth", &Value::Null);
         }
+        // While the question whether to save is up, the keys that open, save or browse wait for its answer.
+        let asking = self.leave.is_some();
+        let (open, save, save_as, prev, next) = (open && !asking, save && !asking, save_as && !asking, prev && !asking, next && !asking);
         if open {
             self.open_dialog();
         }
         if save && self.session.doc().is_some() {
             self.run("analysis.save", &Value::Null);
+        }
+        // (Not while typing: a field takes Ctrl+W to delete a word. Not while a window asks.)
+        if close && !self.keyboard_busy && !window_open && self.session.doc().is_some() {
+            self.run("file.close", &Value::Null);
         }
         if save_as && self.session.doc().is_some() {
             self.save_analysis_as();

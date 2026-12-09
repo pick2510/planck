@@ -851,3 +851,38 @@ fn a_projects_analyses_keep_their_formulas() {
     assert!(!again.unsaved());
     assert_eq!(read(&project)["files"][0]["analysis"]["formulas"][0]["formula"], "m[0] * 2");
 }
+
+#[test]
+fn closing_the_file_shows_nothing_ends_a_search_and_keeps_the_project() {
+    let dir = temp_dir("close-file");
+    let _cleanup = Cleanup(dir.clone());
+    let (a, b) = (dir.join("a.tiff"), dir.join("b.tiff"));
+    for (p, base) in [(&a, 10.0), (&b, 20.0)] {
+        tiff(p, 8, 6, base);
+    }
+    // Alone: closed, nothing is shown and no folder browsed; again, nothing to close.
+    let mut s = opened(&a);
+    let generation = s.generation();
+    assert_eq!(s.run("file.close", &Value::Null).unwrap(), "Closed a.tiff");
+    assert!(s.doc().is_none());
+    assert_eq!(s.position(), None);
+    assert!(s.folder().is_empty());
+    assert_ne!(s.generation(), generation);
+    assert!(s.run("file.close", &Value::Null).is_err());
+    // A folder search going on ends with it.
+    let mut s = opened(&a);
+    s.run("file.next", &Value::Null).unwrap();
+    s.run("file.close", &Value::Null).unwrap();
+    assert!(s.searching().is_none());
+    settled(&mut s);
+    assert!(s.doc().is_none(), "the search opened nothing afterwards");
+    // In a project: the project stays, and its file opens into it again.
+    let mut s = opened(&a);
+    s.run("project.new", &json!({"path": dir.join("p.planck-project.json"), "files": [a, b]})).unwrap();
+    s.run("file.close", &Value::Null).unwrap();
+    assert!(s.project().is_some());
+    s.run("file.open", &json!({"path": b})).unwrap();
+    settled(&mut s);
+    assert!(s.project().is_some());
+    assert_eq!(s.position(), Some((1, 2)));
+}

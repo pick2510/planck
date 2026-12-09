@@ -3726,8 +3726,9 @@ fn the_report_is_a_tab_beside_the_thermal_image_laid_out_in_the_inspector_and_mo
     let shown = |h: &Harness<'_, App>| h.state().session().doc().unwrap().path.file_name().unwrap().to_owned();
     assert!(h.query_by_label("Report page").is_none());
     assert!(h.query_by_label("Blocks").is_none(), "the report's cards only on its tab");
-    // No tabs until the report is opened.
-    assert!(h.query_by_role_and_label(Role::Tab, "Thermal image").is_none());
+    // The thermal image's tab alone until the report is opened.
+    assert!(h.query_by_role_and_label(Role::Tab, "Thermal image").is_some());
+    assert!(h.query_by_role_and_label(Role::Tab, "Report").is_none());
     // The inspector hidden and a line begun: opening the report stops the line (its keys are the page's now) and
     // shows the inspector (its settings are there).
     h.state_mut().command("ui.inspector", &json!({ "on": false })).unwrap();
@@ -3811,7 +3812,7 @@ fn the_report_is_a_tab_beside_the_thermal_image_laid_out_in_the_inspector_and_mo
     assert!(h.query_by_label("Blocks").is_none());
     h.key_press(Key::Escape);
     h.run_steps(2);
-    // Its tab again, then closed by its ×: no tabs.
+    // Its tab again, then closed by its ×: the thermal image's tab alone.
     h.get_by_role_and_label(Role::Tab, "Report").click();
     h.run_steps(2);
     assert!(h.query_by_label("Report page").is_some());
@@ -3819,7 +3820,7 @@ fn the_report_is_a_tab_beside_the_thermal_image_laid_out_in_the_inspector_and_mo
     h.run_steps(2);
     assert!(h.query_by_label("Report page").is_none());
     assert!(h.query_by_role_and_label(Role::Tab, "Report").is_none());
-    assert!(h.query_by_role_and_label(Role::Tab, "Thermal image").is_none());
+    assert!(h.query_by_role_and_label(Role::Tab, "Thermal image").is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4667,6 +4668,167 @@ fn a_wand_command_refused_changes_neither_tolerance_nor_tool() {
     h.run_steps(2);
     assert_ne!(field(&h), before, "taken when all of it is good");
     assert_eq!(h.state().tool(), "wand");
+}
+
+/// A file dropped on the window, as from the desktop.
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// a.jpg (with changes) shown while b.jpg, browsed to, is read; then `ask` (which asks to save) is done.
+fn ask_while_a_browse_reads(name: &str, ask: impl FnOnce(&mut Harness<'_, App>, &Path)) -> (Harness<'static, App>, PathBuf) {
+    let dir = temp_dir(name);
+    let made = radiometric(&dir);
+    std::fs::rename(&made, dir.join("a.jpg")).unwrap();
+    std::fs::copy(dir.join("a.jpg"), dir.join("c.jpg")).unwrap();
+    std::fs::copy(dir.join("a.jpg"), dir.join("b.jpg")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.jpg")), ..Start::default() });
+    settle(&mut h);
+    // An analysis of a.jpg saved aside (for an analysis given alone), then a change not saved.
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "10,10" }] })).unwrap();
+    std::fs::create_dir_all(dir.join("aside")).unwrap();
+    h.state_mut().command("analysis.save", &json!({ "path": dir.join("aside/a.jpg.planck.json") })).unwrap();
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "20,20" }] })).unwrap();
+    h.run_steps(2);
+    // Next, its question let go of: b.jpg is being read (held so, however fast), a.jpg (with its changes) shown.
+    h.state_mut().hold_background(true);
+    h.key_press(Key::PageDown);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Don't save").click();
+    h.run_steps(1);
+    ask(&mut h, &dir);
+    h.run_steps(1);
+    assert!(
+        h.state().session().doc().is_some_and(|d| d.path.ends_with("a.jpg")) && h.query_by_label("Don't save").is_some(),
+        "the premise: the read outlasts the question"
+    );
+    h.state_mut().hold_background(false);
+    let start = std::time::Instant::now();
+    while !h.state().session().doc().is_some_and(|d| !d.path.ends_with("a.jpg")) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(60), "the browse never ended");
+        h.run_steps(1);
+    }
+    settle(&mut h);
+    (h, dir)
+}
+
+/// A close asked about while an earlier browse still reads the next file: when that file shows, the question about
+/// the one before goes, and the file now shown is not closed by an answer meant for the other. A file dropped to open
+/// meanwhile opens then. While the question is up, → and Ctrl+S wait for it.
+#[test]
+fn a_question_about_the_file_before_goes_when_a_browse_shows_the_next() {
+    // Closing a.jpg: b.jpg, shown under the question, stays open.
+    let (h, dir) = ask_while_a_browse_reads("close-under-browse", |h, _| h.key_press_modifiers(egui::Modifiers::COMMAND, Key::W));
+    assert!(h.query_by_label("Don't save").is_none(), "the question about a.jpg went with it");
+    assert!(h.state().session().doc().is_some_and(|d| d.path.ends_with("b.jpg")));
+    let _ = std::fs::remove_dir_all(&dir);
+    // A file dropped to open names its own way: it opens once b.jpg (without changes) is shown, asking nothing.
+    let (h, dir) = ask_while_a_browse_reads("drop-under-browse", |h, dir| {
+        h.input_mut().dropped_files.push(Arc::new(Dropped(dir.join("c.jpg"))));
+    });
+    assert!(h.query_by_label("Don't save").is_none());
+    assert!(h.state().session().doc().is_some_and(|d| d.path.ends_with("c.jpg")), "{}", h.state().session().status);
+    let _ = std::fs::remove_dir_all(&dir);
+    // An analysis given alone (a browser's pick) was for a.jpg: it goes, not applied to b.jpg (the same picture).
+    let (h, dir) = ask_while_a_browse_reads("analysis-under-browse", |h, dir| {
+        let bytes = std::fs::read(dir.join("aside/a.jpg.planck.json")).unwrap();
+        h.state_mut().open_files(vec![("a.jpg.planck.json".to_owned(), bytes)]);
+    });
+    assert!(h.query_by_label("Don't save").is_none());
+    let doc = h.state().session().doc().unwrap();
+    assert!(doc.path.ends_with("b.jpg") && doc.measurements.is_empty(), "{}", h.state().session().status);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_thermal_image_tabs_x_closes_the_file_and_its_report_asking_first_to_save() {
+    let dir = temp_dir("close-file");
+    let made = radiometric(&dir);
+    std::fs::rename(&made, dir.join("a.jpg")).unwrap();
+    std::fs::copy(dir.join("a.jpg"), dir.join("b.jpg")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.jpg")), ..Start::default() });
+    settle(&mut h);
+    // The report open beside it; a change not saved.
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(2);
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "10,10" }] })).unwrap();
+    h.run_steps(2);
+    assert!(h.state().session().unsaved());
+    // The × asks first; Cancel keeps all.
+    h.get_by_role_and_label(Role::Button, "Close the file").click();
+    // A frame to ask, one for the question to show.
+    h.run_steps(3);
+    assert!(h.state().session().doc().is_some());
+    // Behind the question, → and Ctrl+S wait for its answer.
+    h.key_press(Key::PageDown);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    assert!(h.state().session().doc().is_some_and(|d| d.path.ends_with("a.jpg")));
+    assert!(h.state().session().unsaved());
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(2);
+    assert!(h.state().session().doc().is_some());
+    assert!(h.query_by_label("Report page").is_some());
+    // Let go of: the file closes, its report and the tabs with it, and no folder is browsed.
+    h.get_by_role_and_label(Role::Button, "Close the file").click();
+    h.run_steps(3);
+    // → behind it doesn't swap the close asked about for the next file.
+    h.key_press(Key::PageDown);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Don't save").click();
+    h.run_steps(2);
+    assert!(h.state().session().doc().is_none(), "{}", h.state().session().status);
+    assert_eq!(h.state().session().status, "Closed a.jpg");
+    assert!(h.query_by_role_and_label(Role::Tab, "Thermal image").is_none());
+    assert!(h.query_by_role_and_label(Role::Tab, "Report").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "Select tool").is_none());
+    assert!(h.state().session().folder().is_empty(), "no folder is browsed");
+    // No report to show without a file; the next file opens on its thermal image.
+    assert!(h.state_mut().command("ui.report", &serde_json::json!({"on": true})).is_err());
+    // The next file opens on its thermal image, without the report.
+    h.state_mut().command("file.open", &json!({ "path": dir.join("b.jpg") })).unwrap();
+    settle(&mut h);
+    assert!(h.query_by_label("Report page").is_none());
+    assert!(h.query_by_role_and_label(Role::Tab, "Report").is_none());
+    // In a field Ctrl+W is the field's (it deletes a word): the file stays.
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Report notes").focus();
+    h.run_steps(2);
+    assert!(h.ctx.memory(|m| m.focused()).is_some());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::W);
+    h.run_steps(2);
+    assert!(h.state().session().doc().is_some(), "{}", h.state().session().status);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    // Ctrl+Shift+W is not Ctrl+W.
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::W);
+    h.run_steps(2);
+    assert!(h.state().session().doc().is_some());
+    // Behind the shortcuts window (as the macOS menu's Close too), nothing closes.
+    h.state_mut().command("ui.shortcuts", &serde_json::Value::Null).unwrap();
+    h.run_steps(2);
+    assert!(h.state().disabled_reason("file.close", &serde_json::Value::Null).is_some());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::W);
+    h.run_steps(2);
+    assert!(h.state().session().doc().is_some());
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().disabled_reason("file.close", &serde_json::Value::Null).is_none());
+    // Ctrl+W closes it too (nothing to save: no question); then nothing to close.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::W);
+    h.run_steps(2);
+    assert!(h.state().session().doc().is_none());
+    assert!(h.state_mut().command("file.close", &serde_json::Value::Null).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

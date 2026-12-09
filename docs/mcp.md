@@ -227,10 +227,11 @@ reply does.
   work up as its own: a browse that took up a search still running the same way, or `file.openAt` of the file
   still being opened;
 - every tool reply ends with "the open file is now X" (named from the read root) whenever the open file differs from
-  the one the previous tool reply ended with, or was opened again. The first tool reply after `--open` names it too.
+  the one the previous tool reply ended with, or was opened again, and with "no file is open now" once none is
+  (after `file.close`). The first tool reply after `--open` names it too.
 
 A command that drops a file still being opened without opening another (a browse, which goes from the file shown,
-or `file.openAt` of the file shown), or ends a folder search still running from an earlier call, says so. Choosing
+`file.openAt` of the file shown, or `file.close`), or ends a folder search still running from an earlier call, says so. Choosing
 another file while one is still being read replaces that read: the newest choice is the one opened. A command
 that only starts work in the background (`file.openAt`) replies "started"; so does choosing again the file still
 being read, which takes that read up as its own.

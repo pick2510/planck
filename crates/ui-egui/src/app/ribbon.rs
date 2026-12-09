@@ -69,8 +69,11 @@ impl App {
         const SELECT: &str = "Select a measurement first: click it on the image or in the inspector";
         let file = self.session.doc().is_none().then_some(NO_FILE);
         match id {
+            _ if self.waits_for_answer(id) => Some(super::ANSWER_FIRST),
+            // As Ctrl+W: not behind the shortcuts, About or export window (the macOS menu's Close).
+            "file.close" if self.show_shortcuts || self.show_about || self.export_choice.is_some() => Some("Close the window over it first"),
             "ui.quit" if self.browser => Some("In a browser, close the tab to leave planck"),
-            "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" => file,
+            "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" | "ui.report" => file,
             "ui.rename" => file.or_else(|| self.session.disabled_reason("measure.remove")).or_else(|| self.selected.is_none().then_some(SELECT)),
             "ui.parameters" | "ui.uncertainties" => self.session.disabled_reason("params.set"),
             "ui.uncertainty" => {
@@ -297,6 +300,10 @@ impl App {
         if self.button(ui, Size::Small, "file.open", Icon::Open, "Open…") {
             ui.close();
             self.open_dialog();
+        }
+        if self.button(ui, Size::Small, "file.close", Icon::CloseFile, "Close") {
+            ui.close();
+            self.run("file.close", &Value::Null);
         }
         if self.button(ui, Size::Small, "file.previous", Icon::Previous, "Previous file") {
             self.run("file.previous", &Value::Null);
@@ -1008,9 +1015,15 @@ map…",
                     ui.label(what);
                     ui.end_row();
                 };
+                let browser = self.browser;
                 for c in cmd::commands() {
                     if let Some(s) = c.shortcut {
-                        row(key_label(s), c.label);
+                        // A browser keeps Ctrl+W for its own tab: the page never sees it.
+                        if browser && c.id == "file.close" {
+                            row(key_label(s), "Closes the browser's tab here: File › Close or the × on the Thermal image tab close the file");
+                        } else {
+                            row(key_label(s), c.label);
+                        }
                     }
                 }
                 for c in UI_COMMANDS {

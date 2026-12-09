@@ -123,6 +123,8 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
   - *A panic* can't be caught there (the browser's build aborts): the page shows a notice instead of the
     last-resort message in the status bar.
   - *Quit* is disabled: the browser closes the tab. No command-line flags, no `planck-cli`.
+  - *Ctrl+W* (Cmd+W) closes the browser's tab, not the file: the browser keeps that key and the page never sees it.
+    File › *Close* and the Thermal image tab's × close the file there; the shortcuts window says so.
 
   `the_browser_offers_what_the_desktop_does` (headless, both modes: same controls, same reasons, downloads with the
   desktop's bytes) and `cargo xtask web-parity` check this; CI runs both. `web-parity` runs the engine's tests built

@@ -386,7 +386,8 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
         _ if id == "file.stopSearch" => None,
         // An open that ended without another file opened in its place (a file opened by this command is told by the
         // open-file note; a choice that replaces the read waiting is documented as replacing it).
-        Some(0) if after != Some(0) && s.generation() == generation => Some(if delta.is_some() {
+        // (file.close changes the generation, opening nothing.)
+        Some(0) if after != Some(0) && (s.generation() == generation || id == "file.close") => Some(if delta.is_some() {
             "the file still being opened was dropped: browsing goes from the file shown"
         } else {
             "the file still being opened was dropped"
