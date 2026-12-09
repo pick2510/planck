@@ -4686,3 +4686,27 @@ fn on_the_report_tab_the_pane_adds_blocks_by_a_click_or_dropped_on_the_page() {
     assert!(h.query_by_role_and_label(Role::Button, "Spot tool").is_some());
     assert!(h.query_by_role_and_label(Role::Button, "Add block: Title").is_none());
 }
+
+#[test]
+fn a_block_slot_held_still_opens_its_flyout_and_carries_nothing() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    h.set_size(egui::vec2(1200.0, 1000.0));
+    settle(&mut h);
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    let layout = |h: &Harness<'_, App>| h.state().session().report_layout().unwrap();
+    let n = layout(&h).blocks.len();
+    // Held still well past a click (egui counts that as a drag): the flyout opens and stays, nothing is carried.
+    let slot = h.get_by_role_and_label(Role::Button, "Add block: Thermal image").rect().center();
+    h.hover_at(slot);
+    h.run_steps(1);
+    h.drag_at(slot);
+    h.run_steps(6);
+    assert!(h.query_by_role_and_label(Role::MenuItemRadio, "Photo").is_some());
+    h.drop_at(slot);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n);
+    h.get_by_role_and_label(Role::MenuItemRadio, "Photo").click();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n + 1);
+}

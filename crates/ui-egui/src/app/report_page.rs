@@ -51,6 +51,8 @@ pub(super) struct ReportPage {
     chosen_on: Option<u64>,
     /// A block being moved or resized with the pointer.
     drag: Option<Drag>,
+    /// Where a block carried from the tool pane was last over the page (it goes there if let go by a finger lifted).
+    drop_over: Option<Pos2>,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
     text: Option<(usize, String)>,
@@ -138,6 +140,18 @@ pub(super) const BLOCK_GROUPS: [&[Kind]; 5] = [
 
 /// A block kind dragged from the tool pane, to be dropped on the page.
 struct NewBlock(Kind);
+
+/// A block of `kind` is carried from the tool pane (from now until the pointer is let go).
+fn carry(ctx: &egui::Context, kind: Kind) {
+    if !egui::DragAndDrop::has_payload_of_type::<NewBlock>(ctx) {
+        egui::DragAndDrop::set_payload(ctx, NewBlock(kind));
+    }
+}
+
+/// The pointer, pressed, has moved from where it was pressed (more than a click's wobble).
+fn moved(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()).is_some_and(|(a, b)| a.distance(b) > 6.0))
+}
 
 fn paper_label(p: Paper) -> &'static str {
     match p {
@@ -234,8 +248,10 @@ impl App {
                 let more = if group.len() > 1 { " · right-click or hold for the others" } else { "" };
                 let hint = format!("{}: click to add it to the page, or drag it where it goes{more}", kind_label(shown));
                 let look = Look { icon: kind_icon(shown), label: &name, hint, disabled, selected: false };
-                let (r, open, click) = tools::slot(ui, look, group.len() > 1, true);
-                r.dnd_set_drag_payload(NewBlock(shown));
+                let tools::Slot { response: r, open, choose: click, carried } = tools::slot(ui, look, group.len() > 1, true);
+                if carried {
+                    carry(ui.ctx(), shown);
+                }
                 if click {
                     add = Some(shown);
                 }
@@ -244,9 +260,9 @@ impl App {
                     for &kind in *group {
                         let row = tools::row(ui, kind_icon(kind), kind_label(kind), None, kind == shown, disabled);
                         let row = if disabled.is_none() { row.interact(Sense::click_and_drag()) } else { row };
-                        row.dnd_set_drag_payload(NewBlock(kind));
                         // Taken out of the flyout: it closes, the page is in view for the drop.
-                        if row.drag_started() {
+                        if row.dragged() && moved(ui.ctx()) {
+                            carry(ui.ctx(), kind);
                             egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&r));
                         }
                         if row.clicked() {
@@ -518,11 +534,20 @@ impl App {
         let mut action = None;
         // A block dragged from the tool pane: where it would go, outlined; let go, it goes there.
         let to_mm = |p: Pos2| [(p.x - rect.min.x) / scale, (p.y - rect.min.y) / scale];
-        let over = ui.ctx().pointer_latest_pos().filter(|p| rect.contains(*p));
-        if let Some(p) = over {
-            if let Some(b) = response.dnd_release_payload::<NewBlock>() {
+        // (A finger lifted leaves no pointer in the frame it is let go: where it was last is where it goes.)
+        let ctx = ui.ctx().clone();
+        let carried = egui::DragAndDrop::payload::<NewBlock>(&ctx);
+        let over = match ctx.pointer_latest_pos() {
+            // (On the page, not under a window or a list over it.)
+            Some(p) => Some(p).filter(|p| rect.contains(*p) && ctx.layer_id_at(*p) == Some(response.layer_id)),
+            None => self.report_page.drop_over,
+        };
+        self.report_page.drop_over = over.filter(|_| carried.is_some());
+        if let (Some(p), Some(b)) = (over, carried) {
+            if ctx.input(|i| i.pointer.any_released()) {
+                egui::DragAndDrop::clear_payload(&ctx);
                 action = Some(Action::AddAt(b.0, to_mm(p)));
-            } else if let Some(b) = response.dnd_hover_payload::<NewBlock>() {
+            } else {
                 let r = to_screen(new_block_at(b.0, (pw, ph), to_mm(p)).at);
                 painter.rect_filled(r, 0.0, t.accent.gamma_multiply(0.12));
                 painter.rect_stroke(r, 0.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
@@ -922,14 +947,14 @@ impl App {
                     Action::Add(k) => (k, new_block(k, page)),
                     _ => return,
                 };
-                // The pane's slot for its group shows it now.
-                if let Some(g) = BLOCK_GROUPS.iter().position(|g| g.contains(&k))
-                    && let Some(slot) = self.slots.blocks.get_mut(g)
-                {
-                    *slot = k;
-                }
                 layout.blocks.push(b);
                 if self.run("report.set", &json!({ "layout": layout.to_json() })) {
+                    // The pane's slot for its group shows it now.
+                    if let Some(g) = BLOCK_GROUPS.iter().position(|g| g.contains(&k))
+                        && let Some(slot) = self.slots.blocks.get_mut(g)
+                    {
+                        *slot = k;
+                    }
                     self.report_page.selected = Some(layout.blocks.len() - 1);
                     self.report_page.reveal = true;
                 }
