@@ -420,7 +420,8 @@ impl App {
 
     /// After the frame: a block carried from the tool pane and let go (on the page, it was added) is put down.
     pub(super) fn report_carry_end(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.pointer.primary_down()) {
+        // (Let go and pressed again within one frame: the new press carries nothing.)
+        if ctx.input(|i| i.pointer.primary_released() || !i.pointer.primary_down()) {
             self.report_page.carrying = None;
             self.report_page.put_down = false;
         }

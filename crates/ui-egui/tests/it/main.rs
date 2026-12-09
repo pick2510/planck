@@ -4835,6 +4835,23 @@ fn a_carried_block_outlasts_another_button_and_goes_with_esc_or_another_file() {
     h.drop_at(to);
     h.run_steps(2);
     assert_eq!(layout(&h).blocks.len(), other);
+    // Let go off the page and pressed again within one frame: the new press, dragged onto the page, adds nothing.
+    let blocks = layout(&h).blocks.len();
+    carry_to(&mut h, slot, egui::pos2(slot.x, slot.y + 200.0));
+    let off = egui::pos2(slot.x, slot.y + 200.0);
+    let modifiers = egui::Modifiers::NONE;
+    h.input_mut().events.extend([
+        egui::Event::PointerButton { pos: off, button: egui::PointerButton::Primary, pressed: false, modifiers },
+        egui::Event::PointerButton { pos: off, button: egui::PointerButton::Primary, pressed: true, modifiers },
+    ]);
+    h.run_steps(1);
+    for i in 1..=6 {
+        h.hover_at(off + (to - off) * (i as f32 / 6.0));
+        h.run_steps(1);
+    }
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), blocks);
     // A tool's letter on the Report tab: the thermal image, with the tool.
     h.key_press(Key::L);
     h.run_steps(2);
