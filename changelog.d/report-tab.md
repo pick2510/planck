@@ -5,4 +5,6 @@
   tool shows the thermal image again. Changed defaults: Export › Report… opens a Report tab with its settings in the
   inspector, instead of a floating window; Esc on it lets the chosen block go instead of closing it;
   showing it discards a line, polyline or polygon begun on the picture (it was kept before) and stops the magic
-  wand, and shows the inspector if it was hidden.
+  wand, and shows the inspector if it was hidden; with a block chosen on it, the arrow keys move the block instead
+  of going to the previous or next file; choosing a measuring tool while it shows switches to the thermal image (the
+  report window used to stay open over it).

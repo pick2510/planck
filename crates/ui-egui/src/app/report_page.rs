@@ -175,6 +175,8 @@ impl App {
         self.report_page.text = None;
         if self.report_page.open {
             self.cancel_drawing();
+            // Nor does it come back when a search begun with it on ends without a file.
+            self.wand_resume = false;
             if self.wand {
                 self.wand = false;
                 self.session.status = String::new();

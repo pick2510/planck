@@ -3699,8 +3699,11 @@ fn the_report_is_a_tab_beside_the_thermal_image_laid_out_in_the_inspector_and_mo
     h.key_press(Key::Delete);
     h.run_steps(2);
     assert_eq!(layout(&h).blocks.len(), count, "nothing removed under the question");
-    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    // Esc closes the question, as Cancel, and only it: the block stays chosen.
+    h.key_press(Key::Escape);
     h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Cancel").is_none(), "the question closed");
+    assert!(h.query_by_label("To front").is_some(), "the block still chosen");
     // A script reordering the blocks: the number chosen would name another, so the choice goes.
     let mut reordered = layout(&h);
     reordered.blocks.reverse();

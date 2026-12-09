@@ -1963,6 +1963,8 @@ impl App {
             self.session.status = String::new();
         } else if escape && egui::Popup::is_any_open(ctx) {
             // The popup (a list opened in a window) closes, not the window under it.
+        } else if escape && self.leave.is_some() {
+            // The question whether to save the analysis closes (as Cancel), nothing under it.
         } else if escape && (self.show_shortcuts || self.show_about || self.export_choice.is_some()) {
             self.show_shortcuts = false;
             self.show_about = false;
