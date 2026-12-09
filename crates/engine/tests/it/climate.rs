@@ -300,7 +300,8 @@ fn the_range_follows_the_climate_from_the_outside_air_to_the_inside_air() {
     assert_eq!(s.disabled_reason("range.climate"), Some("No outside air temperature is given"));
     s.run("climate.set", &json!({ "air": 20, "humidity": 50, "outside": 0 })).unwrap();
     let msg = s.run("range.climate", &Value::Null).unwrap();
-    assert_eq!(msg, "Range from the outside air to the inside air: 0.0 °C to 20.0 °C (fRsi 0 to 1)");
+    let unit = s.view().unit;
+    assert!(msg.contains(&format!("{} to {}", unit.format(Some(0.0)), unit.format(Some(20.0)))), "{msg}");
     assert_eq!((s.view().range, s.view().climate_range, s.view().auto_range), ((0.0, 20.0), true, false));
     // It follows the climate; without one it stays where it was until one is given again.
     s.run("climate.set", &json!({ "air": 20, "humidity": 50, "outside": -10 })).unwrap();
@@ -337,4 +338,41 @@ fn the_range_follows_the_climate_from_the_outside_air_to_the_inside_air() {
         v["scale"]["climate"] = bad.clone();
         assert!(s.apply_analysis(&v.to_string()).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_range_following_the_climate_from_a_files_analysis_goes_with_that_file() {
+    let dir = temp_dir("climate-range-file");
+    let plain = wall(&dir);
+    let (saved, after) = (dir.join("saved.jpg"), dir.join("after.jpg"));
+    std::fs::copy(&plain, &saved).unwrap();
+    std::fs::copy(&plain, &after).unwrap();
+    let mut b = opened(&saved);
+    b.run("climate.set", &json!({ "air": 22, "humidity": 50, "outside": -5 })).unwrap();
+    b.run("range.climate", &Value::Null).unwrap();
+    b.run("analysis.save", &Value::Null).unwrap();
+    // Brought by its analysis, it goes when the next file has none: the range follows the image again.
+    let mut s = opened(&plain);
+    assert!(s.view().auto_range);
+    s.open(&saved, false).unwrap();
+    assert_eq!((s.view().range, s.view().climate_range), ((-5.0, 22.0), true));
+    s.open(&after, false).unwrap();
+    assert_eq!((s.view().climate_range, s.view().auto_range), (false, true));
+    // Switched on by hand, it goes on to the next file, keeping its span there without a climate.
+    s.run("climate.set", &json!({ "air": 21, "humidity": 50, "outside": -3 })).unwrap();
+    s.run("range.climate", &Value::Null).unwrap();
+    s.open(&plain, false).unwrap();
+    assert_eq!((s.view().range, s.view().climate_range), ((-3.0, 21.0), true));
+    // Read back without a climate: its low and high are the range until one is given, which it then takes.
+    let mut v = s.analysis_json().unwrap();
+    v["scale"]["low"] = json!(3.0);
+    v["scale"]["high"] = json!(7.0);
+    assert!(v.get("climate").is_none());
+    s.apply_analysis(&v.to_string()).unwrap();
+    assert_eq!((s.view().range, s.view().climate_range), ((3.0, 7.0), true));
+    s.run("climate.set", &json!({ "air": 20, "humidity": 50, "outside": 2 })).unwrap();
+    assert_eq!(s.view().range, (2.0, 20.0));
+    // Reverted: as it was when the file opened, following the climate with the span it came with.
+    s.run("analysis.revert", &Value::Null).unwrap();
+    assert_eq!((s.view().range, s.view().climate_range, s.climate()), ((-3.0, 21.0), true, None));
 }

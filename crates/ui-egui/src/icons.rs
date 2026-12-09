@@ -694,13 +694,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.action(&[(11.5, 14.5), (17.5, 14.5)]);
         }
         Icon::RangeClimate => {
-            // The colour bar, from the outside air (wind, at its foot) to the inside air (a house, at its top).
+            // The colour bar, its ends set by the building's climate (a house, the accent).
             g.bands(3.0, 5.5, 9.5, 14.5, true);
             g.frame(3.0, 5.5, 9.5, 14.5, 0.6, OUTLINE, c.ink);
-            g.line(&[(11.0, 6.5), (14.5, 3.0), (18.0, 6.5)], OUTLINE, c.ink);
-            g.line(&[(12.0, 5.5), (12.0, 9.0), (17.0, 9.0), (17.0, 5.5)], OUTLINE, c.ink);
-            g.action(&[(11.0, 13.0), (16.0, 13.0), (17.5, 11.8)]);
-            g.action(&[(11.0, 15.5), (17.0, 15.5), (18.0, 16.8)]);
+            g.action(&[(11.0, 9.5), (14.5, 6.0), (18.0, 9.5)]);
+            g.action(&[(12.0, 8.5), (12.0, 14.5), (17.0, 14.5), (17.0, 8.5)]);
         }
         Icon::ZoomFit => {
             g.nav(&[(2.0, 6.5), (2.0, 2.0), (6.5, 2.0)]);
