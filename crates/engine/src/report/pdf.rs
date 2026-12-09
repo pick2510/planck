@@ -336,9 +336,11 @@ impl Surface for Page {
         // A glyph whose ink lies wholly outside the clip is left out: the picture doesn't show it, so neither does
         // the file's text (a title cut by its block can't be read back from the PDF). One cut through stays whole,
         // as text. A glyph without ink (a space) counts by its advance, so the spaces between words shown stay.
+        // Whether a glyph has ink, and whether it shows.
         let shown = |g: &super::draw::Placed| {
-            self.clip_at.is_none_or(|c| {
-                let font = f.font(g.fallback);
+            let font = f.font(g.fallback);
+            let ink = font.outline(GlyphId(g.id)).is_some();
+            let shows = self.clip_at.is_none_or(|c| {
                 let scale = size / font.units_per_em().unwrap_or(1000.0);
                 let (left, right, top, bottom) = match font.outline(GlyphId(g.id)) {
                     // Font units, y up from the baseline (ab_glyph keeps the top as `min.y`: either way round here).
@@ -351,9 +353,22 @@ impl Surface for Page {
                 let (left, right) = (x + g.x + left * scale, x + g.x + right * scale);
                 let (top, bottom) = (y - top * scale, y - bottom * scale);
                 left < c.right() && right > c.x && top < c.bottom() && bottom > c.y
-            })
+            });
+            (ink, shows)
         };
-        let placed: Vec<(super::draw::Placed, char)> = glyphs.into_iter().zip(text.chars()).filter(|(g, _)| shown(g)).collect();
+        // A glyph without ink between two shown is kept too, so the words shown keep the spaces between them.
+        let judged: Vec<(bool, bool)> = glyphs.iter().map(shown).collect();
+        let first = judged.iter().position(|&(ink, shows)| ink && shows);
+        let last = judged.iter().rposition(|&(ink, shows)| ink && shows);
+        let between = |n: usize| first.is_some_and(|a| a < n) && last.is_some_and(|b| n < b);
+        let placed: Vec<(super::draw::Placed, char)> = glyphs
+            .into_iter()
+            .zip(text.chars())
+            .zip(judged)
+            .enumerate()
+            .filter(|&(n, (_, (ink, shows)))| shows || (!ink && between(n)))
+            .map(|(_, (placed, _))| placed)
+            .collect();
         if placed.is_empty() {
             return width;
         }
@@ -521,7 +536,15 @@ mod tests {
         page.clip(Some(Rect::new(0.0, 15.0, 180.0, 1.0)));
         page.text("TEST", 2.0, 21.0, 6.0, Rgb(0, 0, 0));
         assert!(!page.used.iter().any(|u| u.glyphs.values().any(|&c| c == 'T')), "below the clip's 1 mm");
-        // Cut through by it: kept whole.
+        // A thin band above the text font's ascent (0.932 em) through the tops of Hack's full blocks (0.952 em): both
+        // blocks kept, and the space between them, whose own box lies below the band.
+        page.clip(Some(Rect::new(0.0, 40.5, 180.0, 0.1)));
+        page.text("\u{2588} \u{2588}", 2.0, 50.0, 10.0, Rgb(0, 0, 0));
+        let [text_font, fallback_font] = &page.used;
+        assert!(fallback_font.glyphs.values().any(|&c| c == '\u{2588}'), "the blocks kept");
+        assert!(text_font.glyphs.values().any(|&c| c == ' '), "the space between them kept");
+        // Cut through by the 1 mm band: kept whole.
+        page.clip(Some(Rect::new(0.0, 15.0, 180.0, 1.0)));
         page.text("TEST", 2.0, 17.0, 6.0, Rgb(0, 0, 0));
         assert!(page.used.iter().any(|u| u.glyphs.values().any(|&c| c == 'T')), "cut through");
         assert!(!page.used.iter().any(|u| u.glyphs.values().any(|&c| c == 'h')));
