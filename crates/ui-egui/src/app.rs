@@ -1764,9 +1764,20 @@ impl App {
         if self.session.generation() != self.generation {
             self.generation = self.session.generation();
             // A question about leaving the file before (a browse begun earlier opened another under it) is no
-            // longer asked: what it held goes, as the file it was about did. Quitting stays, asked of this one.
-            if self.leave.as_ref().is_some_and(|l| !matches!(l, Leave::Quit)) {
-                self.leave = None;
+            // longer asked of it. What it held about that file (the next one, closing it, an analysis for it) goes
+            // with it; what names its own way (quitting, a path or files to open) is done now, or asked again if
+            // this file has changes too.
+            if let Some(leave) = self.leave.take() {
+                let anywhere = match &leave {
+                    Leave::Quit | Leave::Open(_) | Leave::Files(_) => true,
+                    Leave::Run(id, _) => matches!(id.as_str(), "file.open" | "project.open"),
+                    Leave::Apply(_) => false,
+                };
+                if anywhere && self.must_ask() {
+                    self.leave = Some(leave);
+                } else if anywhere {
+                    self.go(leave);
+                }
             }
             self.renaming = None;
             self.formula_edit.clear();

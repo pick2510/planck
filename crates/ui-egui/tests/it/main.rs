@@ -4639,11 +4639,25 @@ fn a_wand_command_refused_changes_neither_tolerance_nor_tool() {
 
 /// A close asked about while an earlier browse still reads the next file: when that file shows, the question about
 /// the one before goes, and the file now shown is not closed by an answer meant for the other.
-#[test]
-fn a_question_about_the_file_before_goes_when_a_browse_shows_the_next() {
-    let dir = temp_dir("close-under-browse");
+/// A file dropped on the window, as from the desktop.
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// a.jpg (with changes) shown while b.png, browsed to, is read; then `ask` (which asks to save) is done.
+fn ask_while_a_browse_reads(name: &str, ask: impl FnOnce(&mut Harness<'_, App>, &Path)) -> (Harness<'static, App>, PathBuf) {
+    let dir = temp_dir(name);
     let made = radiometric(&dir);
     std::fs::rename(&made, dir.join("a.jpg")).unwrap();
+    std::fs::copy(dir.join("a.jpg"), dir.join("c.jpg")).unwrap();
     // Large enough that reading it outlasts a few frames.
     image::ImageBuffer::<image::Luma<u16>, _>::from_fn(3000, 2000, |x, y| {
         image::Luma([29_000 + ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) % 2000) as u16])
@@ -4659,20 +4673,34 @@ fn a_question_about_the_file_before_goes_when_a_browse_shows_the_next() {
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Don't save").click();
     h.run_steps(1);
-    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::W);
+    ask(&mut h, &dir);
     h.run_steps(1);
     assert!(
         h.state().session().doc().is_some_and(|d| d.path.ends_with("a.jpg")) && h.query_by_label("Don't save").is_some(),
-        "the premise: the read outlasts the close's question"
+        "the premise: the read outlasts the question"
     );
     let start = std::time::Instant::now();
-    while !h.state().session().doc().is_some_and(|d| d.path.ends_with("b.png")) {
+    while !h.state().session().doc().is_some_and(|d| !d.path.ends_with("a.jpg")) {
         assert!(start.elapsed() < std::time::Duration::from_secs(60), "b.png never opened");
         h.run_steps(1);
     }
-    h.run_steps(2);
+    settle(&mut h);
+    (h, dir)
+}
+
+#[test]
+fn a_question_about_the_file_before_goes_when_a_browse_shows_the_next() {
+    // Closing a.jpg: b.png, shown under the question, stays open.
+    let (h, dir) = ask_while_a_browse_reads("close-under-browse", |h, _| h.key_press_modifiers(egui::Modifiers::COMMAND, Key::W));
     assert!(h.query_by_label("Don't save").is_none(), "the question about a.jpg went with it");
     assert!(h.state().session().doc().is_some_and(|d| d.path.ends_with("b.png")));
+    let _ = std::fs::remove_dir_all(&dir);
+    // A file dropped to open names its own way: it opens once b.png (without changes) is shown, asking nothing.
+    let (h, dir) = ask_while_a_browse_reads("drop-under-browse", |h, dir| {
+        h.input_mut().dropped_files.push(Arc::new(Dropped(dir.join("c.jpg"))));
+    });
+    assert!(h.query_by_label("Don't save").is_none());
+    assert!(h.state().session().doc().is_some_and(|d| d.path.ends_with("c.jpg")), "{}", h.state().session().status);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

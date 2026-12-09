@@ -7,6 +7,7 @@
   (before, only while the report was open), so the picture has about 30 points less height; a file opened after
   closing one shows its thermal image, not the report; Ctrl+W (Cmd+W) and a middle click on the Thermal image tab
   close the file (in a text field Ctrl+W stays the field's; in a browser the browser's tab closes, as before).
-- A save question about leaving a file (to close it, open another, or apply an analysis) is dropped when a browse
-  begun earlier shows the next file under it, so an answer meant for one file no longer acts on another. Quitting
-  still asks.
+- A save question about leaving a file is no longer left to act on the next one when a browse begun earlier shows
+  that file under it. What was asked about the file before (browsing on from it, closing it, applying an analysis to
+  it) is dropped; quitting, or a file chosen or dropped to open, goes ahead at once (or is asked again, if the file
+  now shown has changes too).
