@@ -14,6 +14,6 @@
 {"cmd": "ui.card", "params": {"card": "parameters", "on": false}}
 {"click": "Export", "role": "tab"}
 {"steps": 3}
-{"hover": [400, 200]}
+{"hover": [400, 232]}
 {"steps": 3}
 {"shot": "risk-dark.png"}
