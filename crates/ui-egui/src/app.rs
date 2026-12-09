@@ -94,7 +94,7 @@ enum Export {
     Humidity,
     /// The measurements' statistics (CSV or JSON).
     Measurements,
-    /// The report page (PNG or JPEG).
+    /// The report page (PDF, PNG or JPEG).
     Report,
 }
 

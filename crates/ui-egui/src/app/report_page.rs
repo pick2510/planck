@@ -385,7 +385,7 @@ impl App {
         };
         let save = egui::Button::new(egui::RichText::new("Save report…").strong()).min_size(vec2(SIDE - 16.0, 28.0));
         let (px_w, px_h) = layout.pixels();
-        let tip = format!("Save the page as a PNG or JPEG picture ({px_w} × {px_h} pixels at {} dpi)", layout.dpi);
+        let tip = format!("Save the page as a PDF, or as a PNG or JPEG picture ({px_w} × {px_h} pixels at {} dpi)", layout.dpi);
         if ui.add(save).on_hover_text(Self::hint("export.report", &tip)).clicked() {
             action = Some(Action::Save);
         }
