@@ -922,6 +922,39 @@ fn esc_closes_the_shortcuts_window_and_fit_to_image_toggles() {
 }
 
 #[test]
+fn fit_to_climate_runs_from_the_outside_air_to_the_inside_air_on_the_ribbon_and_the_scale() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    let range = |h: &Harness<'_, App>| {
+        let v = h.state().session().view();
+        (v.range, v.climate_range)
+    };
+    // Without both air temperatures: off on the ribbon, not on the scale.
+    assert!(h.get_by_role_and_label(Role::Button, "Fit to climate").accesskit_node().is_disabled());
+    assert!(h.query_by_label("Colour scale fit to climate").is_none());
+    h.state_mut().command("climate.set", &json!({ "air": 20, "humidity": 50, "outside": -5 })).unwrap();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Fit to climate").click();
+    h.run_steps(2);
+    assert_eq!(range(&h), ((-5.0, 20.0), true));
+    h.state_mut().command("climate.set", &json!({ "air": 21, "humidity": 50, "outside": 0 })).unwrap();
+    h.run_steps(2);
+    assert_eq!(range(&h), ((0.0, 21.0), true));
+    // Off again on the scale: the range stays; on again there, and Fit to image ends it.
+    h.get_by_label("Colour scale fit to climate").click();
+    h.run_steps(2);
+    assert_eq!(range(&h), ((0.0, 21.0), false));
+    h.state_mut().command("range.set", &json!({ "low": 5, "high": 9 })).unwrap();
+    h.get_by_label("Colour scale fit to climate").click();
+    h.run_steps(2);
+    assert_eq!(range(&h), ((0.0, 21.0), true));
+    h.get_by_role_and_label(Role::Button, "Fit to image").click();
+    h.run_steps(2);
+    assert!(!h.state().session().view().climate_range);
+    assert!(h.state().session().view().auto_range);
+}
+
+#[test]
 fn every_icon_draws_something_in_both_themes() {
     use planck_ui_egui::icons::{self, Icon, IconColors};
     let ctx = egui::Context::default();

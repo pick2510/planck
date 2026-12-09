@@ -40,9 +40,10 @@ file, and hovering it says why).*
   too; with edges on, the photo's edges lighten and darken it as they do the palette. It is
   saved with the analysis and copied with the colour scale. `planck-cli render --isotherm 40,60` (or `40,` or
   `,10`) `--isotherm-colour '#ff00ff'` does the same
-- **Temperature range** fitted to the image or set by hand, on the Home tab or the inspector's colour scale: type
-  the high and low, or drag the colour bar (an end moves that bound, the middle moves both; a double-click fits it
-  to the image again)
+- **Temperature range** fitted to the image, fitted to the climate (from the outside air to the inside air, fRsi 0
+  to 1, so thermograms of different days compare by colour) or set by hand, on the Home tab or the inspector's colour
+  scale: type the high and low, or drag the colour bar (an end moves that bound, the middle moves both; a
+  double-click fits it to the image again)
 - **Measurements:** the camera's spots, boxes, ellipses and lines with their temperatures, plus your own spots,
   boxes, ellipses, polygons, lines and polylines. The tool pane on the left holds the tools, each staying chosen until another is or Esc:
   click the image with the **Spot** tool (S) to add a spot (or double-click it with **Select**); drag with the **Box**

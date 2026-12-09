@@ -798,6 +798,23 @@ fn render_keeps_the_saved_scale_where_no_option_says_otherwise() {
     assert_eq!(read(&saved), read(&given), "even bands");
 }
 
+#[test]
+fn render_takes_a_range_following_the_climate_from_the_saved_climate() {
+    let file = thermal_png();
+    let run = |args: &[&str]| {
+        let o = cli(args);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    let climate = r#"climate.set={"air":35,"humidity":50,"outside":15}"#;
+    run(&["run", &file, "--cmd", climate, "--cmd", "range.climate", "--cmd", r#"view.palette={"palette":"inferno"}"#, "--cmd", "analysis.save"]);
+    let out = |n: &str| dir().join(format!("{n}-climate-{}", std::path::Path::new(&file).file_name().unwrap().to_string_lossy()));
+    let (saved, given) = (out("saved"), out("given"));
+    run(&["render", &file, "-o", saved.to_str().unwrap()]);
+    run(&["render", &file, "--no-analysis", "--palette", "inferno", "--min", "15", "--max", "35", "-o", given.to_str().unwrap()]);
+    let read = |p: &std::path::Path| std::fs::read(p).unwrap();
+    assert_eq!(read(&saved), read(&given), "from the outside air to the inside air");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_folder_that_cant_be_written_keeps_nothing_and_the_analysis_goes_elsewhere() {

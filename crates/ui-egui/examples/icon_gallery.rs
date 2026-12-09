@@ -25,6 +25,7 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::Palette, "Palette"),
             (Icon::Unit, "Unit"),
             (Icon::RangeFit, "Fit to image"),
+            (Icon::RangeClimate, "Fit to climate"),
             (Icon::ZoomFit, "Fit"),
             (Icon::ZoomIn, "Zoom in"),
             (Icon::ZoomOut, "Zoom out"),

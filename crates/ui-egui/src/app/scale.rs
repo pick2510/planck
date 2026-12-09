@@ -30,6 +30,8 @@ pub(super) enum Change {
     Set(f32, f32),
     /// `range.fit`.
     Fit,
+    /// `range.climate`.
+    FitClimate,
     /// The number of colours, 0 smooth: `scale.steps`.
     Colours(usize),
     /// Breaks placed by hand, °C, ascending: `scale.breaks`.
@@ -48,6 +50,8 @@ pub(super) struct Look {
     pub range: (f32, f32),
     /// The range follows the image.
     pub auto: bool,
+    /// Whether the range follows the climate; `None` while it can't (no inside climate and outside air).
+    pub climate: Option<bool>,
     /// 0 smooth, else the number of bands.
     pub colours: u8,
     /// Ascending, °C.
@@ -134,6 +138,19 @@ pub(super) fn show(ui: &mut egui::Ui, lut: &Lut, look: &Look, unit: Unit, genera
     ui.horizontal(|ui| {
         if let Some(v) = bound(ui, "Low", lo, unit) {
             change = set(v, hi);
+        }
+        // Under Fit to image: once the climate gives both air temperatures.
+        if let Some(on) = look.climate {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(INSET_RIGHT);
+                let r = ui
+                    .add(egui::Button::new("Fit to climate").selected(on))
+                    .on_hover_text("The range from the outside air (fRsi 0) to the inside air (fRsi 1), following the climate");
+                let r = named(r, "Colour scale fit to climate");
+                if r.clicked() {
+                    change = Some(if on { Change::Set(lo, hi) } else { Change::FitClimate });
+                }
+            });
         }
     });
     if let Some(c) = colours(ui, look, unit) {

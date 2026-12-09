@@ -932,6 +932,7 @@ fn inspect_shows_everything_an_analysis_can_hold() {
             &[
                 ("palette", Ok("/view/palette")),
                 ("auto", Ok("/view/auto_range")),
+                ("climate", Ok("/view/climate_range")),
                 ("low", Ok("/view/range/0")),
                 ("high", Ok("/view/range/1")),
                 ("colours", Ok("/view/colours")),

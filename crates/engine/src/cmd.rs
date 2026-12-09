@@ -574,6 +574,7 @@ static COMMANDS: &[CommandSpec] = &[
         s.fit_range();
         Ok(String::new())
     }),
+    spec("range.climate", "Fit to climate", "Home › Range", "", &[], need_outside, |s, _| s.fit_range_to_climate()),
     spec("range.set", "Set range", "Home › Range", "low: number, high: number (°C)", &["low", "high"], always, |s, p| {
         #[allow(clippy::cast_possible_truncation)] // temperatures fit f32
         let (lo, hi) = (required(p, "low")? as f32, required(p, "high")? as f32);
