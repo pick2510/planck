@@ -333,16 +333,23 @@ impl Surface for Page {
         if glyphs.is_empty() {
             return width;
         }
-        // A glyph wholly outside the clip is left out: the picture doesn't show it, so neither does the file's text
-        // (a title cut by its block can't be read back from the PDF). One cut through stays whole, as text.
+        // A glyph whose ink lies wholly outside the clip is left out: the picture doesn't show it, so neither does
+        // the file's text (a title cut by its block can't be read back from the PDF). One cut through stays whole,
+        // as text. A glyph without ink (a space) counts by its advance, so the spaces between words shown stay.
         let shown = |g: &super::draw::Placed| {
             self.clip_at.is_none_or(|c| {
                 let font = f.font(g.fallback);
-                let advance = font.h_advance_unscaled(GlyphId(g.id)) / font.units_per_em().unwrap_or(1000.0) * size;
-                // Half an em more each side: some glyphs' ink reaches past their advance (Hack's up to 0.47 em).
-                let (left, right) = (x + g.x - size * 0.5, x + g.x + advance.max(0.0) + size * 0.5);
-                // The em's height above the baseline and a third of it below, more than any glyph here reaches.
-                let (top, bottom) = (y - size * 1.2, y + size * 0.4);
+                let scale = size / font.units_per_em().unwrap_or(1000.0);
+                let (left, right, top, bottom) = match font.outline(GlyphId(g.id)) {
+                    // Font units, y up from the baseline (ab_glyph keeps the top as `min.y`: either way round here).
+                    Some(o) => {
+                        let (a, b) = (o.bounds.min, o.bounds.max);
+                        (a.x.min(b.x), a.x.max(b.x), a.y.max(b.y), a.y.min(b.y))
+                    }
+                    None => (0.0, font.h_advance_unscaled(GlyphId(g.id)).max(0.0), font.ascent_unscaled(), font.descent_unscaled()),
+                };
+                let (left, right) = (x + g.x + left * scale, x + g.x + right * scale);
+                let (top, bottom) = (y - top * scale, y - bottom * scale);
                 left < c.right() && right > c.x && top < c.bottom() && bottom > c.y
             })
         };
@@ -509,8 +516,14 @@ mod tests {
         // A few letters fit in 20 mm at 5 mm; the rest are cut away and not kept.
         assert!(used.glyphs.values().any(|&c| c == 'A'));
         assert!(!used.glyphs.values().any(|&c| c == 'Z'), "{:?}", used.glyphs.values().collect::<String>());
-        // Below the clip: nothing at all.
+        // Below the clip: nothing at all, even just below it, where the em's box would still reach into it.
         page.text("hidden", 2.0, 90.0, 5.0, Rgb(0, 0, 0));
+        page.clip(Some(Rect::new(0.0, 15.0, 180.0, 1.0)));
+        page.text("TEST", 2.0, 21.0, 6.0, Rgb(0, 0, 0));
+        assert!(!page.used.iter().any(|u| u.glyphs.values().any(|&c| c == 'T')), "below the clip's 1 mm");
+        // Cut through by it: kept whole.
+        page.text("TEST", 2.0, 17.0, 6.0, Rgb(0, 0, 0));
+        assert!(page.used.iter().any(|u| u.glyphs.values().any(|&c| c == 'T')), "cut through");
         assert!(!page.used.iter().any(|u| u.glyphs.values().any(|&c| c == 'h')));
         // Without a clip, all of it.
         page.clip(None);
