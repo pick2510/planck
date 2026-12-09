@@ -596,10 +596,10 @@ pub(crate) enum Project {
     Add,
 }
 
-/// What leaves the file shown, held until its unsaved analysis is saved or let go.
 /// Why something waits while the question whether to save is up.
 const ANSWER_FIRST: &str = "Answer whether to save the analysis first";
 
+/// What leaves the file shown, held until its unsaved analysis is saved or let go.
 pub(crate) enum Leave {
     /// An engine command that opens another file.
     Run(String, Value),
@@ -1424,6 +1424,10 @@ impl App {
     /// Shows the file dialog to open a thermogram, as the ribbon's Open… does (a dialog is no command: commands
     /// take the path).
     pub fn show_open_dialog(&mut self) {
+        if self.waits_for_answer("file.open") {
+            self.session.status = ANSWER_FIRST.to_owned();
+            return;
+        }
         self.open_dialog();
     }
 
