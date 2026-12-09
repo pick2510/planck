@@ -1,6 +1,6 @@
 //! CLI conventions: exit 0 on success, 1 on failure, 2 on usage errors; `--json` prints only JSON.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn cli(args: &[&str]) -> Output {
@@ -1138,10 +1138,71 @@ fn a_project_gives_its_files_their_analyses_and_run_saves_into_it() {
 }
 
 #[test]
-fn mcp_needs_both_roots_and_speaks_only_the_protocol_on_stdout() {
-    // Without the folders it may use: a usage error, before anything is read.
-    let o = cli(&["mcp"]);
-    assert_eq!(o.status.code(), Some(2));
+fn mcp_without_roots_uses_the_folder_it_starts_in_but_never_one_holding_home() {
+    // Its own folder, removed however the test ends.
+    struct Gone(PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let own = dir().join("mcp-default-roots");
+    let _gone = Gone(own.clone());
+    let _ = std::fs::remove_dir_all(&own);
+    let here = own.join("here");
+    let other = own.join("other");
+    std::fs::create_dir_all(here.join("sub")).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    // Resolved, as the server's current folder is (a temporary folder reached through a link, as on macOS). Not on
+    // Windows, where a resolved path is verbatim (`\\?\C:\…`), which isn't taken as a process's current folder.
+    let resolve = |p: PathBuf| if cfg!(windows) { p } else { std::fs::canonicalize(p).unwrap() };
+    let (here, other) = (resolve(here), resolve(other));
+    // The input closed at once: the server says which folders it uses, then ends.
+    let mcp = |cwd: &Path, home: &Path, args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_planck-cli"));
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        // An empty home: not known.
+        if home.as_os_str().is_empty() {
+            c.env_remove(var)
+        } else {
+            c.env(var, home)
+        };
+        c.current_dir(cwd).arg("mcp").args(args);
+        c.output().unwrap()
+    };
+    let stderr = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let resolved = |p: &Path| std::fs::canonicalize(p).unwrap().display().to_string();
+    // No flags: both folders are the one it starts in, as an agent starting it in its project does.
+    let o = mcp(&here, &other, &[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let h = resolved(&here);
+    assert!(stderr(&o).contains(&format!("reading from {h}, writing to {h}")), "{}", stderr(&o));
+    // One flag: the other is still the current folder.
+    let o = mcp(&here, &other, &["--write-root", other.to_str().unwrap()]);
+    assert!(stderr(&o).contains(&format!("reading from {h}, writing to {}", resolved(&other))), "{}", stderr(&o));
+    // Started in the home folder (one that is missing too), in one holding it, at the file system's root, or where
+    // the home folder isn't known: refused (a client that starts servers
+    // there would open everything below), with what to do.
+    let root = here.ancestors().last().unwrap().to_owned();
+    for (cwd, home) in [(&here, &here), (&here, &here.join("sub")), (&here, &here.join("missing")), (&root, &other), (&here, &PathBuf::new())] {
+        let o = mcp(cwd, home, &[]);
+        assert_eq!(o.status.code(), Some(2), "{}: {}", cwd.display(), stderr(&o));
+        assert!(stderr(&o).contains("give --read-root and --write-root"), "{}", stderr(&o));
+    }
+    // A home folder that is missing, spelled through a link to where it is started: refused too.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&here, other.join("link")).unwrap();
+        let o = mcp(&here, &other.join("link/missing"), &[]);
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    }
+    // Given, the home folder is taken: the user chose it.
+    let o = mcp(&here, &here, &["--read-root", ".", "--write-root", "."]);
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+#[test]
+fn mcp_speaks_only_the_protocol_on_stdout() {
     let root = dir().join("mcp-root");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::copy(thermal_png(), root.join("t.png")).unwrap();
