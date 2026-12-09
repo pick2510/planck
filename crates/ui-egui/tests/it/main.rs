@@ -4667,6 +4667,17 @@ fn the_thermal_image_tabs_x_closes_the_file_and_its_report_asking_first_to_save(
     settle(&mut h);
     assert!(h.query_by_label("Report page").is_none());
     assert!(h.query_by_role_and_label(Role::Tab, "Report").is_none());
+    // In a field Ctrl+W is the field's (it deletes a word): the file stays.
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Report notes").focus();
+    h.run_steps(2);
+    assert!(h.ctx.memory(|m| m.focused()).is_some());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::W);
+    h.run_steps(2);
+    assert!(h.state().session().doc().is_some(), "{}", h.state().session().status);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
     // Ctrl+W closes it too (nothing to save: no question); then nothing to close.
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::W);
     h.run_steps(2);

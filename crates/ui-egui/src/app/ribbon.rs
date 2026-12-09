@@ -999,9 +999,15 @@ map…",
                     ui.label(what);
                     ui.end_row();
                 };
+                let browser = self.browser;
                 for c in cmd::commands() {
                     if let Some(s) = c.shortcut {
-                        row(key_label(s), c.label);
+                        // A browser keeps Ctrl+W for its own tab: the page never sees it.
+                        if browser && c.id == "file.close" {
+                            row(key_label(s), "Closes the browser's tab here: File › Close or the × on the Thermal image tab close the file");
+                        } else {
+                            row(key_label(s), c.label);
+                        }
                     }
                 }
                 for c in UI_COMMANDS {

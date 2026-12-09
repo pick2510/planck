@@ -2068,7 +2068,8 @@ impl App {
         if save && self.session.doc().is_some() {
             self.run("analysis.save", &Value::Null);
         }
-        if close && self.session.doc().is_some() {
+        // (Not while typing: a field takes Ctrl+W to delete a word. Not while a window asks.)
+        if close && !self.keyboard_busy && !window_open && self.session.doc().is_some() {
             self.run("file.close", &Value::Null);
         }
         if save_as && self.session.doc().is_some() {

@@ -999,7 +999,17 @@ impl Session {
         self.next_open = None;
         self.doc = None;
         self.folder.clear();
+        // Nothing of it kept: the files given in a browser, and what was worked out from it.
+        self.files = folder::Files::Disk(self.read_guard.clone());
         self.thumbs.set_files(&self.files, &self.folder);
+        self.readings.take();
+        self.risk.take();
+        self.provenance.take();
+        self.own.take();
+        self.picture.take();
+        self.by_emissivity.take();
+        self.histogram.take();
+        self.saved_lens.take();
         self.resume = None;
         self.generation = self.generation.wrapping_add(1);
         self.view.shift = (0.0, 0.0);

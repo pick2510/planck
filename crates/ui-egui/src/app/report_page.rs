@@ -181,7 +181,7 @@ impl App {
         }
     }
 
-    /// Closes the Report tab (its ×, `ui.closeReport`): the thermal image shows, without tabs.
+    /// Closes the Report tab (its ×, `ui.closeReport`): the thermal image shows, its tab alone.
     pub(super) fn close_report(&mut self) {
         self.report_page.tab = false;
         self.report_page.open = false;
