@@ -4908,12 +4908,23 @@ fn on_the_report_tab_a_block_tool_draws_blocks_with_a_drag_or_places_one_with_a_
     drag(&mut h, a, page.max + egui::vec2(40.0, 40.0));
     let at = layout(&h).blocks.last().unwrap().at;
     assert!(close_mm(at, [pw - 40.0, ph - 30.0, 40.0, 30.0]), "{at:?}");
+    // A drag smaller than 5 mm both ways: a click, its usual size where it was pressed.
+    let (a, b) = (on_page(&h, [40.0, 100.0]), on_page(&h, [42.0, 102.0]));
+    drag(&mut h, a, b);
+    let at = layout(&h).blocks.last().unwrap().at;
+    // (Its usual width keeps it on the page: moved left as needed.)
+    assert!(at[0] <= 40.0 + 0.6 && (at[1] - 100.0).abs() <= 0.6 && at[3] > 5.0, "{at:?}");
+    // Thin one way, drawn from the right: as drawn, its short side made 5 mm.
+    let (a, b) = (on_page(&h, [180.0, 150.0]), on_page(&h, [30.0, 152.0]));
+    drag(&mut h, a, b);
+    let at = layout(&h).blocks.last().unwrap().at;
+    assert!(close_mm(at, [30.0, 150.0, 150.0, 5.0]), "{at:?}");
     // The group's others in its flyout: chosen there, the slot shows it; nothing added until drawn.
     h.get_by_role_and_label(Role::Button, "Thermal image block tool").click_secondary();
     h.run_steps(2);
     h.get_by_role_and_label(Role::MenuItemRadio, "Photo").click();
     h.run_steps(2);
-    assert_eq!(layout(&h).blocks.len(), n + 4);
+    assert_eq!(layout(&h).blocks.len(), n + 6);
     assert!(h.query_by_role_and_label(Role::Button, "Thermal image block tool").is_none());
     assert_eq!(h.state().report_tool(), Some(Kind::Photo));
     let (a, b) = (on_page(&h, [10.0, 10.0]), on_page(&h, [70.0, 55.0]));
@@ -4930,9 +4941,12 @@ fn on_the_report_tab_a_block_tool_draws_blocks_with_a_drag_or_places_one_with_a_
     h.run_steps(2);
     assert_eq!(h.state().report_tool(), None);
     let count = layout(&h).blocks.len();
-    let (a, b) = (on_page(&h, [30.0, 30.0]), on_page(&h, [40.0, 40.0]));
+    let moved = layout(&h).blocks.last().unwrap().at;
+    let (a, b) = (on_page(&h, [moved[0] + 5.0, moved[1] + 5.0]), on_page(&h, [moved[0] + 15.0, moved[1] + 25.0]));
     drag(&mut h, a, b);
     assert_eq!(layout(&h).blocks.len(), count);
+    let now = layout(&h).blocks.last().unwrap().at;
+    assert!(close_mm(now, [moved[0] + 10.0, moved[1] + 20.0, moved[2], moved[3]]), "{moved:?} → {now:?}");
     // The last group: the file's source; Select by its button.
     h.get_by_role_and_label(Role::Button, "Parameters block tool").click_secondary();
     h.run_steps(2);
@@ -5016,6 +5030,35 @@ fn a_block_being_drawn_goes_with_esc_or_another_file_and_a_tool_letter_waits() {
     h.drop_at(b);
     h.run_steps(2);
     assert_eq!(layout(&h).blocks.len(), other);
+    // The next drag draws on b.jpg's page.
+    drag(&mut h, a, b);
+    assert_eq!(layout(&h).blocks.len(), other + 1);
+    // A finger lifted (the pointer gone in the frame it is let go): drawn to where it lifted.
+    let (c, near, d) = (on_page(&h, [10.0, 150.0]), on_page(&h, [50.0, 180.0]), on_page(&h, [60.0, 190.0]));
+    press_and_move(&mut h, c, near);
+    let modifiers = egui::Modifiers::NONE;
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(d),
+        egui::Event::PointerButton { pos: d, button: egui::PointerButton::Primary, pressed: false, modifiers },
+        egui::Event::PointerGone,
+    ]);
+    h.run_steps(2);
+    let at = layout(&h).blocks.last().unwrap().at;
+    assert!(close_mm(at, [10.0, 150.0, 50.0, 40.0]), "{at:?}");
+    // On US Letter (not a multiple of the 0.5 mm grid): drawn into the corner, it stays on the page.
+    h.state_mut().command("analysis.save", &serde_json::Value::Null).unwrap();
+    let mut l = layout(&h);
+    l.paper = planck_engine::report::Paper::Letter;
+    l.blocks.clear();
+    h.state_mut().command("report.set", &json!({ "layout": l.to_json() })).unwrap();
+    h.run_steps(3);
+    let (pw, ph) = layout(&h).size_mm();
+    let page = h.get_by_label("Report page").rect();
+    let a = on_page(&h, [pw - 50.0, ph - 50.0]);
+    drag(&mut h, a, page.max + egui::vec2(20.0, 20.0));
+    assert_eq!(layout(&h).blocks.len(), 1, "{}", h.state().session().status);
+    let at = layout(&h).blocks.last().unwrap().at;
+    assert!(at[0] + at[2] <= pw + 1e-3 && at[1] + at[3] <= ph + 1e-3, "{at:?} on {pw} × {ph}");
     // A tool's letter on the Report tab, nothing drawn: the thermal image, with the tool.
     h.key_press(Key::L);
     h.run_steps(2);

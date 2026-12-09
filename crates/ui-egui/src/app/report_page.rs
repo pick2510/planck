@@ -55,11 +55,9 @@ pub(super) struct ReportPage {
     /// size); none: Select.
     pub tool: Option<Kind>,
     /// A block being drawn with the block tool: the corner pressed and the one under the pointer (millimetres, on
-    /// the page), with the file and analysis it was begun on.
+    /// the page), with the file and analysis it was begun on. (Let go of, by Esc or another file, the same press
+    /// draws nothing more: egui starts one drag a press.)
     sketch: Option<Sketch>,
-    /// The block being drawn was let go of (Esc, another file or analysis) while the button stays pressed: the same
-    /// press draws nothing more.
-    sketch_dropped: bool,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
     text: Option<(usize, String)>,
@@ -83,11 +81,24 @@ struct Sketch {
 }
 
 impl Sketch {
-    /// The block drawn: `[x, y, w, h]` between the two corners, on the grid.
-    fn rect(&self) -> [f32; 4] {
+    /// The block drawn: `[x, y, w, h]` between the two corners, on the grid, kept on a `page` (width, height). A
+    /// side drawn shorter than [`MIN_MM`] is made that long (a thin block, as drawn, not a block of another size).
+    fn rect(&self, page: (f32, f32)) -> [f32; 4] {
         let ([x0, y0], [x1, y1]) = (self.from, self.to);
-        let (x, y) = (snap(x0.min(x1)), snap(y0.min(y1)));
-        [x, y, snap(x0.max(x1)) - x, snap(y0.max(y1)) - y]
+        // The far side snapped, but not past the page's edge (a paper not a multiple of the grid).
+        let side = |a: f32, b: f32, room: f32| {
+            let lo = snap(a.min(b)).clamp(0.0, room);
+            let hi = snap(a.max(b)).min(room);
+            let len = (hi - lo).max(MIN_MM.min(room));
+            (lo.min(room - len).max(0.0), len)
+        };
+        let ((x, w), (y, h)) = (side(x0, x1, page.0), side(y0, y1, page.1));
+        [x, y, w, h]
+    }
+
+    /// Drawn so small both ways that it was meant as a click.
+    fn tiny(&self) -> bool {
+        (self.to[0] - self.from[0]).abs() < MIN_MM && (self.to[1] - self.from[1]).abs() < MIN_MM
     }
 }
 
@@ -432,10 +443,8 @@ impl App {
     /// After the frame: with the button let go, a block being drawn is over (on the page, it was added), and the
     /// next press may draw again.
     pub(super) fn report_sketch_end(&mut self, ctx: &egui::Context) {
-        // (Let go and pressed again within one frame: the new press draws afresh.)
         if ctx.input(|i| i.pointer.primary_released() || !i.pointer.primary_down()) {
             self.report_page.sketch = None;
-            self.report_page.sketch_dropped = false;
         }
     }
 
@@ -446,9 +455,7 @@ impl App {
 
     /// Lets go of a block being drawn (Esc, another tool): nothing added. Whether one was.
     pub(super) fn report_cancel_sketch(&mut self) -> bool {
-        let drawn = self.report_page.sketch.take().is_some();
-        self.report_page.sketch_dropped |= drawn;
-        drawn
+        self.report_page.sketch.take().is_some()
     }
 
     /// Esc on the Report tab with a block tool chosen: back to Select. Whether it was one.
@@ -585,7 +592,6 @@ impl App {
             }
             let shown = self.report_shown();
             if response.drag_started()
-                && !self.report_page.sketch_dropped
                 && let Some(p) = ui.input(|i| i.pointer.press_origin())
             {
                 self.report_page.sketch = Some(Sketch { from: to_mm(p), to: to_mm(p), on: shown });
@@ -598,10 +604,9 @@ impl App {
                 if response.drag_stopped() {
                     let s = *s;
                     self.report_page.sketch = None;
-                    let [x, y, w, h] = s.rect();
                     if s.on == shown {
-                        // Too small to be meant as a size: a click, at its usual size.
-                        action = Some(if w < MIN_MM || h < MIN_MM { Action::AddAt(kind, s.from) } else { Action::AddRect(kind, [x, y, w, h]) });
+                        // Too small both ways to be meant as a size: a click, at its usual size.
+                        action = Some(if s.tiny() { Action::AddAt(kind, s.from) } else { Action::AddRect(kind, s.rect((pw, ph))) });
                     }
                 }
             }
@@ -611,7 +616,7 @@ impl App {
                 action = Some(Action::AddAt(kind, to_mm(p)));
             }
             if let Some(s) = self.report_page.sketch {
-                let r = to_screen(s.rect());
+                let r = to_screen(s.rect((pw, ph)));
                 painter.rect_filled(r, 0.0, t.accent.gamma_multiply(0.12));
                 painter.rect_stroke(r, 0.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
             }
