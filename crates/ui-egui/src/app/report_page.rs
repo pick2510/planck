@@ -51,6 +51,13 @@ pub(super) struct ReportPage {
     chosen_on: Option<u64>,
     /// A block being moved or resized with the pointer.
     drag: Option<Drag>,
+    /// A block kind carried from the tool pane to the page, and the file and analysis it was taken up on: kept by
+    /// the window (not egui's drag and drop, which another button's release ends) until the primary button is let
+    /// go, Esc, or another file or analysis.
+    carrying: Option<(Kind, (u64, u64))>,
+    /// The block carried was put down (Esc, another file or analysis) while the button stays pressed: not taken up
+    /// again by the same press.
+    put_down: bool,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
     text: Option<(usize, String)>,
@@ -136,16 +143,6 @@ pub(super) const BLOCK_GROUPS: [&[Kind]; 5] = [
     &[Kind::Parameters, Kind::Provenance],
 ];
 
-/// A block kind dragged from the tool pane, to be dropped on the page.
-struct NewBlock(Kind);
-
-/// A block of `kind` is carried from the tool pane (from now until the pointer is let go).
-fn carry(ctx: &egui::Context, kind: Kind) {
-    if !egui::DragAndDrop::has_payload_of_type::<NewBlock>(ctx) {
-        egui::DragAndDrop::set_payload(ctx, NewBlock(kind));
-    }
-}
-
 fn paper_label(p: Paper) -> &'static str {
     match p {
         Paper::A4 => "A4",
@@ -222,6 +219,7 @@ impl App {
         let t = theme::tokens(ui.ctx());
         self.place = "Tools".to_owned();
         let mut add = None;
+        let mut taken = None;
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let select = Look {
@@ -243,7 +241,7 @@ impl App {
                 let look = Look { icon: kind_icon(shown), label: &name, hint, disabled, selected: false };
                 let tools::Slot { response: r, open, choose: click, carried } = tools::slot(ui, look, group.len() > 1, true);
                 if carried {
-                    carry(ui.ctx(), shown);
+                    taken.get_or_insert(shown);
                 }
                 if click {
                     add = Some(shown);
@@ -255,7 +253,7 @@ impl App {
                         let row = if disabled.is_none() { row.interact(Sense::click_and_drag()) } else { row };
                         // Taken out of the flyout: it closes, the page is in view for the drop.
                         if row.dragged() && tools::moved(ui.ctx()) {
-                            carry(ui.ctx(), kind);
+                            taken.get_or_insert(kind);
                             egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&r));
                         }
                         if row.clicked() {
@@ -269,9 +267,16 @@ impl App {
                 }
             }
         });
-        // A block being dragged: its icon goes with the pointer.
+        // Taken up (from the slot or its list): carried until let go.
         let ctx = ui.ctx().clone();
-        if let Some(b) = egui::DragAndDrop::payload::<NewBlock>(&ctx)
+        if let Some(kind) = taken
+            && self.report_page.carrying.is_none()
+            && !self.report_page.put_down
+        {
+            self.report_page.carrying = Some((kind, self.report_shown()));
+        }
+        // A block being carried: its icon goes with the pointer.
+        if let Some((kind, _)) = self.report_page.carrying
             && let Some(p) = ctx.pointer_latest_pos()
         {
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -279,7 +284,7 @@ impl App {
             let r = Rect::from_min_size(p + vec2(10.0, 10.0), vec2(28.0, 28.0));
             painter.rect(r, 5.0, t.panel, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
             let theme = if ui.visuals().dark_mode { egui::Theme::Dark } else { egui::Theme::Light };
-            crate::icons::paint(&painter, r.shrink(5.0), kind_icon(b.0), crate::icons::IconColors::of(theme));
+            crate::icons::paint(&painter, r.shrink(5.0), kind_icon(kind), crate::icons::IconColors::of(theme));
         }
         if let Some(kind) = add
             && let Some(layout) = self.session.report_layout()
@@ -332,6 +337,8 @@ impl App {
             self.report_page.text = None;
             self.report_page.paper_size = None;
             self.report_page.page = None;
+            // A block taken up for the page before goes: this is another page.
+            self.report_page.put_down |= self.report_page.carrying.take().is_some();
             self.report_page.shown = self.report_shown();
         }
         // The layout changed but by the tab, or the block gone: the choice goes with it.
@@ -405,6 +412,21 @@ impl App {
             && !(self.keyboard_busy || focused || window_open || egui::Popup::is_any_open(ctx))
             && self.report_page.drag.is_none()
             && !self.drawing_begun()
+    }
+
+    /// After the frame: a block carried from the tool pane and let go (on the page, it was added) is put down.
+    pub(super) fn report_carry_end(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            self.report_page.carrying = None;
+            self.report_page.put_down = false;
+        }
+    }
+
+    /// Esc while a block is carried from the tool pane: put down, nothing added. Whether one was.
+    pub(super) fn report_cancel_carry(&mut self) -> bool {
+        let carried = self.report_page.carrying.take().is_some();
+        self.report_page.put_down |= carried;
+        carried
     }
 
     /// A block is chosen on the Report tab.
@@ -529,17 +551,17 @@ impl App {
         let to_mm = |p: Pos2| [(p.x - rect.min.x) / scale, (p.y - rect.min.y) / scale];
         // (A finger lifted leaves no pointer in the frame it is let go: then where it was let go.)
         let ctx = ui.ctx().clone();
-        let carried = egui::DragAndDrop::payload::<NewBlock>(&ctx);
+        let carried = self.report_page.carrying.filter(|(_, on)| *on == self.report_shown()).map(|(kind, _)| kind);
         let released = ctx.input(|i| i.pointer.primary_released());
         let at = if released { ctx.pointer_interact_pos() } else { ctx.pointer_latest_pos() };
         // (On the page, not under a window or a list over it.)
         let over = at.filter(|p| rect.contains(*p) && ctx.layer_id_at(*p) == Some(response.layer_id));
-        if let (Some(p), Some(b)) = (over, carried) {
+        if let (Some(p), Some(kind)) = (over, carried) {
             if released {
-                egui::DragAndDrop::clear_payload(&ctx);
-                action = Some(Action::AddAt(b.0, to_mm(p)));
+                self.report_page.carrying = None;
+                action = Some(Action::AddAt(kind, to_mm(p)));
             } else {
-                let r = to_screen(new_block_at(b.0, (pw, ph), to_mm(p)).at);
+                let r = to_screen(new_block_at(kind, (pw, ph), to_mm(p)).at);
                 painter.rect_filled(r, 0.0, t.accent.gamma_multiply(0.12));
                 painter.rect_stroke(r, 0.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
             }

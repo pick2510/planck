@@ -4754,3 +4754,74 @@ fn a_block_carried_away_and_back_opens_no_flyout_and_a_lifted_finger_drops_where
     assert!((b.at[0] - 30.0).abs() <= 0.5 && (b.at[1] - 50.0).abs() <= 0.5, "{:?}", b.at);
     assert!(h.query_by_role_and_label(Role::MenuItemRadio, "Photo").is_none());
 }
+
+/// Carries a block from `from` (a slot, or a row of its open list) to `to`, holding the primary button down.
+fn carry_to(h: &mut Harness<'_, App>, from: egui::Pos2, to: egui::Pos2) {
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    h.run_steps(1);
+    for i in 1..=6 {
+        h.hover_at(from + (to - from) * (i as f32 / 6.0));
+        h.run_steps(1);
+    }
+}
+
+#[test]
+fn a_carried_block_outlasts_another_button_and_goes_with_esc_or_another_file() {
+    use planck_engine::report::Kind;
+    let dir = temp_dir("carry");
+    std::fs::copy(testfile("flir_c2.jpg"), dir.join("a.jpg")).unwrap();
+    std::fs::copy(testfile("flir_c2.jpg"), dir.join("b.jpg")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.jpg")), ..Start::default() });
+    h.set_size(egui::vec2(1200.0, 1000.0));
+    settle(&mut h);
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    let layout = |h: &Harness<'_, App>| h.state().session().report_layout().unwrap();
+    let n = layout(&h).blocks.len();
+    let page = h.get_by_label("Report page").rect();
+    let scale = page.width() / layout(&h).size_mm().0;
+    let to = page.min + egui::vec2(30.0, 50.0) * scale;
+    // Taken from the list, the right button pressed and let go on the way: still carried, and dropped.
+    h.get_by_role_and_label(Role::Button, "Add block: Thermal image").click_secondary();
+    h.run_steps(2);
+    let row = h.get_by_role_and_label(Role::MenuItemRadio, "Photo").rect().center();
+    carry_to(&mut h, row, to);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n + 1, "{}", h.state().session().status);
+    let b = layout(&h).blocks.last().unwrap().clone();
+    assert_eq!(b.kind, Kind::Photo);
+    assert!((b.at[0] - 30.0).abs() <= 0.5 && (b.at[1] - 50.0).abs() <= 0.5, "{:?}", b.at);
+    // Esc puts it down: nothing added, the block chosen stays chosen.
+    let slot = h.get_by_role_and_label(Role::Button, "Add block: Photo").rect().center();
+    carry_to(&mut h, slot, to);
+    h.key_press(Key::Escape);
+    h.run_steps(1);
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), n + 1);
+    assert!(h.query_by_label("Photo block").is_some(), "Esc went to the carry, not the choice");
+    // Another file opened while one is carried (as a folder search's): not added to its page.
+    // (Saved first, so nothing asks, and the button stays down.)
+    h.state_mut().command("analysis.save", &serde_json::Value::Null).unwrap();
+    carry_to(&mut h, slot, to);
+    h.state_mut().command("file.open", &json!({ "path": dir.join("b.jpg") })).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session().doc().unwrap().path.file_name().unwrap(), "b.jpg");
+    let other = layout(&h).blocks.len();
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), other);
+    // A tool's letter on the Report tab: the thermal image, with the tool.
+    h.key_press(Key::L);
+    h.run_steps(2);
+    assert!(h.query_by_label("Report page").is_none(), "{}", h.state().session().status);
+    assert!(h.query_by_role_and_label(Role::Button, "Line tool").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}

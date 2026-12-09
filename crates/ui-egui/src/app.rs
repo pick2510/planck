@@ -1897,6 +1897,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.canvas))
             .show(root, |ui| if self.report_page.open && self.session.doc().is_some() { self.report_tab(ui) } else { self.canvas(ui) });
+        self.report_carry_end(&ctx);
         // egui drops focus when Esc is pressed before the next frame's input handling sees it; remember whether a
         // field or popup had the keyboard, so that Esc only leaves the field and does not also stop a search.
         self.keyboard_busy = ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(&ctx);
@@ -2012,6 +2013,8 @@ impl App {
         let window_open = self.show_shortcuts || self.show_about || self.export_choice.is_some() || self.leave.is_some();
         // The tools' keys act on the thermal image (not under the Report tab).
         let free = !self.keyboard_busy && !window_open && !self.report_page.open && self.session.doc().is_some();
+        // A tool's letter works on the Report tab too: it shows the thermal image, to use the tool on.
+        let letters = !self.keyboard_busy && !window_open && self.session.doc().is_some();
         let drawing = free && self.drawing_begun();
         // (Not while a folder search looks: the shape would go to the file being left. Esc still lets it go.)
         if drawing && enter && self.tool_acts() {
@@ -2022,12 +2025,14 @@ impl App {
         }
         // A tool's letter, alone, chooses it.
         let letter = ctx.input(|i| if i.modifiers.any() { None } else { tools::Tool::ALL.into_iter().find(|t| i.key_pressed(t.key())) });
-        if free && let Some(tool) = letter {
+        if letters && let Some(tool) = letter {
             self.run_ui("ui.tool", &json!({ "tool": tool.id() }));
         }
         // Esc lets go of a shape half drawn; then closes the shortcuts, About, format or profile window; then lets a
         // report block go; then stops a search; then goes back to the Select tool.
-        if escape && drawing {
+        if escape && self.report_cancel_carry() {
+            // A block carried to the report's page is put down, nothing else.
+        } else if escape && drawing {
             self.cancel_drawing();
         } else if escape && egui::Popup::is_any_open(ctx) {
             // The popup (a list opened in a window) closes, not the window under it.
