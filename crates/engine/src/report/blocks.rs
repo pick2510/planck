@@ -908,7 +908,7 @@ fn parameters(s: &Session, c: &mut dyn Surface, r: Rect) {
 
 fn provenance(s: &Session, c: &mut dyn Surface, r: Rect) {
     let Some(doc) = s.doc() else { return };
-    let body = heading(c, r, "Provenance");
+    let body = heading(c, r, "Source");
     let md = &doc.t.metadata;
     let mut lines = Vec::new();
     let name = doc.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

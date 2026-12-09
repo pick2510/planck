@@ -9,8 +9,11 @@ use planck_thermogram::measure::Shape;
 use serde_json::{Value, json};
 
 use super::inspector::card;
+use super::tools::{self, PANE_WIDTH};
 use super::{App, Export, named};
+use crate::icons::Icon;
 use crate::theme;
+use crate::widgets::{self, Look};
 
 /// The side of a block's resize handle, points.
 const HANDLE: f32 = 9.0;
@@ -48,6 +51,13 @@ pub(super) struct ReportPage {
     chosen_on: Option<u64>,
     /// A block being moved or resized with the pointer.
     drag: Option<Drag>,
+    /// A block kind carried from the tool pane to the page, and the file and analysis it was taken up on: kept by
+    /// the window (not egui's drag and drop, which another button's release ends) until the primary button is let
+    /// go, Esc, or another file or analysis.
+    carrying: Option<(Kind, (u64, u64))>,
+    /// The block carried was put down (Esc, another file or analysis) while the button stays pressed: not taken up
+    /// again by the same press.
+    put_down: bool,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
     text: Option<(usize, String)>,
@@ -97,11 +107,41 @@ pub(super) fn kind_label(k: Kind) -> &'static str {
         Kind::Profile => "Profile",
         Kind::Histogram => "Histogram",
         Kind::Parameters => "Parameters",
-        Kind::Provenance => "Provenance",
+        Kind::Provenance => "Source",
         Kind::Notes => "Notes",
         Kind::Text => "Text",
     }
 }
+
+/// A block kind's icon in the tool pane.
+pub(super) fn kind_icon(k: Kind) -> Icon {
+    match k {
+        Kind::Title => Icon::BlockTitle,
+        Kind::Thermal => Icon::ViewThermal,
+        Kind::Photo => Icon::ViewVisible,
+        Kind::Overlay => Icon::ViewOverlay,
+        Kind::ColourBar => Icon::BlockColourBar,
+        Kind::Measurements => Icon::BlockMeasurements,
+        Kind::Differences => Icon::BlockDifferences,
+        Kind::Formulas => Icon::BlockFormulas,
+        Kind::Profile => Icon::Profile,
+        Kind::Histogram => Icon::BlockHistogram,
+        Kind::Parameters => Icon::BlockParameters,
+        Kind::Provenance => Icon::BlockProvenance,
+        Kind::Notes => Icon::BlockNotes,
+        Kind::Text => Icon::BlockText,
+    }
+}
+
+/// The block kinds as the tool pane groups them on the Report tab: text, pictures, tables, charts, the file's
+/// details. One slot each, showing the kind last added of its group; the others in its flyout.
+pub(super) const BLOCK_GROUPS: [&[Kind]; 5] = [
+    &[Kind::Title, Kind::Text, Kind::Notes],
+    &[Kind::Thermal, Kind::Photo, Kind::Overlay, Kind::ColourBar],
+    &[Kind::Measurements, Kind::Differences, Kind::Formulas],
+    &[Kind::Profile, Kind::Histogram],
+    &[Kind::Parameters, Kind::Provenance],
+];
 
 fn paper_label(p: Paper) -> &'static str {
     match p {
@@ -164,7 +204,95 @@ fn new_block(kind: Kind, page: (f32, f32)) -> Block {
     b
 }
 
+/// A new block of `kind` with its top left corner at `at` (millimetres), kept on a `page` (width, height).
+fn new_block_at(kind: Kind, page: (f32, f32), at: [f32; 2]) -> Block {
+    let mut b = new_block(kind, page);
+    let [_, _, w, h] = b.at;
+    b.at = [snap(at[0]).clamp(0.0, (page.0 - w).max(0.0)), snap(at[1]).clamp(0.0, (page.1 - h).max(0.0)), w, h];
+    b
+}
+
 impl App {
+    /// The tool pane while the Report tab shows: Select (the page's one tool), then the blocks, grouped. A click on
+    /// one adds it where a new block goes; dragged onto the page, it goes where it is let go.
+    pub(super) fn block_pane(&mut self, ui: &mut egui::Ui) {
+        let t = theme::tokens(ui.ctx());
+        self.place = "Tools".to_owned();
+        let mut add = None;
+        let mut taken = None;
+        ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let select = Look {
+                icon: Icon::Select,
+                label: "Select tool",
+                hint: "Select: click a block on the page to choose it, drag it to move it or its corner to resize it".to_owned(),
+                disabled: None,
+                selected: true,
+            };
+            widgets::icon_button(ui, select);
+            let (r, _) = ui.allocate_exact_size(vec2(PANE_WIDTH - 12.0, 7.0), Sense::hover());
+            ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, t.border));
+            let disabled = self.reason("report.set");
+            for (k, group) in BLOCK_GROUPS.iter().enumerate() {
+                let shown = self.slots.blocks.get(k).copied().unwrap_or(Kind::Title);
+                let name = format!("Add block: {}", kind_label(shown));
+                let more = if group.len() > 1 { " · right-click or hold for the others" } else { "" };
+                let hint = format!("{}: click to add it to the page, or drag it where it goes{more}", kind_label(shown));
+                let look = Look { icon: kind_icon(shown), label: &name, hint, disabled, selected: false };
+                let tools::Slot { response: r, open, choose: click, carried } = tools::slot(ui, look, group.len() > 1, true);
+                if carried {
+                    taken.get_or_insert(shown);
+                }
+                if click {
+                    add = Some(shown);
+                }
+                let picked = tools::flyout(&r, open, |ui| {
+                    let mut picked = None;
+                    for &kind in *group {
+                        let row = tools::row(ui, kind_icon(kind), kind_label(kind), None, kind == shown, disabled);
+                        let row = if disabled.is_none() { row.interact(Sense::click_and_drag()) } else { row };
+                        // Taken out of the flyout: it closes, the page is in view for the drop.
+                        if row.dragged() && tools::moved(ui.ctx()) {
+                            taken.get_or_insert(kind);
+                            egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&r));
+                        }
+                        if row.clicked() {
+                            picked = Some(kind);
+                        }
+                    }
+                    picked
+                });
+                if let Some(kind) = picked.flatten() {
+                    add = Some(kind);
+                }
+            }
+        });
+        // Taken up (from the slot or its list): carried until let go.
+        let ctx = ui.ctx().clone();
+        if let Some(kind) = taken
+            && self.report_page.carrying.is_none()
+            && !self.report_page.put_down
+        {
+            self.report_page.carrying = Some((kind, self.report_shown()));
+        }
+        // A block being carried: its icon goes with the pointer.
+        if let Some((kind, _)) = self.report_page.carrying
+            && let Some(p) = ctx.pointer_latest_pos()
+        {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("new block")));
+            let r = Rect::from_min_size(p + vec2(10.0, 10.0), vec2(28.0, 28.0));
+            painter.rect(r, 5.0, t.panel, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+            let theme = if ui.visuals().dark_mode { egui::Theme::Dark } else { egui::Theme::Light };
+            crate::icons::paint(&painter, r.shrink(5.0), kind_icon(kind), crate::icons::IconColors::of(theme));
+        }
+        if let Some(kind) = add
+            && let Some(layout) = self.session.report_layout()
+        {
+            self.report_do(&ctx, Action::Add(kind), layout);
+        }
+    }
+
     /// Shows the Report tab, opened if closed, or the thermal image's (`ui.report`; the report's stays).
     ///
     /// Shown, a shape half drawn on the picture is let go of (its keys are the page's now; the tool stays, for when
@@ -172,6 +300,10 @@ impl App {
     pub(super) fn toggle_report(&mut self, on: Option<bool>) {
         self.report_page.open = on.unwrap_or(!self.report_page.open);
         self.report_page.tab |= self.report_page.open;
+        // Hidden, a block being moved on it stays where it was.
+        if !self.report_page.open {
+            self.report_page.drag = None;
+        }
         self.report_page.text = None;
         if self.report_page.open {
             self.cancel_drawing();
@@ -209,6 +341,8 @@ impl App {
             self.report_page.text = None;
             self.report_page.paper_size = None;
             self.report_page.page = None;
+            // A block taken up for the page before goes: this is another page.
+            self.report_page.put_down |= self.report_page.carrying.take().is_some();
             self.report_page.shown = self.report_shown();
         }
         // The layout changed but by the tab, or the block gone: the choice goes with it.
@@ -282,6 +416,27 @@ impl App {
             && !(self.keyboard_busy || focused || window_open || egui::Popup::is_any_open(ctx))
             && self.report_page.drag.is_none()
             && !self.drawing_begun()
+    }
+
+    /// After the frame: a block carried from the tool pane and let go (on the page, it was added) is put down.
+    pub(super) fn report_carry_end(&mut self, ctx: &egui::Context) {
+        // (Let go and pressed again within one frame: the new press carries nothing.)
+        if ctx.input(|i| i.pointer.primary_released() || !i.pointer.primary_down()) {
+            self.report_page.carrying = None;
+            self.report_page.put_down = false;
+        }
+    }
+
+    /// The pointer is busy on the Report tab: a block being moved or resized on the page, or carried to it.
+    pub(super) fn report_pointer_busy(&self) -> bool {
+        self.report_page.drag.is_some() || self.report_page.carrying.is_some()
+    }
+
+    /// Esc while a block is carried from the tool pane: put down, nothing added. Whether one was.
+    pub(super) fn report_cancel_carry(&mut self) -> bool {
+        let carried = self.report_page.carrying.take().is_some();
+        self.report_page.put_down |= carried;
+        carried
     }
 
     /// A block is chosen on the Report tab.
@@ -402,6 +557,25 @@ impl App {
             layout.blocks.iter().enumerate().rev().find(|(_, b)| to_screen(b.at).contains(p)).map(|(i, _)| (i, false))
         };
         let mut action = None;
+        // A block dragged from the tool pane: where it would go, outlined; let go, it goes there.
+        let to_mm = |p: Pos2| [(p.x - rect.min.x) / scale, (p.y - rect.min.y) / scale];
+        // (A finger lifted leaves no pointer in the frame it is let go: then where it was let go.)
+        let ctx = ui.ctx().clone();
+        let carried = self.report_page.carrying.filter(|(_, on)| *on == self.report_shown()).map(|(kind, _)| kind);
+        let released = ctx.input(|i| i.pointer.primary_released());
+        let at = if released { ctx.pointer_interact_pos() } else { ctx.pointer_latest_pos() };
+        // (On the page, not under a window or a list over it.)
+        let over = at.filter(|p| rect.contains(*p) && ctx.layer_id_at(*p) == Some(response.layer_id));
+        if let (Some(p), Some(kind)) = (over, carried) {
+            if released {
+                self.report_page.carrying = None;
+                action = Some(Action::AddAt(kind, to_mm(p)));
+            } else {
+                let r = to_screen(new_block_at(kind, (pw, ph), to_mm(p)).at);
+                painter.rect_filled(r, 0.0, t.accent.gamma_multiply(0.12));
+                painter.rect_stroke(r, 0.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
+            }
+        }
         if let Some(p) = response.hover_pos() {
             match hit(p) {
                 Some((_, true)) => ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe),
@@ -790,9 +964,20 @@ impl App {
                     self.set_layout(&layout);
                 }
             }
-            Action::Add(k) => {
-                layout.blocks.push(new_block(k, page));
+            Action::Add(_) | Action::AddAt(..) => {
+                let (k, b) = match a {
+                    Action::AddAt(k, at) => (k, new_block_at(k, page, at)),
+                    Action::Add(k) => (k, new_block(k, page)),
+                    _ => return,
+                };
+                layout.blocks.push(b);
                 if self.run("report.set", &json!({ "layout": layout.to_json() })) {
+                    // The pane's slot for its group shows it now.
+                    if let Some(g) = BLOCK_GROUPS.iter().position(|g| g.contains(&k))
+                        && let Some(slot) = self.slots.blocks.get_mut(g)
+                    {
+                        *slot = k;
+                    }
                     self.report_page.selected = Some(layout.blocks.len() - 1);
                     self.report_page.reveal = true;
                 }
@@ -929,6 +1114,8 @@ enum Action {
     Labels(usize, bool),
     Measurement(usize, Option<Target>),
     Add(Kind),
+    /// A block of the kind with its top left corner at `[x, y]` millimetres (dropped on the page).
+    AddAt(Kind, [f32; 2]),
     Front(usize),
     Remove(usize),
     Reset,

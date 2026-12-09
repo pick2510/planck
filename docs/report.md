@@ -9,14 +9,14 @@ A **report page** is one page of the open thermogram, laid out on A4, US Letter 
 - the measurements' table;
 - differences and formulas;
 - a profile and a histogram;
-- the parameters and the provenance;
+- the parameters and the source (the file, camera and analysis the page comes from);
 - notes and free text.
 
 Each of these is a **block** placed and sized freely on the page.
 
 The engine draws the page in software, with the same code everywhere, so `planck-cli report`, the MCP server's `report` tool and the viewer's Report tab give the same pixels. A page takes well under a second.
 
-The page is drawn from what is open: the readings, the parameters as set, the view's palette, range, colours, transparency, isotherm, edges and smoothing, the photo alignment shown (with automatic alignment on, a saved page that shows the alignment, an overlay or edges, waits for the fit, so the viewer, `planck-cli` and MCP place the thermal image the same; the viewer's preview may show the stored alignment until its fit is done), the unit shown, and the analysis's notes. It is therefore reproducible: the same thermogram (under the same file name) with the same saved analysis, and no changes made since it was saved, shown in the same unit (°C, °F or K), with the same edges and smoothing, the same parameter uncertainties assumed and, when the analysis has no `report`, the same default layout, gives the same page. The analysis keeps none of these: the unit and the default layout are the viewer's preferences, edges and smoothing are how it is viewed, and the uncertainties are set for the session (`planck-cli` and MCP start with no edges, no smoothing and the built-in layout). The provenance block also says where the analysis is kept and which planck drew the page, so a page from another place or another planck version differs there.
+The page is drawn from what is open: the readings, the parameters as set, the view's palette, range, colours, transparency, isotherm, edges and smoothing, the photo alignment shown (with automatic alignment on, a saved page that shows the alignment, an overlay or edges, waits for the fit, so the viewer, `planck-cli` and MCP place the thermal image the same; the viewer's preview may show the stored alignment until its fit is done), the unit shown, and the analysis's notes. It is therefore reproducible: the same thermogram (under the same file name) with the same saved analysis, and no changes made since it was saved, shown in the same unit (°C, °F or K), with the same edges and smoothing, the same parameter uncertainties assumed and, when the analysis has no `report`, the same default layout, gives the same page. The analysis keeps none of these: the unit and the default layout are the viewer's preferences, edges and smoothing are how it is viewed, and the uncertainties are set for the session (`planck-cli` and MCP start with no edges, no smoothing and the built-in layout). The source block (`provenance`) also says where the analysis is kept and which planck drew the page, so a page from another place or another planck version differs there.
 
 ## Paper
 
@@ -74,7 +74,7 @@ A layout is JSON. The saved analysis keeps it as `report` (see `docs/analysis.md
 | `profile` | The temperatures along a line or polyline, against the distance in pixels | `measurement`: its place (from 0) or name (case ignored; refused when two have it); by default the first line or polyline |
 | `histogram` | How the temperatures are spread, in 32 bins | `measurement`: by default the whole image |
 | `parameters` | Each measurement parameter and where it comes from: the file's, or set here with the file's value. Also each measurement's own parameters, the emissivity image (its file, how many pixels it gives and their range), the emissivity mask, the inside climate given for the dew point (its air temperature and relative humidity, and the dew point, in the unit shown), the outside air with the minimum fRsi, what the cyan marks where the surfaces at risk are shown (the critical temperature and its criteria, `docs/building.md`) and the size's field of view and distance | |
-| `provenance` | The file's name and format, the SHA-256 of the file as it was read when opened, the thermal image's size, the camera (with its serial number), when it was taken, its GPS position, the palette and range, where the analysis is kept (in a project, the file it was applied from or saved to, beside the file, not saved, or none; with "changes not saved" when there are) and planck's version | |
+| `provenance` | Headed "Source": the file's name and format, the SHA-256 of the file as it was read when opened, the thermal image's size, the camera (with its serial number), when it was taken, its GPS position, the palette and range, where the analysis is kept (in a project, the file it was applied from or saved to, beside the file, not saved, or none; with "changes not saved" when there are) and planck's version | |
 | `notes` | The analysis's notes | |
 | `text` | Free text | `text` (required) |
 
@@ -95,12 +95,12 @@ The built-in layout, upright, top to bottom:
 4. the measurements' table;
 5. the differences and the formulas side by side;
 6. a profile and a histogram side by side;
-7. the parameters and the provenance side by side;
+7. the parameters and the source side by side;
 8. the notes.
 
 Landscape, the title runs across the top, with two columns below it:
 - **left:** the images, the colour bar, the measurements' table, the differences and formulas, and the notes;
-- **right:** the profile, the histogram, the parameters and the provenance.
+- **right:** the profile, the histogram, the parameters and the source.
 
 The margins are 15 mm. It is laid out for each paper and either way up: `report.paper` on the built-in layout gives the built-in layout for that paper.
 
@@ -147,6 +147,8 @@ A template file holds a layout to use on other images. It has the layout's keys 
 - the chosen block (*Thermal image block*, …): its place and size in millimetres, a title's or text's text, whether the thermal image names its measurements, the measurement a profile or histogram shows, its text size; *To front*, *Remove*. Chosen on the page, its card scrolls into view;
 - **Layout**: *Reset* to the default layout, *Make default*, *Built-in default*, *Use template…* and *Save template…* (in a browser, the page's picker and a download);
 - **Notes on the report**, set as typed.
+
+While the Report tab shows, the tool pane on the left holds the page's blocks instead of the picture's tools: **Select** (a click on the page chooses a block), then the blocks in five slots: the title, text and notes; the thermal image, photo, overlay and colour bar; the measurements, differences and formulas; the profile and histogram; the parameters and the source. Each slot shows the kind of its group last added (from the pane or *Add a block…*); a right click, a click on its corner mark, or holding it opens the others. A click on a block adds it in the middle of the page, chosen, as *Add a block…* does. Dragged onto the page (from its slot or from the slot's list), it shows where it will go and is added with its top left corner where it is let go, kept on the page; let go elsewhere, or with Esc, nothing is added (another file or analysis shown meanwhile puts it down too). A tool's letter (S, B, L, …) shows the thermal image again with that tool.
 
 On the page, a click chooses a block, dragging it moves it and dragging its corner's handle resizes it, in steps of 0.5 mm and kept on the page. The arrow keys move the chosen block 1 mm (10 mm with Shift; with no block chosen they go through the folder, as on the thermal image), Delete or Backspace removes it, and Esc lets it go. Choosing a measuring tool (Line, Polyline, Polygon, the magic wand) shows the thermal image again, to draw on. Each change, typing included, is one of the commands above as it is made, so nothing waits in the pane: it is kept with the analysis at once, and undone as the analysis's other changes are (by reverting it). The page shown is drawn again whenever what it shows changes, however that happened.
 

@@ -128,8 +128,8 @@ file, and hovering it says why).*
   strip's top edge to make it taller (View › **Folder strip** hides it). Zoom with the scroll wheel, pan by dragging
 - **Tool pane:** on the left, the tools (Select, Hand, Zoom, the measurement tools and the magic wand, by their
   keys A, H, Z, S, B, E, G, L, P, W; Space held pans). Related tools share a slot: right-click or hold it for the
-  others. A measurement tool draws its own cursor over the picture. View › Window › **Tools**
-  hides it.
+  others. A measurement tool draws its own cursor over the picture. On the Report tab it holds the report's blocks
+  instead: click one to add it, or drag it onto the page. View › Window › **Tools** hides it.
 - **Ribbon:** the controls in tabs (Home, Measure, Photo, Export, View, Help) with planck's own icons; hover a
   ribbon button for its shortcut, or why it cannot be used now. Ctrl+F1 (Cmd+F1 on macOS) or a double-click on a tab
   minimises the ribbon; F1 lists every shortcut. The inspector pane on the right holds the file's details,
@@ -144,7 +144,7 @@ file, and hovering it says why).*
 - **Report page:** one page on A4, US Letter or paper of any size (or fitted to its blocks), as a picture at 72 to 600 dpi or as a
   PDF (text as text, pictures at their own resolution), with the thermal image and its measurements, the
   photo, the colour bar, the measurements' table, differences, formulas, a profile, a histogram, the parameters and
-  where they come from, the file's provenance (with its SHA-256) and notes, each block placed freely; the layout and
+  where they come from, the file's source (with its SHA-256) and notes, each block placed freely; the layout and
   the notes are kept with the analysis, and layouts in template files (`planck-cli report`, commands `export.report`,
   `report.set`, `notes.set`; [docs/report.md](docs/report.md)). In the viewer, the Report tab beside the thermal image shows the page, laid out in the inspector:
   blocks are moved and resized on it with the pointer, added and removed, and a layout can be made the default
