@@ -852,19 +852,30 @@ impl App {
                 Ok(String::new())
             }
             "ui.wand" => {
-                if let Some(v) = p.get("tolerance").filter(|v| !v.is_null()) {
-                    let t = v.as_f64().filter(|t| (0.0..=planck_engine::MAX_TOLERANCE).contains(t));
-                    #[allow(clippy::cast_possible_truncation)] // at most 1000
-                    let t = t.ok_or_else(|| format!("tolerance: 0 to {} K, not {v}", planck_engine::MAX_TOLERANCE))? as f32;
-                    self.wand_tolerance = t;
-                }
+                // Both checked before either is taken: a bad one changes nothing.
+                let tolerance = match p.get("tolerance").filter(|v| !v.is_null()) {
+                    Some(v) => {
+                        let t = v.as_f64().filter(|t| (0.0..=planck_engine::MAX_TOLERANCE).contains(t));
+                        #[allow(clippy::cast_possible_truncation)] // at most 1000
+                        let t = t.ok_or_else(|| format!("tolerance: 0 to {} K, not {v}", planck_engine::MAX_TOLERANCE))? as f32;
+                        Some(t)
+                    }
+                    None => None,
+                };
                 let is = self.tool == tools::Tool::Wand;
                 let on = match p.get("on") {
-                    // A tolerance alone leaves the tool, and the tab shown, as they are.
-                    None | Some(Value::Null) if p.get("tolerance").is_some_and(|v| !v.is_null()) => return Ok(String::new()),
-                    None | Some(Value::Null) => !is,
-                    Some(Value::Bool(b)) => *b,
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(b)) => Some(*b),
                     Some(v) => return Err(format!("on: true or false, not {v}")),
+                };
+                if let Some(t) = tolerance {
+                    self.wand_tolerance = t;
+                }
+                let on = match on {
+                    Some(b) => b,
+                    // A tolerance alone leaves the tool, and the tab shown, as they are.
+                    None if tolerance.is_some() => return Ok(String::new()),
+                    None => !is,
                 };
                 if on {
                     self.toggle_report(Some(false));
@@ -2458,7 +2469,8 @@ impl App {
         }
         // A box or ellipse a measurement tool is drawing stops following the pointer while a folder search looks (as
         // the tool waits to begin one): a change would go to the file being left.
-        if waiting && matches!(self.gesture, Gesture::Edit(..)) {
+        // (The tool chosen, not the Hand that Space held gives for a moment: a drag begun under Box stays its own.)
+        if !self.tool_acts() && matches!(self.gesture, Gesture::Edit(..)) {
             self.gesture = Gesture::Stale;
         }
         if response.dragged() {

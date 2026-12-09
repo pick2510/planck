@@ -4461,3 +4461,21 @@ fn a_zoom_rectangle_begun_on_one_file_is_not_zoomed_to_on_the_next() {
     assert_eq!(zoom(&h), fitted, "the next file stays fitted");
     assert_eq!(h.state().tool(), "zoom");
 }
+
+#[test]
+fn a_wand_command_refused_changes_neither_tolerance_nor_tool() {
+    let mut h = harness(Start { file: Some(testfile("flir_c2.jpg")), ..Start::default() });
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Measure").click();
+    h.run_steps(2);
+    let field = |h: &Harness<'_, App>| h.get_by_label("Wand tolerance").value().unwrap_or_default();
+    let before = field(&h);
+    assert!(h.state_mut().command("ui.wand", &json!({ "tolerance": 7, "on": "yes" })).is_err());
+    h.run_steps(2);
+    assert_eq!(field(&h), before);
+    assert_eq!(h.state().tool(), "select");
+    h.state_mut().command("ui.wand", &json!({ "tolerance": 7, "on": true })).unwrap();
+    h.run_steps(2);
+    assert_ne!(field(&h), before, "taken when all of it is good");
+    assert_eq!(h.state().tool(), "wand");
+}
