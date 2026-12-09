@@ -298,6 +298,10 @@ impl App {
             ui.close();
             self.open_dialog();
         }
+        if self.button(ui, Size::Small, "file.close", Icon::CloseFile, "Close") {
+            ui.close();
+            self.run("file.close", &Value::Null);
+        }
         if self.button(ui, Size::Small, "file.previous", Icon::Previous, "Previous file") {
             self.run("file.previous", &Value::Null);
         }

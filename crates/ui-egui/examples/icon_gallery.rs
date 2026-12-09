@@ -15,7 +15,16 @@ use planck_ui_egui::theme;
 
 /// Every icon, grouped as in the window, with its label there.
 const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
-    ("File", &[(Icon::Open, "Open…"), (Icon::Previous, "Previous file"), (Icon::Next, "Next file"), (Icon::StopSearch, "Stop search")]),
+    (
+        "File",
+        &[
+            (Icon::Open, "Open…"),
+            (Icon::CloseFile, "Close"),
+            (Icon::Previous, "Previous file"),
+            (Icon::Next, "Next file"),
+            (Icon::StopSearch, "Stop search"),
+        ],
+    ),
     (
         "Home",
         &[

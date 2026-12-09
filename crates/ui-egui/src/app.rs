@@ -1139,8 +1139,10 @@ impl App {
             ("file.openAt", Some((i, _))) => params.get("index").and_then(Value::as_u64) == Some(i as u64),
             _ => false,
         };
-        if matches!(id, "file.previous" | "file.next" | "file.openAt" | "file.open" | "analysis.apply" | "analysis.revert" | "project.open")
-            && !at_end
+        if matches!(
+            id,
+            "file.previous" | "file.next" | "file.openAt" | "file.open" | "file.close" | "analysis.apply" | "analysis.revert" | "project.open"
+        ) && !at_end
             && self.hold(Leave::Run(id.to_owned(), params.clone()))
         {
             return Ok(String::new());
@@ -1776,6 +1778,11 @@ impl App {
             self.fit_view = true;
             // A zoom chosen for the old file and not yet drawn is not taken to the new one.
             self.zoom_by = None;
+            // The file closed: its report and profile go with it (the next file opens on its thermal image).
+            if self.session.doc().is_none() {
+                self.close_report();
+                self.profile = None;
+            }
         }
     }
 
@@ -1888,8 +1895,8 @@ impl App {
             self.save_before_closing();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        // The thermal image or the report, as tabs over it.
-        if self.session.doc().is_some() && self.report_page.tab {
+        // The thermal image, and the report when open, as tabs over it.
+        if self.session.doc().is_some() {
             egui::Panel::top("view tabs")
                 .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin { left: 6, right: 8, top: 4, bottom: 0 }))
                 .show(root, |ui| self.view_tabs(ui));
@@ -1902,20 +1909,25 @@ impl App {
         self.keyboard_busy = ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(&ctx);
     }
 
-    /// The tabs over the picture: the thermal image, or its report page (`ui.report`).
+    /// The tabs over the picture: the thermal image, and its report page while open (`ui.report`). The thermal
+    /// image's × closes the file (`file.close`), its report with it; the report's closes the report.
     fn view_tabs(&mut self, ui: &mut egui::Ui) {
         let t = theme::tokens(ui.ctx());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
-            let r = crate::widgets::tab(ui, "Thermal image", !self.report_page.open, t.canvas).on_hover_text("The thermogram");
-            if r.clicked() && self.report_page.open {
+            let (r, closed) = crate::widgets::closable_tab(ui, "Thermal image", !self.report_page.open, t.canvas, "Close the file");
+            if closed {
+                self.run("file.close", &Value::Null);
+            } else if r.on_hover_text("The thermogram").clicked() && self.report_page.open {
                 self.run_ui("ui.report", &json!({ "on": false }));
             }
-            let (r, closed) = crate::widgets::closable_tab(ui, "Report", self.report_page.open, t.canvas, "Close the report");
-            if closed {
-                self.run_ui("ui.closeReport", &Value::Null);
-            } else if r.clicked() && !self.report_page.open {
-                self.run_ui("ui.report", &json!({ "on": true }));
+            if self.report_page.tab {
+                let (r, closed) = crate::widgets::closable_tab(ui, "Report", self.report_page.open, t.canvas, "Close the report");
+                if closed {
+                    self.run_ui("ui.closeReport", &Value::Null);
+                } else if r.clicked() && !self.report_page.open {
+                    self.run_ui("ui.report", &json!({ "on": true }));
+                }
             }
         });
     }
@@ -1993,6 +2005,7 @@ impl App {
                 i.modifiers.command && k(egui::Key::O),
                 i.modifiers.command && !i.modifiers.shift && k(egui::Key::S),
                 i.modifiers.command && i.modifiers.shift && k(egui::Key::S),
+                i.modifiers.command && k(egui::Key::W),
                 (k(egui::Key::ArrowLeft) && !arrows_taken) || k(egui::Key::PageUp),
                 (k(egui::Key::ArrowRight) && !arrows_taken) || k(egui::Key::PageDown),
                 k(egui::Key::F),
@@ -2005,7 +2018,7 @@ impl App {
                 k(egui::Key::Backspace),
             ]
         });
-        let [open, save, save_as, prev, next, fit, thermal, overlay, visible, smooth, escape, enter, backspace] = keys;
+        let [open, save, save_as, close, prev, next, fit, thermal, overlay, visible, smooth, escape, enter, backspace] = keys;
         // While drawing: Enter ends it, Backspace takes back a point, Esc cancels it (before anything else), unless a
         // window over the picture (shortcuts, About, export) has the keys.
         // (Asked to save the analysis before leaving a file, the question has the keys too.)
@@ -2054,6 +2067,9 @@ impl App {
         }
         if save && self.session.doc().is_some() {
             self.run("analysis.save", &Value::Null);
+        }
+        if close && self.session.doc().is_some() {
+            self.run("file.close", &Value::Null);
         }
         if save_as && self.session.doc().is_some() {
             self.save_analysis_as();

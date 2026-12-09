@@ -122,6 +122,8 @@ file, and hovering it says why).*
   *Add files to the project…*, *Close the project*; `planck-cli … --project PATH`. Not in a browser.
 - **Camera information:** model, serial number, lens, capture time, camera range, GPS position with a link to
   the map
+- **Close the file** with the × on its **Thermal image** tab, File › *Close* or Ctrl+W (`file.close`): its report
+  closes with it, and planck asks first whether to save an analysis with changes not saved.
 - **Browse a folder** with ← / →, or in the **folder strip** above the status bar: thumbnails of the folder's
   thermograms, made in the background, the open one marked; click one to open it, scroll with the wheel, drag the
   strip's top edge to make it taller (View › **Folder strip** hides it). Zoom with the scroll wheel, pan by dragging

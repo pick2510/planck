@@ -16,6 +16,7 @@ use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     Open,
+    CloseFile,
     Previous,
     Next,
     StopSearch,
@@ -83,8 +84,9 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 64] = [
+    pub const ALL: [Icon; 65] = [
         Icon::Open,
+        Icon::CloseFile,
         Icon::Previous,
         Icon::Next,
         Icon::StopSearch,
@@ -642,6 +644,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.face(&[(2.0, 3.5), (7.5, 3.5), (9.0, 5.3), (2.0, 5.3)], p2);
             g.block(2.0, 5.3, 16.5, 16.0, 0.6, p2);
             g.face(&[(2.0, 16.0), (4.8, 8.5), (18.5, 8.5), (16.0, 16.0)], p1);
+        }
+        Icon::CloseFile => {
+            // The thermal picture, and a badge with an × on it.
+            g.thermal_picture(1.5, 2.5, 15.5, 14.0);
+            let (x, y) = g.badge();
+            let w = c.passive[0];
+            g.line(&[(x - 1.8, y - 1.8), (x + 1.8, y + 1.8)], ACTION, w);
+            g.line(&[(x - 1.8, y + 1.8), (x + 1.8, y - 1.8)], ACTION, w);
         }
         Icon::Previous => {
             g.nav(&[(16.5, 10.0), (4.5, 10.0)]);

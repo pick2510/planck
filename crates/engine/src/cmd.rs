@@ -537,6 +537,7 @@ static COMMANDS: &[CommandSpec] = &[
             s.open_at(i.min(usize::MAX as f64) as usize)
         },
     ),
+    key(spec("file.close", "Close the file", "File › Close", "", &[], need_file, |s, _| s.close_file()), "Mod+W"),
     key(spec("file.stopSearch", "Stop searching", "Home › File", "", &[], need_search, |s, _| Ok(s.stop_search().unwrap_or_default())), "Escape"),
     spec("view.mode", "Show", "Home › View", "mode: \"thermal\" | \"overlay\" | \"visible\"", &["mode"], always, |s, p| {
         let m = text(p, "mode")?.ok_or("mode is required")?;
