@@ -4913,7 +4913,7 @@ fn on_the_report_tab_a_block_tool_draws_blocks_with_a_drag_or_places_one_with_a_
     drag(&mut h, a, b);
     let at = layout(&h).blocks.last().unwrap().at;
     // (Its usual width keeps it on the page: moved left as needed.)
-    assert!(at[0] <= 40.0 + 0.6 && (at[1] - 100.0).abs() <= 0.6 && at[3] > 5.0, "{at:?}");
+    assert!((at[0] - 40.0_f32.min(pw - at[2])).abs() <= 0.6 && (at[1] - 100.0).abs() <= 0.6 && at[3] > 5.0, "{at:?}");
     // Thin one way, drawn from the right: as drawn, its short side made 5 mm.
     let (a, b) = (on_page(&h, [180.0, 150.0]), on_page(&h, [30.0, 152.0]));
     drag(&mut h, a, b);
@@ -4998,6 +4998,11 @@ fn a_block_being_drawn_goes_with_esc_or_another_file_and_a_tool_letter_waits() {
     press_and_move(&mut h, a, b);
     h.key_press(Key::Escape);
     h.run_steps(1);
+    // (Moved on after it, the same press draws nothing again.)
+    for d in [10.0, 20.0, 30.0] {
+        h.hover_at(b + egui::vec2(d, d));
+        h.run_steps(1);
+    }
     h.drop_at(b);
     h.run_steps(2);
     assert_eq!(layout(&h).blocks.len(), n);
@@ -5027,6 +5032,10 @@ fn a_block_being_drawn_goes_with_esc_or_another_file_and_a_tool_letter_waits() {
     h.run_steps(3);
     assert_eq!(h.state().session().doc().unwrap().path.file_name().unwrap(), "b.jpg");
     let other = layout(&h).blocks.len();
+    for d in [10.0, 20.0, 30.0] {
+        h.hover_at(b + egui::vec2(d, d));
+        h.run_steps(1);
+    }
     h.drop_at(b);
     h.run_steps(2);
     assert_eq!(layout(&h).blocks.len(), other);

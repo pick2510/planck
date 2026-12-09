@@ -615,7 +615,8 @@ impl App {
             {
                 action = Some(Action::AddAt(kind, to_mm(p)));
             }
-            if let Some(s) = self.report_page.sketch {
+            // (Not while so small it would be a click: then it goes at its usual size, not as outlined.)
+            if let Some(s) = self.report_page.sketch.filter(|s| !s.tiny()) {
                 let r = to_screen(s.rect((pw, ph)));
                 painter.rect_filled(r, 0.0, t.accent.gamma_multiply(0.12));
                 painter.rect_stroke(r, 0.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
