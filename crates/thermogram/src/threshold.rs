@@ -121,7 +121,8 @@ impl On {
     /// The limit on the quantity that lies at the temperature `c` (°C) as a verdict compares it (32-bit): to a
     /// billionth where that keeps it there, else the nearest value that does, so a limit moved from one quantity to
     /// another raises the same readings. Where none does (within a hair of 0 °C, finer than 64 bits step), the
-    /// nearest on the far side of `c` from where `when` raises: a reading at `c` stays as it was.
+    /// nearest above `c` for an alarm above and below it for one below, so a reading at `c` keeps its verdict (one
+    /// between `c` and that hair may not).
     pub fn limit_at(self, c: f64, when: When, b: Option<&Building>) -> Option<f64> {
         let (a, d) = self.affine(b)?;
         #[allow(clippy::cast_possible_truncation)] // as the verdict reads a limit
@@ -132,6 +133,9 @@ impl On {
         let rounded = (exact * 1e9).round() / 1e9;
         if lies(rounded) == target {
             return Some(rounded);
+        }
+        if lies(exact) == target {
+            return Some(exact);
         }
         // `d` > 0: the temperature grows with the quantity. A few steps of the last bit reach `c` from `exact`.
         let up = lies(exact) < target;
