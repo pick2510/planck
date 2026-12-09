@@ -65,6 +65,22 @@ impl Unit {
         }
     }
 
+    /// [`Unit::span_from_celsius`] in double precision, for a span kept as typed (an alarm's limit).
+    pub fn span_from_celsius_f64(self, c: f64) -> f64 {
+        match self {
+            Unit::Fahrenheit => c * 9.0 / 5.0,
+            Unit::Celsius | Unit::Kelvin => c,
+        }
+    }
+
+    /// A span in this unit back to kelvin, in double precision: `-18` °F is `-10` K exactly.
+    pub fn span_to_celsius_f64(self, v: f64) -> f64 {
+        match self {
+            Unit::Fahrenheit => v * 5.0 / 9.0,
+            Unit::Celsius | Unit::Kelvin => v,
+        }
+    }
+
     /// `"21.4 °C"`, or `"–"` for a missing value.
     pub fn format(self, c: Option<f32>) -> String {
         match c {

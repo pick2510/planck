@@ -170,6 +170,15 @@ fn insulation_alarms_check_frsi_or_the_difference_to_the_inside_air_with_the_cli
     assert!(e.contains("needs the inside climate"), "{e}");
     s.run("climate.set", &json!({ "air": 30, "humidity": 50, "outside": 10 })).unwrap();
     assert_eq!(verdicts(&s)[1], [Some("crossed"), Some("clear")]);
+    // A limit moved keeps its place as a verdict reads it, even where a billionth would move it: 0 °C is fRsi 1/3 with
+    // 30 °C inside and -15 °C outside, and 0.333333333 lies 1.5e-8 K below it.
+    s.run("climate.set", &json!({ "air": 30, "humidity": 50, "outside": -15 })).unwrap();
+    s.run("measure.setThreshold", &json!({ "index": 2, "on": "temperature", "above": 0 })).unwrap();
+    s.run("measure.setThreshold", &json!({ "index": 2, "on": "frsi" })).unwrap();
+    let limit = s.alarms()[2].0.limit;
+    assert!((limit - 1.0 / 3.0).abs() < 1e-12 && limit != 0.333_333_333, "{limit}");
+    let at = s.alarms()[2].0.limit_temperature_c(s.building().as_ref()).unwrap();
+    assert!(at as f32 >= 0.0, "{at}");
 }
 
 #[test]
