@@ -270,7 +270,8 @@ light colours and light over dark ones.
 | Region | the **Magic wand** tool (W): click the image (each click adds one, a double-click's second none). Its tolerance is the field in Measure › Find. While the folder is searched for the next or previous file it waits. Or Measure › **Hot spots** / **Cold spots** | as a polygon |
 
 Spot, box and ellipse also come from the engine's commands
-(`measure.addSpot`, `measure.addBox`, `measure.addEllipse`), which add them in the middle of the view.
+(`measure.addSpot`, `measure.addBox`, `measure.addEllipse`; the Measurements card's **+ Spot**, **+ Box** and
+**+ Ellipse**), which add them in the middle of the view.
 
 Boxes and ellipses drawn or resized by hand snap to whole pixels, their size shown beside the pointer meanwhile. Polygon corners and line points stay where they
 are clicked.

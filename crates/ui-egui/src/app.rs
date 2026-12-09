@@ -1985,7 +1985,8 @@ impl App {
         // The tools' keys act on the thermal image (not under the Report tab).
         let free = !self.keyboard_busy && !window_open && !self.report_page.open && self.session.doc().is_some();
         let drawing = free && self.drawing_begun();
-        if drawing && enter {
+        // (Not while a folder search looks: the shape would go to the file being left. Esc still lets it go.)
+        if drawing && enter && self.tool_acts() {
             self.finish_drawing();
         }
         if drawing && backspace {

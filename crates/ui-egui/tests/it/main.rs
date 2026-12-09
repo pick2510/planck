@@ -4367,6 +4367,15 @@ fn another_file_lets_a_shape_begun_go_quietly_and_a_held_zoom_click_zooms() {
     assert!(h.state().session().doc().unwrap().path.ends_with("b.png"));
     assert!(!h.state().session().status.contains("cancelled"), "{}", h.state().session().status);
     assert_eq!(h.state().tool(), "polygon");
+    // The corners clicked on a.png didn't come along: three on b.png make a polygon of three.
+    for p in [egui::pos2(320.0, 420.0), egui::pos2(480.0, 430.0), egui::pos2(400.0, 520.0)] {
+        click_at(&mut h, p);
+        h.run_steps(2);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let shape = h.state().session().doc().unwrap().measurements[0].shape.clone();
+    assert!(matches!(shape, planck_thermogram::Shape::Polygon { ref points } if points.len() == 3), "{shape:?}");
     // The Zoom tool, pressed and held still (a drag to egui): zooms in as a click does.
     let zoom = |h: &Harness<'_, App>| -> f32 {
         let texts: Vec<String> =
@@ -4406,5 +4415,23 @@ fn a_measurement_tool_waits_while_a_folder_search_looks() {
         settle(&mut h);
         assert!(h.state().tool_ready(), "{key:?} after");
     }
+    // A polygon begun: Enter while the folder is searched adds nothing to the file being left; after, it ends it.
+    let count = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
+    h.key_press(Key::G);
+    h.run_steps(2);
+    let pane = h.get_by_label("Image").rect();
+    let mid = egui::pos2((TOOL_PANE + pane.left() - 12.0) / 2.0, 450.0);
+    for d in [egui::vec2(-80.0, -40.0), egui::vec2(80.0, -40.0), egui::vec2(0.0, 60.0)] {
+        click_at(&mut h, mid + d);
+        h.run_steps(2);
+    }
+    h.state_mut().command("file.next", &json!(null)).unwrap();
+    h.key_press(Key::Enter);
+    h.step();
+    assert_eq!(count(&h), 0, "{}", h.state().session().status);
+    settle(&mut h);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(count(&h), 1, "{}", h.state().session().status);
     let _ = std::fs::remove_dir_all(&dir);
 }

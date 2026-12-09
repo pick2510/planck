@@ -6,9 +6,9 @@
 //! ```
 //!
 //! A script has one JSON object per line; blank lines and lines starting with `#` are skipped. The first line may
-//! set the window: `{"width": 1366, "height": 800, "pixelsPerPoint": 2, "theme": "light", "browser": false,
-//! "pointer": true}` (these are the defaults, with the theme following the system, which is dark here). `"pointer":
-//! false` leaves out the harness's arrow where the pointer is (to see planck's own cursors alone). `"browser": true` shows the
+//! set the window:
+//! `{"width": 1366, "height": 800, "pixelsPerPoint": 2, "theme": "light", "browser": false, "pointer": true}`
+//! (these are the defaults, with the theme following the system, which is dark here). `"pointer": false` leaves out the harness's arrow where the pointer is (to see planck's own cursors alone). `"browser": true` shows the
 //! viewer as the web page does (files given as bytes, choosers and downloads instead of the system's dialogs;
 //! downloads are dropped). Then, one per line:
 //!
