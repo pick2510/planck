@@ -1763,6 +1763,11 @@ impl App {
         }
         if self.session.generation() != self.generation {
             self.generation = self.session.generation();
+            // A question about leaving the file before (a browse begun earlier opened another under it) is no
+            // longer asked: what it held goes, as the file it was about did. Quitting stays, asked of this one.
+            if self.leave.as_ref().is_some_and(|l| !matches!(l, Leave::Quit)) {
+                self.leave = None;
+            }
             self.renaming = None;
             self.formula_edit.clear();
             self.alarm_edit = None;
@@ -1782,8 +1787,9 @@ impl App {
             if self.session.doc().is_none() {
                 self.close_report();
                 self.profile = None;
-                // (Its picture is let go of on the graphics card too.)
+                // (Its picture and the strip's thumbnails are let go of on the graphics card too.)
                 self.texture = None;
+                self.strip_state = strip::StripState::default();
             }
         }
     }
