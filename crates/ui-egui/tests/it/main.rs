@@ -3795,6 +3795,10 @@ fn a_reports_format_choice_closes_when_another_analysis_is_applied() {
     for format in ["PNG image", "JPEG image", "PDF document"] {
         assert!(h.query_by_label(format).is_some(), "{format} offered");
     }
+    for (format, on) in [("PDF document", true), ("PNG image", false), ("JPEG image", false)] {
+        let toggled = h.get_by_role_and_label(Role::RadioButton, format).accesskit_node().toggled();
+        assert_eq!(toggled, Some(on.into()), "{format} preselected: {on}");
+    }
     // Applied on the same file meanwhile: the choice was for the analysis before, so it goes.
     h.state_mut().command("analysis.apply", &json!({ "path": other })).unwrap();
     h.run_steps(2);

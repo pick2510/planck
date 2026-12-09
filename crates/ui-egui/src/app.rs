@@ -409,7 +409,8 @@ fn export_formats(what: Export) -> &'static [ExportFormat] {
         Export::Uncertainty => &[ExportFormat::Uncertainty],
         Export::Humidity => &[ExportFormat::Humidity(None), ExportFormat::Humidity(Some(CsvSeparator::Comma))],
         Export::Measurements => &[ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)), ExportFormat::Measurements(StatsFormat::Json)],
-        Export::Report => &[ExportFormat::Report(RenderFormat::Png), ExportFormat::Report(RenderFormat::Jpeg), ExportFormat::ReportPdf],
+        // The PDF first and preselected: text and plots stay sharp in print.
+        Export::Report => &[ExportFormat::ReportPdf, ExportFormat::Report(RenderFormat::Png), ExportFormat::Report(RenderFormat::Jpeg)],
     }
 }
 
@@ -640,7 +641,7 @@ impl App {
             downloads: Vec::new(),
             export_choice: None,
             picture_format: ExportFormat::Render(RenderFormat::Png),
-            report_format: ExportFormat::Report(RenderFormat::Png),
+            report_format: ExportFormat::ReportPdf,
             report_page: report_page::ReportPage::default(),
             canvas_rect: None,
             temperature_format: ExportFormat::Temperatures(TemperatureFormat::Tiff),

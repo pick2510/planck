@@ -142,7 +142,7 @@ A template file holds a layout to use on other images. It has the layout's keys 
 ## In the viewer
 
 **Export › Report…** opens the report window: the page as it will be saved, and beside it:
-- **Save report…**: PNG, JPEG or PDF (in a browser, a download);
+- **Save report…**: PDF (preselected), PNG or JPEG (in a browser, a download);
 - **Paper**: A4, US Letter or Custom (its width and height, set when let go), *Fit to blocks*, portrait or landscape, the resolution and the page's text size;
 - **Layout**: *Reset* to the default layout, *Make default*, *Built-in default*, *Use template…* and *Save template…* (in a browser, the page's picker and a download);
 - the chosen block: its place and size in millimetres, a title's or text's text, whether the thermal image names its measurements, the measurement a profile or histogram shows, its text size; *To front*, *Remove*;
