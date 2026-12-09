@@ -67,53 +67,35 @@ pub(super) fn is_path(shape: &Shape) -> bool {
 }
 
 impl App {
-    /// Starts drawing a line, polyline or polygon; clicks on the thermal image add its points.
-    pub(super) fn start_drawing(&mut self, kind: PathKind) -> String {
-        self.wand = false;
-        self.wand_resume = false;
-        self.drawing = Some(Drawing { kind, points: Vec::new() });
-        match kind {
-            PathKind::Line => "Click the line's start and end on the image (Esc cancels)".to_owned(),
-            PathKind::Polyline => {
-                "Click the polyline's points on the image; double-click or Enter ends it (Backspace takes back a point, Esc cancels)".to_owned()
-            }
-            PathKind::Polygon => "Click the polygon's corners on the image; click the first again, double-click or Enter closes it \
-                                  (Backspace takes back a corner, Esc cancels)"
-                .to_owned(),
-        }
-    }
-
     /// A click while drawing, at thermal point `p`; `same_as_last`: on the last point clicked (adds none);
     /// `on_first`: on the first point. A line ends with its second point, a polygon of three corners or more with a
-    /// click on its first.
-    pub(super) fn drawing_click(&mut self, p: (f32, f32), same_as_last: bool, on_first: bool) {
-        let Some(d) = self.drawing.as_mut() else { return };
+    /// click on its first. True when the click ended the shape.
+    pub(super) fn drawing_click(&mut self, p: (f32, f32), same_as_last: bool, on_first: bool) -> bool {
+        let Some(d) = self.drawing.as_mut() else { return false };
         if d.kind == PathKind::Polygon && on_first && !d.points.is_empty() {
             if d.points.len() >= 3 {
-                self.finish_drawing();
-            } else {
-                // A corner on top of the first makes no region.
-                self.session.status = format!("A polygon needs three corners or more; {} so far", d.points.len());
+                return self.finish_drawing();
             }
-            return;
+            // A corner on top of the first makes no region.
+            self.session.status = format!("A polygon needs three corners or more; {} so far", d.points.len());
+            return false;
         }
         if d.points.len() >= planck_thermogram::measure::MAX_POINTS {
             self.session.status =
                 format!("A {} has at most {} points: double-click or Enter ends it", d.kind.name(), planck_thermogram::measure::MAX_POINTS);
-            return;
+            return false;
         }
         if !same_as_last {
             d.points.push(p);
         }
-        if d.kind == PathKind::Line && d.points.len() >= 2 {
-            self.finish_drawing();
-        }
+        d.kind == PathKind::Line && d.points.len() >= 2 && self.finish_drawing()
     }
 
     /// Ends the drawing: adds the line, polyline or polygon (by `measure.add`), selects it and shows a line's or
-    /// polyline's profile. Too few points: says so and goes on drawing.
-    pub(super) fn finish_drawing(&mut self) {
-        let Some(d) = self.drawing.take() else { return };
+    /// polyline's profile; the tool stays, for the next. Too few points: says so and goes on drawing. True when
+    /// added.
+    pub(super) fn finish_drawing(&mut self) -> bool {
+        let Some(d) = self.drawing.take() else { return false };
         let need = match d.kind {
             PathKind::Line => 2,
             PathKind::Polyline | PathKind::Polygon => 3,
@@ -121,7 +103,7 @@ impl App {
         if d.points.len() < need {
             self.session.status = format!("A {} needs {need} points or more; {} so far", d.kind.name(), d.points.len());
             self.drawing = Some(d);
-            return;
+            return false;
         }
         let points: Vec<[f32; 2]> = d.points.iter().map(|&(x, y)| [x, y]).collect();
         let shape = if d.kind == PathKind::Polygon { json!({ "polygon": points }) } else { json!(points) };
@@ -129,6 +111,9 @@ impl App {
             let last = self.session.doc().map_or(0, |d| d.measurements.len().saturating_sub(1));
             self.selected = Some(last);
             self.open_profile(last);
+            // The tool stays: the next click begins another.
+            self.drawing = Some(Drawing { kind: d.kind, points: Vec::new() });
+            true
         } else {
             // Refused (the error is in the status bar): the points stay, to take some back or cancel; a line's end
             // is clicked again.
@@ -137,13 +122,27 @@ impl App {
                 d.points.truncate(1);
             }
             self.drawing = Some(d);
+            false
         }
     }
 
+    /// Lets go of the shape half drawn (its points); the tool stays, to begin another.
     pub(super) fn cancel_drawing(&mut self) {
-        if self.drawing.take().is_some() {
+        let kind = self.tool.path();
+        if self.drawing.take().is_some_and(|d| !d.points.is_empty()) {
             self.session.status = "Drawing cancelled".to_owned();
         }
+        self.drawing = kind.map(|kind| Drawing { kind, points: Vec::new() });
+    }
+
+    /// As `cancel_drawing`, saying nothing (the file or its measurements replaced: the status bar tells of that).
+    pub(super) fn drop_drawing(&mut self) {
+        self.drawing = self.tool.path().map(|kind| Drawing { kind, points: Vec::new() });
+    }
+
+    /// Points of a shape are being clicked (at least one).
+    pub(super) fn drawing_begun(&self) -> bool {
+        self.drawing.as_ref().is_some_and(|d| !d.points.is_empty())
     }
 
     /// Takes back the last point clicked.

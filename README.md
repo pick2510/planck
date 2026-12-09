@@ -44,8 +44,9 @@ file, and hovering it says why).*
   the high and low, or drag the colour bar (an end moves that bound, the middle moves both; a double-click fits it
   to the image again)
 - **Measurements:** the camera's spots, boxes, ellipses and lines with their temperatures, plus your own spots,
-  boxes, ellipses, polygons, lines and polylines. Double-click the image (or Measure › **Spot**) to add a spot; Shift+drag on the image
-  (or Measure › **Box**) to draw a box, which shows its maximum, minimum and mean, and below them its median and
+  boxes, ellipses, polygons, lines and polylines. The tool pane on the left holds the tools, each staying chosen until another is or Esc:
+  click the image with the **Spot** tool (S) to add a spot (or double-click it with **Select**); drag with the **Box**
+  tool (B, or Shift+drag) to draw a box, which shows its maximum, minimum and mean, and below them its median and
   standard deviation (hover them for the 5th and 95th percentiles and the variance); the inspector's Histogram card
   shows how the selected measurement's temperatures (or the whole image's) are spread. **+ Difference** (or Measure ›
   **Difference**) adds the temperature difference between two measurements, each side's maximum, minimum, mean or
@@ -67,18 +68,17 @@ file, and hovering it says why).*
   it (Measure tab: Rename, Remove); click its name in the inspector to rename it (Enter or clicking elsewhere applies
   the new name, Esc cancels); a name shows exactly as typed. Bare numbers stored by some cameras get their type prefix
   (`1` → `Sp1`). Changes stay on screen; the file is never modified.
-- **Ellipses and polygons:** Measure › **Ellipse** adds an ellipse in the middle (or Ctrl+Shift+drag on the image,
-  Cmd+Shift+drag on a Mac); drag its outline to move it, a corner of its box to resize it. Measure › **Polygon**: click
+- **Ellipses and polygons:** drag with the **Ellipse** tool (E, or Ctrl+Shift+drag on the image, Cmd+Shift+drag on a
+  Mac); drag its outline to move it, a corner of its box to resize it. The **Polygon** tool (G): click
   its corners; clicking the first again, a double-click or Enter closes it. Drag a corner to move it, an edge or the
   label to move the whole polygon. Both show the same statistics as a box, read from the pixels whose centre lies
   inside ([docs/measurements.md](docs/measurements.md)).
-- **Magic wand, hot and cold spots:** Measure › **Magic wand**, then click the image: the pixels connected to the
-  clicked one within the tolerance (±2 K unless set beside the button) become a polygon. Each click adds one (a double-click's second click adds none); Esc or
-  the button again stops. Measure › **Hot spots** and **Cold spots** add the warmest and coldest regions (at or
+- **Magic wand, hot and cold spots:** the **Magic wand** tool (W), then click the image: the pixels connected to the
+  clicked one within the tolerance (±2 K unless set in Measure › Find) become a polygon. Each click adds one (a
+  double-click's second click adds none). **Hot spots** and **Cold spots** add the warmest and coldest regions (at or
   above the image's 95th, or at or below its 5th percentile) as polygons `Hot1`, `Cold1`, ….
-- **Profiles:** draw a straight line (Measure › **Line**: click its start and end) or a polyline (Measure ›
-  **Polyline**: click its points; a double-click or Enter ends it, Backspace takes back a point, Esc or the button
-  again cancels). Clicking one, on the image or in the inspector, opens its profile: the temperature along it against
+- **Profiles:** draw a straight line (the **Line** tool, L: click its start and end) or a polyline (the **Polyline**
+  tool, P: click its points; a double-click or Enter ends it, Backspace takes back a point, Esc lets it go). Clicking one, on the image or in the inspector, opens its profile: the temperature along it against
   the distance (thermal pixels), with its maximum, minimum, mean and length. Hover the plot to mark the point on the
   image, or the line on the image to mark the plot. Save the samples as CSV, or the plot as drawn as PNG. Drag a line
   or polyline to move it, or one of its points to move that point.
@@ -124,6 +124,10 @@ file, and hovering it says why).*
 - **Browse a folder** with ← / →, or in the **folder strip** above the status bar: thumbnails of the folder's
   thermograms, made in the background, the open one marked; click one to open it, scroll with the wheel, drag the
   strip's top edge to make it taller (View › **Folder strip** hides it). Zoom with the scroll wheel, pan by dragging
+- **Tool pane:** on the left, the tools (Select, Hand, Zoom, the measurement tools and the magic wand, by their
+  keys A, H, Z, S, B, E, G, L, P, W; Space held pans). Related tools share a slot: right-click or hold it for the
+  others. A measurement tool draws its own cursor over the picture. View › Window › **Tools**
+  hides it.
 - **Ribbon:** the controls in tabs (Home, Measure, Photo, Export, View, Help) with planck's own icons; hover a
   ribbon button for its shortcut, or why it cannot be used now. Ctrl+F1 (Cmd+F1 on macOS) or a double-click on a tab
   minimises the ribbon; F1 lists every shortcut. The inspector pane on the right holds the file's details,
