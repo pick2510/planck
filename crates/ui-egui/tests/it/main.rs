@@ -5090,7 +5090,6 @@ fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
     press(&mut h, 1, a, b);
     h.input_mut().events.extend([
         finger(1, egui::TouchPhase::Cancel, b),
-        egui::Event::PointerMoved(a),
         egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers },
         finger(9, egui::TouchPhase::Start, a),
     ]);
@@ -5104,6 +5103,25 @@ fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
     assert!(close_mm(now, moved), "in the browser's order: {before:?} → {now:?}");
     h.state_mut().command("report.set", &json!({ "layout": original.to_json() })).unwrap();
     h.run_steps(2);
+    // In the browser, taken back before egui called it a drag (no `PointerGone`, the button still down to egui):
+    // a mouse moving on afterwards moves nothing.
+    h.hover_at(a);
+    h.run_steps(1);
+    h.input_mut().events.extend([
+        egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        finger(10, egui::TouchPhase::Start, a),
+    ]);
+    h.step();
+    h.input_mut().events.push(finger(10, egui::TouchPhase::Cancel, a));
+    h.step();
+    for i in 1..=4 {
+        h.hover_at(a + (b - a) * (i as f32 / 4.0));
+        h.run_steps(1);
+    }
+    h.input_mut().events.push(egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers });
+    h.step();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks, original.blocks, "a block moved with no finger or button holding it");
     // Taken back while moving it, and another finger pressing off the page in that same frame: egui lets go of the
     // page (that press isn't a move).
     let off = h.get_by_label("Report page").rect().left_top() - egui::vec2(20.0, -40.0);
@@ -5323,6 +5341,26 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
     h.step();
     h.run_steps(2);
     assert_eq!(layout(&h).blocks.len(), count + 3, "a new finger's tap in another's cancelling frame placed nothing");
+    // Taken back, and the next finger pressing and taken back too, all in one frame (the browser's order): nothing.
+    h.hover_at(a);
+    h.run_steps(1);
+    h.input_mut().events.extend([
+        egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        finger(1, egui::TouchPhase::Start, a),
+    ]);
+    h.step();
+    h.input_mut().events.extend([
+        finger(1, egui::TouchPhase::Cancel, a),
+        egui::Event::PointerButton { pos: c, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        finger(3, egui::TouchPhase::Start, c),
+        finger(3, egui::TouchPhase::Cancel, c),
+    ]);
+    h.step();
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::PointerButton { pos: c, button: egui::PointerButton::Primary, pressed: false, modifiers });
+    h.step();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), count + 3, "a press whose finger was taken back in the same frame drew");
     // A mouse click after the cancel, in that same frame: it places its block too.
     h.hover_at(a);
     h.run_steps(1);

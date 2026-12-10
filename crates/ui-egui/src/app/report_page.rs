@@ -523,13 +523,15 @@ impl App {
             }
         });
         self.report_page.press_taken_back = taken_back && pressed_after.is_empty();
+        // egui would hold on to the page, dragged or about to be (the browser sends no `PointerGone` to end that):
+        // it lets go, unless the frame's last press, after the cancel, is on the page again (not on a panel beside
+        // it or a window over it). Being dragged, the page then follows that press.
         if let Some((id, rect, layer)) = self.report_page.page_widget
             && taken_back
-            && ctx.dragged_id() == Some(id)
+            && ctx.dragged_id().is_none_or(|d| d == id)
         {
-            // (On the page, not on a panel beside it or a window over it.)
-            if pressed_after.iter().any(|&p| rect.contains(p) && ctx.layer_id_at(p) == Some(layer)) {
-                self.report_page.retake = true;
+            if pressed_after.last().is_some_and(|&p| rect.contains(p) && ctx.layer_id_at(p) == Some(layer)) {
+                self.report_page.retake = ctx.dragged_id() == Some(id);
             } else {
                 ctx.stop_dragging();
             }
