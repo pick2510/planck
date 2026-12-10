@@ -998,6 +998,7 @@ impl App {
         let mut set_climate: Option<Value> = None;
         let mut set_risk: Option<Value> = None;
         let mut clear_climate = false;
+        let mut log_asked = LogAsked::default();
         if !hidden.contains(&Card::Climate) {
             let climate = doc.climate;
             ui.add_space(4.0);
@@ -1018,6 +1019,8 @@ impl App {
                 .show(ui, |ui| {
                     let out = ClimateOut { set: &mut set_climate, risk: &mut set_risk, clear: &mut clear_climate };
                     climate_card(ui, self.session.building(), self.session.risk_shown(), unit, out, &tk);
+                    let log = self.session.sensor_log_info();
+                    log_asked = sensor_log_section(ui, log.as_ref(), climate.is_some().then(|| self.session.climate_from()), &tk);
                 })
                 .header_response
                 .on_hover_text(
@@ -1198,6 +1201,15 @@ impl App {
         }
         if let Some(p) = set_risk {
             self.run("risk.set", &p);
+        }
+        if log_asked.load {
+            self.load_sensor_log_dialog();
+        }
+        if log_asked.take {
+            self.run("climate.fromLog", &Value::Null);
+        }
+        if log_asked.remove {
+            self.run("climate.removeLog", &Value::Null);
         }
         if clear_climate {
             self.run("climate.clear", &Value::Null);
@@ -1599,6 +1611,59 @@ fn size_line(
             None => {}
         }
     });
+}
+
+/// What the Climate card's sensor log asks for: Load sensor log… (`climate.loadLog`, through the window choosing its
+/// columns), `climate.fromLog` or `climate.removeLog`.
+#[derive(Default)]
+struct LogAsked {
+    load: bool,
+    take: bool,
+    remove: bool,
+}
+
+/// The Climate card's sensor log: Load sensor log… without one; with one, its name, readings and span, Take climate
+/// and remove. With a climate (`from`: `Some`), where it came from.
+fn sensor_log_section(ui: &mut egui::Ui, log: Option<&planck_engine::sensors::LogInfo>, from: Option<Option<&str>>, tk: &theme::Tokens) -> LogAsked {
+    let mut asked = LogAsked::default();
+    ui.add_space(6.0);
+    if let Some(from) = from {
+        let text = from.map_or_else(|| "Given by hand".to_owned(), |f| format!("From {f}"));
+        ui.label(egui::RichText::new(text).color(tk.muted).size(11.0)).on_hover_text("Where this file's climate came from");
+    }
+    match log {
+        None => {
+            ui.horizontal(|ui| {
+                asked.load = named(ui.button("Load sensor log…"), "Load sensor log…")
+                    .on_hover_text("A data logger's CSV of the inside and outside air: each file takes the climate at its capture time")
+                    .clicked();
+            });
+        }
+        Some(l) => {
+            ui.horizontal(|ui| {
+                let r = ui.label(egui::RichText::new(format!("Sensor log {}", l.name)).strong());
+                if let Some(p) = &l.path {
+                    r.on_hover_text(p.display().to_string());
+                }
+                if named(ui.small_button("✕"), "Remove the sensor log")
+                    .on_hover_text("Remove the sensor log (the climates taken from it stay)")
+                    .clicked()
+                {
+                    asked.remove = true;
+                }
+            });
+            let outside = if l.has_outside { ", with the outside air" } else { "" };
+            ui.label(egui::RichText::new(format!("{} readings{outside}, {} to {}", l.readings, l.first, l.last)).color(tk.muted).size(11.0));
+            ui.horizontal(|ui| {
+                asked.take = named(ui.button("Take climate"), "Take the climate from the sensor log")
+                    .on_hover_text("This file's climate from the log at its capture time, in place of the one it has")
+                    .clicked();
+                asked.load =
+                    named(ui.button("Load another…"), "Load another sensor log").on_hover_text("Load another sensor log in its place").clicked();
+            });
+        }
+    }
+    asked
 }
 
 /// What the Climate card asks for: `climate.set`'s parameters, `risk.set`'s, or `climate.clear`.

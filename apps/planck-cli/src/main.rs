@@ -1363,7 +1363,11 @@ fn load_with(path: &Path, params: &Params, strict: bool) -> Result<Session, Stri
     let mut s = Session::default();
     s.set_read_sidecars(!params.saved.no_analysis && params.saved.analysis.is_none());
     if let Some(p) = &params.saved.project {
-        s.use_project(p)?;
+        // A sensor log the project names that doesn't load: said, and the files open without it.
+        let note = s.use_project(p)?;
+        if let Some(why) = note.strip_prefix("; ").filter(|n| n.contains("not loaded")) {
+            eprintln!("warning: {why}");
+        }
     }
     s.open(path, false).map_err(|e| e.to_string())?;
     if let Some(p) = &params.saved.project
@@ -1633,7 +1637,7 @@ fn run(command: Command) -> Result<String, String> {
                         max: range.map(|r| r.1),
                     }
                 }),
-                climate: s.building().map(|b| planck_engine::climate::inspect_json(&b, s.risk_shown())),
+                climate: s.building().map(|b| planck_engine::climate::inspect_json(&b, s.risk_shown(), s.climate_from())),
                 uncertainties: u.uncertainties(),
                 size: (sized || scale.is_ok() || !d.size.is_empty()).then(|| planck_engine::size::scale_json(&scale, &d.size)),
             };

@@ -19,6 +19,7 @@ pub mod prefs;
 pub mod project;
 pub mod provenance;
 pub mod report;
+pub mod sensors;
 pub mod size;
 pub mod stats;
 pub mod thresholds;
@@ -149,8 +150,11 @@ pub struct Doc {
     pub thresholds: Vec<planck_thermogram::threshold::Threshold>,
     /// The field of view and the distance given by hand for the measurements' size (none to start with).
     pub size: size::SizeSet,
-    /// The inside air given by hand: its dew point and surface humidity (`docs/building.md`).
+    /// The inside air given by hand or taken from a sensor log: its dew point and surface humidity
+    /// (`docs/building.md`).
     pub climate: Option<planck_thermogram::humidity::Climate>,
+    /// Where the climate came from, when not given by hand: "the sensor log NAME" (saved with it).
+    pub climate_from: Option<String>,
     /// The outside air's temperature given by hand, °C, for fRsi (only with a climate).
     pub outside_c: Option<f64>,
     /// When a surface is at risk of mould or condensation (only meaningful with a climate).
@@ -216,6 +220,7 @@ impl Doc {
             thresholds: Vec::new(),
             size: size::SizeSet::default(),
             climate: None,
+            climate_from: None,
             outside_c: None,
             limits: planck_thermogram::building::Limits::default(),
             show_risk: false,
@@ -451,6 +456,8 @@ pub struct Session {
     read_sidecars: bool,
     /// The analysis project open (its files listed as the folder; their analyses its own, not their sidecars).
     project: Option<project::Project>,
+    /// The sensor log a file without a climate takes its climate from (`sensors.rs`).
+    sensor_log: Option<sensors::SensorLog>,
     /// The open file's analysis in the project couldn't be applied (why): a plain save keeps it. Apart from the
     /// sidecar's state, so applying or saving a sidecar doesn't clear it.
     project_refused: Option<(PathBuf, String)>,
@@ -510,6 +517,7 @@ impl Session {
             opening: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             read_sidecars: true,
             project: None,
+            sensor_log: None,
             project_refused: None,
             read_guard: None,
             next_open: None,
@@ -894,8 +902,15 @@ impl Session {
         if let Some(doc) = self.doc.as_mut() {
             doc.file_state = file_state;
         }
-        let applied = self.apply_sidecar_on_open();
+        let mut applied = self.apply_sidecar_on_open();
         if self.sidecar_state() != analysis::SidecarState::Applied {
+            self.mark_saved();
+        }
+        // A file without a climate of its own takes the sensor log's; the log can give it again, so it doesn't
+        // count as a change to save.
+        let from_log = self.climate_from_log_on_open();
+        if !from_log.is_empty() {
+            applied += &from_log;
             self.mark_saved();
         }
         // After the sidecar: its parameters may decide whether the uncertainties propagate.

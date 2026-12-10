@@ -887,10 +887,10 @@ fn parameters(s: &Session, c: &mut dyn Surface, r: Rect) {
         lines.push(format!("Emissivity mask: {} regions", doc.mask.len()));
     }
     if let Some(c) = s.climate() {
-        lines.push(crate::climate::report_text(&c, unit));
+        lines.push(crate::climate::report_text(&c, unit, s.climate_from()));
     }
     if let Some(b) = s.building() {
-        lines.extend(crate::climate::report_risk_lines(&b, s.risk_shown(), unit));
+        lines.extend(crate::climate::report_risk_lines(&b, s.risk_shown(), unit, s.climate_from()));
     }
     if let Some(Ok(scale)) = s.scale() {
         lines.push(format!(

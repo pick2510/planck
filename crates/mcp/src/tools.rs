@@ -591,9 +591,12 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
             json!({ "name": e.name, "width": e.image.width, "height": e.image.height, "pixels": e.image.given(),
                     "min": range.map(|r| r.0), "max": range.map(|r| r.1) })
         }),
-        // The inside climate given by hand (°C, %), its dew point (°C, null below the formula's range), the outside
-        // temperature, the minimum fRsi and when a surface is at risk.
-        "climate": s.building().map_or(Value::Null, |b| planck_engine::climate::inspect_json(&b, s.risk_shown())),
+        // The inside climate given by hand or taken from a sensor log (`from`, null by hand) (°C, %), its dew point
+        // (°C, null below the formula's range), the outside temperature, the minimum fRsi and when a surface is at
+        // risk.
+        "climate": s.building().map_or(Value::Null, |b| planck_engine::climate::inspect_json(&b, s.risk_shown(), s.climate_from())),
+        // The sensor log files take their climate from (its file, columns, settings, readings and their span).
+        "sensorLog": s.sensor_log_info().map_or(Value::Null, |l| l.to_json()),
     }))
 }
 

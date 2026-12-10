@@ -117,6 +117,7 @@ struct Inbox {
 enum One {
     Emissivity,
     Template,
+    SensorLog,
 }
 
 /// The viewer, with the files the browser has read for it.
@@ -188,6 +189,7 @@ impl eframe::App for WebApp {
         match one {
             Some((One::Emissivity, name, bytes)) => self.app.import_emissivity(&name, &bytes),
             Some((One::Template, name, bytes)) => self.app.load_report_template(&name, &bytes),
+            Some((One::SensorLog, name, bytes)) => self.app.sensor_log_picked(&name, bytes),
             None => {}
         }
         if !problems.is_empty() {
@@ -205,6 +207,8 @@ impl eframe::App for WebApp {
             Some(One::Emissivity)
         } else if self.app.take_template_request() {
             Some(One::Template)
+        } else if self.app.take_sensor_log_request() {
+            Some(One::SensorLog)
         } else {
             None
         };
@@ -383,7 +387,8 @@ impl WebApp {
 
 impl WebApp {
     /// Shows the browser's file picker for one file: an emissivity image (a TIFF, PNG or CSV file), imported for the
-    /// file shown (`App::import_emissivity`), or a report template, laid out for it (`App::load_report_template`).
+    /// file shown (`App::import_emissivity`), a report template, laid out for it (`App::load_report_template`), or a
+    /// sensor log, whose columns are chosen next (`App::sensor_log_picked`).
     fn pick_one(&mut self, what: One) -> Result<(), String> {
         let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
         if let Some((old, _)) = self.picker.take() {
@@ -394,6 +399,7 @@ impl WebApp {
         input.set_accept(match what {
             One::Emissivity => ".tif,.tiff,.png,.csv,.txt",
             One::Template => ".json",
+            One::SensorLog => ".csv,.txt,.tsv",
         });
         // This pick is the newest: what an older one still reads, or read and left, is not imported.
         let ticket = {

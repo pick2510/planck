@@ -208,7 +208,7 @@ fn walk(path: &Path, root: &Path) -> Option<PathBuf> {
 /// What a command does with files, for [`Access`]: `None` for a command that touches none.
 pub fn files(id: &str) -> Option<Files> {
     match id {
-        "file.open" | "analysis.apply" | "measure.compare" | "mask.importEmissivity" | "report.loadTemplate" => Some(Files::Read),
+        "file.open" | "analysis.apply" | "measure.compare" | "mask.importEmissivity" | "report.loadTemplate" | "climate.loadLog" => Some(Files::Read),
         "export.render"
         | "export.temperatures"
         | "export.uncertainty"
