@@ -63,8 +63,8 @@ pub(super) struct ReportPage {
     menu_was_open: bool,
     /// The finger down first (the one that moves the pointer), while it is.
     finger: Option<egui::TouchId>,
-    /// That finger, taken back by the system in this frame (no release follows): what it began goes, and nothing
-    /// begins from its press.
+    /// That finger, taken back by the system in this frame (no release follows) and no finger down since: what it
+    /// began goes, and nothing begins from its press.
     finger_cancelled: Option<egui::TouchId>,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
@@ -470,16 +470,20 @@ impl App {
     }
 
     /// Before the frame draws anything: notes whether a menu or list is open, and follows the fingers. A block
-    /// being moved by a finger the system takes back (no release follows) stays where it was.
+    /// being moved by a finger the system takes back (no release follows) stays where it was, and egui lets go of
+    /// it too (it would wait for a release, so the next finger couldn't move a block).
     pub(super) fn report_frame_begins(&mut self, ctx: &egui::Context) {
         self.report_page.menu_was_open = egui::Popup::is_any_open(ctx);
         self.report_page.finger_cancelled = None;
+        let mut dropped = false;
         ctx.input(|i| {
             for e in &i.events {
                 let egui::Event::Touch { id, phase, .. } = e else { continue };
                 let page = &mut self.report_page;
                 match phase {
-                    egui::TouchPhase::Start => page.finger = page.finger.or(Some(*id)),
+                    // (A finger down after one taken back in this frame: its press is its own.)
+                    egui::TouchPhase::Start if page.finger.is_none() => (page.finger, page.finger_cancelled) = (Some(*id), None),
+                    egui::TouchPhase::Start => {}
                     egui::TouchPhase::Move => {}
                     egui::TouchPhase::End | egui::TouchPhase::Cancel => {
                         if page.finger == Some(*id) {
@@ -491,6 +495,7 @@ impl App {
                         if *phase == egui::TouchPhase::Cancel {
                             if page.drag.is_some_and(|d| d.touch == Some(*id)) {
                                 page.drag = None;
+                                dropped = true;
                             }
                             if page.sketch.is_some_and(|s| s.touch == Some(*id)) {
                                 page.sketch = None;
@@ -500,6 +505,9 @@ impl App {
                 }
             }
         });
+        if dropped {
+            ctx.stop_dragging();
+        }
     }
 
     /// The pointer is busy on the Report tab: a block being moved, resized or drawn on the page.
@@ -666,7 +674,7 @@ impl App {
                 (i.pointer.primary_down(), i.pointer.interact_pos(), ended, began, began_ended)
             });
             // Pressed by a finger taken back in this same frame: nothing begins.
-            if self.report_page.finger_cancelled.is_some() && self.report_page.finger.is_none() {
+            if self.report_page.finger_cancelled.is_some() {
                 began = None;
             }
             let touch = self.report_page.finger;
@@ -733,8 +741,15 @@ impl App {
             self.report_page.chosen_on = Some(layout_hash(layout));
             self.report_page.reveal = on.is_some();
         }
-        // (Not by a finger the system took back in this same frame: no release would end it.)
-        let started = started.filter(|_| self.report_page.finger_cancelled.is_none() || self.report_page.finger.is_some());
+        // (Not by a finger the system took back in this same frame: no release would end it, and egui lets go of it
+        // too, so the next finger can move a block.)
+        let started = match started {
+            Some(_) if self.report_page.finger_cancelled.is_some() => {
+                ui.ctx().stop_dragging();
+                None
+            }
+            s => s,
+        };
         if let Some((i, resize)) = started
             && let Some(b) = layout.blocks.get(i)
         {

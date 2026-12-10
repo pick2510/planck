@@ -4990,24 +4990,34 @@ fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
     let mut h = report_harness(&file);
     let modifiers = egui::Modifiers::NONE;
     let finger = |id: u64, phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos, force: None };
-    let before = layout(&h).blocks.first().unwrap().at;
+    let original = layout(&h);
+    let before = original.blocks.first().unwrap().at;
     let a = on_page(&h, [before[0] + 5.0, before[1] + 5.0]);
     let b = on_page(&h, [before[0] + 15.0, before[1] + 25.0]);
-    // A finger presses on the first block (the title) and moves it (Select).
-    let press = |h: &mut Harness<'_, App>| {
-        h.hover_at(a);
+    // A finger presses on the first block (the title) and moves it (Select), and is let go.
+    let press = |h: &mut Harness<'_, App>, id: u64, from: egui::Pos2, to: egui::Pos2| {
+        h.hover_at(from);
         h.run_steps(1);
         h.input_mut().events.extend([
-            finger(1, egui::TouchPhase::Start, a),
-            egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers },
+            finger(id, egui::TouchPhase::Start, from),
+            egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers },
         ]);
         h.step();
         for i in 1..=4 {
-            h.hover_at(a + (b - a) * (i as f32 / 4.0));
+            h.hover_at(from + (to - from) * (i as f32 / 4.0));
             h.run_steps(1);
         }
     };
-    press(&mut h);
+    let release = |h: &mut Harness<'_, App>, id: u64, at: egui::Pos2| {
+        h.input_mut().events.extend([
+            finger(id, egui::TouchPhase::End, at),
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers },
+        ]);
+        h.step();
+        h.run_steps(2);
+    };
+    let moved = [before[0] + 10.0, before[1] + 20.0, before[2], before[3]];
+    press(&mut h, 1, a, b);
     // Another finger (a palm) taken back: still moving, the keys wait.
     h.input_mut().events.extend([finger(2, egui::TouchPhase::Start, b), finger(2, egui::TouchPhase::Cancel, b)]);
     h.step();
@@ -5023,13 +5033,15 @@ fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
     h.key_press(Key::L);
     h.run_steps(2);
     assert!(h.query_by_label("Report page").is_none(), "the keys still wait after the move's finger was taken back");
-    // A finger let go as usual still moves it. (egui starts no drag after a cancel until a release, which the next
-    // touch brings; a late release doesn't move the block either.)
+    // The next finger moves it, no release in between. (Put back: moved, it lies under the block below.)
     h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
     h.run_steps(3);
-    h.drop_at(b);
+    press(&mut h, 3, a, b);
+    release(&mut h, 3, b);
+    let now = layout(&h).blocks.first().unwrap().at;
+    assert!(close_mm(now, moved), "the next finger didn't move it: {before:?} → {now:?}");
+    h.state_mut().command("report.set", &json!({ "layout": original.to_json() })).unwrap();
     h.run_steps(2);
-    assert_eq!(layout(&h).blocks.first().unwrap().at, before);
     // Taken back in the very frame the move would begin: nothing moves, the keys work.
     h.hover_at(a);
     h.run_steps(1);
@@ -5046,18 +5058,13 @@ fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
     assert!(h.query_by_label("Report page").is_none(), "a move begun in its finger's cancelling frame stayed");
     h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
     h.run_steps(3);
-    h.drop_at(b);
-    h.run_steps(2);
-    assert_eq!(layout(&h).blocks.first().unwrap().at, before);
-    press(&mut h);
-    h.input_mut().events.extend([
-        finger(1, egui::TouchPhase::End, b),
-        egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers },
-    ]);
-    h.step();
-    h.run_steps(2);
     let now = layout(&h).blocks.first().unwrap().at;
-    assert!(close_mm(now, [before[0] + 10.0, before[1] + 20.0, before[2], before[3]]), "{before:?} → {now:?}");
+    assert!(close_mm(now, before), "{before:?} → {now:?}");
+    // And the next finger moves it, no release in between.
+    press(&mut h, 1, a, b);
+    release(&mut h, 1, b);
+    let now = layout(&h).blocks.first().unwrap().at;
+    assert!(close_mm(now, moved), "{before:?} → {now:?}");
 }
 
 #[test]
@@ -5221,6 +5228,26 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
     assert_eq!(layout(&h).blocks.len(), count + 2);
     h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
     h.run_steps(3);
+    // A finger taken back, and in that same frame another tapping: the tap places its block, the drawing goes.
+    h.hover_at(a);
+    h.run_steps(1);
+    h.input_mut().events.extend([
+        finger(1, egui::TouchPhase::Start, a),
+        egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers },
+    ]);
+    h.step();
+    h.input_mut().events.extend([
+        finger(1, egui::TouchPhase::Cancel, a),
+        egui::Event::PointerGone,
+        finger(3, egui::TouchPhase::Start, c),
+        egui::Event::PointerMoved(c),
+        egui::Event::PointerButton { pos: c, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        finger(3, egui::TouchPhase::End, c),
+        egui::Event::PointerButton { pos: c, button: egui::PointerButton::Primary, pressed: false, modifiers },
+    ]);
+    h.step();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), count + 3, "a new finger's tap in another's cancelling frame placed nothing");
     // A tap closing a slot's list, pressed and let go in one frame: it closes the list, nothing added.
     h.get_by_role_and_label(Role::Button, "Thermal image block tool").click_secondary();
     h.run_steps(3);
@@ -5234,7 +5261,7 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
     h.step();
     h.run_steps(2);
     assert!(!egui::Popup::is_any_open(&h.ctx));
-    assert_eq!(layout(&h).blocks.len(), count + 2);
+    assert_eq!(layout(&h).blocks.len(), count + 3);
     // Pressed off the page, moved onto it and let go, in one frame: nothing drawn.
     let page = h.get_by_label("Report page").rect();
     let (off, on) = (page.left_top() - egui::vec2(20.0, -40.0), on_page(&h, [100.0, 100.0]));
@@ -5247,7 +5274,7 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
     ]);
     h.step();
     h.run_steps(2);
-    assert_eq!(layout(&h).blocks.len(), count + 2);
+    assert_eq!(layout(&h).blocks.len(), count + 3);
 }
 
 #[test]
