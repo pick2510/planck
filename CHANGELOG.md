@@ -40,11 +40,12 @@ from their tab; and an MCP server that serves the folder it is started in.
   - Esc, when nothing else is to close, goes back to the Select tool.
   - Over the picture, a measurement tool's or Zoom's cursor replaces the system crosshair.
 - The report is a tab beside the thermal image (Thermal image | Report over the picture; Export › Report… and
-  `ui.report` open it, its × or a middle click closes it, as `ui.closeReport` does), its settings in the inspector as cards before the image's: Report (Save report… and the
-  paper), Blocks, the chosen block, Layout and Notes on the report. A block chosen on the page has its card scrolled
-  into view; the arrow keys move it 1 mm (10 mm with Shift), Delete removes it, Esc lets it go. Choosing a drawing
-  tool (Line, Polyline, Polygon, the magic wand) shows the thermal image again. Changed defaults: Export › Report… opens a Report tab with its settings in the
-  inspector, instead of a floating window; Esc on it lets the chosen block go instead of closing it;
+  `ui.report` open it, its × or a middle click closes it, as `ui.closeReport` does), its settings in the inspector
+  as cards before the image's: Report (Save report… and the paper), Blocks, the chosen block, Layout and Notes on
+  the report. A block chosen on the page has its card scrolled into view; the arrow keys move it 1 mm (10 mm with
+  Shift), Delete removes it, Esc lets it go. Choosing one of the picture's tools (by its key or `ui.tool`) shows the
+  thermal image again. Changed defaults: Export › Report… opens a Report tab with its settings in the inspector,
+  instead of a floating window; Esc on it lets the chosen block go instead of closing it;
   showing it discards a line, polyline or polygon begun on the picture (it was kept before),
   shows the inspector if it was hidden; with a block chosen on it, the arrow keys move the block instead
   of going to the previous or next file; choosing Line, Polyline, Polygon or the magic wand while it shows switches
@@ -62,7 +63,7 @@ from their tab; and an MCP server that serves the folder it is started in.
   Report tab the picture's tools' keys still choose them and show the thermal image. Changes a default: the
   provenance block is called Source in the viewer and headed "Source" on the page (it was "Provenance"; its kind in
   layouts and templates is still `provenance`).
-- Report pages as PDF (roadmap P6): Export › Report… › *Save report…* offers PDF, preselected, beside PNG and JPEG, and
+- Report pages as PDF (roadmap P6): the Report card's *Save report…* offers PDF, preselected, beside PNG and JPEG, and
   `planck-cli report -o page.pdf` and `export.report` with a `.pdf` path save one. The page lays out exactly as the
   picture does. Its text stays text in the same fonts (embedded as subsets, searchable and copyable), lines and plots
   are vectors, and the pictures are embedded losslessly at their own resolution, a thermal image's pixels kept
@@ -90,17 +91,12 @@ from their tab; and an MCP server that serves the folder it is started in.
   temperature factor fRsi (with the outside air) or as its difference to the inside air in kelvin, instead of its
   temperature (`measure.addThreshold`'s `on`: `frsi` or `insideDifference`; in the viewer a menu in the alarm's row,
   once a climate is given). The verdict allows for the reading's uncertainty, scaled the same way; without the climate
-  it needs an alarm says "no climate". Changing what an alarm checks keeps its limit where it lies on the temperature
-  scale, and the colour bar marks it there. Saved in the analysis (`thresholds`' `on`, left out for the temperature);
+  it needs an alarm says "no climate". Changing what an alarm checks keeps its limit exactly where it lies on the
+  temperature scale (a reading at the old limit stays on the same side), and the colour bar marks it there. Saved in the analysis (`thresholds`' `on`, left out for the temperature);
   `planck-cli inspect --alarm` takes it as `below:0.7:min:frsi`. Changes a default: an alarm row has the new menu
   when a climate is given; a limit typed in an alarm's row (on the temperature too) is given at Enter or when the
   field is left, not at each key; `planck-cli inspect`'s text writes an alarm's rule with its unit (`max above 60 °C`, as
   before) and a limit message says "a number (°C, fRsi or K)" where it said "a temperature (°C)".
-- Alarm limits keep their place exactly: changing what an alarm checks without a new limit (say from the temperature
-  to fRsi) no longer rounds the limit to a billionth when that would move it past a reading at the old limit (an
-  alarm above 0 °C, with 20 °C inside and -10 °C outside, became fRsi 0.333333333, just below 0 °C, so a reading of
-  0 °C crossed it). A limit on the difference to the inside air typed in °F is converted to kelvin in double
-  precision (-18 °F is now -10 K, not -10.000000265 K).
 - Fit to climate (roadmap P2, #67): once the inside climate and the outside air are given, the colour range can run
   from the outside air to the inside air, so smooth colours or even bands stand for fRsi 0 to 1 and thermograms taken
   on different days, each with its own climate, compare by colour (`range.climate`; Home › Range and the inspector's
@@ -108,17 +104,15 @@ from their tab; and an MCP server that serves the folder it is started in.
   it stays where it was. Fit to image or a range set by hand ends it. Saved with the colour scale as `scale`'s
   `climate` (planck versions from before it refuse such an analysis); `planck-cli render` uses the saved climate's
   span. The default range is unchanged: it follows the image.
-- Choosing Fit to image or Fit to climate by hand on a file whose analysis set that same mode now counts as a
-  choice: it goes on to the next file as last shown (with a climate changed since). Before, the next file went back
-  to the mode from before the analysis.
+- Choosing Fit to image by hand on a file whose analysis set it now counts as a choice: it goes on to the next file.
+  Before, the next file went back to the range from before the analysis. (Fit to climate does the same.)
 - Close the file: the **Thermal image** tab over the picture is shown whenever a file is open, with a × that closes
   the file (also File › *Close*, Ctrl+W, or a middle click on the tab). Its report closes with it. With changes to
   the analysis not saved, planck first asks whether to save them, as before opening another file. Nothing is shown
   then, and no folder is browsed; an open project stays open. The new engine command `file.close` does the same in
   `planck-cli run` and MCP, without asking: changes not saved are let go of, so save them first (`analysis.save`)
-  to keep them. Changes a default: the tab bar over the picture is always there while a file is open
-  (before, only while the report was open), so the picture has about 30 points less height; a file opened after
-  closing one shows its thermal image, not the report; Ctrl+W (Cmd+W) and a middle click on the Thermal image tab
+  to keep them. Changes a default: a tab bar (Thermal image, and Report when open) is over the picture
+  while a file is open, so the picture has about 30 points less height; Ctrl+W (Cmd+W) and a middle click on the Thermal image tab
   close the file (in a text field Ctrl+W stays the field's; in a browser the browser's tab closes, as before).
 - A save question about leaving a file is no longer left to act on the next one when a browse begun earlier shows
   that file under it. What was asked about the file before (browsing on from it, closing it, applying an analysis to
