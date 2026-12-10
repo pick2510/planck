@@ -1918,8 +1918,9 @@ impl App {
         let t = theme::tokens(&ctx);
         // A saved JPEG has no transparency: the transparent parts show the canvas, as on screen.
         self.session.set_background([t.canvas.r(), t.canvas.g(), t.canvas.b()]);
-        // (Before anything is drawn: a menu open now is closed by a press in this frame.)
-        self.report_menu_was_open(&ctx);
+        // (Before anything is drawn: a menu open now is closed by a press in this frame; a finger taken back lets
+        // go of the block it moves.)
+        self.report_frame_begins(&ctx);
         self.handle_input(&ctx);
         self.save_transparent_when_let_go(&ctx);
         if !self.background_held && self.session.poll() {
