@@ -5122,6 +5122,32 @@ fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
     h.step();
     h.run_steps(2);
     assert_eq!(layout(&h).blocks, original.blocks, "a block moved with no finger or button holding it");
+    // In the browser, a finger on a field beside the page (the resolution) taken back, and another pressing the block in that same
+    // frame: that finger moves the block, not the field.
+    let width = h.get_by_label("Resolution").rect().center();
+    h.hover_at(width);
+    h.run_steps(1);
+    h.input_mut().events.extend([
+        egui::Event::PointerButton { pos: width, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        finger(11, egui::TouchPhase::Start, width),
+    ]);
+    h.step();
+    h.input_mut().events.extend([
+        finger(11, egui::TouchPhase::Cancel, width),
+        egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        finger(12, egui::TouchPhase::Start, a),
+    ]);
+    h.step();
+    for i in 1..=4 {
+        h.hover_at(a + (b - a) * (i as f32 / 4.0));
+        h.run_steps(1);
+    }
+    release(&mut h, 12, b);
+    assert_eq!(layout(&h).dpi, original.dpi, "the resolution moved");
+    let now = layout(&h).blocks.first().unwrap().at;
+    assert!(close_mm(now, moved), "after a field's press taken back: {before:?} → {now:?}");
+    h.state_mut().command("report.set", &json!({ "layout": original.to_json() })).unwrap();
+    h.run_steps(2);
     // Taken back while moving it, and another finger pressing off the page in that same frame: egui lets go of the
     // page (that press isn't a move).
     let off = h.get_by_label("Report page").rect().left_top() - egui::vec2(20.0, -40.0);
