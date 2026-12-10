@@ -535,8 +535,11 @@ impl App {
             if pressed_after.last().is_some_and(|&p| rect.contains(p) && ctx.layer_id_at(p) == Some(layer)) {
                 if dragged == Some(id) {
                     self.report_page.retake = true;
-                } else {
+                } else if ctx.input(|i| i.pointer.primary_down()) {
                     ctx.set_dragged_id(id);
+                } else {
+                    // (Let go in this frame too, a tap: nothing to follow.)
+                    ctx.stop_dragging();
                 }
             } else if dragged.is_none_or(|d| d == id) {
                 ctx.stop_dragging();

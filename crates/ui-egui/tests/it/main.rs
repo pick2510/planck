@@ -5148,6 +5148,25 @@ fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
     assert!(close_mm(now, moved), "after a field's press taken back: {before:?} → {now:?}");
     h.state_mut().command("report.set", &json!({ "layout": original.to_json() })).unwrap();
     h.run_steps(2);
+    // The same with a tap on the page, pressed and let go in that frame: egui drags nothing afterwards.
+    h.hover_at(width);
+    h.run_steps(1);
+    h.input_mut().events.extend([
+        egui::Event::PointerButton { pos: width, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        finger(13, egui::TouchPhase::Start, width),
+    ]);
+    h.step();
+    h.input_mut().events.extend([
+        finger(13, egui::TouchPhase::Cancel, width),
+        egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        finger(14, egui::TouchPhase::Start, a),
+        egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: false, modifiers },
+        finger(14, egui::TouchPhase::End, a),
+    ]);
+    h.step();
+    assert_eq!(h.ctx.dragged_id(), None, "a tap in a finger's cancelling frame left the page dragged");
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks, original.blocks);
     // Taken back while moving it, and another finger pressing off the page in that same frame: egui lets go of the
     // page (that press isn't a move).
     let off = h.get_by_label("Report page").rect().left_top() - egui::vec2(20.0, -40.0);
