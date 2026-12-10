@@ -5087,26 +5087,43 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
     h.run_steps(2);
     let at = layout(&h).blocks.last().unwrap().at;
     assert!(close_mm(at, [100.0, 300.0, (4.0 / per_mm / 0.5).round() * 0.5, 5.0]), "{at:?} at {per_mm} pt/mm");
-    // Let go and pressed again in one frame: the new press draws.
+    // Let go and pressed again elsewhere in one frame: the first drawn to where it was let go, the new press draws.
     let count = layout(&h).blocks.len();
-    let (a, b, c) = (on_page(&h, [100.0, 500.0]), on_page(&h, [200.0, 600.0]), on_page(&h, [300.0, 700.0]));
+    let (a, b) = (on_page(&h, [100.0, 500.0]), on_page(&h, [200.0, 600.0]));
+    let (b2, c) = (on_page(&h, [250.0, 650.0]), on_page(&h, [350.0, 750.0]));
     press_and_move(&mut h, a, b);
     h.input_mut().events.extend([
         egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers },
-        egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        egui::Event::PointerMoved(b2),
+        egui::Event::PointerButton { pos: b2, button: egui::PointerButton::Primary, pressed: true, modifiers },
     ]);
     h.step();
     h.run_steps(1);
     assert_eq!(layout(&h).blocks.len(), count + 1);
+    let at = layout(&h).blocks.last().unwrap().at;
+    assert!(close_mm(at, [100.0, 500.0, 100.0, 100.0]), "{at:?}");
     for i in 1..=4 {
-        h.hover_at(b + (c - b) * (i as f32 / 4.0));
+        h.hover_at(b2 + (c - b2) * (i as f32 / 4.0));
         h.run_steps(1);
     }
     h.drop_at(c);
     h.run_steps(2);
     assert_eq!(layout(&h).blocks.len(), count + 2);
     let at = layout(&h).blocks.last().unwrap().at;
-    assert!(close_mm(at, [200.0, 600.0, 100.0, 100.0]), "{at:?}");
+    assert!(close_mm(at, [250.0, 650.0, 100.0, 100.0]), "{at:?}");
+    // Pressed off the page, moved onto it and let go, in one frame: nothing drawn.
+    let page = h.get_by_label("Report page").rect();
+    let (off, on) = (page.left_top() - egui::vec2(20.0, -40.0), on_page(&h, [100.0, 100.0]));
+    h.hover_at(off);
+    h.run_steps(1);
+    h.input_mut().events.extend([
+        egui::Event::PointerButton { pos: off, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        egui::Event::PointerMoved(on),
+        egui::Event::PointerButton { pos: on, button: egui::PointerButton::Primary, pressed: false, modifiers },
+    ]);
+    h.step();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), count + 2);
 }
 
 #[test]

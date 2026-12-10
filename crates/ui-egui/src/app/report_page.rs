@@ -603,29 +603,33 @@ impl App {
             // From the primary button's press on the page to its release, whatever egui makes of it (a click, a
             // drag, a drag ended by another button): what was drawn decides, in millimetres, so a short drag on a
             // page shown small still draws.
-            let (pressed, released, down, at, origin, let_go_at) = ui.input(|i| {
-                let p = &i.pointer;
-                // Pressed (and let go) within the frame, egui has forgotten where it was pressed: the events say.
-                let primary = |down: bool| {
-                    i.events.iter().rev().find_map(|e| match e {
-                        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } if *pressed == down => Some(*pos),
-                        _ => None,
-                    })
-                };
-                (p.primary_pressed(), p.primary_released(), p.primary_down(), p.interact_pos(), p.press_origin().or(primary(true)), primary(false))
+            // This frame's primary presses and releases, in order (a slow frame can hold a whole gesture, and egui
+            // keeps only the last of them): where the one being drawn was let go, where a new one was pressed, and
+            // where that was let go.
+            let (down, at, ended, began, began_ended) = ui.input(|i| {
+                let (mut ended, mut began, mut began_ended) = (None, None, None);
+                for e in &i.events {
+                    if let egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } = e {
+                        match (*pressed, began) {
+                            (true, _) => (began, began_ended) = (Some(*pos), None),
+                            (false, None) => ended = ended.or(Some(*pos)),
+                            (false, Some(_)) => began_ended = Some(*pos),
+                        }
+                    }
+                }
+                (i.pointer.primary_down(), i.pointer.interact_pos(), ended, began, began_ended)
             });
             // Too small both ways to be meant as a size: a click, at its usual size.
             let add = |s: Sketch| if s.tiny() { Action::AddAt(kind, s.from) } else { Action::AddRect(kind, s.rect((pw, ph))) };
             if self.report_page.sketch.is_some_and(|s| s.page != (pw, ph)) {
                 self.report_page.sketch = None;
             }
-            // The one being drawn first: let go of in this frame (before a new press in it, if any).
+            // The one being drawn: let go of where it was let go (its release lost: where the pointer is).
             if let Some(s) = &mut self.report_page.sketch {
-                // (A finger lifted leaves the pointer's last place in the frame it is let go.)
-                if let Some(p) = at.filter(|_| !pressed) {
+                if let Some(p) = ended.or(at.filter(|_| began.is_none())) {
                     s.to = to_mm(p);
                 }
-                if released || !down && !pressed {
+                if ended.is_some() || !down && began.is_none() {
                     let s = *s;
                     self.report_page.sketch = None;
                     if s.on == shown {
@@ -633,18 +637,18 @@ impl App {
                     }
                 }
             }
-            // A press on the page (not one closing a menu over it). Pressed and let go in the same frame (a quick
-            // tap): egui has forgotten where, and it is added at once.
-            if pressed
-                && response.hovered()
+            // A press on the page, where it was pressed (not on a window or menu over it, nor one closing a menu).
+            // Let go in the same frame (a quick tap), it is added at once.
+            if let Some(p) = began
+                && rect.contains(p)
+                && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
                 && !egui::Popup::is_any_open(ui.ctx())
-                && let Some(p) = origin.or(at)
             {
-                let s = Sketch { from: to_mm(p), to: to_mm(let_go_at.or(at).unwrap_or(p)), on: shown, page: (pw, ph) };
-                if down {
-                    self.report_page.sketch = Some(s);
-                } else {
-                    action = Some(add(s));
+                let to = began_ended.or(at.filter(|_| down)).unwrap_or(p);
+                let s = Sketch { from: to_mm(p), to: to_mm(to), on: shown, page: (pw, ph) };
+                match began_ended {
+                    Some(_) if !down => action = Some(add(s)),
+                    _ => self.report_page.sketch = Some(s),
                 }
             }
             // (Not while so small it would be a click: then it goes at its usual size, not as outlined.)
