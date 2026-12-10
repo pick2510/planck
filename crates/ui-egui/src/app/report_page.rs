@@ -66,6 +66,11 @@ pub(super) struct ReportPage {
     /// That finger, taken back by the system in this frame (no release follows) and no finger down since: what it
     /// began goes, and nothing begins from its press.
     finger_cancelled: Option<egui::TouchId>,
+    /// The page's widget, as last drawn: egui's drag of it outlives a finger taken back.
+    page_id: Option<egui::Id>,
+    /// Another finger pressed in this frame, after the one moving on the page was taken back: egui still drags
+    /// the page, and that press begins the move.
+    retake: bool,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
     text: Option<(usize, String)>,
@@ -470,34 +475,43 @@ impl App {
     }
 
     /// Before the frame draws anything: notes whether a menu or list is open, and follows the fingers. A block
-    /// being moved by a finger the system takes back (no release follows) stays where it was, and egui lets go of
-    /// it too (it would wait for a release, so the next finger couldn't move a block).
+    /// being moved by a finger the system takes back (no release follows) stays where it was. egui, which would
+    /// hold on to the page until a release, lets go of it too, so the next finger can move a block; or, when
+    /// another finger pressed after it in this frame, that press begins the move.
     pub(super) fn report_frame_begins(&mut self, ctx: &egui::Context) {
         self.report_page.menu_was_open = egui::Popup::is_any_open(ctx);
         self.report_page.finger_cancelled = None;
-        let mut dropped = false;
+        self.report_page.retake = false;
+        // The pointer's finger was taken back in this frame; and a finger down after it pressed.
+        let (mut taken_back, mut pressed_after) = (false, false);
         ctx.input(|i| {
             for e in &i.events {
-                let egui::Event::Touch { id, phase, .. } = e else { continue };
                 let page = &mut self.report_page;
+                let (id, phase) = match e {
+                    egui::Event::Touch { id, phase, .. } => (*id, *phase),
+                    egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. } => {
+                        pressed_after |= taken_back && page.finger.is_some() && page.finger_cancelled.is_none();
+                        continue;
+                    }
+                    _ => continue,
+                };
                 match phase {
                     // (A finger down after one taken back in this frame: its press is its own.)
-                    egui::TouchPhase::Start if page.finger.is_none() => (page.finger, page.finger_cancelled) = (Some(*id), None),
-                    egui::TouchPhase::Start => {}
-                    egui::TouchPhase::Move => {}
+                    egui::TouchPhase::Start if page.finger.is_none() => (page.finger, page.finger_cancelled) = (Some(id), None),
+                    egui::TouchPhase::Start | egui::TouchPhase::Move => {}
                     egui::TouchPhase::End | egui::TouchPhase::Cancel => {
-                        if page.finger == Some(*id) {
+                        if page.finger == Some(id) {
                             page.finger = None;
-                            if *phase == egui::TouchPhase::Cancel {
-                                page.finger_cancelled = Some(*id);
+                            if phase == egui::TouchPhase::Cancel {
+                                page.finger_cancelled = Some(id);
+                                taken_back = true;
                             }
                         }
-                        if *phase == egui::TouchPhase::Cancel {
-                            if page.drag.is_some_and(|d| d.touch == Some(*id)) {
+                        if phase == egui::TouchPhase::Cancel {
+                            if page.drag.is_some_and(|d| d.touch == Some(id)) {
                                 page.drag = None;
-                                dropped = true;
                             }
-                            if page.sketch.is_some_and(|s| s.touch == Some(*id)) {
+                            if page.sketch.is_some_and(|s| s.touch == Some(id)) {
                                 page.sketch = None;
                             }
                         }
@@ -505,8 +519,12 @@ impl App {
                 }
             }
         });
-        if dropped {
-            ctx.stop_dragging();
+        if taken_back && self.report_page.page_id.is_some() && ctx.dragged_id() == self.report_page.page_id {
+            if pressed_after {
+                self.report_page.retake = true;
+            } else {
+                ctx.stop_dragging();
+            }
         }
     }
 
@@ -569,6 +587,7 @@ impl App {
         // As large as the room allows, however large the paper (a small guard only against no room at all).
         let scale = (room.x / pw).min(room.y / ph).max(0.01);
         let (rect, response) = ui.allocate_exact_size(vec2(pw, ph) * scale, Sense::click_and_drag());
+        self.report_page.page_id = Some(response.id);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, "Report page"));
         // Drawn at the screen's pixels (at most 600 dpi), again when what it shows changed (however it
         // changed: a command, a file dropped, background work done) or the window grew; not while a block is dragged.
@@ -735,21 +754,19 @@ impl App {
         }
         let clicked = response.clicked().then(|| response.interact_pointer_pos().and_then(hit));
         // The block where the button went down (the pointer may be over another by the time a drag is told).
-        let started = if response.drag_started() { ui.input(|i| i.pointer.press_origin()).and_then(hit) } else { None };
+        let started = if response.drag_started() || self.report_page.retake && response.dragged() {
+            ui.input(|i| i.pointer.press_origin()).and_then(hit)
+        } else {
+            None
+        };
         if let Some(on) = clicked {
             self.report_page.selected = on.map(|(i, _)| i);
             self.report_page.chosen_on = Some(layout_hash(layout));
             self.report_page.reveal = on.is_some();
         }
-        // (Not by a finger the system took back in this same frame: no release would end it, and egui lets go of it
-        // too, so the next finger can move a block.)
-        let started = match started {
-            Some(_) if self.report_page.finger_cancelled.is_some() => {
-                ui.ctx().stop_dragging();
-                None
-            }
-            s => s,
-        };
+        // (Not by a finger the system took back in this same frame: no release would end it; egui let go of it as
+        // the frame began.)
+        let started = started.filter(|_| self.report_page.finger_cancelled.is_none());
         if let Some((i, resize)) = started
             && let Some(b) = layout.blocks.get(i)
         {

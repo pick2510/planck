@@ -5065,6 +5065,43 @@ fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
     release(&mut h, 1, b);
     let now = layout(&h).blocks.first().unwrap().at;
     assert!(close_mm(now, moved), "{before:?} → {now:?}");
+    h.state_mut().command("report.set", &json!({ "layout": original.to_json() })).unwrap();
+    h.run_steps(2);
+    // Taken back while moving it, and another finger pressing on it in that same frame: that finger moves it.
+    press(&mut h, 1, a, b);
+    h.input_mut().events.extend([
+        finger(1, egui::TouchPhase::Cancel, b),
+        egui::Event::PointerGone,
+        finger(5, egui::TouchPhase::Start, a),
+        egui::Event::PointerMoved(a),
+        egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers },
+    ]);
+    h.step();
+    for i in 1..=4 {
+        h.hover_at(a + (b - a) * (i as f32 / 4.0));
+        h.run_steps(1);
+    }
+    release(&mut h, 5, b);
+    let now = layout(&h).blocks.first().unwrap().at;
+    assert!(close_mm(now, moved), "a finger pressing in another's cancelling frame didn't move it: {before:?} → {now:?}");
+    h.state_mut().command("report.set", &json!({ "layout": original.to_json() })).unwrap();
+    h.run_steps(2);
+    // A drag on bare paper taken back: the next finger moves a block, no release in between.
+    let (pw, ph) = original.size_mm();
+    let bare = (0..20)
+        .flat_map(|i| (0..20).map(move |j| [pw * (i as f32 + 0.5) / 20.0, ph * (j as f32 + 0.5) / 20.0]))
+        .find(|&[x, y]| original.blocks.iter().all(|b| !(x >= b.at[0] - 2.0 && x <= b.at[0] + b.at[2] + 2.0 && y >= b.at[1] - 2.0 && y <= b.at[1] + b.at[3] + 2.0)))
+        .expect("bare paper");
+    let bare = on_page(&h, bare);
+    press(&mut h, 6, bare, bare + egui::vec2(40.0, 40.0));
+    h.input_mut().events.extend([finger(6, egui::TouchPhase::Cancel, bare + egui::vec2(40.0, 40.0)), egui::Event::PointerGone]);
+    h.step();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks, original.blocks);
+    press(&mut h, 7, a, b);
+    release(&mut h, 7, b);
+    let now = layout(&h).blocks.first().unwrap().at;
+    assert!(close_mm(now, moved), "after a drag on bare paper taken back: {before:?} → {now:?}");
 }
 
 #[test]
