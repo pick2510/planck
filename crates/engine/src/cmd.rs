@@ -126,6 +126,11 @@ fn need_log(s: &Session) -> Option<&'static str> {
     s.sensor_log_info().is_none().then_some("No sensor log is loaded")
 }
 
+/// A log loaded, or one the open project names that didn't load (removing it takes it out of the project).
+fn need_log_or_named(s: &Session) -> Option<&'static str> {
+    need_log(s).filter(|_| s.project_log_name().is_none())
+}
+
 fn need_file_and_log(s: &Session) -> Option<&'static str> {
     need_file(s).or_else(|| need_log(s))
 }
@@ -1128,7 +1133,7 @@ static COMMANDS: &[CommandSpec] = &[
         },
     ),
     spec("climate.fromLog", "Take climate from sensor log", "Inspector › Climate", "", &[], need_file_and_log, |s, _| s.climate_from_log()),
-    spec("climate.removeLog", "Remove sensor log", "Inspector › Climate", "", &[], need_log, |s, _| s.remove_sensor_log()),
+    spec("climate.removeLog", "Remove sensor log", "Inspector › Climate", "", &[], need_log_or_named, |s, _| s.remove_sensor_log()),
     spec(
         "risk.set",
         "Mould and condensation risk",

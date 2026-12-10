@@ -54,13 +54,16 @@ impl LogDialog {
         })
     }
 
-    /// A column as the command takes it: by its header, where the first line is one and names it alone, so the
+    /// A column as the command takes it: by its header, where the first line is one and names it alone in ASCII, so the
     /// file read again (on the desktop, after the window) is read as chosen or refused if its columns moved;
     /// else by its number.
     fn column(&self, i: usize) -> Value {
         let text = self.first_line.get(i).map_or("", |t| t.trim());
         let unique = self.first_line.iter().filter(|h| h.trim().eq_ignore_ascii_case(text)).count() == 1;
-        if self.is_header() && unique && text.chars().any(char::is_alphabetic) { json!(text) } else { json!(i + 1) }
+        // ASCII only: read as UTF-8 or as Latin-1 (decided by the whole file, which the window hasn't all of), the
+        // same text.
+        let named = self.is_header() && unique && text.is_ascii() && text.chars().any(|c| c.is_ascii_alphabetic());
+        if named { json!(text) } else { json!(i + 1) }
     }
 
     /// The first line is a header, not a reading: none of its fields is a number (a reading has its temperatures).
@@ -268,4 +271,28 @@ fn read_start(path: &std::path::Path) -> Result<Vec<u8>, String> {
         bytes.truncate(e.valid_up_to());
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dialog(first: &[&str]) -> LogDialog {
+        LogDialog::new("log.csv".to_owned(), None, None, first.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    #[test]
+    fn a_column_is_named_by_its_header_only_where_any_reading_of_the_file_gives_the_same_text() {
+        // ASCII headers: by name.
+        let d = dialog(&["Time", "Temp C", "RH", "Out"]);
+        assert_eq!((d.column(0), d.column(1)), (json!("Time"), json!("Temp C")));
+        // `°`: the whole file decides UTF-8 or Latin-1, and the window has only its start: by number.
+        let d = dialog(&["Time", "Temp °C", "RH"]);
+        assert_eq!((d.column(0), d.column(1)), (json!("Time"), json!(2)));
+        // A reading for a first line, or a header named twice: by number.
+        let d = dialog(&["2020-03-17T21:00:00", "20", "50"]);
+        assert_eq!(d.column(0), json!(1));
+        let d = dialog(&["Time", "T", "t"]);
+        assert_eq!(d.column(1), json!(2));
+    }
 }

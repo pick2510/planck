@@ -127,7 +127,8 @@ impl Session {
     /// Loads a sensor log from a file; the open file takes its climate from it only if `apply` (a project's log
     /// is loaded before its first file opens, not for the file it replaces).
     pub(crate) fn load_sensor_log_file(&mut self, path: &Path, settings: LogSettings, apply: bool) -> Result<String, String> {
-        let data = crate::read_regular_capped(path)?;
+        // A log's own limit, checked before reading, not the larger one of a thermogram.
+        let data = crate::read_regular_capped_at(path, sensors::MAX_LEN as u64)?;
         let msg = self.load_log(&crate::file_name(path), &data, settings, apply)?;
         if let Some(l) = self.sensor_log.as_mut() {
             l.path = Some(path.to_path_buf());
@@ -163,9 +164,14 @@ impl Session {
     }
 
     /// Unloads the sensor log; the climates files took from it stay theirs.
+    /// With none loaded, a project naming one that didn't load stops naming it.
     pub fn remove_sensor_log(&mut self) -> Result<String, String> {
-        let log = self.sensor_log.take().ok_or("no sensor log is loaded")?;
-        Ok(format!("Removed the sensor log {}{}", log.name, self.remember_log_in_project()))
+        if let Some(log) = self.sensor_log.take() {
+            return Ok(format!("Removed the sensor log {}{}", log.name, self.remember_log_in_project()));
+        }
+        let named = self.project_log_name().ok_or("no sensor log is loaded")?;
+        let note = self.remember_log_in_project();
+        Ok(format!("The project no longer names the sensor log {named}{note}"))
     }
 
     /// The loaded sensor log, as the viewer and `inspect` show it.

@@ -2952,13 +2952,17 @@ pub(crate) fn destination_names(path: &Path) -> Vec<PathBuf> {
 /// The bytes of the plain file at `path`, up to [`planck_thermogram::MAX_FILE_LEN`]: a folder, pipe or device is
 /// refused (reading one would block or never end), as is a larger file.
 pub(crate) fn read_regular_capped(path: &Path) -> Result<Vec<u8>, String> {
+    read_regular_capped_at(path, planck_thermogram::MAX_FILE_LEN)
+}
+
+/// As [`read_regular_capped`], at most `cap` bytes: larger refused before it is read.
+pub(crate) fn read_regular_capped_at(path: &Path, cap: u64) -> Result<Vec<u8>, String> {
     let io = |e: std::io::Error| format!("{}: {e}", path.display());
     // Reading a FIFO or device would block or never end. Checked first by path, as opening a pipe without a
     // writer blocks too, then on the opened file, which is what is read; the read is capped either way.
     if !std::fs::metadata(path).map_err(io)?.is_file() {
         return Err(format!("{}: not a regular file", path.display()));
     }
-    let cap = planck_thermogram::MAX_FILE_LEN;
     let too_large = |len: String| format!("{}: {len} bytes, larger than {cap} bytes", path.display());
     let file = std::fs::File::open(path).map_err(io)?;
     let meta = file.metadata().map_err(io)?;

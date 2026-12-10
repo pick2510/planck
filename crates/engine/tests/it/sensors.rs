@@ -380,3 +380,61 @@ fn a_humidity_below_a_hundredth_is_kept_not_rounded_away() {
     let h = s.climate().unwrap().humidity_pct;
     assert!(h > 0.0 && h < 0.01, "{h}");
 }
+
+#[test]
+fn a_log_the_project_couldnt_name_is_tried_again_when_loaded_again() {
+    let dir = temp_dir("sensors-unwritten");
+    let a = shot(&dir, "a.jpg", 0);
+    let project = dir.join("p.planck-project.json");
+    let mut s = Session::default();
+    s.open(&a, true).unwrap();
+    s.run("project.new", &json!({ "path": project, "files": [a] })).unwrap();
+    let before = std::fs::read(&project).unwrap();
+    // Changed by another writer: this session's write is refused.
+    std::fs::write(&project, b"{}").unwrap();
+    assert!(load(&mut s, &dir, json!({})).unwrap().contains("not saved in the project"));
+    // Loaded again, still refused: said again, not passed over as nothing to do.
+    assert!(load(&mut s, &dir, json!({})).unwrap().contains("not saved in the project"));
+    // The file as this session read it: the same load writes it.
+    std::fs::write(&project, &before).unwrap();
+    assert!(load(&mut s, &dir, json!({})).unwrap().contains("saved in the project"));
+    let saved: Value = serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+    assert_eq!(saved["sensors"]["path"], "logger.csv");
+    // Written: a load of the same log again has nothing to write.
+    assert!(!load(&mut s, &dir, json!({})).unwrap().contains("project"));
+}
+
+#[test]
+fn a_project_log_that_didnt_load_can_be_taken_out_of_the_project() {
+    let dir = temp_dir("sensors-unloaded");
+    let a = shot(&dir, "a.jpg", 0);
+    let project = dir.join("p.planck-project.json");
+    let mut s = Session::default();
+    load(&mut s, &dir, json!({})).unwrap();
+    s.open(&a, true).unwrap();
+    s.run("project.new", &json!({ "path": project, "files": [a] })).unwrap();
+    std::fs::remove_file(dir.join("logger.csv")).unwrap();
+    let mut t = Session::default();
+    t.run("project.open", &json!({ "path": project })).unwrap();
+    assert!(t.sensor_log_info().is_none() && t.project_log_name().is_some());
+    let msg = t.run("climate.removeLog", &Value::Null).unwrap();
+    assert!(msg.contains("no longer names") && msg.contains("taken out of the project"), "{msg}");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+    assert!(saved.get("sensors").is_none());
+    // Nothing left to remove.
+    assert!(t.run("climate.removeLog", &Value::Null).is_err());
+}
+
+#[test]
+fn a_file_larger_than_a_log_is_refused_before_it_is_read() {
+    let dir = temp_dir("sensors-large");
+    let path = dir.join("huge.csv");
+    // Sparse: only its size is looked at.
+    std::fs::File::create(&path).unwrap().set_len(planck_thermogram::sensors::MAX_LEN as u64 + 1).unwrap();
+    let mut s = Session::default();
+    let mut p = columns();
+    p["path"] = json!(path);
+    let e = s.run("climate.loadLog", &p).unwrap_err();
+    // The reader's refusal (in bytes), not the parser's after reading it all (in MiB).
+    assert!(e.contains(&format!("larger than {} bytes", planck_thermogram::sensors::MAX_LEN)), "{e}");
+}

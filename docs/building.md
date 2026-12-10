@@ -157,7 +157,7 @@ temperature gives each thermogram its climate at its capture time: **Load sensor
 `climate.loadLog` with `path` and the columns (`time`, `air`, `humidity`, and `outside` if the log has it), each the
 text of its header or its number from 1. In the viewer, a window shows the log's first line to choose them from,
 guessing them from its words (the outside air only where a header names it); a column chosen whose header names it
-alone is given by that header, so a log whose columns moved before it was read is refused rather than read wrong.
+alone in ASCII is given by that header, so a log whose columns moved before it was read is refused rather than read wrong.
 
 - **The log.** UTF-8 text, or else (a file not UTF-8 throughout) Latin-1, as older Windows programs write `°C`. One
   reading per line, its fields separated by `;`, a tab or `,` (the first line decides: a line before the header
@@ -190,7 +190,8 @@ alone is given by that header, so a log whose columns moved before it was read i
   opens without one (`planck-cli --project` says it on stderr). A new project names the log in use. Leaving the
   project (Close project, or opening a file it doesn't list) puts its log away with it. A project written while
   naming the log failed (the status bar says so) names it at its next write (saving the analysis, adding a file);
-  a project whose log didn't load keeps naming it. A log whose path isn't UTF-8 text can't be named by a project:
+  a project whose log didn't load keeps naming it, and `climate.removeLog` (with no log loaded) takes it out. Loading
+  the same log again after a refused write tries the write again. A log whose path isn't UTF-8 text can't be named by a project:
   refused, as a thermogram's is.
 - **Capture times.** Only thermograms that carry one can take a climate from a log: FLIR's radiometric JPEGs do.
 - In a browser, the page's picker reads the log; `climate.loadLog` with a path refuses there, as other commands

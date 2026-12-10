@@ -37,6 +37,9 @@ pub(crate) struct Project {
     real: Option<PathBuf>,
     /// The sensor log its files take their climate from: loaded again when it opens.
     pub sensors: Option<Sensors>,
+    /// `sensors` as the session has it, its write refused: written by the project's next write, and tried again by
+    /// a load of the same log.
+    sensors_unwritten: bool,
 }
 
 /// A project's sensor log: its file (made absolute) and how it is read and matched.
@@ -235,7 +238,7 @@ impl Project {
             Some(_) => return Err(format!("{name}: sensors is the sensor log (an object) or null")),
         };
         // The revision of the very bytes read.
-        Ok(Project { path, files, stamp: Some(stamp_of(text.as_bytes())), real: None, sensors })
+        Ok(Project { path, files, stamp: Some(stamp_of(text.as_bytes())), real: None, sensors, sensors_unwritten: false })
     }
 }
 
@@ -267,7 +270,7 @@ impl Session {
             Ok(s) => s,
             Err(e) => return format!("; not saved in the project: {e}"),
         };
-        if project.sensors == sensors {
+        if project.sensors == sensors && !project.sensors_unwritten {
             return String::new();
         }
         let name = file_name(&project.path);
@@ -276,6 +279,7 @@ impl Session {
         let now = project.sensors.is_some();
         match project.write() {
             Ok(()) => {
+                project.sensors_unwritten = false;
                 self.project = Some(project);
                 match (had, now) {
                     (_, true) => format!("; saved in the project {name}"),
@@ -284,6 +288,7 @@ impl Session {
             }
             // Kept as the session has it: the project's next write (a save, a file added) names it.
             Err(e) => {
+                project.sensors_unwritten = true;
                 self.project = Some(project);
                 format!("; not saved in the project yet: {e}")
             }
@@ -301,6 +306,11 @@ impl Session {
             return Err(format!("the sensor log {} has a name a project can't hold (not UTF-8 text, or with a NUL)", short(file_name(&path))));
         }
         Ok(Some(Sensors { path, settings }))
+    }
+
+    /// The file name of the sensor log the open project names, loaded or not.
+    pub fn project_log_name(&self) -> Option<String> {
+        self.project.as_ref()?.sensors.as_ref().map(|s| file_name(&s.path))
     }
 
     /// Leaving `project`: the sensor log it names, in use, goes with it (a file opened later doesn't take a climate
@@ -643,7 +653,7 @@ impl Session {
         }
         // The sensor log in use, if read from a file: the project's files take their climate from it.
         let sensors = self.log_for_project()?;
-        let mut project = Project { path, files: entries, stamp: None, real: None, sensors };
+        let mut project = Project { path, files: entries, stamp: None, real: None, sensors, sensors_unwritten: false };
         project.write()?;
         let n = project.files.len();
         let name = file_name(&project.path);
@@ -781,6 +791,7 @@ impl Session {
             added += 1;
         }
         project.write()?;
+        project.sensors_unwritten = false;
         self.list(project.paths());
         let name = file_name(&project.path);
         self.project = Some(project);
@@ -800,6 +811,7 @@ impl Session {
             return Err(format!("{} is not in the project", short(file_name(&file))));
         }
         project.write()?;
+        project.sensors_unwritten = false;
         self.list(project.paths());
         let name = file_name(&project.path);
         self.project = Some(project);
@@ -864,6 +876,7 @@ impl Session {
         if let Err(e) = project.write() {
             return Some(Err(e));
         }
+        project.sensors_unwritten = false;
         let name = file_name(&project.path);
         self.project = Some(project);
         if let Some(doc) = self.doc.as_mut() {
