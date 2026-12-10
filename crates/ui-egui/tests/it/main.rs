@@ -5111,13 +5111,28 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
     assert_eq!(layout(&h).blocks.len(), count + 2);
     let at = layout(&h).blocks.last().unwrap().at;
     assert!(close_mm(at, [250.0, 650.0, 100.0, 100.0]), "{at:?}");
-    // A touch taken back by the system (no release follows): the drawing goes, a tool's letter works again.
+    // A touch taken back by the system (no release follows): the drawing goes, a tool's letter works again;
+    // another finger's (a palm) doesn't count.
     let modifiers = egui::Modifiers::NONE;
-    press_and_move(&mut h, a, b);
+    let finger = |id: u64, phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos, force: None };
+    h.hover_at(a);
+    h.run_steps(1);
     h.input_mut().events.extend([
-        egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase: egui::TouchPhase::Cancel, pos: b, force: None },
-        egui::Event::PointerGone,
+        finger(1, egui::TouchPhase::Start, a),
+        egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers },
     ]);
+    h.step();
+    for i in 1..=4 {
+        h.hover_at(a + (b - a) * (i as f32 / 4.0));
+        h.run_steps(1);
+    }
+    h.input_mut().events.extend([finger(2, egui::TouchPhase::Start, c), finger(2, egui::TouchPhase::Cancel, c)]);
+    h.step();
+    h.run_steps(1);
+    h.key_press(Key::L);
+    h.run_steps(2);
+    assert!(h.query_by_label("Report page").is_some(), "another finger's cancel let go of the drawing");
+    h.input_mut().events.extend([finger(1, egui::TouchPhase::Cancel, b), egui::Event::PointerGone]);
     h.step();
     h.run_steps(1);
     h.key_press(Key::L);
