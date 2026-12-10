@@ -2,6 +2,137 @@
 
 ## Unreleased
 
+## 0.4.0 (2026-12-10)
+
+A tool pane with tools that stay chosen and cursors drawn for them; the report as a tab beside the thermal image,
+its blocks drawn on the page from the pane, and saved as PDF; building physics with the outside air: fRsi, the
+surfaces at risk of mould or condensation, insulation alarms and a colour range fitted to the climate; files closed
+from their tab; and an MCP server that serves the folder it is started in.
+
+- A tool pane on the left, as in an image editor. It holds Select (A), Hand (H, or Space held), Zoom (Z), and the
+  measurement tools: Spot (S), Box (B), Ellipse (E), Polygon (G), Line (L), Polyline (P) and the magic wand (W).
+  Related tools share a slot showing the one last chosen. A right click, a click on its corner mark, or holding it opens the others.
+  - `ui.tool {tool}` chooses a tool; `ui.tools {on}` shows or hides the pane, as View › Window › **Tools** does.
+  - The Box and Ellipse tools draw by dragging. The Zoom tool zooms in on a click, out on Alt+click, and to a dragged
+    rectangle.
+  - Over the picture a measurement tool's cursor is drawn by planck: a crosshair open at its point with the tool's
+    sign. It is dark over light colours and light over dark ones. The Polygon cursor fills when a click would close
+    the polygon. A box or ellipse being drawn, or resized by a corner, shows its size in pixels beside the pointer.
+
+  Changed defaults:
+  - The pane is shown, and its choice is kept.
+  - A tool stays chosen after each shape until another is chosen or Esc goes back to Select. Line, Polyline, Polygon
+    and the magic wand used to draw one shape, or stay until stopped.
+  - A tool stays across files and while the report shows; it goes back to Select where it can't be used (the visible
+    photo shown, say).
+  - The measurement tools and the magic wand wait while a folder search looks (a click would add to the file being
+    left). The wand is no longer stopped by stopping the search, by another file or by showing the report.
+  - The ribbon no longer has Spot, Box, Ellipse, Polygon, Line, Polyline or Magic wand. They are in the pane;
+    `ui.drawLine`, `ui.drawPolyline` and `ui.drawPolygon` choose those tools (choosing one again no longer stops it;
+    a shape begun stays); `ui.wand` turns the Magic wand tool on, or off to Select, as before.
+  - Under the Box or Ellipse tool, a drag that starts on a measurement draws instead of moving it. Under Select
+    nothing changed.
+  - The image's own gestures are the Select tool's: a double-click adds a spot, Shift+drag draws a box,
+    Ctrl+Shift+drag (Cmd+Shift+drag on a Mac) an ellipse, and a drag moves a measurement only under Select. Under Hand a drag pans, under Zoom
+    it zooms, under Spot a click places one.
+  - `ui.wand {"tolerance": …}` without `on` only sets the tolerance. Before, it also turned the wand on (showing
+    the thermal image) or off.
+  - Esc, when nothing else is to close, goes back to the Select tool.
+  - Over the picture, a measurement tool's or Zoom's cursor replaces the system crosshair.
+- The report is a tab beside the thermal image (Thermal image | Report over the picture; Export › Report… and
+  `ui.report` open it, its × or a middle click closes it, as `ui.closeReport` does), its settings in the inspector as cards before the image's: Report (Save report… and the
+  paper), Blocks, the chosen block, Layout and Notes on the report. A block chosen on the page has its card scrolled
+  into view; the arrow keys move it 1 mm (10 mm with Shift), Delete removes it, Esc lets it go. Choosing a drawing
+  tool (Line, Polyline, Polygon, the magic wand) shows the thermal image again. Changed defaults: Export › Report… opens a Report tab with its settings in the
+  inspector, instead of a floating window; Esc on it lets the chosen block go instead of closing it;
+  showing it discards a line, polyline or polygon begun on the picture (it was kept before),
+  shows the inspector if it was hidden; with a block chosen on it, the arrow keys move the block instead
+  of going to the previous or next file; choosing Line, Polyline, Polygon or the magic wand while it shows switches
+  to the thermal image (the report window used to stay open over it); Esc while the viewer asks whether to save the
+  analysis only closes the question (it used to close the profile window or stop a search as well).
+- The report's blocks in the tool pane: while the Report tab shows, the pane holds Select and the blocks, grouped as
+  text (title, text, notes), pictures (thermal image, photo, overlay, colour bar), tables (measurements, differences,
+  formulas), charts (profile, histogram) and the file (parameters, source), each with its own icon: a page with its
+  heading (Title), lines with a text cursor (Text), a note (Notes), the palette's bands (Colour bar), a table
+  (Measurements), Δ between a hot and a cold spot (Differences), ƒ (Formulas), bars on axes (Histogram), sliders
+  (Parameters), a camera (Source). Each block is a tool, as the measurement tools are on the picture: chosen in the
+  pane, it is drawn on the page by a drag, from where it is pressed to where it is let go (kept on the page), or
+  placed at its usual size by a click; it stays chosen until Select or Esc. Each slot shows the kind last chosen from
+  its group; a right click, a click on its corner mark or holding it opens the others (`docs/report.md`). On the
+  Report tab the picture's tools' keys still choose them and show the thermal image. Changes a default: the
+  provenance block is called Source in the viewer and headed "Source" on the page (it was "Provenance"; its kind in
+  layouts and templates is still `provenance`).
+- Report pages as PDF (roadmap P6): Export › Report… › *Save report…* offers PDF, preselected, beside PNG and JPEG, and
+  `planck-cli report -o page.pdf` and `export.report` with a `.pdf` path save one. The page lays out exactly as the
+  picture does. Its text stays text in the same fonts (embedded as subsets, searchable and copyable), lines and plots
+  are vectors, and the pictures are embedded losslessly at their own resolution, a thermal image's pixels kept
+  square. The same page gives the same file (`docs/report.md`, PDF). New dependencies: `pdf-writer` and `subsetter`
+  (MIT OR Apache-2.0). Changed defaults: the viewer's report export preselects PDF instead of PNG.
+- Building physics, fRsi and the surfaces at risk of mould or condensation (roadmap P2, #67): the outside air's
+  temperature given with the inside climate (`climate.set`'s `outside`; in the viewer, the Climate card's Outside air)
+  gives each surface's temperature factor fRsi (as EN ISO 13788 and EN ISO 10211 define it), under the pointer in the status bar, in
+  formulas (`outsideAir`, a measurement's `.frsi`), and as an fRsi map to export (`export.frsi`; Export › fRsi…; a
+  32-bit float TIFF marked so that planck never opens it as temperatures, though planck 0.3 and earlier would, or
+  plain CSV), with the minimum fRsi worked
+  out as EN ISO 13788 does; from one thermogram, these are an indicator, not an assessment to that standard. A surface is at risk at or below the critical surface temperature: where the inside air reaches the
+  surface humidity limit (80 % for mould by default, EN ISO 13788's critical surface humidity; 100 % the dew point), or with an fRsi limit given,
+  where fRsi falls to it (`risk.set`). The surfaces at risk can be shown in cyan on the picture and the colour bar, and
+  each measurement gives its share at risk (its row, formulas' `.atRisk`). Saved in the analysis (`climate`'s
+  `outside`, `risk`); the report shows the cyan too, and its parameters block names the outside air, the minimum fRsi
+  and what the cyan marks. MCP `inspect` and `planck-cli inspect` give the outside air, the minimum fRsi, the critical
+  temperature and each measurement's share at risk; `temperature_at` and `planck-cli at` give fRsi
+  (`docs/building.md`). Changed: `outsideAir` is a parameter's name in formulas, as `insideAir` is (a saved formula so
+  named still opens); the Climate card, once a climate is given, has the outside air and the risk settings; the
+  Export tab has an fRsi group once the outside air is given.
+- The report's Parameters block names the inside climate when one is given for the dew point: "Inside climate:
+  20.0 °C, 50 % (given by hand), dew point 9.3 °C", the temperatures in the unit shown. Changed defaults: none.
+- Insulation alarms (roadmap P2, #67): with the inside climate, an alarm can check a measurement's statistic as its
+  temperature factor fRsi (with the outside air) or as its difference to the inside air in kelvin, instead of its
+  temperature (`measure.addThreshold`'s `on`: `frsi` or `insideDifference`; in the viewer a menu in the alarm's row,
+  once a climate is given). The verdict allows for the reading's uncertainty, scaled the same way; without the climate
+  it needs an alarm says "no climate". Changing what an alarm checks keeps its limit where it lies on the temperature
+  scale, and the colour bar marks it there. Saved in the analysis (`thresholds`' `on`, left out for the temperature);
+  `planck-cli inspect --alarm` takes it as `below:0.7:min:frsi`. Changes a default: an alarm row has the new menu
+  when a climate is given; a limit typed in an alarm's row (on the temperature too) is given at Enter or when the
+  field is left, not at each key; `planck-cli inspect`'s text writes an alarm's rule with its unit (`max above 60 °C`, as
+  before) and a limit message says "a number (°C, fRsi or K)" where it said "a temperature (°C)".
+- Alarm limits keep their place exactly: changing what an alarm checks without a new limit (say from the temperature
+  to fRsi) no longer rounds the limit to a billionth when that would move it past a reading at the old limit (an
+  alarm above 0 °C, with 20 °C inside and -10 °C outside, became fRsi 0.333333333, just below 0 °C, so a reading of
+  0 °C crossed it). A limit on the difference to the inside air typed in °F is converted to kelvin in double
+  precision (-18 °F is now -10 K, not -10.000000265 K).
+- Fit to climate (roadmap P2, #67): once the inside climate and the outside air are given, the colour range can run
+  from the outside air to the inside air, so smooth colours or even bands stand for fRsi 0 to 1 and thermograms taken
+  on different days, each with its own climate, compare by colour (`range.climate`; Home › Range and the inspector's
+  colour scale). The range follows the climate as it changes and as the next file brings its own; without a climate
+  it stays where it was. Fit to image or a range set by hand ends it. Saved with the colour scale as `scale`'s
+  `climate` (planck versions from before it refuse such an analysis); `planck-cli render` uses the saved climate's
+  span. The default range is unchanged: it follows the image.
+- Choosing Fit to image or Fit to climate by hand on a file whose analysis set that same mode now counts as a
+  choice: it goes on to the next file as last shown (with a climate changed since). Before, the next file went back
+  to the mode from before the analysis.
+- Close the file: the **Thermal image** tab over the picture is shown whenever a file is open, with a × that closes
+  the file (also File › *Close*, Ctrl+W, or a middle click on the tab). Its report closes with it. With changes to
+  the analysis not saved, planck first asks whether to save them, as before opening another file. Nothing is shown
+  then, and no folder is browsed; an open project stays open. The new engine command `file.close` does the same in
+  `planck-cli run` and MCP, without asking: changes not saved are let go of, so save them first (`analysis.save`)
+  to keep them. Changes a default: the tab bar over the picture is always there while a file is open
+  (before, only while the report was open), so the picture has about 30 points less height; a file opened after
+  closing one shows its thermal image, not the report; Ctrl+W (Cmd+W) and a middle click on the Thermal image tab
+  close the file (in a text field Ctrl+W stays the field's; in a browser the browser's tab closes, as before).
+- A save question about leaving a file is no longer left to act on the next one when a browse begun earlier shows
+  that file under it. What was asked about the file before (browsing on from it, closing it, applying an analysis to
+  it) is dropped; quitting, or a file chosen or dropped to open, goes ahead at once. While the question is up,
+  what would leave the file, save its analysis or paste into it waits for its answer (← / →, Ctrl+O, Ctrl+S,
+  Ctrl+V, a dropped file, the macOS menu's items); quitting still goes ahead.
+- On macOS, File › *Close* (Cmd+W) in the menu bar closes the file, as in the window, and is greyed out with no file
+  open or while planck asks whether to save. Changes a default: Cmd+W closed the window, which quit planck; the
+  window still closes by its button or Cmd+Q. The menu's Close Window item is gone.
+- `planck-cli mcp` without `--read-root` or `--write-root` reads and writes in the folder it is started in. Claude
+  Code starts it in the project's folder, so `claude mcp add --scope user planck -- planck-cli mcp` serves every
+  project. Started without the flags in the home folder, a folder holding it or the file system's root, it refuses to start.
+  Changed defaults: both flags are optional, defaulting to the current folder (they were required).
+
 ## 0.3.0 (2026-12-08)
 
 Analyses saved beside the thermogram or together in projects; ellipses, polygons, the magic wand and hot and cold
