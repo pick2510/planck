@@ -5086,6 +5086,24 @@ fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
     assert!(close_mm(now, moved), "a finger pressing in another's cancelling frame didn't move it: {before:?} → {now:?}");
     h.state_mut().command("report.set", &json!({ "layout": original.to_json() })).unwrap();
     h.run_steps(2);
+    // The same in the browser's order (the press before its finger's start, no `PointerGone`): that finger moves it.
+    press(&mut h, 1, a, b);
+    h.input_mut().events.extend([
+        finger(1, egui::TouchPhase::Cancel, b),
+        egui::Event::PointerMoved(a),
+        egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        finger(9, egui::TouchPhase::Start, a),
+    ]);
+    h.step();
+    for i in 1..=4 {
+        h.hover_at(a + (b - a) * (i as f32 / 4.0));
+        h.run_steps(1);
+    }
+    release(&mut h, 9, b);
+    let now = layout(&h).blocks.first().unwrap().at;
+    assert!(close_mm(now, moved), "in the browser's order: {before:?} → {now:?}");
+    h.state_mut().command("report.set", &json!({ "layout": original.to_json() })).unwrap();
+    h.run_steps(2);
     // Taken back while moving it, and another finger pressing off the page in that same frame: egui lets go of the
     // page (that press isn't a move).
     let off = h.get_by_label("Report page").rect().left_top() - egui::vec2(20.0, -40.0);
@@ -5305,6 +5323,24 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
     h.step();
     h.run_steps(2);
     assert_eq!(layout(&h).blocks.len(), count + 3, "a new finger's tap in another's cancelling frame placed nothing");
+    // A mouse click after the cancel, in that same frame: it places its block too.
+    h.hover_at(a);
+    h.run_steps(1);
+    h.input_mut().events.extend([
+        finger(1, egui::TouchPhase::Start, a),
+        egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers },
+    ]);
+    h.step();
+    h.input_mut().events.extend([
+        finger(1, egui::TouchPhase::Cancel, a),
+        egui::Event::PointerGone,
+        egui::Event::PointerMoved(c),
+        egui::Event::PointerButton { pos: c, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        egui::Event::PointerButton { pos: c, button: egui::PointerButton::Primary, pressed: false, modifiers },
+    ]);
+    h.step();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), count + 4, "a mouse click in a finger's cancelling frame placed nothing");
     // A tap closing a slot's list, pressed and let go in one frame: it closes the list, nothing added.
     h.get_by_role_and_label(Role::Button, "Thermal image block tool").click_secondary();
     h.run_steps(3);
@@ -5318,7 +5354,7 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
     h.step();
     h.run_steps(2);
     assert!(!egui::Popup::is_any_open(&h.ctx));
-    assert_eq!(layout(&h).blocks.len(), count + 3);
+    assert_eq!(layout(&h).blocks.len(), count + 4);
     // Pressed off the page, moved onto it and let go, in one frame: nothing drawn.
     let page = h.get_by_label("Report page").rect();
     let (off, on) = (page.left_top() - egui::vec2(20.0, -40.0), on_page(&h, [100.0, 100.0]));
@@ -5331,7 +5367,7 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
     ]);
     h.step();
     h.run_steps(2);
-    assert_eq!(layout(&h).blocks.len(), count + 3);
+    assert_eq!(layout(&h).blocks.len(), count + 4);
 }
 
 #[test]

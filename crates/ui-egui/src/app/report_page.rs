@@ -63,13 +63,14 @@ pub(super) struct ReportPage {
     menu_was_open: bool,
     /// The finger down first (the one that moves the pointer), while it is.
     finger: Option<egui::TouchId>,
-    /// That finger, taken back by the system in this frame (no release follows) and no finger down since: what it
-    /// began goes, and nothing begins from its press.
-    finger_cancelled: Option<egui::TouchId>,
+    /// That finger was taken back by the system in this frame (no release follows), and no press came after: this
+    /// frame's press was that finger's, and nothing begins from it. (A press after it, whichever finger or mouse
+    /// and whether before or after its finger's start, which the browser sends in that order, is its own.)
+    press_taken_back: bool,
     /// The page's widget as last drawn, where, and on which layer: egui's drag of it outlives a finger taken back.
     page_widget: Option<(egui::Id, egui::Rect, egui::LayerId)>,
-    /// Another finger pressed on the page in this frame, after the one dragging it was taken back: egui still
-    /// drags the page, and that press begins the move.
+    /// A press on the page in this frame, after the finger dragging it was taken back: egui still drags the page,
+    /// and that press begins the move.
     retake: bool,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
@@ -480,9 +481,9 @@ impl App {
     /// another finger pressed after it in this frame, that press begins the move.
     pub(super) fn report_frame_begins(&mut self, ctx: &egui::Context) {
         self.report_page.menu_was_open = egui::Popup::is_any_open(ctx);
-        self.report_page.finger_cancelled = None;
+        self.report_page.press_taken_back = false;
         self.report_page.retake = false;
-        // The pointer's finger was taken back in this frame; and a finger down after it pressed.
+        // The pointer's finger was taken back in this frame; and the presses after that.
         let (mut taken_back, mut pressed_after) = (false, Vec::new());
         ctx.input(|i| {
             for e in &i.events {
@@ -490,7 +491,7 @@ impl App {
                 let (id, phase) = match e {
                     egui::Event::Touch { id, phase, .. } => (*id, *phase),
                     egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
-                        if taken_back && page.finger.is_some() && page.finger_cancelled.is_none() {
+                        if taken_back {
                             pressed_after.push(*pos);
                         }
                         continue;
@@ -498,14 +499,12 @@ impl App {
                     _ => continue,
                 };
                 match phase {
-                    // (A finger down after one taken back in this frame: its press is its own.)
-                    egui::TouchPhase::Start if page.finger.is_none() => (page.finger, page.finger_cancelled) = (Some(id), None),
+                    egui::TouchPhase::Start if page.finger.is_none() => page.finger = Some(id),
                     egui::TouchPhase::Start | egui::TouchPhase::Move => {}
                     egui::TouchPhase::End | egui::TouchPhase::Cancel => {
                         if page.finger == Some(id) {
                             page.finger = None;
                             if phase == egui::TouchPhase::Cancel {
-                                page.finger_cancelled = Some(id);
                                 // (A press before this belonged to a finger now gone.)
                                 taken_back = true;
                                 pressed_after.clear();
@@ -523,6 +522,7 @@ impl App {
                 }
             }
         });
+        self.report_page.press_taken_back = taken_back && pressed_after.is_empty();
         if let Some((id, rect, layer)) = self.report_page.page_widget
             && taken_back
             && ctx.dragged_id() == Some(id)
@@ -701,7 +701,7 @@ impl App {
                 (i.pointer.primary_down(), i.pointer.interact_pos(), ended, began, began_ended)
             });
             // Pressed by a finger taken back in this same frame: nothing begins.
-            if self.report_page.finger_cancelled.is_some() {
+            if self.report_page.press_taken_back {
                 began = None;
             }
             let touch = self.report_page.finger;
@@ -774,7 +774,7 @@ impl App {
         }
         // (Not by a finger the system took back in this same frame: no release would end it; egui let go of it as
         // the frame began.)
-        let started = started.filter(|_| self.report_page.finger_cancelled.is_none());
+        let started = started.filter(|_| !self.report_page.press_taken_back);
         if let Some((i, resize)) = started
             && let Some(b) = layout.blocks.get(i)
         {
