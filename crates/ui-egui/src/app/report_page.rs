@@ -63,6 +63,9 @@ pub(super) struct ReportPage {
     menu_was_open: bool,
     /// The finger down first (the one that moves the pointer), while it is.
     finger: Option<egui::TouchId>,
+    /// That finger, taken back by the system in this frame (no release follows): what it began goes, and nothing
+    /// begins from its press.
+    finger_cancelled: Option<egui::TouchId>,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
     text: Option<(usize, String)>,
@@ -470,6 +473,7 @@ impl App {
     /// being moved by a finger the system takes back (no release follows) stays where it was.
     pub(super) fn report_frame_begins(&mut self, ctx: &egui::Context) {
         self.report_page.menu_was_open = egui::Popup::is_any_open(ctx);
+        self.report_page.finger_cancelled = None;
         ctx.input(|i| {
             for e in &i.events {
                 let egui::Event::Touch { id, phase, .. } = e else { continue };
@@ -480,9 +484,17 @@ impl App {
                     egui::TouchPhase::End | egui::TouchPhase::Cancel => {
                         if page.finger == Some(*id) {
                             page.finger = None;
+                            if *phase == egui::TouchPhase::Cancel {
+                                page.finger_cancelled = Some(*id);
+                            }
                         }
-                        if *phase == egui::TouchPhase::Cancel && page.drag.is_some_and(|d| d.touch == Some(*id)) {
-                            page.drag = None;
+                        if *phase == egui::TouchPhase::Cancel {
+                            if page.drag.is_some_and(|d| d.touch == Some(*id)) {
+                                page.drag = None;
+                            }
+                            if page.sketch.is_some_and(|s| s.touch == Some(*id)) {
+                                page.sketch = None;
+                            }
                         }
                     }
                 }
@@ -639,36 +651,25 @@ impl App {
             // This frame's primary presses and releases, in order (a slow frame can hold a whole gesture, and egui
             // keeps only the last of them): where the one being drawn was let go, where a new one was pressed, and
             // where that was let go.
-            let drawing = self.report_page.sketch.and_then(|s| s.touch);
-            let (down, at, ended, began, began_ended, touch, cancelled) = ui.input(|i| {
-                let (mut ended, mut began, mut began_ended, mut cancelled) = (None, None, None, false);
-                // The touch that began in this frame (a press by a finger comes with it, before or after).
-                let mut touch = None;
+            // (A drawing whose finger the system took back went as the frame began, `report_frame_begins`.)
+            let (down, at, ended, mut began, began_ended) = ui.input(|i| {
+                let (mut ended, mut began, mut began_ended) = (None, None, None);
                 for e in &i.events {
-                    match e {
-                        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } => match (*pressed, began) {
+                    if let egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } = e {
+                        match (*pressed, began) {
                             (true, _) => (began, began_ended) = (Some(*pos), None),
                             (false, None) => ended = ended.or(Some(*pos)),
                             (false, Some(_)) => began_ended = Some(*pos),
-                        },
-                        egui::Event::Touch { id, phase: egui::TouchPhase::Start, .. } => touch = Some(*id),
-                        // The system took the drawing finger back (no release follows): its drawing goes. Another
-                        // finger's (a palm set down) doesn't count.
-                        egui::Event::Touch { id, phase: egui::TouchPhase::Cancel, .. } => {
-                            if began.is_some() && touch == Some(*id) {
-                                began = None;
-                            } else if began.is_none() && ended.is_none() && drawing == Some(*id) {
-                                cancelled = true;
-                            }
                         }
-                        _ => {}
                     }
                 }
-                (i.pointer.primary_down(), i.pointer.interact_pos(), ended, began, began_ended, touch, cancelled)
+                (i.pointer.primary_down(), i.pointer.interact_pos(), ended, began, began_ended)
             });
-            if cancelled {
-                self.report_page.sketch = None;
+            // Pressed by a finger taken back in this same frame: nothing begins.
+            if self.report_page.finger_cancelled.is_some() && self.report_page.finger.is_none() {
+                began = None;
             }
+            let touch = self.report_page.finger;
             // Too small both ways to be meant as a size: a click, at its usual size.
             let add = |s: Sketch| if s.tiny() { Action::AddAt(kind, s.from) } else { Action::AddRect(kind, s.rect((pw, ph))) };
             if self.report_page.sketch.is_some_and(|s| s.page != (pw, ph)) {
@@ -732,6 +733,8 @@ impl App {
             self.report_page.chosen_on = Some(layout_hash(layout));
             self.report_page.reveal = on.is_some();
         }
+        // (Not by a finger the system took back in this same frame: no release would end it.)
+        let started = started.filter(|_| self.report_page.finger_cancelled.is_none() || self.report_page.finger.is_some());
         if let Some((i, resize)) = started
             && let Some(b) = layout.blocks.get(i)
         {

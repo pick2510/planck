@@ -5030,6 +5030,25 @@ fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
     h.drop_at(b);
     h.run_steps(2);
     assert_eq!(layout(&h).blocks.first().unwrap().at, before);
+    // Taken back in the very frame the move would begin: nothing moves, the keys work.
+    h.hover_at(a);
+    h.run_steps(1);
+    h.input_mut().events.extend([
+        finger(1, egui::TouchPhase::Start, a),
+        egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers },
+    ]);
+    h.step();
+    h.input_mut().events.extend([egui::Event::PointerMoved(b), finger(1, egui::TouchPhase::Cancel, b), egui::Event::PointerGone]);
+    h.step();
+    h.run_steps(1);
+    h.key_press(Key::L);
+    h.run_steps(2);
+    assert!(h.query_by_label("Report page").is_none(), "a move begun in its finger's cancelling frame stayed");
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(3);
+    h.drop_at(b);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.first().unwrap().at, before);
     press(&mut h);
     h.input_mut().events.extend([
         finger(1, egui::TouchPhase::End, b),
