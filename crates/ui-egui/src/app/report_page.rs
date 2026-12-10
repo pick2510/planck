@@ -61,6 +61,8 @@ pub(super) struct ReportPage {
     /// A menu or list was open as the frame began: a press now closes it (the pane, drawn before the page, may
     /// have closed it already), it draws nothing.
     menu_was_open: bool,
+    /// The finger down first (the one that moves the pointer), while it is.
+    finger: Option<egui::TouchId>,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
     text: Option<(usize, String)>,
@@ -119,6 +121,8 @@ struct Drag {
     to: [f32; 4],
     /// The layout it began on: let go on another (a template come meanwhile), it is dropped.
     layout: u64,
+    /// The finger moving it, if one is: taken back by the system (no release follows), it is dropped.
+    touch: Option<egui::TouchId>,
 }
 
 /// A layout's identity, to tell whether it was replaced.
@@ -462,9 +466,28 @@ impl App {
         }
     }
 
-    /// Notes, before the frame draws anything, whether a menu or list is open.
-    pub(super) fn report_menu_was_open(&mut self, ctx: &egui::Context) {
+    /// Before the frame draws anything: notes whether a menu or list is open, and follows the fingers. A block
+    /// being moved by a finger the system takes back (no release follows) stays where it was.
+    pub(super) fn report_frame_begins(&mut self, ctx: &egui::Context) {
         self.report_page.menu_was_open = egui::Popup::is_any_open(ctx);
+        ctx.input(|i| {
+            for e in &i.events {
+                let egui::Event::Touch { id, phase, .. } = e else { continue };
+                let page = &mut self.report_page;
+                match phase {
+                    egui::TouchPhase::Start => page.finger = page.finger.or(Some(*id)),
+                    egui::TouchPhase::Move => {}
+                    egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                        if page.finger == Some(*id) {
+                            page.finger = None;
+                        }
+                        if *phase == egui::TouchPhase::Cancel && page.drag.is_some_and(|d| d.touch == Some(*id)) {
+                            page.drag = None;
+                        }
+                    }
+                }
+            }
+        });
     }
 
     /// The pointer is busy on the Report tab: a block being moved, resized or drawn on the page.
@@ -715,7 +738,8 @@ impl App {
             self.report_page.reveal |= self.report_page.selected != Some(i);
             self.report_page.selected = Some(i);
             self.report_page.chosen_on = Some(layout_hash(layout));
-            self.report_page.drag = Some(Drag { block: i, resize, from: b.at, to: b.at, layout: layout_hash(layout) });
+            let touch = self.report_page.finger;
+            self.report_page.drag = Some(Drag { block: i, resize, from: b.at, to: b.at, layout: layout_hash(layout), touch });
         }
         if let Some(d) = &mut self.report_page.drag {
             if response.dragged()

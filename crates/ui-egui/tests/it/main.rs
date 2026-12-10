@@ -4983,6 +4983,65 @@ fn a_block_slot_held_still_opens_its_flyout_and_chooses_nothing() {
 }
 
 #[test]
+fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
+    let dir = temp_dir("move-cancel");
+    let file = dir.join("a.jpg");
+    std::fs::rename(radiometric(&dir), &file).unwrap();
+    let mut h = report_harness(&file);
+    let modifiers = egui::Modifiers::NONE;
+    let finger = |id: u64, phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos, force: None };
+    let before = layout(&h).blocks.first().unwrap().at;
+    let a = on_page(&h, [before[0] + 5.0, before[1] + 5.0]);
+    let b = on_page(&h, [before[0] + 15.0, before[1] + 25.0]);
+    // A finger presses on the first block (the title) and moves it (Select).
+    let press = |h: &mut Harness<'_, App>| {
+        h.hover_at(a);
+        h.run_steps(1);
+        h.input_mut().events.extend([
+            finger(1, egui::TouchPhase::Start, a),
+            egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        ]);
+        h.step();
+        for i in 1..=4 {
+            h.hover_at(a + (b - a) * (i as f32 / 4.0));
+            h.run_steps(1);
+        }
+    };
+    press(&mut h);
+    // Another finger (a palm) taken back: still moving, the keys wait.
+    h.input_mut().events.extend([finger(2, egui::TouchPhase::Start, b), finger(2, egui::TouchPhase::Cancel, b)]);
+    h.step();
+    h.run_steps(1);
+    h.key_press(Key::L);
+    h.run_steps(2);
+    assert!(h.query_by_label("Report page").is_some(), "another finger's cancel let go of the move");
+    // The moving finger taken back: the block stays where it was, a tool's letter works again.
+    h.input_mut().events.extend([finger(1, egui::TouchPhase::Cancel, b), egui::Event::PointerGone]);
+    h.step();
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.first().unwrap().at, before);
+    h.key_press(Key::L);
+    h.run_steps(2);
+    assert!(h.query_by_label("Report page").is_none(), "the keys still wait after the move's finger was taken back");
+    // A finger let go as usual still moves it. (egui starts no drag after a cancel until a release, which the next
+    // touch brings; a late release doesn't move the block either.)
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(3);
+    h.drop_at(b);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.first().unwrap().at, before);
+    press(&mut h);
+    h.input_mut().events.extend([
+        finger(1, egui::TouchPhase::End, b),
+        egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers },
+    ]);
+    h.step();
+    h.run_steps(2);
+    let now = layout(&h).blocks.first().unwrap().at;
+    assert!(close_mm(now, [before[0] + 10.0, before[1] + 20.0, before[2], before[3]]), "{before:?} → {now:?}");
+}
+
+#[test]
 fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and_keeps_its_slot() {
     use planck_engine::report::{Kind, Orientation, Paper};
     let dir = temp_dir("sketch-more");
