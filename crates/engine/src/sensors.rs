@@ -226,7 +226,7 @@ impl Session {
             msg += &format!(", outside air {e} °C");
         }
         if outside.is_none() && had_outside {
-            msg += "; the outside air given before is removed (the log gives none here)";
+            msg += "; the outside air given before is removed";
         }
         Ok(msg + &note)
     }

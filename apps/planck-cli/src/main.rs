@@ -1365,7 +1365,7 @@ fn load_with(path: &Path, params: &Params, strict: bool) -> Result<Session, Stri
     if let Some(p) = &params.saved.project {
         // A sensor log the project names that doesn't load: said, and the files open without it.
         let note = s.use_project(p)?;
-        if let Some(why) = note.strip_prefix("; ").filter(|n| n.contains("not loaded")) {
+        if let Some(why) = note.strip_prefix("; ").filter(|n| n.starts_with("the project's sensor log not loaded: ")) {
             eprintln!("warning: {why}");
         }
     }

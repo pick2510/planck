@@ -234,8 +234,10 @@ fn text(data: &[u8]) -> Result<std::borrow::Cow<'_, str>, String> {
     if data.len() > MAX_LEN {
         return Err(format!("the log is larger than {} MiB", MAX_LEN >> 20));
     }
+    // The byte order mark goes in either case (a UTF-8 file with a stray Latin-1 byte keeps its first header).
+    let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     Ok(match std::str::from_utf8(data) {
-        Ok(text) => std::borrow::Cow::Borrowed(text.strip_prefix('\u{feff}').unwrap_or(text)),
+        Ok(text) => std::borrow::Cow::Borrowed(text),
         Err(_) => std::borrow::Cow::Owned(data.iter().map(|&b| char::from(b)).collect()),
     })
 }

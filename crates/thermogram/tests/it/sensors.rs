@@ -118,6 +118,9 @@ fn loggers_layouts_read_alike() {
         .collect();
     let cols = Columns { air: Column::Named("Room °C".into()), ..columns() };
     assert_eq!(read(&latin, &cols).unwrap(), want);
+    // With a UTF-8 byte order mark before it: the first header is still found by its name.
+    let marked = [b"\xef\xbb\xbf".as_slice(), &latin].concat();
+    assert_eq!(read(&marked, &cols).unwrap(), want);
     let quoted = String::from_utf8(log(',', 10, iso, false))
         .unwrap()
         .lines()
