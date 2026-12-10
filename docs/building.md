@@ -157,7 +157,8 @@ temperature gives each thermogram its climate at its capture time: **Load sensor
 `climate.loadLog` with `path` and the columns (`time`, `air`, `humidity`, and `outside` if the log has it), each the
 text of its header or its number from 1. In the viewer, a window shows the log's first line to choose them from,
 guessing them from its words (the outside air only where a header names it); a column chosen whose header names it
-alone in ASCII is given by that header, so a log whose columns moved before it was read is refused rather than read wrong.
+alone in ASCII is given by that header, and the file's first line is checked again before it is read, so a log
+whose columns moved meanwhile is refused rather than read wrong.
 
 - **The log.** UTF-8 text, or else (a file not UTF-8 throughout) Latin-1, as older Windows programs write `°C`. One
   reading per line, its fields separated by `;`, a tab or `,` (the first line decides: a line before the header

@@ -243,11 +243,27 @@ impl App {
             }
             #[cfg(not(target_arch = "wasm32"))]
             (None, Some(path)) => {
-                self.run_on_path("climate.loadLog", path, params);
+                // Read again as the window read it: a file whose first line changed since (columns moved, while a
+                // logger or a sync wrote it) is picked again, not read with numbers meant for other columns.
+                let still = first_line_still(path, &d.first_line);
+                if let Err(e) = &still {
+                    self.session.status = format!("error: {e}");
+                } else if still == Ok(true) {
+                    self.run_on_path("climate.loadLog", path, params);
+                } else {
+                    self.session.status = format!("error: {}: its first line changed since its columns were chosen; load it again", d.name);
+                }
             }
             _ => {}
         }
     }
+}
+
+/// The file at `path` still has the first line `first`, as the window read it; why not, where it can't be read.
+#[cfg(not(target_arch = "wasm32"))]
+fn first_line_still(path: &std::path::Path, first: &[String]) -> Result<bool, String> {
+    let bytes = read_start(path)?;
+    Ok(planck_thermogram::sensors::first_line(&bytes).is_ok_and(|f| f == first))
 }
 
 /// The start of the file at `path`, enough for its first line.
@@ -294,5 +310,31 @@ mod tests {
         assert_eq!(d.column(0), json!(1));
         let d = dialog(&["Time", "T", "t"]);
         assert_eq!(d.column(1), json!(2));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_log_whose_columns_moved_since_they_were_chosen_is_not_loaded_by_their_numbers() {
+        let path = std::env::temp_dir().join(format!("planck-sensor-log-moved-{}.csv", std::process::id()));
+        std::fs::write(
+            &path,
+            "Time;Temp °C;RH
+2020-03-17T21:00:00;20;50
+",
+        )
+        .unwrap();
+        let first = planck_thermogram::sensors::first_line(&read_start(&path).unwrap()).unwrap();
+        assert_eq!(first_line_still(&path, &first), Ok(true));
+        std::fs::write(
+            &path,
+            "Time;RH;Temp °C
+2020-03-17T21:00:00;50;20
+",
+        )
+        .unwrap();
+        assert_eq!(first_line_still(&path, &first), Ok(false));
+        // Gone meanwhile: said as such, not as a first line changed.
+        std::fs::remove_file(&path).unwrap();
+        assert!(first_line_still(&path, &first).is_err());
     }
 }
