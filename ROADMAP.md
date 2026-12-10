@@ -22,24 +22,27 @@ that isn't available, or experimental validation.
   is checked against is in [docs/validation.md](docs/validation.md). No camera model is physically validated.
 - **Views:** thermal, the visible photo, and the photo with the thermal image inset, with automatic parallax
   correction, fine-tuning by hand and the photo's edges blended in; the hottest and coldest pixels marked.
-- **Measurements:** spots, boxes, ellipses, polygons, lines and polylines added, moved and renamed; regions found by
-  temperature (a magic wand, hot and cold spots); each region's statistics and histogram; temperature differences
+- **Measurements:** spots, boxes, ellipses, polygons, lines and polylines drawn with the tool pane's tools, moved
+  and renamed; regions found by temperature (a magic wand, hot and cold spots); each region's statistics and histogram; temperature differences
   between measurements; custom formulas over them; alarm thresholds; each measurement's length or area on the object;
   temperature profiles along lines and polylines, saved as CSV or PNG.
 - **Local parameters:** a measurement read with its own emissivity, reflected temperature and distance; regions
   masked with their own parameters; an emissivity image, one emissivity per pixel; where each reading's parameters
   come from.
-- **Building physics:** the inside climate given by hand, its dew point and each pixel's surface humidity.
+- **Building physics:** the inside climate and the outside air given by hand; the dew point, each pixel's surface
+  humidity and temperature factor fRsi; the surfaces at risk of mould or condensation; alarms on fRsi or the
+  difference to the inside air; a colour range fitted to the climate.
 - **Saved analyses:** measurements, measurement parameters, colour scale and photo alignment kept in a sidecar
   beside the thermogram, which itself is never written, and applied when it opens again; or several thermograms'
   analyses kept together in a project.
 - **Report pages:** a page of the thermal image, the photo or the overlay, the colour bar, the measurements, plots,
-  parameters, provenance and notes, laid out in the viewer on any paper (or fitted to its blocks), saved as PNG,
-  JPEG or PDF; layouts kept with the analysis and as templates.
+  parameters, the source and notes, laid out on the viewer's Report tab on any paper (or fitted to its blocks), its
+  blocks drawn on the page from the tool pane, saved as PNG, JPEG or PDF; layouts kept with the analysis and as
+  templates.
 - **Folders:** a strip of the folder's thermograms as thumbnails, to browse them.
 - **Export:** the view as PNG or JPEG, the temperatures as single-band TIFF, 16-bit PNG or CSV, their uncertainty
-  map as TIFF, the surface humidity as TIFF or CSV, the measurements' statistics as CSV or JSON, and the report page
-  as PNG or JPEG.
+  map as TIFF, the surface humidity and fRsi as TIFF or CSV, the measurements' statistics as CSV or JSON, and the
+  report page as PNG, JPEG or PDF.
 - **Colour scale:** palettes, and the range set on the ribbon or by dragging the inspector's colour bar; isotherms,
   transparency below and above limits, and discrete colours.
 - **Copy and paste:** measurements, measurement parameters and the range copied from one image to another; readings
@@ -224,13 +227,13 @@ individual thermograms.
 
 ### Building diagnostics
 
-- [ ] Dew-point temperature calculations
-- [ ] Surface relative humidity maps
-- [ ] Condensation risk maps
-- [ ] Insulation alarms
-- [ ] Surface temperature factor (fRsi) maps
-- [ ] Configurable building diagnostic thresholds
-- [ ] Automatic standardised temperature scaling
+- [x] Dew-point temperature calculations
+- [x] Surface relative humidity maps
+- [x] Condensation risk maps
+- [x] Insulation alarms
+- [x] Surface temperature factor (fRsi) maps
+- [x] Configurable building diagnostic thresholds
+- [x] Automatic standardised temperature scaling
 - [ ] Integration of data from external environmental sensors
 
 ### Comparative image analysis
@@ -392,7 +395,7 @@ temperature datasets.
 **Objective:** professional thermographic surveys and scientific documentation.
 
 - [x] Report pages laid out from the thermal image, the photo, the colour bar, the measurements' table, profiles and
-  notes, exported as one picture (the engine, `planck-cli report`, MCP and the viewer's report window)
+  notes, exported as one picture (the engine, `planck-cli report`, MCP and the viewer's Report tab)
 - [x] PDF reports (text as text in the embedded fonts, shapes as vectors, pictures at their own resolution)
 - [x] Custom report templates (template files, and a default layout kept in the viewer's settings)
 - [x] Automatic measurement tables
