@@ -438,3 +438,29 @@ fn a_file_larger_than_a_log_is_refused_before_it_is_read() {
     // The reader's refusal (in bytes), not the parser's after reading it all (in MiB).
     assert!(e.contains(&format!("larger than {} bytes", planck_thermogram::sensors::MAX_LEN)), "{e}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_project_log_reached_through_a_link_is_put_away_after_the_link_moves() {
+    let dir = temp_dir("sensors-project-link");
+    // `link/..` is `a`, then `b`: the log's path names another folder once the link moves.
+    for d in ["a/sub", "a/logs", "b/sub", "b/logs"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    for d in ["a/logs", "b/logs"] {
+        std::fs::write(dir.join(d).join("logger.csv"), log_text()).unwrap();
+    }
+    std::os::unix::fs::symlink(dir.join("a/sub"), dir.join("link")).unwrap();
+    let shot_path = shot(&dir, "a.jpg", 0);
+    let mut s = Session::default();
+    s.open(&shot_path, true).unwrap();
+    s.run("project.new", &json!({ "path": dir.join("survey.planck-project.json"), "files": [shot_path] })).unwrap();
+    let mut p = columns();
+    p["path"] = json!(dir.join("link/../logs/logger.csv"));
+    let msg = s.run("climate.loadLog", &p).unwrap();
+    assert!(msg.contains("saved in the project"), "{msg}");
+    std::fs::remove_file(dir.join("link")).unwrap();
+    std::os::unix::fs::symlink(dir.join("b/sub"), dir.join("link")).unwrap();
+    let msg = s.run("project.close", &Value::Null).unwrap();
+    assert!(msg.contains("put away with the project") && s.sensor_log_info().is_none(), "{msg}");
+}

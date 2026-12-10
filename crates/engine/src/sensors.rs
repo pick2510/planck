@@ -33,6 +33,9 @@ pub struct LogSettings {
 pub(crate) struct SensorLog {
     pub name: String,
     pub path: Option<PathBuf>,
+    /// `path` as a project names it, worked out once as it is loaded: the log a project names is known by it, even
+    /// after the links on its way change.
+    pub key: Option<PathBuf>,
     pub settings: LogSettings,
     pub log: Arc<Log>,
 }
@@ -132,6 +135,7 @@ impl Session {
         let msg = self.load_log(&crate::file_name(path), &data, settings, apply)?;
         if let Some(l) = self.sensor_log.as_mut() {
             l.path = Some(path.to_path_buf());
+            l.key = Some(crate::project::key(path));
         }
         Ok(msg + &self.remember_log_in_project())
     }
@@ -145,7 +149,7 @@ impl Session {
 
     fn load_log(&mut self, name: &str, data: &[u8], settings: LogSettings, apply: bool) -> Result<String, String> {
         let log = sensors::read(data, &settings.columns).map_err(|e| format!("{name}: {e}"))?;
-        self.sensor_log = Some(SensorLog { name: name.to_owned(), path: None, settings, log: Arc::new(log) });
+        self.sensor_log = Some(SensorLog { name: name.to_owned(), path: None, key: None, settings, log: Arc::new(log) });
         let info = self.sensor_log_info().ok_or("no sensor log is loaded")?;
         let gaps = match info.gaps {
             0 => String::new(),
@@ -254,10 +258,11 @@ impl Session {
         }
     }
 
-    /// The sensor log's file and settings, for a project to remember (`None` for one not read from a file).
+    /// The sensor log's file as a project names it, and its settings, for a project to remember (`None` for one not
+    /// read from a file).
     pub(crate) fn sensor_log_source(&self) -> Option<(PathBuf, LogSettings)> {
         let l = self.sensor_log.as_ref()?;
-        Some((l.path.clone()?, l.settings.clone()))
+        Some((l.key.clone()?, l.settings.clone()))
     }
 }
 

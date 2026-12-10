@@ -301,7 +301,6 @@ impl Session {
     /// project can't write so that it reads back the same.
     fn log_for_project(&self) -> Result<Option<Sensors>, String> {
         let Some((path, settings)) = self.sensor_log_source() else { return Ok(None) };
-        let path = key(&path);
         if path.to_str().is_none_or(|s| s.contains('\0')) {
             return Err(format!("the sensor log {} has a name a project can't hold (not UTF-8 text, or with a NUL)", short(file_name(&path))));
         }
