@@ -266,7 +266,9 @@ impl App {
             ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, t.border));
             let disabled = self.reason("report.set");
             for (k, group) in BLOCK_GROUPS.iter().enumerate() {
-                let shown = self.slots.blocks.get(k).copied().unwrap_or(Kind::Title);
+                // The group's tool while it is chosen, else its kind last chosen or added.
+                let tool = self.report_page.tool.filter(|t| group.contains(t));
+                let shown = tool.unwrap_or_else(|| self.slots.blocks.get(k).copied().unwrap_or(Kind::Title));
                 let name = format!("{} block tool", kind_label(shown));
                 let more = if group.len() > 1 { " · right-click or hold for the others" } else { "" };
                 let hint = format!("{}: drag on the page to draw it, or click there for its usual size{more}", kind_label(shown));
@@ -449,7 +451,8 @@ impl App {
     /// After the frame: with the button let go, a block being drawn is over (on the page, it was added), and the
     /// next press may draw again.
     pub(super) fn report_sketch_end(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.pointer.primary_released() || !i.pointer.primary_down()) {
+        // (Let go and pressed again in one frame: the new press's drawing stays.)
+        if ctx.input(|i| !i.pointer.primary_down()) {
             self.report_page.sketch = None;
         }
     }
@@ -600,9 +603,16 @@ impl App {
             // From the primary button's press on the page to its release, whatever egui makes of it (a click, a
             // drag, a drag ended by another button): what was drawn decides, in millimetres, so a short drag on a
             // page shown small still draws.
-            let (pressed, released, down, at, origin) = ui.input(|i| {
+            let (pressed, released, down, at, origin, let_go_at) = ui.input(|i| {
                 let p = &i.pointer;
-                (p.primary_pressed(), p.primary_released(), p.primary_down(), p.interact_pos(), p.press_origin())
+                // Pressed (and let go) within the frame, egui has forgotten where it was pressed: the events say.
+                let primary = |down: bool| {
+                    i.events.iter().rev().find_map(|e| match e {
+                        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } if *pressed == down => Some(*pos),
+                        _ => None,
+                    })
+                };
+                (p.primary_pressed(), p.primary_released(), p.primary_down(), p.interact_pos(), p.press_origin().or(primary(true)), primary(false))
             });
             // Too small both ways to be meant as a size: a click, at its usual size.
             let add = |s: Sketch| if s.tiny() { Action::AddAt(kind, s.from) } else { Action::AddRect(kind, s.rect((pw, ph))) };
@@ -630,7 +640,7 @@ impl App {
                 && !egui::Popup::is_any_open(ui.ctx())
                 && let Some(p) = origin.or(at)
             {
-                let s = Sketch { from: to_mm(p), to: to_mm(at.unwrap_or(p)), on: shown, page: (pw, ph) };
+                let s = Sketch { from: to_mm(p), to: to_mm(let_go_at.or(at).unwrap_or(p)), on: shown, page: (pw, ph) };
                 if down {
                     self.report_page.sketch = Some(s);
                 } else {
@@ -1053,10 +1063,8 @@ impl App {
                 };
                 layout.blocks.push(b);
                 if self.run("report.set", &json!({ "layout": layout.to_json() })) {
-                    // The pane's slot for its group shows it now, unless that group's tool is chosen (its slot
-                    // keeps showing it, pressed).
-                    let tool_here = |g: &&[Kind]| self.report_page.tool.is_some_and(|t| g.contains(&t));
-                    if let Some(g) = BLOCK_GROUPS.iter().position(|g| g.contains(&k) && !tool_here(g))
+                    // The pane's slot for its group shows it now (while that group's tool is chosen, once it isn't).
+                    if let Some(g) = BLOCK_GROUPS.iter().position(|g| g.contains(&k))
                         && let Some(slot) = self.slots.blocks.get_mut(g)
                     {
                         *slot = k;

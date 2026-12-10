@@ -5031,9 +5031,15 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
         h.query_by_role_and_label(Role::Button, "Title block tool")
             .is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
     );
+    // Back to Select, the slot shows the kind last added.
+    h.get_by_role_and_label(Role::Button, "Select tool").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Notes block tool").is_some());
+    h.get_by_role_and_label(Role::Button, "Thermal image block tool").click();
+    h.run_steps(2);
     // Pressed and let go in one frame (a quick tap): placed at its usual size there.
     let count = layout(&h).blocks.len();
-    let tap = on_page(&h, [30.0, 150.0]);
+    let tap = on_page(&h, [30.0, 100.0]);
     h.hover_at(tap);
     h.run_steps(1);
     h.input_mut().events.extend([
@@ -5044,7 +5050,7 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
     h.run_steps(2);
     assert_eq!(layout(&h).blocks.len(), count + 1);
     let at = layout(&h).blocks.last().unwrap().at;
-    assert!((at[0] - 30.0).abs() <= 0.6 && (at[1] - 150.0).abs() <= 0.6, "{at:?}");
+    assert!((at[0] - 30.0).abs() <= 0.6 && (at[1] - 100.0).abs() <= 0.6, "{at:?}");
     // On a page shown small, a drag within a click's few points still draws, by its millimetres.
     let mut l = layout(&h);
     (l.paper, l.orientation) = (Paper::Custom { width: 1000.0, height: 1000.0 }, Orientation::Portrait);
@@ -5067,6 +5073,40 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
     h.run_steps(2);
     let at = layout(&h).blocks.last().unwrap().at;
     assert!(close_mm(at, [100.0, 100.0, (4.0 / per_mm / 0.5).round() * 0.5, 5.0]), "{at:?} at {per_mm} pt/mm");
+    // The same, pressed, moved and let go within one frame.
+    let from = on_page(&h, [100.0, 300.0]);
+    let to = from + egui::vec2(4.0, 0.0);
+    h.hover_at(from);
+    h.run_steps(1);
+    h.input_mut().events.extend([
+        egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        egui::Event::PointerMoved(to),
+        egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers },
+    ]);
+    h.step();
+    h.run_steps(2);
+    let at = layout(&h).blocks.last().unwrap().at;
+    assert!(close_mm(at, [100.0, 300.0, (4.0 / per_mm / 0.5).round() * 0.5, 5.0]), "{at:?} at {per_mm} pt/mm");
+    // Let go and pressed again in one frame: the new press draws.
+    let count = layout(&h).blocks.len();
+    let (a, b, c) = (on_page(&h, [100.0, 500.0]), on_page(&h, [200.0, 600.0]), on_page(&h, [300.0, 700.0]));
+    press_and_move(&mut h, a, b);
+    h.input_mut().events.extend([
+        egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers },
+        egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: true, modifiers },
+    ]);
+    h.step();
+    h.run_steps(1);
+    assert_eq!(layout(&h).blocks.len(), count + 1);
+    for i in 1..=4 {
+        h.hover_at(b + (c - b) * (i as f32 / 4.0));
+        h.run_steps(1);
+    }
+    h.drop_at(c);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), count + 2);
+    let at = layout(&h).blocks.last().unwrap().at;
+    assert!(close_mm(at, [200.0, 600.0, 100.0, 100.0]), "{at:?}");
 }
 
 #[test]
