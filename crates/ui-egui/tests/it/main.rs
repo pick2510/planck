@@ -5111,6 +5111,37 @@ fn a_block_tool_draws_with_the_primary_button_alone_on_the_paper_it_began_on_and
     assert_eq!(layout(&h).blocks.len(), count + 2);
     let at = layout(&h).blocks.last().unwrap().at;
     assert!(close_mm(at, [250.0, 650.0, 100.0, 100.0]), "{at:?}");
+    // A touch taken back by the system (no release follows): the drawing goes, a tool's letter works again.
+    let modifiers = egui::Modifiers::NONE;
+    press_and_move(&mut h, a, b);
+    h.input_mut().events.extend([
+        egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase: egui::TouchPhase::Cancel, pos: b, force: None },
+        egui::Event::PointerGone,
+    ]);
+    h.step();
+    h.run_steps(1);
+    h.key_press(Key::L);
+    h.run_steps(2);
+    assert!(h.query_by_label("Report page").is_none());
+    h.drop_at(b);
+    h.run_steps(2);
+    assert_eq!(layout(&h).blocks.len(), count + 2);
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(3);
+    // A tap closing a slot's list, pressed and let go in one frame: it closes the list, nothing added.
+    h.get_by_role_and_label(Role::Button, "Thermal image block tool").click_secondary();
+    h.run_steps(3);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    let tap = on_page(&h, [400.0, 400.0]);
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(tap),
+        egui::Event::PointerButton { pos: tap, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        egui::Event::PointerButton { pos: tap, button: egui::PointerButton::Primary, pressed: false, modifiers },
+    ]);
+    h.step();
+    h.run_steps(2);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(layout(&h).blocks.len(), count + 2);
     // Pressed off the page, moved onto it and let go, in one frame: nothing drawn.
     let page = h.get_by_label("Report page").rect();
     let (off, on) = (page.left_top() - egui::vec2(20.0, -40.0), on_page(&h, [100.0, 100.0]));

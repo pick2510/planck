@@ -58,6 +58,9 @@ pub(super) struct ReportPage {
     /// the page), with the file and analysis it was begun on. (Let go of, by Esc or another file, the same press
     /// draws nothing more: one is begun only in the frame the button goes down.)
     sketch: Option<Sketch>,
+    /// A menu or list was open at the end of the last frame: a press now closes it (the pane, drawn before the
+    /// page, may have closed it already), it draws nothing.
+    menu_was_open: bool,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
     text: Option<(usize, String)>,
@@ -455,6 +458,7 @@ impl App {
         if ctx.input(|i| !i.pointer.primary_down()) {
             self.report_page.sketch = None;
         }
+        self.report_page.menu_was_open = egui::Popup::is_any_open(ctx);
     }
 
     /// The pointer is busy on the Report tab: a block being moved, resized or drawn on the page.
@@ -606,19 +610,25 @@ impl App {
             // This frame's primary presses and releases, in order (a slow frame can hold a whole gesture, and egui
             // keeps only the last of them): where the one being drawn was let go, where a new one was pressed, and
             // where that was let go.
-            let (down, at, ended, began, began_ended) = ui.input(|i| {
-                let (mut ended, mut began, mut began_ended) = (None, None, None);
+            let (down, at, ended, began, began_ended, cancelled) = ui.input(|i| {
+                let (mut ended, mut began, mut began_ended, mut cancelled) = (None, None, None, false);
                 for e in &i.events {
-                    if let egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } = e {
-                        match (*pressed, began) {
+                    match e {
+                        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } => match (*pressed, began) {
                             (true, _) => (began, began_ended) = (Some(*pos), None),
                             (false, None) => ended = ended.or(Some(*pos)),
                             (false, Some(_)) => began_ended = Some(*pos),
-                        }
+                        },
+                        // A touch the system took back (no release follows): its drawing goes.
+                        egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. } => (cancelled, began) = (true, None),
+                        _ => {}
                     }
                 }
-                (i.pointer.primary_down(), i.pointer.interact_pos(), ended, began, began_ended)
+                (i.pointer.primary_down(), i.pointer.interact_pos(), ended, began, began_ended, cancelled)
             });
+            if cancelled && ended.is_none() {
+                self.report_page.sketch = None;
+            }
             // Too small both ways to be meant as a size: a click, at its usual size.
             let add = |s: Sketch| if s.tiny() { Action::AddAt(kind, s.from) } else { Action::AddRect(kind, s.rect((pw, ph))) };
             if self.report_page.sketch.is_some_and(|s| s.page != (pw, ph)) {
@@ -642,6 +652,7 @@ impl App {
             if let Some(p) = began
                 && rect.contains(p)
                 && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+                && !self.report_page.menu_was_open
                 && !egui::Popup::is_any_open(ui.ctx())
             {
                 let to = began_ended.or(at.filter(|_| down)).unwrap_or(p);
