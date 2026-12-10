@@ -5090,7 +5090,12 @@ fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
     let (pw, ph) = original.size_mm();
     let bare = (0..20)
         .flat_map(|i| (0..20).map(move |j| [pw * (i as f32 + 0.5) / 20.0, ph * (j as f32 + 0.5) / 20.0]))
-        .find(|&[x, y]| original.blocks.iter().all(|b| !(x >= b.at[0] - 2.0 && x <= b.at[0] + b.at[2] + 2.0 && y >= b.at[1] - 2.0 && y <= b.at[1] + b.at[3] + 2.0)))
+        .find(|&[x, y]| {
+            original
+                .blocks
+                .iter()
+                .all(|b| !(x >= b.at[0] - 2.0 && x <= b.at[0] + b.at[2] + 2.0 && y >= b.at[1] - 2.0 && y <= b.at[1] + b.at[3] + 2.0))
+        })
         .expect("bare paper");
     let bare = on_page(&h, bare);
     press(&mut h, 6, bare, bare + egui::vec2(40.0, 40.0));
