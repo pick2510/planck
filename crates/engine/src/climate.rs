@@ -39,6 +39,8 @@ impl Session {
         };
         (doc.climate, doc.outside_c, doc.climate_from) = (Some(c), outside, None);
         self.invalidate();
+        // Called directly (not as a command): a range following the climate follows it here too.
+        self.follow_climate();
         let mut msg = format!("Inside air {air_c} °C and {humidity_pct} %: {}", dew_point_text(&c));
         if let Some(e) = outside {
             msg += &format!(", outside air {e} °C");

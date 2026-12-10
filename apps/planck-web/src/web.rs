@@ -189,7 +189,9 @@ impl eframe::App for WebApp {
         match one {
             Some((One::Emissivity, name, bytes)) => self.app.import_emissivity(&name, &bytes),
             Some((One::Template, name, bytes)) => self.app.load_report_template(&name, &bytes),
-            Some((One::SensorLog, name, bytes)) => self.app.sensor_log_picked(&name, bytes),
+            Some((One::SensorLog, name, bytes)) => {
+                self.app.sensor_log_picked(&name, bytes);
+            }
             None => {}
         }
         if !problems.is_empty() {

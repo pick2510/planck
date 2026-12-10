@@ -268,6 +268,11 @@ fn the_range_following_the_climate_follows_the_log_from_file_to_file() {
     let second = s.view().range;
     assert_ne!(first, second);
     assert_eq!(Some(second), s.climate_span());
+    // Taken as the file opened, range and all: nothing to save.
+    assert!(!s.unsaved());
+    // So with the climate set directly, not as a command.
+    s.set_climate(18.0, 45.0, Some(Some(-2.0))).unwrap();
+    assert_eq!(Some(s.view().range), s.climate_span());
 }
 
 #[test]
@@ -301,6 +306,11 @@ fn a_project_remembers_its_sensor_log_and_loads_it_again() {
     // Loaded again: named again.
     let msg = load(&mut t, &dir, json!({})).unwrap();
     assert!(msg.contains("saved in the project"), "{msg}");
+    // A file from elsewhere opened: the project is left, and its log with it.
+    let outside = shot(&temp_dir("sensors-project-elsewhere"), "c.jpg", 0);
+    let msg = t.open(&outside, true).unwrap();
+    assert!(msg.contains("put away with the project"), "{msg}");
+    assert!(t.project().is_none() && t.sensor_log_info().is_none() && t.climate().is_none());
 
     // A project naming a log that is gone still opens, and says so.
     std::fs::remove_file(dir.join("logger.csv")).unwrap();
@@ -311,6 +321,10 @@ fn a_project_remembers_its_sensor_log_and_loads_it_again() {
     let msg = u.run("project.open", &json!({ "path": project })).unwrap();
     assert!(msg.contains("sensor log not loaded"), "{msg}");
     assert!(u.sensor_log_info().is_none(), "no other log in its place");
+    // Saved while its log is missing: the project still names it, for when it's back.
+    u.run("analysis.save", &Value::Null).unwrap();
+    let kept: Value = serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+    assert_eq!(kept["sensors"]["path"], "logger.csv");
     // The first file's analysis was saved into the project with its climate; the second has none to take.
     assert_eq!(u.climate_from(), Some("the sensor log logger.csv"));
     u.open(&b, true).unwrap();
@@ -325,7 +339,8 @@ fn a_project_remembers_its_sensor_log_and_loads_it_again() {
     load(&mut v, &dir, json!({})).unwrap();
     v.run("climate.removeLog", &Value::Null).unwrap();
     load(&mut v, &dir, json!({})).unwrap();
-    v.run("project.close", &Value::Null).unwrap();
+    let msg = v.run("project.close", &Value::Null).unwrap();
+    assert!(msg.contains("put away with the project") && v.sensor_log_info().is_none(), "{msg}");
     let mut w = Session::default();
     load(&mut w, &dir, json!({})).unwrap();
     // `other` names the log (loaded while it was open); `survey`'s entry is replaced below by one naming none.
@@ -341,4 +356,27 @@ fn a_project_remembers_its_sensor_log_and_loads_it_again() {
         std::fs::write(&project, v.to_string()).unwrap();
         assert!(Session::default().run("project.open", &json!({ "path": project })).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_humidity_below_a_hundredth_is_kept_not_rounded_away() {
+    let dir = temp_dir("sensors-dry");
+    let a = shot(&dir, "a.jpg", 0);
+    let dry: String = log_text()
+        .lines()
+        .enumerate()
+        .map(|(i, l)| {
+            let f: Vec<&str> = l.split(';').collect();
+            if i == 0 { format!("{l}\n") } else { format!("{};{};0,004;{}\n", f[0], f[1], f[3]) }
+        })
+        .collect();
+    let path = dir.join("dry.csv");
+    std::fs::write(&path, dry).unwrap();
+    let mut s = Session::default();
+    let mut p = columns();
+    p["path"] = json!(path);
+    s.run("climate.loadLog", &p).unwrap();
+    s.open(&a, true).unwrap();
+    let h = s.climate().unwrap().humidity_pct;
+    assert!(h > 0.0 && h < 0.01, "{h}");
 }

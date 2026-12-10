@@ -458,6 +458,8 @@ pub struct Session {
     project: Option<project::Project>,
     /// The sensor log a file without a climate takes its climate from (`sensors.rs`).
     sensor_log: Option<sensors::SensorLog>,
+    /// A project left by opening a file it doesn't list: what became of its sensor log, said as that file opens.
+    left_project_note: String,
     /// The open file's analysis in the project couldn't be applied (why): a plain save keeps it. Apart from the
     /// sidecar's state, so applying or saving a sidecar doesn't clear it.
     project_refused: Option<(PathBuf, String)>,
@@ -518,6 +520,7 @@ impl Session {
             read_sidecars: true,
             project: None,
             sensor_log: None,
+            left_project_note: String::new(),
             project_refused: None,
             read_guard: None,
             next_open: None,
@@ -863,7 +866,9 @@ impl Session {
             // As the project names it (`.` and `..` left out), so it is found among the files listed.
             Some(p) if let Some(e) = p.entry(&path) => (e.path.clone(), p.paths()),
             Some(_) => {
-                self.project = None;
+                if let Some(p) = self.project.take() {
+                    self.left_project_note = self.put_away_project_log(&p);
+                }
                 (path, folder)
             }
             None => (path, folder),
@@ -908,6 +913,7 @@ impl Session {
         }
         // A file without a climate of its own takes the sensor log's; the log can give it again, so it doesn't
         // count as a change to save.
+        applied += &std::mem::take(&mut self.left_project_note);
         let from_log = self.climate_from_log_on_open();
         if !from_log.is_empty() {
             applied += &from_log;

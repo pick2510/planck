@@ -45,13 +45,27 @@ impl LogDialog {
     /// `climate.loadLog`'s parameters, without the path.
     fn params(&self) -> Value {
         json!({
-            "time": self.time + 1,
-            "air": self.air + 1,
-            "humidity": self.humidity + 1,
-            "outside": self.outside.map(|i| i + 1),
+            "time": self.column(self.time),
+            "air": self.column(self.air),
+            "humidity": self.column(self.humidity),
+            "outside": self.outside.map(|i| self.column(i)),
             "maxGap": self.max_gap_min,
             "offset": self.offset_min,
         })
+    }
+
+    /// A column as the command takes it: by its header, where the first line is one and names it alone, so the
+    /// file read again (on the desktop, after the window) is read as chosen or refused if its columns moved;
+    /// else by its number.
+    fn column(&self, i: usize) -> Value {
+        let text = self.first_line.get(i).map_or("", |t| t.trim());
+        let unique = self.first_line.iter().filter(|h| h.trim().eq_ignore_ascii_case(text)).count() == 1;
+        if self.is_header() && unique && text.chars().any(char::is_alphabetic) { json!(text) } else { json!(i + 1) }
+    }
+
+    /// The first line is a header, not a reading: none of its fields is a number (a reading has its temperatures).
+    fn is_header(&self) -> bool {
+        !self.first_line.iter().any(|f| f.trim().replace(',', ".").parse::<f64>().is_ok_and(f64::is_finite))
     }
 
     /// A column as the choices show it: its number and its first line's text.
@@ -102,9 +116,10 @@ impl App {
         std::mem::take(&mut self.sensor_log_requested)
     }
 
-    /// In a browser: the sensor log the page's picker read; the window choosing its columns opens.
-    pub fn sensor_log_picked(&mut self, name: &str, bytes: Vec<u8>) {
-        self.choose_log_columns(name.to_owned(), None, bytes);
+    /// In a browser: the sensor log the page's picker read; the window choosing its columns opens. `false`: it
+    /// can't be a log (the status says why).
+    pub fn sensor_log_picked(&mut self, name: &str, bytes: Vec<u8>) -> bool {
+        self.choose_log_columns(name.to_owned(), None, bytes)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -116,24 +131,31 @@ impl App {
         let Some(path) = dialog.pick_file() else { return };
         // Its first line only, to choose the columns from; the command reads it whole.
         match read_start(&path) {
-            Ok(bytes) => self.choose_log_columns(planck_engine::file_name(&path), Some(path), bytes),
+            Ok(bytes) => {
+                self.choose_log_columns(planck_engine::file_name(&path), Some(path), bytes);
+            }
             Err(e) => self.session.status = format!("error: {e}"),
         }
     }
 
     /// Opens the window choosing the columns of the log `name`: kept as `path` on the desktop, as its bytes in a
-    /// browser.
-    pub(super) fn choose_log_columns(&mut self, name: String, path: Option<std::path::PathBuf>, bytes: Vec<u8>) {
+    /// browser. `false`: it can't be a log (the status says why).
+    pub(super) fn choose_log_columns(&mut self, name: String, path: Option<std::path::PathBuf>, bytes: Vec<u8>) -> bool {
         match planck_thermogram::sensors::first_line(&bytes) {
             Ok(first) if first.len() >= 3 => {
                 let keep = path.is_none().then_some(bytes);
                 self.log_dialog = Some(LogDialog::new(name, path, keep, first));
+                true
             }
             Ok(first) => {
                 self.session.status =
                     format!("error: {name}: its first line has {} fields; a log needs a time, a temperature and a humidity", first.len());
+                false
             }
-            Err(e) => self.session.status = format!("error: {name}: {e}"),
+            Err(e) => {
+                self.session.status = format!("error: {name}: {e}");
+                false
+            }
         }
     }
 

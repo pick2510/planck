@@ -196,7 +196,9 @@ impl Session {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let captured = doc.t.metadata.captured.ok_or("the file has no capture time to find in the log")?;
         let s = l.log.at(captured, duration(l.settings.offset_min), duration(l.settings.max_gap_min))?;
-        let c = Climate::new(hundredths(s.air_c), hundredths(s.humidity_pct))?;
+        // Hundredths, as a hand gives them; a humidity below that kept as it is (rounded, it would be none).
+        let humidity = if s.humidity_pct < 0.01 { s.humidity_pct } else { hundredths(s.humidity_pct) };
+        let c = Climate::new(hundredths(s.air_c), humidity)?;
         let (outside, note) = match s.outside_c.map(hundredths) {
             None if l.settings.columns.outside.is_some() => (None, "; no outside air there in the log".to_owned()),
             None => (None, String::new()),
@@ -221,6 +223,8 @@ impl Session {
         let doc = self.doc_mut()?;
         (doc.climate, doc.outside_c, doc.climate_from) = (Some(c), outside, Some(from.clone()));
         self.invalidate();
+        // On opening a file, before it's marked saved: a range following the climate is part of what's saved.
+        self.follow_climate();
         let mut msg = format!("Inside air {} °C and {} % from {from} ({when})", c.air_c, c.humidity_pct);
         if let Some(e) = outside {
             msg += &format!(", outside air {e} °C");

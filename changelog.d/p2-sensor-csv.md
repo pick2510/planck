@@ -7,3 +7,5 @@
   analysis project remembers the log (`sensors`) and loads it again when opened. Older planck versions refuse an
   analysis with `climate.from` and a project with `sensors`. Only files that carry a capture time (FLIR's
   radiometric JPEGs) can take a climate from a log.
+- Leaving an analysis project (Close project, or opening a file it doesn't list) puts away the sensor log it named.
+  A climate set through `Session::set_climate` moves a range that follows the climate, as `climate.set` does.

@@ -155,8 +155,9 @@ following the climate only where that analysis was saved so. It is saved with th
 A data logger's CSV of the inside air (temperature and relative humidity) and, if it has one, the outside air's
 temperature gives each thermogram its climate at its capture time: **Load sensor log…** on the Climate card, or
 `climate.loadLog` with `path` and the columns (`time`, `air`, `humidity`, and `outside` if the log has it), each the
-text of its header or its number from 1. In the viewer, a window shows the log's first line to choose them from, guessing them from its words (the outside
-air only where a header names it).
+text of its header or its number from 1. In the viewer, a window shows the log's first line to choose them from,
+guessing them from its words (the outside air only where a header names it); a column chosen whose header names it
+alone is given by that header, so a log whose columns moved before it was read is refused rather than read wrong.
 
 - **The log.** UTF-8 text, or else (a file not UTF-8 throughout) Latin-1, as older Windows programs write `°C`. One
   reading per line, its fields separated by `;`, a tab or `,` (the first line decides: a line before the header
@@ -176,8 +177,8 @@ air only where a header names it).
 - **Which files.** While a log is loaded, each file opened without a climate of its own (none in its saved analysis)
   takes the log's, and so does the open one when the log is loaded; the status bar says where it came from, or why
   there is none (no capture time in the file, the log not covering it, readings too far apart). An outside temperature
-  less than 1 K below the inside air's is left out, and said; so is an outside temperature given by hand, which a log
-  without one removes with the climate it gives. Taken as a file opens, the climate doesn't count as a
+  less than 1 K below the inside air's is left out, and said; so is an outside temperature given by hand, which a
+  climate from the log without one removes. A humidity below 0.01 % is kept as read, not rounded to none. Taken as a file opens, the climate doesn't count as a
   change to save (the log gives it again); taken for the file already open (loading the log, Take climate), it does. Saved, the analysis keeps it, with `climate`'s `from` naming the log (the report then says
   "from the sensor log NAME", not "given by hand"). **Take climate** (`climate.fromLog`) takes it again for the open
   file, in place of one given by hand or saved; given by hand afterwards, it is the file's own again. Remove
@@ -186,7 +187,11 @@ air only where a header names it).
   relative to the project as its files are, with the columns and settings) and is written at once; opening the
   project loads it in place of the one in use before its first file opens. A project naming none puts the one in use
   away (its files take no climate from a log it doesn't name); a log that no longer loads is said, and the project
-  opens without one. A new project names the log in use.
+  opens without one (`planck-cli --project` says it on stderr). A new project names the log in use. Leaving the
+  project (Close project, or opening a file it doesn't list) puts its log away with it. A project written while
+  naming the log failed (the status bar says so) names it at its next write (saving the analysis, adding a file);
+  a project whose log didn't load keeps naming it. A log whose path isn't UTF-8 text can't be named by a project:
+  refused, as a thermogram's is.
 - **Capture times.** Only thermograms that carry one can take a climate from a log: FLIR's radiometric JPEGs do.
 - In a browser, the page's picker reads the log; `climate.loadLog` with a path refuses there, as other commands
   naming a file do.

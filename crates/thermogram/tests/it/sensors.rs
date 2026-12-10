@@ -1,7 +1,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveDateTime, TimeZone};
-use planck_thermogram::sensors::{Column, Columns, first_line, read};
+use planck_thermogram::sensors::{Column, Columns, MAX_COLUMN, first_line, read};
 
 /// A day's readings every `step` minutes from midnight, written as `time(at)` gives it: the values change linearly
 /// with the time, so any time between two readings has a known climate.
@@ -205,4 +205,36 @@ fn hostile_logs_never_panic() {
         }));
         assert!(ok.is_ok(), "{case:?}");
     }
+}
+
+#[test]
+fn a_named_column_counts_only_within_the_columns_kept() {
+    // The 1001st header names the outside air: refused as a number past the last is, not read as a column of none.
+    let mut header: Vec<String> = (1..=MAX_COLUMN).map(|i| format!("c{i}")).collect();
+    header.push("outside".into());
+    let mut data = header.join(",") + "\n";
+    let mut row: Vec<String> = vec!["0".into(); MAX_COLUMN + 1];
+    row[0] = "2020-03-17T21:00:00".into();
+    (row[1], row[2]) = ("20".into(), "50".into());
+    data += &(row.join(",") + "\n");
+    let cols =
+        Columns { time: Column::Number(1), air: Column::Number(2), humidity: Column::Number(3), outside: Some(Column::Named("outside".into())) };
+    let e = read(data.as_bytes(), &cols).unwrap_err();
+    assert!(e.contains("no column \"outside\""), "{e}");
+}
+
+#[test]
+fn readings_less_than_a_millisecond_apart_are_weighed_by_their_fraction() {
+    let data = "time,air,rh\n2020-03-17T10:00:00.000000,20,50\n2020-03-17T10:00:00.001500,23,50\n";
+    let cols = Columns { time: Column::Number(1), air: Column::Number(2), humidity: Column::Number(3), outside: None };
+    let log = read(data.as_bytes(), &cols).unwrap();
+    let at = |us: u32| {
+        let t = chrono::NaiveDate::from_ymd_opt(2020, 3, 17).unwrap().and_hms_micro_opt(10, 0, 0, us).unwrap();
+        chrono::FixedOffset::east_opt(0).unwrap().from_local_datetime(&t).unwrap()
+    };
+    let gap = chrono::Duration::minutes(30);
+    let (a, b) = (log.at(at(500), chrono::Duration::zero(), gap).unwrap(), log.at(at(1000), chrono::Duration::zero(), gap).unwrap());
+    // A third and two thirds of the way: the second further on, and below the later reading.
+    assert!(a.air_c > 20.0 && a.air_c < b.air_c && b.air_c < 23.0, "{} {}", a.air_c, b.air_c);
+    assert!(((b.air_c - 20.0) - 2.0 * (a.air_c - 20.0)).abs() < 1e-6, "{} {}", a.air_c, b.air_c);
 }

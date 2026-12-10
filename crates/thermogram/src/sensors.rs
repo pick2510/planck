@@ -95,8 +95,10 @@ pub fn read(data: &[u8], columns: &Columns) -> Result<Log, String> {
         match c {
             Column::Number(n) if (1..=MAX_COLUMN).contains(n) => Ok(n - 1),
             Column::Number(n) => Err(format!("the {what} column's number must be from 1 to {MAX_COLUMN}, not {n}")),
+            // Within the first MAX_COLUMN fields, as the readings keep them.
             Column::Named(name) => header
                 .iter()
+                .take(MAX_COLUMN)
                 .position(|h| h.trim().eq_ignore_ascii_case(name.trim()))
                 .ok_or_else(|| format!("the log's first line has no column \"{name}\" for the {what}")),
         }
@@ -216,8 +218,10 @@ impl Log {
                 max_gap.num_minutes()
             ));
         }
-        #[allow(clippy::cast_precision_loss)] // milliseconds within a log's span are far below 2^52
-        let w = t.signed_duration_since(a.at).num_milliseconds() as f64 / gap.num_milliseconds().max(1) as f64;
+        // In nanoseconds: readings less than a millisecond apart are weighed too.
+        let ns = |d: chrono::TimeDelta| d.num_nanoseconds().map_or_else(|| d.num_milliseconds() as f64 * 1e6, |n| n as f64);
+        #[allow(clippy::cast_precision_loss)] // a gap is at most MAX_MINUTES: far below 2^52 ns
+        let w = ns(t.signed_duration_since(a.at)) / ns(gap).max(1.0);
         let lerp = |x: f64, y: f64| x + (y - x) * w;
         Ok(Sample {
             air_c: lerp(a.air_c, b.air_c),

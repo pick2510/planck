@@ -5287,7 +5287,7 @@ fn a_sensor_log_gives_the_file_its_climate_from_the_climate_card() {
     // Seconds since 1970; the time last, the humidity before the temperature, and a fourth column no header names as
     // the outside air: guessed from the header's words, the outside air left out.
     let log = format!("Feuchte %;Temp °C;Taupunkt;Zeit\n40;21;7;{}\n60;23;15;{}\n", captured - 600, captured + 600);
-    h.state_mut().sensor_log_picked("first.csv", log.clone().into_bytes());
+    assert!(h.state_mut().sensor_log_picked("first.csv", log.clone().into_bytes()));
     h.run_steps(3);
     assert!(h.state().session().sensor_log_info().is_none(), "nothing loaded before Load");
     h.get_by_label("Load the sensor log").click();
@@ -5300,7 +5300,7 @@ fn a_sensor_log_gives_the_file_its_climate_from_the_climate_card() {
     h.run_steps(2);
     assert!(h.state_mut().take_sensor_log_request());
     let log = log.replacen("Feuchte %;Temp °C;Taupunkt", "rh;air;out", 1).replace(";7;", ";2;").replace(";15;", ";4;");
-    h.state_mut().sensor_log_picked("logger.csv", log.into_bytes());
+    assert!(h.state_mut().sensor_log_picked("logger.csv", log.into_bytes()));
     h.run_steps(3);
     for (field, choice) in [("Column of the inside air", "2: air"), ("Column of the humidity", "1: rh"), ("Column of the outside air", "3: out")] {
         h.get_by_label(field).click();

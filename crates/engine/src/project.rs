@@ -263,7 +263,10 @@ impl Session {
     /// changes. "", or "; the project NAME takes it", or why it doesn't.
     pub(crate) fn remember_log_in_project(&mut self) -> String {
         let Some(mut project) = self.project.clone() else { return String::new() };
-        let sensors = self.sensor_log_source().map(|(path, settings)| Sensors { path: key(&path), settings });
+        let sensors = match self.log_for_project() {
+            Ok(s) => s,
+            Err(e) => return format!("; not saved in the project: {e}"),
+        };
         if project.sensors == sensors {
             return String::new();
         }
@@ -279,7 +282,36 @@ impl Session {
                     _ => format!("; taken out of the project {name}"),
                 }
             }
-            Err(e) => format!("; not saved in the project: {e}"),
+            // Kept as the session has it: the project's next write (a save, a file added) names it.
+            Err(e) => {
+                self.project = Some(project);
+                format!("; not saved in the project yet: {e}")
+            }
+        }
+    }
+}
+
+impl Session {
+    /// The sensor log in use as a project names it (`None` for one not read from a file); refused for a path a
+    /// project can't write so that it reads back the same.
+    fn log_for_project(&self) -> Result<Option<Sensors>, String> {
+        let Some((path, settings)) = self.sensor_log_source() else { return Ok(None) };
+        let path = key(&path);
+        if path.to_str().is_none_or(|s| s.contains('\0')) {
+            return Err(format!("the sensor log {} has a name a project can't hold (not UTF-8 text, or with a NUL)", short(file_name(&path))));
+        }
+        Ok(Some(Sensors { path, settings }))
+    }
+
+    /// Leaving `project`: the sensor log it names, in use, goes with it (a file opened later doesn't take a climate
+    /// from the project's log). "; the sensor log NAME put away with the project", or "".
+    pub(crate) fn put_away_project_log(&mut self, project: &Project) -> String {
+        if project.sensors.is_none() || self.log_for_project().ok().flatten() != project.sensors {
+            return String::new();
+        }
+        match self.sensor_log.take() {
+            Some(l) => format!("; the sensor log {} put away with the project", l.name),
+            None => String::new(),
         }
     }
 }
@@ -610,7 +642,7 @@ impl Session {
             entries.push(Entry { path: f, analysis });
         }
         // The sensor log in use, if read from a file: the project's files take their climate from it.
-        let sensors = self.sensor_log_source().map(|(path, settings)| Sensors { path: key(&path), settings });
+        let sensors = self.log_for_project()?;
         let mut project = Project { path, files: entries, stamp: None, real: None, sensors };
         project.write()?;
         let n = project.files.len();
@@ -790,7 +822,8 @@ impl Session {
             let folder = folder.into_iter().filter(|p| *p == path || crate::folder::admitted(&self.read_guard, p)).collect();
             self.list(folder);
         }
-        Ok(format!("Closed the project {}", file_name(&project.path)))
+        let log = self.put_away_project_log(&project);
+        Ok(format!("Closed the project {}{log}", file_name(&project.path)))
     }
 
     /// The open file's analysis from the open project, as it opens: `None` when no project is open, or it doesn't

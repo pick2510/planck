@@ -248,7 +248,9 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
         let bytes = std::fs::read(&path).map_err(|e| Failure::Step(format!("{}: {e}", path.display())))?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if h.state_mut().take_sensor_log_request() {
-            h.state_mut().sensor_log_picked(&name, bytes);
+            if !h.state_mut().sensor_log_picked(&name, bytes) {
+                return Err(Failure::Step(format!("{name}: {}", h.state().session().status)));
+            }
         } else if h.state_mut().take_emissivity_request() {
             h.state_mut().import_emissivity(&name, &bytes);
         } else {
