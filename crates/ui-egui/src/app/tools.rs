@@ -192,52 +192,35 @@ pub(super) struct Slot {
     pub open: bool,
     /// Its tool or block is: a click elsewhere on it, not let go after a hold.
     pub choose: bool,
-    /// It is being carried away (a report block, onto the page): pressed and moved, not held for its flyout first.
-    pub carried: bool,
 }
 
-/// How far the pointer moves before a pressed slot is carried away, points.
-const CARRY: f32 = 6.0;
+/// How far the pointer may move while a slot is held for its flyout, points (a click's wobble).
+const WOBBLE: f32 = 6.0;
 
-/// The pointer, pressed, has moved more than [`CARRY`] from where it was pressed (more than a click's wobble).
-pub(super) fn moved(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()).is_some_and(|(a, b)| a.distance(b) > CARRY))
+/// The pointer, pressed, has moved more than [`WOBBLE`] from where it was pressed.
+fn moved(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()).is_some_and(|(a, b)| a.distance(b) > WOBBLE))
 }
 
-/// A slot. `drag`: it can be carried too (a report block, onto the page).
-pub(super) fn slot(ui: &mut egui::Ui, look: Look<'_>, grouped: bool, drag: bool) -> Slot {
+/// A slot.
+pub(super) fn slot(ui: &mut egui::Ui, look: Look<'_>, grouped: bool) -> Slot {
     let t = theme::tokens(ui.ctx());
-    let enabled = look.disabled.is_none();
     let r = widgets::icon_button(ui, look);
-    let r = if drag && enabled { r.interact(egui::Sense::click_and_drag()) } else { r };
-    // A press held for the flyout isn't also a click on the slot when let go, nor carried away; one carried away
-    // stays so until let go (brought back, it doesn't open the flyout).
+    // A press held for the flyout isn't also a click on the slot when let go.
     let id = r.id.with("held");
-    let carry_id = r.id.with("carried");
-    let was_held = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     // (Moved, not only held: egui counts a press held long enough as a drag.)
     let moved = moved(ui.ctx());
-    let carried = drag && r.dragged() && (ui.data(|d| d.get_temp::<bool>(carry_id)).unwrap_or(false) || (moved && !was_held));
-    if carried {
-        ui.data_mut(|d| d.insert_temp(carry_id, true));
-    } else {
-        ui.data_mut(|d| d.remove::<bool>(carry_id));
-    }
     if !grouped {
         let clicked = r.clicked();
-        return Slot { response: r, open: false, choose: clicked, carried };
+        return Slot { response: r, open: false, choose: clicked };
     }
     let c = r.rect.right_bottom() - vec2(3.0, 3.0);
     let mark = vec![c, c - vec2(5.0, 0.0), c - vec2(0.0, 5.0)];
     ui.painter().add(egui::Shape::convex_polygon(mark, t.muted, Stroke::NONE));
     let corner = egui::Rect::from_min_max(r.rect.right_bottom() - vec2(11.0, 11.0), r.rect.right_bottom());
     let on_mark = r.clicked() && r.interact_pointer_pos().is_some_and(|p| corner.contains(p));
-    // Carried away: no flyout.
-    if carried {
-        egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&r));
-    }
     // Held still a moment.
-    let held = !carried && r.is_pointer_button_down_on() && !moved && ui.input(|i| i.pointer.press_start_time().is_some_and(|t0| i.time - t0 > HOLD));
+    let held = r.is_pointer_button_down_on() && !moved && ui.input(|i| i.pointer.press_start_time().is_some_and(|t0| i.time - t0 > HOLD));
     if r.is_pointer_button_down_on() {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HOLD));
     }
@@ -250,7 +233,7 @@ pub(super) fn slot(ui: &mut egui::Ui, look: Look<'_>, grouped: bool, drag: bool)
     }
     let open = r.secondary_clicked() || on_mark || held;
     let choose = r.clicked() && !on_mark && !was_held;
-    Slot { response: r, open, choose, carried }
+    Slot { response: r, open, choose }
 }
 
 /// How long a slot is held for its flyout, seconds.
@@ -380,7 +363,7 @@ impl App {
                 let more = if group.len() > 1 { " · right-click or hold for the others" } else { "" };
                 let hint = format!("{} ({}){more}", shown.hint(), shown.key().name());
                 let look = Look { icon: shown.icon(), label: &name, hint, disabled: self.tool_reason(shown), selected: group.contains(&self.tool) };
-                let Slot { response: r, open, choose: click, .. } = slot(ui, look, group.len() > 1, false);
+                let Slot { response: r, open, choose: click } = slot(ui, look, group.len() > 1);
                 if click {
                     chosen = Some(shown);
                 }

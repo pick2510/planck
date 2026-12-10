@@ -51,13 +51,16 @@ pub(super) struct ReportPage {
     chosen_on: Option<u64>,
     /// A block being moved or resized with the pointer.
     drag: Option<Drag>,
-    /// A block kind carried from the tool pane to the page, and the file and analysis it was taken up on: kept by
-    /// the window (not egui's drag and drop, which another button's release ends) until the primary button is let
-    /// go, Esc, or another file or analysis.
-    carrying: Option<(Kind, (u64, u64))>,
-    /// The block carried was put down (Esc, another file or analysis) while the button stays pressed: not taken up
-    /// again by the same press.
-    put_down: bool,
+    /// The tool chosen in the tool pane: a block kind, drawn on the page by a drag (a click places it at its usual
+    /// size); none: Select.
+    pub tool: Option<Kind>,
+    /// A block being drawn with the block tool: the corner pressed and the one under the pointer (millimetres, on
+    /// the page), with the file and analysis it was begun on. (Let go of, by Esc or another file, the same press
+    /// draws nothing more: one is begun only in the frame the button goes down.)
+    sketch: Option<Sketch>,
+    /// A menu or list was open as the frame began: a press now closes it (the pane, drawn before the page, may
+    /// have closed it already), it draws nothing.
+    menu_was_open: bool,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
     text: Option<(usize, String)>,
@@ -71,6 +74,39 @@ pub(super) struct ReportPage {
     pub template_requested: bool,
     /// In a browser: the file and analysis a template is being picked for (as `shown`).
     pub template_for: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Copy)]
+struct Sketch {
+    from: [f32; 2],
+    to: [f32; 2],
+    on: (u64, u64),
+    /// The page's size it was begun on: another paper or orientation meanwhile lets go of it.
+    page: (f32, f32),
+    /// The touch drawing it, if a finger is: its cancelling lets go of it (another finger's doesn't).
+    touch: Option<egui::TouchId>,
+}
+
+impl Sketch {
+    /// The block drawn: `[x, y, w, h]` between the two corners, on the grid, kept on a `page` (width, height). A
+    /// side drawn shorter than [`MIN_MM`] is made that long (a thin block, as drawn, not a block of another size).
+    fn rect(&self, page: (f32, f32)) -> [f32; 4] {
+        let ([x0, y0], [x1, y1]) = (self.from, self.to);
+        // The far side snapped, but not past the page's edge (a paper not a multiple of the grid).
+        let side = |a: f32, b: f32, room: f32| {
+            let lo = snap(a.min(b)).clamp(0.0, room);
+            let hi = snap(a.max(b)).min(room);
+            let len = (hi - lo).max(MIN_MM.min(room));
+            (lo.min(room - len).max(0.0), len)
+        };
+        let ((x, w), (y, h)) = (side(x0, x1, page.0), side(y0, y1, page.1));
+        [x, y, w, h]
+    }
+
+    /// Drawn so small both ways that it was meant as a click.
+    fn tiny(&self) -> bool {
+        (self.to[0] - self.from[0]).abs() < MIN_MM && (self.to[1] - self.from[1]).abs() < MIN_MM
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -213,13 +249,12 @@ fn new_block_at(kind: Kind, page: (f32, f32), at: [f32; 2]) -> Block {
 }
 
 impl App {
-    /// The tool pane while the Report tab shows: Select (the page's one tool), then the blocks, grouped. A click on
-    /// one adds it where a new block goes; dragged onto the page, it goes where it is let go.
+    /// The tool pane while the Report tab shows: Select, then the blocks as tools, grouped. A block chosen is drawn
+    /// on the page by a drag, or placed at its usual size by a click; it stays chosen until Select or Esc.
     pub(super) fn block_pane(&mut self, ui: &mut egui::Ui) {
         let t = theme::tokens(ui.ctx());
         self.place = "Tools".to_owned();
-        let mut add = None;
-        let mut taken = None;
+        let mut chosen = None;
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let select = Look {
@@ -227,69 +262,65 @@ impl App {
                 label: "Select tool",
                 hint: "Select: click a block on the page to choose it, drag it to move it or its corner to resize it".to_owned(),
                 disabled: None,
-                selected: true,
+                selected: self.report_page.tool.is_none(),
             };
-            widgets::icon_button(ui, select);
+            if widgets::icon_button(ui, select).clicked() {
+                chosen = Some(None);
+            }
             let (r, _) = ui.allocate_exact_size(vec2(PANE_WIDTH - 12.0, 7.0), Sense::hover());
             ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, t.border));
             let disabled = self.reason("report.set");
             for (k, group) in BLOCK_GROUPS.iter().enumerate() {
-                let shown = self.slots.blocks.get(k).copied().unwrap_or(Kind::Title);
-                let name = format!("Add block: {}", kind_label(shown));
+                // The group's tool while it is chosen, else its kind last chosen or added.
+                let tool = self.report_page.tool.filter(|t| group.contains(t));
+                let shown = tool.unwrap_or_else(|| self.slots.blocks.get(k).copied().unwrap_or(Kind::Title));
+                let name = format!("{} block tool", kind_label(shown));
                 let more = if group.len() > 1 { " · right-click or hold for the others" } else { "" };
-                let hint = format!("{}: click to add it to the page, or drag it where it goes{more}", kind_label(shown));
-                let look = Look { icon: kind_icon(shown), label: &name, hint, disabled, selected: false };
-                let tools::Slot { response: r, open, choose: click, carried } = tools::slot(ui, look, group.len() > 1, true);
-                if carried {
-                    taken.get_or_insert(shown);
-                }
+                let hint = format!("{}: drag on the page to draw it, or click there for its usual size{more}", kind_label(shown));
+                let on = self.report_page.tool == Some(shown);
+                let look = Look { icon: kind_icon(shown), label: &name, hint, disabled, selected: on };
+                let tools::Slot { response: r, open, choose: click } = tools::slot(ui, look, group.len() > 1);
                 if click {
-                    add = Some(shown);
+                    chosen = Some(Some(shown));
                 }
                 let picked = tools::flyout(&r, open, |ui| {
                     let mut picked = None;
                     for &kind in *group {
-                        let row = tools::row(ui, kind_icon(kind), kind_label(kind), None, kind == shown, disabled);
-                        let row = if disabled.is_none() { row.interact(Sense::click_and_drag()) } else { row };
-                        // Taken out of the flyout: it closes, the page is in view for the drop.
-                        if row.dragged() && tools::moved(ui.ctx()) {
-                            taken.get_or_insert(kind);
-                            egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&r));
-                        }
-                        if row.clicked() {
+                        if tools::row(ui, kind_icon(kind), kind_label(kind), None, kind == shown, disabled).clicked() {
                             picked = Some(kind);
                         }
                     }
                     picked
                 });
                 if let Some(kind) = picked.flatten() {
-                    add = Some(kind);
+                    chosen = Some(Some(kind));
                 }
             }
         });
-        // Taken up (from the slot or its list): carried until let go.
-        let ctx = ui.ctx().clone();
-        if let Some(kind) = taken
-            && self.report_page.carrying.is_none()
-            && !self.report_page.put_down
-        {
-            self.report_page.carrying = Some((kind, self.report_shown()));
+        if let Some(tool) = chosen {
+            self.set_block_tool(tool);
         }
-        // A block being carried: its icon goes with the pointer.
-        if let Some((kind, _)) = self.report_page.carrying
-            && let Some(p) = ctx.pointer_latest_pos()
+    }
+
+    /// The Report tab's tool: a block kind, or none for Select.
+    pub fn report_tool(&self) -> Option<Kind> {
+        self.report_page.tool
+    }
+
+    /// Chooses the Report tab's tool: a block kind (its group's slot shows it from now on), or Select. A block being
+    /// drawn is let go of.
+    pub(super) fn set_block_tool(&mut self, tool: Option<Kind>) {
+        if let Some(k) = tool
+            && let Some(g) = BLOCK_GROUPS.iter().position(|g| g.contains(&k))
+            && let Some(slot) = self.slots.blocks.get_mut(g)
         {
-            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("new block")));
-            let r = Rect::from_min_size(p + vec2(10.0, 10.0), vec2(28.0, 28.0));
-            painter.rect(r, 5.0, t.panel, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-            let theme = if ui.visuals().dark_mode { egui::Theme::Dark } else { egui::Theme::Light };
-            crate::icons::paint(&painter, r.shrink(5.0), kind_icon(kind), crate::icons::IconColors::of(theme));
+            *slot = k;
         }
-        if let Some(kind) = add
-            && let Some(layout) = self.session.report_layout()
-        {
-            self.report_do(&ctx, Action::Add(kind), layout);
+        self.report_page.tool = tool;
+        self.report_cancel_sketch();
+        // A block being moved with Select (a tool chosen from the keyboard mid-drag) stays where it was.
+        if tool.is_some() {
+            self.report_page.drag = None;
         }
     }
 
@@ -303,6 +334,7 @@ impl App {
         // Hidden, a block being moved on it stays where it was.
         if !self.report_page.open {
             self.report_page.drag = None;
+            self.report_page.sketch = None;
         }
         self.report_page.text = None;
         if self.report_page.open {
@@ -319,6 +351,7 @@ impl App {
         self.report_page.open = false;
         self.report_page.selected = None;
         self.report_page.drag = None;
+        self.report_page.sketch = None;
         self.report_page.text = None;
         // (Its page's picture too: drawn again when it opens.)
         self.report_page.texture = None;
@@ -343,8 +376,8 @@ impl App {
             self.report_page.text = None;
             self.report_page.paper_size = None;
             self.report_page.page = None;
-            // A block taken up for the page before goes: this is another page.
-            self.report_page.put_down |= self.report_page.carrying.take().is_some();
+            // A block being drawn on the page before goes: this is another page.
+            self.report_cancel_sketch();
             self.report_page.shown = self.report_shown();
         }
         // The layout changed but by the tab, or the block gone: the choice goes with it.
@@ -416,29 +449,39 @@ impl App {
         self.report_page.open
             && self.report_page.selected.is_some()
             && !(self.keyboard_busy || focused || window_open || egui::Popup::is_any_open(ctx))
-            && self.report_page.drag.is_none()
+            && !self.report_pointer_busy()
             && !self.drawing_begun()
     }
 
-    /// After the frame: a block carried from the tool pane and let go (on the page, it was added) is put down.
-    pub(super) fn report_carry_end(&mut self, ctx: &egui::Context) {
-        // (Let go and pressed again within one frame: the new press carries nothing.)
-        if ctx.input(|i| i.pointer.primary_released() || !i.pointer.primary_down()) {
-            self.report_page.carrying = None;
-            self.report_page.put_down = false;
+    /// After the frame: with the button let go, a block being drawn is over (on the page, it was added), and the
+    /// next press may draw again.
+    pub(super) fn report_sketch_end(&mut self, ctx: &egui::Context) {
+        // (Let go and pressed again in one frame: the new press's drawing stays.)
+        if ctx.input(|i| !i.pointer.primary_down()) {
+            self.report_page.sketch = None;
         }
     }
 
-    /// The pointer is busy on the Report tab: a block being moved or resized on the page, or carried to it.
-    pub(super) fn report_pointer_busy(&self) -> bool {
-        self.report_page.drag.is_some() || self.report_page.carrying.is_some()
+    /// Notes, before the frame draws anything, whether a menu or list is open.
+    pub(super) fn report_menu_was_open(&mut self, ctx: &egui::Context) {
+        self.report_page.menu_was_open = egui::Popup::is_any_open(ctx);
     }
 
-    /// Esc while a block is carried from the tool pane: put down, nothing added. Whether one was.
-    pub(super) fn report_cancel_carry(&mut self) -> bool {
-        let carried = self.report_page.carrying.take().is_some();
-        self.report_page.put_down |= carried;
-        carried
+    /// The pointer is busy on the Report tab: a block being moved, resized or drawn on the page.
+    pub(super) fn report_pointer_busy(&self) -> bool {
+        self.report_page.drag.is_some() || self.report_page.sketch.is_some()
+    }
+
+    /// Lets go of a block being drawn (Esc, another tool): nothing added. Whether one was.
+    pub(super) fn report_cancel_sketch(&mut self) -> bool {
+        self.report_page.sketch.take().is_some()
+    }
+
+    /// Esc on the Report tab with a block tool chosen: back to Select. Whether it was one.
+    pub(super) fn report_tool_off(&mut self) -> bool {
+        let on = self.report_page.tool.is_some();
+        self.set_block_tool(None);
+        on
     }
 
     /// A block is chosen on the Report tab.
@@ -559,24 +602,97 @@ impl App {
             layout.blocks.iter().enumerate().rev().find(|(_, b)| to_screen(b.at).contains(p)).map(|(i, _)| (i, false))
         };
         let mut action = None;
-        // A block dragged from the tool pane: where it would go, outlined; let go, it goes there.
-        let to_mm = |p: Pos2| [(p.x - rect.min.x) / scale, (p.y - rect.min.y) / scale];
-        // (A finger lifted leaves no pointer in the frame it is let go: then where it was let go.)
-        let ctx = ui.ctx().clone();
-        let carried = self.report_page.carrying.filter(|(_, on)| *on == self.report_shown()).map(|(kind, _)| kind);
-        let released = ctx.input(|i| i.pointer.primary_released());
-        let at = if released { ctx.pointer_interact_pos() } else { ctx.pointer_latest_pos() };
-        // (On the page, not under a window or a list over it.)
-        let over = at.filter(|p| rect.contains(*p) && ctx.layer_id_at(*p) == Some(response.layer_id));
-        if let (Some(p), Some(kind)) = (over, carried) {
-            if released {
-                self.report_page.carrying = None;
-                action = Some(Action::AddAt(kind, to_mm(p)));
-            } else {
-                let r = to_screen(new_block_at(kind, (pw, ph), to_mm(p)).at);
+        // A block tool chosen: a drag draws the block, a click places it at its usual size; the blocks under it
+        // aren't chosen or moved (the tool does what its cursor says).
+        if let Some(kind) = self.report_page.tool.filter(|_| self.reason("report.set").is_none()) {
+            let to_mm = |p: Pos2| [((p.x - rect.min.x) / scale).clamp(0.0, pw), ((p.y - rect.min.y) / scale).clamp(0.0, ph)];
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+            let shown = self.report_shown();
+            // From the primary button's press on the page to its release, whatever egui makes of it (a click, a
+            // drag, a drag ended by another button): what was drawn decides, in millimetres, so a short drag on a
+            // page shown small still draws.
+            // This frame's primary presses and releases, in order (a slow frame can hold a whole gesture, and egui
+            // keeps only the last of them): where the one being drawn was let go, where a new one was pressed, and
+            // where that was let go.
+            let drawing = self.report_page.sketch.and_then(|s| s.touch);
+            let (down, at, ended, began, began_ended, touch, cancelled) = ui.input(|i| {
+                let (mut ended, mut began, mut began_ended, mut cancelled) = (None, None, None, false);
+                // The touch that began in this frame (a press by a finger comes with it, before or after).
+                let mut touch = None;
+                for e in &i.events {
+                    match e {
+                        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } => match (*pressed, began) {
+                            (true, _) => (began, began_ended) = (Some(*pos), None),
+                            (false, None) => ended = ended.or(Some(*pos)),
+                            (false, Some(_)) => began_ended = Some(*pos),
+                        },
+                        egui::Event::Touch { id, phase: egui::TouchPhase::Start, .. } => touch = Some(*id),
+                        // The system took the drawing finger back (no release follows): its drawing goes. Another
+                        // finger's (a palm set down) doesn't count.
+                        egui::Event::Touch { id, phase: egui::TouchPhase::Cancel, .. } => {
+                            if began.is_some() && touch == Some(*id) {
+                                began = None;
+                            } else if began.is_none() && ended.is_none() && drawing == Some(*id) {
+                                cancelled = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                (i.pointer.primary_down(), i.pointer.interact_pos(), ended, began, began_ended, touch, cancelled)
+            });
+            if cancelled {
+                self.report_page.sketch = None;
+            }
+            // Too small both ways to be meant as a size: a click, at its usual size.
+            let add = |s: Sketch| if s.tiny() { Action::AddAt(kind, s.from) } else { Action::AddRect(kind, s.rect((pw, ph))) };
+            if self.report_page.sketch.is_some_and(|s| s.page != (pw, ph)) {
+                self.report_page.sketch = None;
+            }
+            // The one being drawn: let go of where it was let go (its release lost: where the pointer is).
+            if let Some(s) = &mut self.report_page.sketch {
+                if let Some(p) = ended.or(at.filter(|_| began.is_none())) {
+                    s.to = to_mm(p);
+                }
+                if ended.is_some() || !down && began.is_none() {
+                    let s = *s;
+                    self.report_page.sketch = None;
+                    if s.on == shown {
+                        action = Some(add(s));
+                    }
+                }
+            }
+            // A press on the page, where it was pressed (not on a window or menu over it, nor one closing a menu).
+            // Let go in the same frame (a quick tap), it is added at once.
+            if let Some(p) = began
+                && rect.contains(p)
+                && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+                && !self.report_page.menu_was_open
+                && !egui::Popup::is_any_open(ui.ctx())
+            {
+                let to = began_ended.or(at.filter(|_| down)).unwrap_or(p);
+                let s = Sketch { from: to_mm(p), to: to_mm(to), on: shown, page: (pw, ph), touch };
+                match began_ended {
+                    Some(_) if !down => action = Some(add(s)),
+                    _ => self.report_page.sketch = Some(s),
+                }
+            }
+            // (Not while so small it would be a click: then it goes at its usual size, not as outlined.)
+            if let Some(s) = self.report_page.sketch.filter(|s| !s.tiny()) {
+                let r = to_screen(s.rect((pw, ph)));
                 painter.rect_filled(r, 0.0, t.accent.gamma_multiply(0.12));
                 painter.rect_stroke(r, 0.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
             }
+            // The blocks' outlines, the chosen one (the last drawn) in the accent colour, without the handle: the
+            // tool draws, it doesn't resize.
+            for (i, b) in layout.blocks.iter().enumerate() {
+                let chosen = Some(i) == self.report_page.selected;
+                let stroke = if chosen { Stroke::new(2.0, t.accent) } else { Stroke::new(1.0, t.accent.gamma_multiply(0.35)) };
+                painter.rect_stroke(to_screen(b.at), 0.0, stroke, egui::StrokeKind::Inside);
+            }
+            return action;
         }
         if let Some(p) = response.hover_pos() {
             match hit(p) {
@@ -966,15 +1082,20 @@ impl App {
                     self.set_layout(&layout);
                 }
             }
-            Action::Add(_) | Action::AddAt(..) => {
+            Action::Add(_) | Action::AddAt(..) | Action::AddRect(..) => {
                 let (k, b) = match a {
                     Action::AddAt(k, at) => (k, new_block_at(k, page, at)),
+                    Action::AddRect(k, at) => {
+                        let mut b = new_block(k, page);
+                        b.at = at;
+                        (k, b)
+                    }
                     Action::Add(k) => (k, new_block(k, page)),
                     _ => return,
                 };
                 layout.blocks.push(b);
                 if self.run("report.set", &json!({ "layout": layout.to_json() })) {
-                    // The pane's slot for its group shows it now.
+                    // The pane's slot for its group shows it now (while that group's tool is chosen, once it isn't).
                     if let Some(g) = BLOCK_GROUPS.iter().position(|g| g.contains(&k))
                         && let Some(slot) = self.slots.blocks.get_mut(g)
                     {
@@ -1116,8 +1237,10 @@ enum Action {
     Labels(usize, bool),
     Measurement(usize, Option<Target>),
     Add(Kind),
-    /// A block of the kind with its top left corner at `[x, y]` millimetres (dropped on the page).
+    /// A block of the kind at its usual size with its top left corner at `[x, y]` millimetres (clicked on the page).
     AddAt(Kind, [f32; 2]),
+    /// A block of the kind at `[x, y, w, h]` millimetres (drawn on the page).
+    AddRect(Kind, [f32; 4]),
     Front(usize),
     Remove(usize),
     Reset,

@@ -1067,19 +1067,19 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.arrow((12.5, 7.0), (18.8, 0.8));
         }
         Icon::BlockTitle => {
-            // A heading on a strip of the page: a bold line and a thinner one under it.
-            g.block(1.5, 5.0, 18.5, 15.0, 1.2, p1);
-            g.solid(4.0, 7.3, 15.0, 9.7, 0.5, c.ink);
-            g.line(&[(4.0, 12.3), (11.0, 12.3)], OUTLINE * 1.3, c.ink);
+            // A page with its title: a dark heading band at the top, underlined, the rest of the page left blank.
+            g.face(&[(4.0, 2.0), (16.0, 2.0), (16.0, 18.0), (4.0, 18.0)], p1);
+            g.solid(6.0, 4.3, 14.0, 7.7, 0.5, c.ink);
+            g.line(&[(6.0, 10.0), (11.0, 10.0)], ACTION, a3);
         }
         Icon::BlockText => {
-            // Lines of text with the text cursor after the last.
-            g.block(2.5, 2.5, 17.5, 17.5, 1.2, p1);
-            for y in [6.0, 9.0, 12.0] {
-                g.line(&[(5.0, y), (15.0, y)], OUTLINE * 1.3, c.ink);
+            // Bare lines of text, ragged at the right, with the text cursor after the last.
+            for (y, x1) in [(4.0, 18.0), (8.0, 16.0), (12.0, 18.0), (16.0, 9.0)] {
+                g.line(&[(2.0, y), (x1, y)], OUTLINE * 1.8, c.line);
             }
-            g.line(&[(5.0, 15.0), (9.5, 15.0)], OUTLINE * 1.3, c.ink);
-            g.line(&[(11.5, 13.2), (11.5, 16.8)], ACTION, a3);
+            g.line(&[(12.0, 13.5), (12.0, 18.5)], ACTION, a3);
+            g.line(&[(10.8, 13.5), (13.2, 13.5)], ACTION, a3);
+            g.line(&[(10.8, 18.5), (13.2, 18.5)], ACTION, a3);
         }
         Icon::BlockNotes => {
             // A note with its corner turned up, written on.
@@ -1099,63 +1099,52 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             }
         }
         Icon::BlockMeasurements => {
-            // A table: a row per measurement (a spot, a box, an ellipse), each with its values.
-            g.block(1.5, 2.5, 18.5, 17.5, 1.2, p1);
-            g.disc(5.0, 6.3, 1.4, g.hot(), true);
-            g.frame(3.8, 8.9, 6.2, 11.3, 0.3, OUTLINE, c.ink);
-            g.ring(5.0, 13.9, 1.3, OUTLINE, c.ink);
-            for (y, x1) in [(6.3, 15.5), (10.1, 15.5), (13.9, 13.0)] {
-                g.line(&[(8.2, y), (x1, y)], OUTLINE * 1.3, c.ink);
+            // A table: a header row, then a row per measurement, its shape in the first column.
+            g.block(1.5, 3.0, 18.5, 17.0, 0.8, p1);
+            g.solid(1.8, 3.3, 18.2, 6.5, 0.5, p2);
+            g.line(&[(7.0, 3.0), (7.0, 17.0)], OUTLINE, c.ink);
+            for y in [6.5, 10.0, 13.5] {
+                g.line(&[(1.5, y), (18.5, y)], OUTLINE, c.ink);
             }
+            g.disc(4.25, 8.25, 1.2, g.hot(), false);
+            g.frame(3.2, 10.8, 5.3, 12.7, 0.2, OUTLINE, c.ink);
+            g.disc(4.25, 15.25, 1.2, g.cold(), false);
         }
         Icon::BlockDifferences => {
-            // A warm and a cool spot, and the step between them.
-            g.block(1.5, 2.5, 18.5, 17.5, 1.2, p1);
-            for (x, fill) in [(5.5, g.hot()), (14.5, g.cold())] {
-                g.ring(x, 7.0, 2.2, OUTLINE * 1.3, c.ink);
-                g.disc(x, 7.0, 1.0, fill, false);
-            }
-            g.line(&[(5.5, 10.0), (5.5, 12.3), (14.5, 12.3), (14.5, 10.0)], ACTION, a3);
-            g.line(&[(10.0, 12.3), (10.0, 15.3)], ACTION, a3);
+            // Δ, the difference, between a hot and a cold spot at its foot.
+            g.outline(&[(10.0, 2.5), (17.0, 15.5), (3.0, 15.5)], OUTLINE * 1.8, c.line);
+            g.disc(3.5, 15.5, 2.3, g.hot(), true);
+            g.disc(16.5, 15.5, 2.3, g.cold(), true);
         }
         Icon::BlockFormulas => {
-            // An italic ƒ, an equals sign and the value worked out.
-            g.block(1.5, 2.5, 18.5, 17.5, 1.2, p1);
-            g.line(&[(10.2, 5.4), (9.0, 4.6), (7.8, 5.1), (7.1, 7.7), (6.2, 12.6), (5.4, 14.0), (4.0, 13.7)], ACTION, c.ink);
-            g.line(&[(5.0, 8.1), (9.2, 8.1)], ACTION, c.ink);
-            g.line(&[(11.5, 8.6), (15.5, 8.6)], OUTLINE * 1.3, c.ink);
-            g.line(&[(11.5, 11.0), (15.5, 11.0)], OUTLINE * 1.3, c.ink);
-            g.disc(13.5, 14.2, 1.3, g.hot(), false);
+            // A large italic ƒ, and the value it works out.
+            g.line(&[(15.0, 3.6), (13.0, 2.5), (11.0, 3.2), (10.0, 6.2), (8.2, 14.6), (7.0, 17.2), (4.5, 17.0)], ACTION * 1.3, c.line);
+            g.line(&[(6.5, 7.5), (13.5, 7.5)], ACTION * 1.3, c.line);
+            g.disc(15.5, 14.5, 1.9, g.hot(), true);
         }
         Icon::BlockHistogram => {
-            // A chart card: bars of how many pixels each temperature has, coloured as the palette.
-            g.block(1.5, 2.5, 18.5, 17.5, 1.2, p1);
-            for (k, (h, t)) in [(3.0, 0.1), (6.5, 0.3), (9.0, 0.52), (6.0, 0.7), (3.5, 0.86)].into_iter().enumerate() {
+            // Bars of how many pixels each temperature has, coloured as the palette, on their axes.
+            for (k, (h, t)) in [(4.0, 0.1), (9.0, 0.3), (13.0, 0.52), (9.5, 0.7), (5.0, 0.86)].into_iter().enumerate() {
                 #[allow(clippy::cast_precision_loss)]
-                let x = 4.3 + k as f32 * 2.4;
-                g.solid(x, 15.0 - h, x + 1.9, 15.0, 0.2, g.heat(t));
+                let x = 4.0 + k as f32 * 2.9;
+                g.solid(x, 16.5 - h, x + 2.3, 16.5, 0.3, g.heat(t));
             }
-            g.line(&[(3.5, 15.0), (16.5, 15.0)], OUTLINE, c.ink);
+            g.line(&[(2.5, 2.5), (2.5, 16.5), (18.5, 16.5)], OUTLINE * 1.3, c.line);
         }
         Icon::BlockParameters => {
-            // A table of settings: names on the left, their values on the right.
-            g.block(1.5, 2.5, 18.5, 17.5, 1.2, p1);
-            g.line(&[(10.0, 4.8), (10.0, 15.2)], OUTLINE, p2);
-            for (y, x1) in [(6.5, 15.5), (10.0, 14.0), (13.5, 16.0)] {
-                g.line(&[(4.0, y), (8.3, y)], OUTLINE * 1.3, c.ink);
-                g.solid(11.5, y - 0.8, x1, y + 0.8, 0.4, a2);
+            // The settings the picture was read with: three sliders, each at its value.
+            for (x, y) in [(4.5, 12.0), (10.0, 6.0), (15.5, 10.0)] {
+                g.line(&[(x, 2.5), (x, 17.5)], OUTLINE * 1.3, c.line);
+                g.block(x - 2.2, y - 1.4, x + 2.2, y + 1.4, 0.6, a2);
             }
         }
         Icon::BlockProvenance => {
-            // Where the picture came from: the camera, and the file's details beside and under it.
-            g.block(1.5, 2.5, 18.5, 17.5, 1.2, p1);
-            g.block(5.2, 4.6, 8.4, 6.2, 0.3, p2);
-            g.block(3.5, 5.8, 11.5, 11.8, 0.8, p2);
-            g.disc(7.5, 8.8, 1.9, p1, true);
-            for (y, x1) in [(7.0, 16.5), (10.0, 15.0)] {
-                g.line(&[(13.2, y), (x1, y)], OUTLINE * 1.3, c.ink);
-            }
-            g.line(&[(3.5, 14.6), (16.5, 14.6)], OUTLINE * 1.3, c.ink);
+            // Where the picture came from: the camera that took it.
+            g.face(&[(6.5, 6.0), (8.0, 3.5), (12.0, 3.5), (13.5, 6.0)], p2);
+            g.block(1.5, 6.0, 18.5, 16.5, 1.5, p1);
+            g.disc(10.0, 11.2, 3.6, p2, true);
+            g.disc(10.0, 11.2, 1.7, c.ink, false);
+            g.disc(15.6, 8.3, 0.9, a3, false);
         }
         Icon::SaveAnalysis => {
             // The analysis, kept: a sheet with a spot and a box on it, and an arrow going into it.

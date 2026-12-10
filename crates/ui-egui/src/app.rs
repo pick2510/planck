@@ -1918,6 +1918,8 @@ impl App {
         let t = theme::tokens(&ctx);
         // A saved JPEG has no transparency: the transparent parts show the canvas, as on screen.
         self.session.set_background([t.canvas.r(), t.canvas.g(), t.canvas.b()]);
+        // (Before anything is drawn: a menu open now is closed by a press in this frame.)
+        self.report_menu_was_open(&ctx);
         self.handle_input(&ctx);
         self.save_transparent_when_let_go(&ctx);
         if !self.background_held && self.session.poll() {
@@ -1980,7 +1982,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.canvas))
             .show(root, |ui| if self.report_page.open && self.session.doc().is_some() { self.report_tab(ui) } else { self.canvas(ui) });
-        self.report_carry_end(&ctx);
+        self.report_sketch_end(&ctx);
         // egui drops focus when Esc is pressed before the next frame's input handling sees it; remember whether a
         // field or popup had the keyboard, so that Esc only leaves the field and does not also stop a search.
         self.keyboard_busy = ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(&ctx);
@@ -2047,9 +2049,9 @@ impl App {
         if shortcuts {
             self.run_ui("ui.shortcuts", &Value::Null);
         }
-        // Esc while a block is carried to the report's page puts it down, nothing else (a field keeps its focus
-        // while the block is dragged, as a drag isn't a click: before the field's keys).
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.report_cancel_carry() {
+        // Esc while a block is drawn on the report's page lets go of it, nothing else (a field keeps its focus while
+        // the pointer drags, as a drag isn't a click: before the field's keys).
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.report_cancel_sketch() {
             ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             return;
         }
@@ -2109,7 +2111,7 @@ impl App {
         // The tools' keys act on the thermal image (not under the Report tab).
         let free = !self.keyboard_busy && !window_open && !self.report_page.open && self.session.doc().is_some();
         // A tool's letter works on the Report tab too: it shows the thermal image, to use the tool on.
-        // (Not while a block is moved on the page or carried to it.)
+        // (Not while a block is moved on the page or drawn on it.)
         let letters = !self.keyboard_busy && !window_open && self.session.doc().is_some() && !self.report_pointer_busy();
         let drawing = free && self.drawing_begun();
         // (Not while a folder search looks: the shape would go to the file being left. Esc still lets it go.)
@@ -2138,6 +2140,8 @@ impl App {
             self.export_choice = None;
         } else if escape && !self.keyboard_busy && self.profile.is_some() {
             self.profile = None;
+        } else if escape && !self.keyboard_busy && self.report_page.open && self.report_tool_off() {
+            // A block tool on the Report tab: back to Select.
         } else if escape && !self.keyboard_busy && self.report_page.open && self.report_page_selected() {
             self.report_deselect();
         } else if escape && !self.keyboard_busy && self.session.searching().is_some() {
