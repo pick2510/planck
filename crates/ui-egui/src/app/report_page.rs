@@ -67,7 +67,8 @@ pub(super) struct ReportPage {
     /// frame's press was that finger's, and nothing begins from it. (A press after it, whichever finger or mouse
     /// and whether before or after its finger's start, which the browser sends in that order, is its own.)
     press_taken_back: bool,
-    /// The page's widget as last drawn, where, and on which layer: egui's drag of it outlives a finger taken back.
+    /// The page's widget, where, and on which layer, if drawn in the last frame (only until the next begins): egui's
+    /// drag of it outlives a finger taken back. (Not shown, another tab's widget is where it was.)
     page_widget: Option<(egui::Id, egui::Rect, egui::LayerId)>,
     /// A press on the page in this frame, after the finger dragging it was taken back: egui still drags the page,
     /// and that press begins the move.
@@ -528,7 +529,7 @@ impl App {
         // it or a window over it). Then the page follows that press, whatever egui made of the cancelled press (a
         // field beside the page it was on, dragged as the pointer jumped to the new press, the button still down to
         // egui).
-        if let Some((id, rect, layer)) = self.report_page.page_widget
+        if let Some((id, rect, layer)) = self.report_page.page_widget.take()
             && taken_back
         {
             let dragged = ctx.dragged_id();

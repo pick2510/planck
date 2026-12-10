@@ -5203,6 +5203,30 @@ fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
     release(&mut h, 7, b);
     let now = layout(&h).blocks.first().unwrap().at;
     assert!(close_mm(now, moved), "after a drag on bare paper taken back: {before:?} → {now:?}");
+    // The Report tab hidden: a finger taken back on the thermal image, and another pressing where the page was, in
+    // that same frame. egui's drag stays with what is shown.
+    let (p, q) = (on_page(&h, [60.0, 120.0]), on_page(&h, [80.0, 140.0]));
+    h.state_mut().command("ui.report", &json!({ "on": false })).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Report page").is_none());
+    h.hover_at(p);
+    h.run_steps(1);
+    h.input_mut().events.extend([
+        egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        finger(20, egui::TouchPhase::Start, p),
+    ]);
+    h.step();
+    h.input_mut().events.extend([
+        finger(20, egui::TouchPhase::Cancel, p),
+        egui::Event::PointerButton { pos: q, button: egui::PointerButton::Primary, pressed: true, modifiers },
+        finger(21, egui::TouchPhase::Start, q),
+    ]);
+    h.step();
+    h.hover_at(q + egui::vec2(30.0, 30.0));
+    h.run_steps(1);
+    let dragged = h.ctx.dragged_id();
+    assert!(dragged.is_none_or(|d| h.ctx.read_response(d).is_some()), "the hidden page took egui's drag");
+    release(&mut h, 21, q + egui::vec2(30.0, 30.0));
 }
 
 #[test]
