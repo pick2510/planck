@@ -66,10 +66,10 @@ pub(super) struct ReportPage {
     /// That finger, taken back by the system in this frame (no release follows) and no finger down since: what it
     /// began goes, and nothing begins from its press.
     finger_cancelled: Option<egui::TouchId>,
-    /// The page's widget, as last drawn: egui's drag of it outlives a finger taken back.
-    page_id: Option<egui::Id>,
-    /// Another finger pressed in this frame, after the one moving on the page was taken back: egui still drags
-    /// the page, and that press begins the move.
+    /// The page's widget as last drawn, where, and on which layer: egui's drag of it outlives a finger taken back.
+    page_widget: Option<(egui::Id, egui::Rect, egui::LayerId)>,
+    /// Another finger pressed on the page in this frame, after the one dragging it was taken back: egui still
+    /// drags the page, and that press begins the move.
     retake: bool,
     /// A title's or text's text as typed, while its field has focus (a text block's may be empty there, though it
     /// is set only with text): (block, text).
@@ -483,14 +483,16 @@ impl App {
         self.report_page.finger_cancelled = None;
         self.report_page.retake = false;
         // The pointer's finger was taken back in this frame; and a finger down after it pressed.
-        let (mut taken_back, mut pressed_after) = (false, false);
+        let (mut taken_back, mut pressed_after) = (false, Vec::new());
         ctx.input(|i| {
             for e in &i.events {
                 let page = &mut self.report_page;
                 let (id, phase) = match e {
                     egui::Event::Touch { id, phase, .. } => (*id, *phase),
-                    egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. } => {
-                        pressed_after |= taken_back && page.finger.is_some() && page.finger_cancelled.is_none();
+                    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
+                        if taken_back && page.finger.is_some() && page.finger_cancelled.is_none() {
+                            pressed_after.push(*pos);
+                        }
                         continue;
                     }
                     _ => continue,
@@ -504,7 +506,9 @@ impl App {
                             page.finger = None;
                             if phase == egui::TouchPhase::Cancel {
                                 page.finger_cancelled = Some(id);
+                                // (A press before this belonged to a finger now gone.)
                                 taken_back = true;
+                                pressed_after.clear();
                             }
                         }
                         if phase == egui::TouchPhase::Cancel {
@@ -519,8 +523,12 @@ impl App {
                 }
             }
         });
-        if taken_back && self.report_page.page_id.is_some() && ctx.dragged_id() == self.report_page.page_id {
-            if pressed_after {
+        if let Some((id, rect, layer)) = self.report_page.page_widget
+            && taken_back
+            && ctx.dragged_id() == Some(id)
+        {
+            // (On the page, not on a panel beside it or a window over it.)
+            if pressed_after.iter().any(|&p| rect.contains(p) && ctx.layer_id_at(p) == Some(layer)) {
                 self.report_page.retake = true;
             } else {
                 ctx.stop_dragging();
@@ -587,7 +595,7 @@ impl App {
         // As large as the room allows, however large the paper (a small guard only against no room at all).
         let scale = (room.x / pw).min(room.y / ph).max(0.01);
         let (rect, response) = ui.allocate_exact_size(vec2(pw, ph) * scale, Sense::click_and_drag());
-        self.report_page.page_id = Some(response.id);
+        self.report_page.page_widget = Some((response.id, rect, ui.layer_id()));
         response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, "Report page"));
         // Drawn at the screen's pixels (at most 600 dpi), again when what it shows changed (however it
         // changed: a command, a file dropped, background work done) or the window grew; not while a block is dragged.

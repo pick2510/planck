@@ -5086,6 +5086,21 @@ fn a_block_moved_by_a_finger_the_system_takes_back_stays_where_it_was() {
     assert!(close_mm(now, moved), "a finger pressing in another's cancelling frame didn't move it: {before:?} → {now:?}");
     h.state_mut().command("report.set", &json!({ "layout": original.to_json() })).unwrap();
     h.run_steps(2);
+    // Taken back while moving it, and another finger pressing off the page in that same frame: egui lets go of the
+    // page (that press isn't a move, and whatever it is on can take it).
+    let off = h.get_by_label("Report page").rect().left_top() - egui::vec2(20.0, -40.0);
+    press(&mut h, 1, a, b);
+    h.input_mut().events.extend([
+        finger(1, egui::TouchPhase::Cancel, b),
+        egui::Event::PointerGone,
+        finger(8, egui::TouchPhase::Start, off),
+        egui::Event::PointerMoved(off),
+        egui::Event::PointerButton { pos: off, button: egui::PointerButton::Primary, pressed: true, modifiers },
+    ]);
+    h.step();
+    assert_eq!(h.ctx.dragged_id(), None, "a press off the page kept egui dragging it");
+    release(&mut h, 8, off);
+    assert_eq!(layout(&h).blocks, original.blocks);
     // A drag on bare paper taken back: the next finger moves a block, no release in between.
     let (pw, ph) = original.size_mm();
     let bare = (0..20)
