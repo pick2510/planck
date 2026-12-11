@@ -159,7 +159,8 @@ text of its header or its number from 1. In the viewer, a window shows the log's
 guessing them from its words (the outside air only where a header names it); a column chosen whose header names it
 alone in ASCII is given by that header, and the first line the window read is given as `header`: the command
 refuses a log whose first line (the first that isn't blank, without a byte order mark, read on its own as UTF-8 or
-else Latin-1) is another by then, so a log whose columns moved meanwhile is refused rather than read wrong.
+else Latin-1) is another by then, so a log whose columns moved meanwhile is refused rather than read wrong. On the
+desktop the window reads a log's first 64 KiB: one whose first line doesn't end there is refused.
 
 - **The log.** UTF-8 text, or else (a file not UTF-8 throughout) Latin-1, as older Windows programs write `°C`. One
   reading per line, its fields separated by `;`, a tab or `,` (the first line decides: a line before the header

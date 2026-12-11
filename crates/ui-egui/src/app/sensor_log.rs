@@ -127,7 +127,7 @@ impl App {
     /// In a browser: the sensor log the page's picker read; the window choosing its columns opens. `false`: it
     /// can't be a log (the status says why).
     pub fn sensor_log_picked(&mut self, name: &str, bytes: Vec<u8>) -> bool {
-        self.choose_log_columns(name.to_owned(), None, bytes)
+        self.choose_log_columns(name.to_owned(), None, bytes, true)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -139,19 +139,26 @@ impl App {
         let Some(path) = dialog.pick_file() else { return };
         // Its first line only, to choose the columns from; the command reads it whole.
         match read_start(&path) {
-            Ok(bytes) => {
-                self.choose_log_columns(planck_engine::file_name(&path), Some(path), bytes);
+            Ok((bytes, whole)) => {
+                self.choose_log_columns(planck_engine::file_name(&path), Some(path), bytes, whole);
             }
             Err(e) => self.session.status = format!("error: {e}"),
         }
     }
 
     /// Opens the window choosing the columns of the log `name`: kept as `path` on the desktop, as its bytes in a
-    /// browser. `false`: it can't be a log (the status says why).
-    pub(super) fn choose_log_columns(&mut self, name: String, path: Option<std::path::PathBuf>, bytes: Vec<u8>) -> bool {
+    /// browser; `whole`: `bytes` are all of it, not its start. `false`: it can't be a log (the status says why).
+    pub(super) fn choose_log_columns(&mut self, name: String, path: Option<std::path::PathBuf>, bytes: Vec<u8>, whole: bool) -> bool {
         match planck_thermogram::sensors::first_line(&bytes) {
             Ok(first) if first.len() >= 3 => {
-                let header = preview_header(&bytes);
+                // On the desktop the command reads the file again, and checks its first line is still this one.
+                let header = match path.as_ref().map(|_| whole_header(&bytes, whole)).transpose() {
+                    Ok(h) => h,
+                    Err(e) => {
+                        self.session.status = format!("error: {name}: {e}");
+                        return false;
+                    }
+                };
                 let keep = path.is_none().then_some(bytes);
                 self.log_dialog = Some(LogDialog::new(name, path, keep, first, header));
                 true
@@ -257,16 +264,22 @@ impl App {
     }
 }
 
-/// The first line of a log's start read (`bytes`), for the command to check the file's against: only a whole line. A
-/// start without a line end (a first line longer than what was read of it) gives none, else the whole file's would
-/// never be the same.
-fn preview_header(bytes: &[u8]) -> Option<String> {
-    bytes.contains(&b'\n').then(|| planck_thermogram::sensors::header_line(bytes)).flatten()
+/// How much of a log the window reads to choose its columns from: its first line must end within it.
+const PREVIEW_LEN: usize = 64 * 1024;
+
+/// The first line of a log read (`bytes`: all of it if `whole`, else its start), for the command to check the file's
+/// against: a whole line, or refused (one longer than what was read couldn't be checked, and columns chosen by number
+/// from it could have moved).
+fn whole_header(bytes: &[u8], whole: bool) -> Result<String, String> {
+    if !whole && !bytes.contains(&b'\n') {
+        return Err(format!("its first line has no line end within its first {} KiB", PREVIEW_LEN / 1024));
+    }
+    planck_thermogram::sensors::header_line(bytes).ok_or_else(|| "the log is empty".to_owned())
 }
 
-/// The start of the file at `path`, enough for its first line.
+/// The start of the file at `path`, enough for its first line, and whether that is all of it.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_start(path: &std::path::Path) -> Result<Vec<u8>, String> {
+fn read_start(path: &std::path::Path) -> Result<(Vec<u8>, bool), String> {
     use std::io::Read;
     // A pipe or a device would block or never end: only a regular file (the command checks again as it reads).
     if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
@@ -274,7 +287,12 @@ fn read_start(path: &std::path::Path) -> Result<Vec<u8>, String> {
     }
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut bytes = Vec::new();
-    file.take(64 * 1024).read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    // One more byte than is kept: it tells a file of just that length from a longer one.
+    file.take(PREVIEW_LEN as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() <= PREVIEW_LEN {
+        return Ok((bytes, true));
+    }
+    bytes.truncate(PREVIEW_LEN);
     // Cut at the last whole line, or without one where the text is still whole (a character cut in two would not be
     // UTF-8).
     if let Some(end) = bytes.iter().rposition(|&b| b == b'\n') {
@@ -284,7 +302,7 @@ fn read_start(path: &std::path::Path) -> Result<Vec<u8>, String> {
     {
         bytes.truncate(e.valid_up_to());
     }
-    Ok(bytes)
+    Ok((bytes, false))
 }
 
 #[cfg(test)]
@@ -312,8 +330,28 @@ mod tests {
 
     #[test]
     fn only_a_whole_first_line_is_given_to_be_checked() {
-        assert_eq!(preview_header(b"\r\nTime;Temp;RH\r\n0;20;50\n").as_deref(), Some("Time;Temp;RH"));
-        // Cut before its end: none, not its start.
-        assert_eq!(preview_header(b"Time;Temp;RH;Note 1;Note 2"), None);
+        assert_eq!(whole_header(b"\r\nTime;Temp;RH\r\n0;20;50\n", false), Ok("Time;Temp;RH".to_owned()));
+        // Cut before its end (longer than what the window reads of it): refused, not checked by its start.
+        assert!(whole_header(b"Time;Temp;RH;Note 1;Note 2", false).is_err());
+        // The whole file, one line without a line end: whole.
+        assert_eq!(whole_header(b"Time;Temp;RH", true), Ok("Time;Temp;RH".to_owned()));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_first_line_longer_than_the_window_reads_is_refused() {
+        let path = std::env::temp_dir().join(format!("planck-sensor-log-long-{}.csv", std::process::id()));
+        let long = format!("Time;Temp;RH;{}\n2020-03-17T21:00:00;20;50;x\n", "n".repeat(PREVIEW_LEN));
+        std::fs::write(&path, long).unwrap();
+        let (start, whole) = read_start(&path).unwrap();
+        assert_eq!((start.len(), whole), (PREVIEW_LEN, false), "the window's read stops inside the first line");
+        let e = whole_header(&start, whole).unwrap_err();
+        assert!(e.contains("no line end within its first 64 KiB"), "{e}");
+        // A file of one line without a line end, read whole: its line is whole.
+        std::fs::write(&path, "2020-03-17T21:00:00;20;50").unwrap();
+        let (start, whole) = read_start(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(whole);
+        assert_eq!(whole_header(&start, whole), Ok("2020-03-17T21:00:00;20;50".to_owned()));
     }
 }
