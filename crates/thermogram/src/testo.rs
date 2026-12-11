@@ -93,11 +93,11 @@ fn derived_pip(model: Option<&str>, fov_deg: Option<f32>, photo: (u32, u32)) -> 
         real_to_ir,
         offset_x: offset(T883_OFFSET.0),
         offset_y: offset(T883_OFFSET.1),
-        // The whole thermal image is shown.
+        // An empty crop: the whole thermal image is shown, whatever its size (`Geometry::from_pip`).
         crop_x1: 0,
-        crop_x2: i16::MAX,
+        crop_x2: -1,
         crop_y1: 0,
-        crop_y2: i16::MAX,
+        crop_y2: -1,
     })
 }
 

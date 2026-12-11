@@ -22,7 +22,8 @@ pub struct Pip {
     /// Offset of the thermal image's centre from the photo's centre, in photo pixels.
     pub offset_x: i16,
     pub offset_y: i16,
-    /// Part of the thermal image shown as the inset; the end column/row is included.
+    /// Part of the thermal image shown as the inset; the end column/row is included. An empty crop (end before
+    /// start, as planck's testo 883 alignment has) shows the whole image.
     pub crop_x1: i16,
     pub crop_x2: i16,
     pub crop_y1: i16,

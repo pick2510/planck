@@ -227,10 +227,10 @@ from 0.6 to 2.2 and centred, settled on the same placement in 28 of 32 files, an
 found, over 221 files of two days outdoors (normal and super-resolution; 169 with an edge agreement above 0.15), a
 photo 1.94 times as wide as the thermal image (quartiles 1.93–1.96) whose centre lies 31 photo pixels right of and 42
 below the photo's centre (quartiles 28–35 and 35–48) on the 2592 × 1944 photo. planck takes these for every testo 883
-file whose photo has that shape (offsets scaled with its size), with the ratio following the lens: `0.5198 /
-tan(FovHorizontal / 2)` (0.5198 = 1.94 · tan 15°: a photo field of view of about 55°); only the 30° lens was checked.
-The parallax correction refines the placement per file as for FLIR files. Other Testo models get no alignment, and so
-no overlay or edges.
+file whose photo can be read and has that shape and whose `FovHorizontal` is recorded and between 1° and 120° (offsets
+scaled with its size), with the ratio following the lens: `0.5198 / tan(FovHorizontal / 2)` (0.5198 = 1.94 · tan 15°:
+a photo field of view of about 55°); only the 30° lens was checked. The parallax correction refines the placement per
+file as for FLIR files. Other Testo models get no alignment, and so no overlay or edges.
 
 **Temperatures** [testo-sample]: `T = −101 °C + value × 1102 / 65535`, i.e. 0 → −101 °C and 65535 → 1001 °C. The
 values are the temperatures the camera shows, with its emissivity and reflected temperature already applied

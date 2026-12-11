@@ -873,6 +873,12 @@ fn testo_883_files_get_the_photo_alignment_fitted_for_that_camera() {
     let tele = Thermogram::from_bytes(&Bmt { fov: Some(12), ..b.clone() }.bytes()).unwrap();
     let r = tele.metadata.pip.unwrap().real_to_ir;
     assert!((r - pip.real_to_ir * 15f32.to_radians().tan() / 6f32.to_radians().tan()).abs() < 1e-3, "{r}");
+    // An image wider than a stored crop could name is still shown whole.
+    let wide = Thermogram::from_bytes(
+        &Bmt { width: 40_000, height: 2, raw: vec![8000; 40_000 * 2], photo: Some(image::RgbImage::new(64, 48)), ..b.clone() }.bytes(),
+    )
+    .unwrap();
+    assert_eq!(Geometry::stored(&wide).unwrap().crop, [0.0, 0.0, 40_000.0, 2.0]);
     // On the full-size photo the offsets are the fitted ones, unscaled.
     let full = Thermogram::from_bytes(&Bmt { photo: Some(image::RgbImage::new(2592, 1944)), ..b.clone() }.bytes()).unwrap();
     let p = full.metadata.pip.unwrap();
