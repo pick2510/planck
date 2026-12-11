@@ -2,7 +2,7 @@
   lens's field of view is recorded and between 1° and 120°, as the camera writes them). Their files store no photo
   alignment, so planck places the thermal image as fitted on testo 883 files (with the 30° lens the photo is 1.94
   times as wide; with another lens the ratio follows its field of view) and checks it for parallax as for FLIR
-  files; a note says so. Other Testo models still have none. An analysis saved for a testo 883 file now keeps its
+  files; a note says so. Other Testo models of this layout still have none. An analysis saved for a testo 883 file now keeps its
   alignment (`alignment`), which older planck versions refuse for that file. The status bar and `align.check` say
   "Alignment kept" instead of "Camera alignment kept".
 

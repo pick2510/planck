@@ -529,3 +529,85 @@ impl Bmt {
         out
     }
 }
+
+/// A 16-bit uncompressed BMP (5 bits per colour) of `pixels`, rows bottom to top, or top to bottom with
+/// `top_down` (a negative height).
+pub fn bmp16(width: u32, height: u32, top_down: bool, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+    let stride = (width * 2).div_ceil(4) * 4;
+    let size = 54 + stride * height;
+    let mut v = Vec::new();
+    v.extend_from_slice(b"BM");
+    v.extend_from_slice(&size.to_le_bytes());
+    v.extend_from_slice(&[0; 4]);
+    v.extend_from_slice(&54u32.to_le_bytes());
+    v.extend_from_slice(&40u32.to_le_bytes());
+    v.extend_from_slice(&(width as i32).to_le_bytes());
+    v.extend_from_slice(&(if top_down { -(height as i32) } else { height as i32 }).to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&16u16.to_le_bytes());
+    v.extend_from_slice(&[0; 24]);
+    for row in 0..height {
+        let y = if top_down { row } else { height - 1 - row };
+        for x in 0..width {
+            let [r, g, b] = pixel(x, y).map(|c| u16::from(c >> 3));
+            v.extend_from_slice(&(r << 10 | g << 5 | b).to_le_bytes());
+        }
+        v.resize(v.len() + (stride - width * 2) as usize, 0);
+    }
+    v
+}
+
+/// A synthetic older Testo BMT (testo 881-3 layout): a BMP preview, then tagged records.
+#[derive(Clone)]
+pub struct Bmt881 {
+    pub width: u16,
+    pub height: u16,
+    /// °C, row by row from the top left; written as is (a denormal marks a pixel outside the range).
+    pub celsius: Vec<f32>,
+    pub camera: String,
+    /// The photo (colours: [`Bmt881::photo_pixel`]): width, height, and whether its rows run top to bottom.
+    pub photo: Option<(u32, u32, bool)>,
+}
+
+impl Bmt881 {
+    /// Temperatures rising left to right from `lo` by `step` °C.
+    pub fn ramp(width: u16, height: u16, lo: f32, step: f32) -> Bmt881 {
+        let celsius = (0..height).flat_map(|_| (0..width).map(move |x| lo + step * f32::from(x))).collect();
+        Bmt881 { width, height, celsius, camera: "testo 881-3".to_owned(), photo: None }
+    }
+
+    /// The photo's colour: red left of the middle, green right; blue in the top row.
+    pub fn photo_pixel(w: u32, x: u32, y: u32) -> [u8; 3] {
+        [if x < w / 2 { 255 } else { 0 }, if x < w / 2 { 0 } else { 255 }, if y == 0 { 255 } else { 0 }]
+    }
+
+    pub fn record(tag: u32, body: &[u8]) -> Vec<u8> {
+        [tag.to_le_bytes().as_slice(), &(body.len() as u32).to_le_bytes(), body].concat()
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut out = bmp16(8, 6, false, |_, _| [0, 0, 255]);
+        let mut name: Vec<u8> = 1234u32.to_le_bytes().to_vec();
+        name.extend(self.camera.encode_utf16().chain([0, 0]).flat_map(u16::to_le_bytes));
+        out.extend(Self::record(7, &name));
+        out.extend(Self::record(6, &[0; 8]));
+        if let Some((w, h, top_down)) = self.photo {
+            out.extend(Self::record(2, &bmp16(w, h, top_down, |x, y| Self::photo_pixel(w, x, y))));
+        }
+        out.extend(Self::record(99, &[7; 5]));
+        let mut params = vec![6u8];
+        for v in [20.0f32, 10.0] {
+            params.extend(v.to_le_bytes());
+        }
+        params.extend([132u32, 132].iter().flat_map(|v| v.to_le_bytes()));
+        params.extend([-20.0f32, 100.0].iter().flat_map(|v| v.to_le_bytes()));
+        params.push(0);
+        params.extend([20.6f32, 28.3, 0.92].iter().flat_map(|v| v.to_le_bytes()));
+        params.extend(self.width.to_le_bytes());
+        params.extend(self.height.to_le_bytes());
+        params.resize(58, 0);
+        out.extend(Self::record(0, &params));
+        out.extend(Self::record(1, &self.celsius.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>()));
+        out
+    }
+}

@@ -65,4 +65,5 @@ result for this table.
 | Radiometric JPEG, FFF | verified | not yet: metadata checked against ExifTool only | no |
 | InfraTec IRB | verified | IRBIS 2.2: 8 points, one long-wave camera, 0.0 to 20.5 °C | no |
 | testo BMT | – (temperatures are stored, not computed) | the camera: its stored values against its own preview picture, within 0.2 K | no |
+| testo BMT, older layout (testo 881) | – (temperatures are stored, not computed) | the camera, in the 126 files of a public dataset (not committed): the maximum it stored lies on the image's in every file, the minimum in the 107 without pixels outside the range; its preview shows the same picture (not compared colour by colour) | no |
 | TIFF, PNG (planck's own) | – | round trip in the tests | – |

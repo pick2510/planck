@@ -55,6 +55,7 @@ the folder strip](docs/images/main.png)
 |------------------------------------------|:------------:|:----------:|:-----:|:------------:|:-------:|:---:|:-----:|
 | Radiometric JPEG from FLIR cameras, FFF  | ✓            | ✓          | ✓     | ✓            | ✓       | ✓   |       |
 | Testo BMT (testo 865 … 883)              | ✓            |            | ✓     | ✓            | ✓       |     |       |
+| Testo BMT, older layout (testo 881)      | ✓            |            | ✓     |              |         |     |       |
 | InfraTec IRB from VarioSCAN cameras      | ✓            | ✓          |       |              |         |     |       |
 | Single-band TIFF (°C as float, or cK)    | ✓            |            |       |              |         |     | ✓     |
 | 16-bit grayscale PNG (centikelvin)       | ✓            |            |       |              |         |     | ✓     |
@@ -65,11 +66,12 @@ the camera's finished temperatures.
 
 *Photo* for BMT: the files store no photo alignment; for the testo 883 planck uses one it fitted, so its files get
 the overlay and edges too (when the photo can be read and is 4:3 and the lens's field of view is recorded and between
-1° and 120°, as the camera writes them).
+1° and 120°, as the camera writes them). Likewise for the testo 881 (when the photo can be read and is 4:3; fitted
+with one lens, as the files don't name theirs).
 
-Tested with a FLIR Edge Pro, a testo 883 and an InfraTec VarioSCAN hr; IRB files compressed by IRBIS can't be read
-yet. Other cameras writing these formats should work: please report files that don't. Details:
-[formats](docs/formats.md), [validation](docs/validation.md).
+Tested with a FLIR Edge Pro, a testo 883, an InfraTec VarioSCAN hr and the testo 881-3 files of a public dataset;
+IRB files compressed by IRBIS can't be read yet. Other cameras writing these formats should work: please report files
+that don't. Details: [formats](docs/formats.md), [validation](docs/validation.md).
 
 ## Install
 

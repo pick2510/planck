@@ -2134,6 +2134,20 @@ fn no_export_writes_over_a_camera_thermogram_under_another_name() {
         assert!(s.run("export.temperatures", &json!({ "path": path, "format": "csv" })).unwrap_err().contains("camera's thermogram"), "{name}");
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
+    // An older Testo BMT (a BMP preview and records) is refused under any name; an ordinary BMP is written over.
+    for (name, bytes, camera) in
+        [("t881.txt", fixture::Bmt881::ramp(4, 3, 10.0, 1.0).bytes(), true), ("plain.bmp.txt", fixture::bmp16(4, 3, false, |_, _| [9, 9, 9]), false)]
+    {
+        let path = dir.join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        let r = s.run("export.temperatures", &json!({ "path": path, "format": "csv" }));
+        if camera {
+            assert!(r.unwrap_err().contains("camera's thermogram"), "{name}");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        } else {
+            r.unwrap();
+        }
+    }
     // planck's own exports are thermograms too, and are written over again as before.
     for name in ["t.tiff", "t.png"] {
         let out = dir.join(name);

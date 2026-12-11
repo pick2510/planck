@@ -9,7 +9,7 @@ planck-cli at IR_0001.jpg 240 320 --unit f        # temperature of one pixel
 planck-cli render IR_0001.jpg -o view.jpg --mode overlay --edges 50 --palette turbo
 planck-cli export IR_0001.jpg -o temps.tiff       # 32-bit float °C (.png: 16-bit centikelvin; .csv: text, °C,
                                                   # --separator semicolon for Excel in German or French)
-planck-cli align IR_0001.jpg                      # stored (testo 883: planck's) vs. fitted photo alignment
+planck-cli align IR_0001.jpg                      # stored (testo 883, 881: planck's) vs. fitted photo alignment
 planck-cli inspect IR_0001.jpg --emissivity 0.9 --distance 3
 planck-cli inspect IR_0001.jpg --box 40,30,80,60 --spot 120,90   # own measurements (thermal pixels)
 planck-cli inspect IR_0001.jpg --box Door=40,30,80,60 --rename Sp1=Pipe   # named; renamed (by shown name)
