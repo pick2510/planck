@@ -37,8 +37,10 @@ impl Session {
                 .map(|e| building::check_outside(&c, e).map_err(|e| format!("{e} (give another outside temperature, or null)")))
                 .transpose()?,
         };
-        (doc.climate, doc.outside_c) = (Some(c), outside);
+        (doc.climate, doc.outside_c, doc.climate_from) = (Some(c), outside, None);
         self.invalidate();
+        // Called directly (not as a command): a range following the climate follows it here too.
+        self.follow_climate();
         let mut msg = format!("Inside air {air_c} °C and {humidity_pct} %: {}", dew_point_text(&c));
         if let Some(e) = outside {
             msg += &format!(", outside air {e} °C");
@@ -82,7 +84,7 @@ impl Session {
         if doc.climate.take().is_none() {
             return Err("no inside climate is given".to_owned());
         }
-        (doc.outside_c, doc.limits, doc.show_risk) = (None, Limits::default(), false);
+        (doc.outside_c, doc.limits, doc.show_risk, doc.climate_from) = (None, Limits::default(), false, None);
         self.invalidate();
         Ok("Removed the inside climate".to_owned())
     }
@@ -113,6 +115,11 @@ impl Session {
     /// The inside climate given for the open file.
     pub fn climate(&self) -> Option<Climate> {
         self.doc.as_ref().and_then(|d| d.climate)
+    }
+
+    /// Where the open file's climate came from when it wasn't given by hand ("the sensor log NAME").
+    pub fn climate_from(&self) -> Option<&str> {
+        self.doc.as_ref().filter(|d| d.climate.is_some()).and_then(|d| d.climate_from.as_deref())
     }
 
     /// The inside climate with the outside temperature and the limits; `None` without a climate.
@@ -268,9 +275,14 @@ pub fn criteria_text(b: &Building) -> String {
     parts.join(" or ")
 }
 
+/// Where a climate came from, as the report says it: "given by hand", or "from the sensor log NAME".
+fn source(from: Option<&str>) -> String {
+    from.map_or_else(|| "given by hand".to_owned(), |f| format!("from {f}"))
+}
+
 /// The report's line for the climate, its temperatures in `unit`: "Inside climate: 20.0 °C, 50 % (given by hand),
-/// dew point 9.3 °C".
-pub fn report_text(c: &Climate, unit: planck_thermogram::Unit) -> String {
+/// dew point 9.3 °C"; `from` where it didn't come by hand ("the sensor log NAME").
+pub fn report_text(c: &Climate, unit: planck_thermogram::Unit, from: Option<&str>) -> String {
     #[allow(clippy::cast_possible_truncation)]
     let t = |v: f64| unit.format(Some(v as f32));
     let dew = match c.dew_point_c() {
@@ -283,19 +295,19 @@ pub fn report_text(c: &Climate, unit: planck_thermogram::Unit) -> String {
         h if h < 100.0 && h > 99.9 => "above 99.9".to_owned(),
         h => format!("{h:.1}").trim_end_matches('0').trim_end_matches('.').to_owned(),
     };
-    format!("Inside climate: {}, {rh} % (given by hand), {dew}", t(c.air_c))
+    format!("Inside climate: {}, {rh} % ({}), {dew}", t(c.air_c), source(from))
 }
 
 /// The report's lines after the climate's, temperatures in `unit`: the outside air and the minimum fRsi ("Outside
 /// air: 0.0 °C, minimum fRsi 0.63"), and, where the surfaces at risk are shown (`shown`), what the cyan marks
 /// ("Surfaces at risk, in cyan: at or below 12.6 °C (80 % surface humidity)").
-pub fn report_risk_lines(b: &Building, shown: bool, unit: planck_thermogram::Unit) -> Vec<String> {
+pub fn report_risk_lines(b: &Building, shown: bool, unit: planck_thermogram::Unit, from: Option<&str>) -> Vec<String> {
     #[allow(clippy::cast_possible_truncation)]
     let t = |v: f64| unit.format(Some(v as f32));
     let mut lines = Vec::new();
     if let Some(e) = b.outside_c {
         let min = b.frsi_min().map(|f| format!(", minimum fRsi {f:.2}")).unwrap_or_default();
-        lines.push(format!("Outside air: {} (given by hand){min}", t(e)));
+        lines.push(format!("Outside air: {} ({}){min}", t(e), source(from)));
     }
     if shown && let Some(c) = b.critical_c() {
         lines.push(format!("Surfaces at risk, in cyan: at or below {} ({})", t(c), criteria_text(b)));
@@ -303,13 +315,27 @@ pub fn report_risk_lines(b: &Building, shown: bool, unit: planck_thermogram::Uni
     lines
 }
 
-/// As an analysis saves it, and as `inspect` writes it with the dew point (`dewPoint`, null where none).
-pub fn to_json(c: &Climate, outside_c: Option<f64>) -> Value {
+/// As an analysis saves it, and as `inspect` writes it with the dew point (`dewPoint`, null where none). `from`
+/// only where it didn't come by hand: an analysis without stays as an older planck reads it.
+pub fn to_json(c: &Climate, outside_c: Option<f64>, from: Option<&str>) -> Value {
     let mut v = json!({ "air": c.air_c, "humidity": c.humidity_pct });
-    if let (Some(e), Some(o)) = (outside_c, v.as_object_mut()) {
-        o.insert("outside".to_owned(), json!(e));
+    if let Some(o) = v.as_object_mut() {
+        if let Some(e) = outside_c {
+            o.insert("outside".to_owned(), json!(e));
+        }
+        if let Some(f) = from {
+            o.insert("from".to_owned(), json!(f));
+        }
     }
     v
+}
+
+/// The longest `from` an analysis may give (a name, not a text).
+pub const MAX_FROM: usize = 300;
+
+/// A character a name on one line can't hold: a control character or a line or paragraph separator.
+pub(crate) fn breaks_line(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
 /// The risk settings as an analysis saves them; `None` where they are the defaults.
@@ -319,8 +345,9 @@ pub fn risk_to_json(limits: &Limits, show: bool) -> Option<Value> {
 
 /// Everything `inspect` tells: the climate as saved, its dew point, the minimum fRsi as EN ISO 13788 works it out (with the outside
 /// temperature), the limits, the critical temperature and whether the surfaces at risk are shown.
-pub fn inspect_json(b: &Building, show: bool) -> Value {
+pub fn inspect_json(b: &Building, show: bool, from: Option<&str>) -> Value {
     json!({
+        "from": from,
         "air": b.climate.air_c,
         "humidity": b.climate.humidity_pct,
         "dewPoint": b.climate.dew_point_c(),
@@ -330,8 +357,11 @@ pub fn inspect_json(b: &Building, show: bool) -> Value {
     })
 }
 
-/// As an analysis gives it: the climate and the outside temperature.
-pub(crate) fn from_json(v: Option<&Value>) -> Result<Option<(Climate, Option<f64>)>, String> {
+/// A climate as an analysis gives it: the inside air, the outside temperature and where it came from.
+type Given = (Climate, Option<f64>, Option<String>);
+
+/// As an analysis gives it: the climate, the outside temperature and where it came from.
+pub(crate) fn from_json(v: Option<&Value>) -> Result<Option<Given>, String> {
     let o: &Map<String, Value> = match v {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::Object(o)) => o,
@@ -346,7 +376,12 @@ pub(crate) fn from_json(v: Option<&Value>) -> Result<Option<(Climate, Option<f64
         None | Some(Value::Null) => None,
         Some(_) => Some(building::check_outside(&c, number("outside")?).map_err(|e| format!("climate: {e}"))?),
     };
-    Ok(Some((c, outside)))
+    let from = match o.get("from") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(f)) if !f.trim().is_empty() && f.chars().count() <= MAX_FROM && !f.chars().any(breaks_line) => Some(f.clone()),
+        Some(_) => return Err(format!("climate: from is a name of at most {MAX_FROM} characters on one line")),
+    };
+    Ok(Some((c, outside, from)))
 }
 
 /// The risk settings as an analysis gives them (each left out: the default).
@@ -375,32 +410,33 @@ pub(crate) fn risk_from_json(v: Option<&Value>) -> Result<Option<(Limits, bool)>
 }
 
 /// The climate with the outside temperature and the risk settings, as a snapshot of the analysis keeps them.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Saved {
     climate: Climate,
     outside_c: Option<f64>,
+    from: Option<String>,
     limits: Limits,
     show: bool,
 }
 
 impl Saved {
     pub(crate) fn of(doc: &crate::Doc) -> Option<Saved> {
-        Some(Saved { climate: doc.climate?, outside_c: doc.outside_c, limits: doc.limits, show: doc.show_risk })
+        Some(Saved { climate: doc.climate?, outside_c: doc.outside_c, from: doc.climate_from.clone(), limits: doc.limits, show: doc.show_risk })
     }
 
     /// Puts `saved` (none: no climate) into `doc`.
     pub(crate) fn put(saved: Option<Saved>, doc: &mut crate::Doc) {
-        let s = saved.map_or((None, None, Limits::default(), false), |s| (Some(s.climate), s.outside_c, s.limits, s.show));
-        (doc.climate, doc.outside_c, doc.limits, doc.show_risk) = s;
+        let s = saved.map_or((None, None, None, Limits::default(), false), |s| (Some(s.climate), s.outside_c, s.from, s.limits, s.show));
+        (doc.climate, doc.outside_c, doc.climate_from, doc.limits, doc.show_risk) = s;
     }
 
     /// As an analysis gives them (`climate` and `risk`): risk settings only with a climate.
     pub(crate) fn from_json(climate: Option<&Value>, risk: Option<&Value>) -> Result<Option<Saved>, String> {
         let risk = risk_from_json(risk)?;
         match from_json(climate)? {
-            Some((climate, outside_c)) => {
+            Some((climate, outside_c, from)) => {
                 let (limits, show) = risk.unwrap_or_default();
-                Ok(Some(Saved { climate, outside_c, limits, show }))
+                Ok(Some(Saved { climate, outside_c, from, limits, show }))
             }
             None if risk.is_some() => Err("risk: only with a climate".to_owned()),
             None => Ok(None),

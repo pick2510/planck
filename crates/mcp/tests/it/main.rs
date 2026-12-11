@@ -838,7 +838,11 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     run(&mut s, "measure.addThreshold", json!({ "name": "Hot", "above": 60, "only": ["A"] })).unwrap();
     run(&mut s, "measure.addThreshold", json!({ "name": "Cold", "below": 5, "of": "mean" })).unwrap();
     run(&mut s, "size.set", json!({ "fov": 30 })).unwrap();
-    run(&mut s, "climate.set", json!({ "air": 20, "humidity": 50, "outside": 0 })).unwrap();
+    // The climate from a sensor log around the file's capture time, so that it names where it came from.
+    let captured = planck_thermogram::Thermogram::from_bytes(&std::fs::read(&file).unwrap()).unwrap().metadata.captured.unwrap().timestamp();
+    std::fs::write(d.0.join("in/log.csv"), format!("t,in,rh,out\n{},20,50,0\n{},20,50,0\n", captured - 300, captured + 300)).unwrap();
+    run(&mut s, "climate.loadLog", json!({ "path": "log.csv", "time": 1, "air": 2, "humidity": 3, "outside": 4 })).unwrap();
+    assert!(s.session().climate_from().is_some(), "the premise: the climate taken from the log");
     run(&mut s, "measure.addThreshold", json!({ "name": "Mould", "below": 0.7, "on": "frsi" })).unwrap();
     run(&mut s, "risk.set", json!({ "humidity": 75, "frsi": 0.7, "show": true })).unwrap();
     run(&mut s, "mask.add", json!({ "items": [{ "shape": "2,2,4,4", "name": "Glass", "parameters": { "emissivity": 0.5 } }] })).unwrap();
@@ -860,6 +864,8 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     assert_eq!(report["alignment_stored"], true, "the premise: a photo whose alignment is saved");
     assert_eq!(report["breaks_placed"], true, "the premise: breaks placed by hand");
     assert_eq!(report["breaks_celsius"], json!([15.0, 25.0]), "the breaks as placed");
+    // The sensor log named from the read root, as the open file is: not the server's own folders.
+    assert_eq!(report["sensorLog"]["path"], "log.csv");
     // Each measurement's size on the object: A (its own distance, 2 m) an area, B a spot's pixel.
     assert!(
         report["measurements"][0]["size"]["area"].is_f64() && report["measurements"][0]["size"]["distanceFrom"] == "measurement",
@@ -1002,7 +1008,11 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("distance", Err("given by hand only where the distance is not a parameter, as it is in this file")),
             ],
         ),
-        ("climate", keys::CLIMATE, &[("air", Ok("/climate/air")), ("humidity", Ok("/climate/humidity")), ("outside", Ok("/climate/outside"))]),
+        (
+            "climate",
+            keys::CLIMATE,
+            &[("air", Ok("/climate/air")), ("humidity", Ok("/climate/humidity")), ("outside", Ok("/climate/outside")), ("from", Ok("/climate/from"))],
+        ),
         ("risk", keys::RISK, &[("humidity", Ok("/climate/risk/humidity")), ("frsi", Ok("/climate/risk/frsi")), ("show", Ok("/climate/risk/show"))]),
         ("mask region", keys::MASK, &[("name", Ok("/mask/0/name")), ("shape", Ok("/mask/0/shape")), ("parameters", Ok("/mask/0/parameters"))]),
         (

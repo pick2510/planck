@@ -10,6 +10,8 @@ The inside air's temperature and relative humidity, **given by hand** for the op
 (°C) and `humidity` (%), removed with `climate.clear`. In the viewer, the inspector's Climate card (closed until one
 is given), with the temperature in the unit shown. It is saved in the analysis as `climate` (`docs/analysis.md`).
 
+It can also come from a **sensor log** (below), naming it: then the analysis saves where it came from.
+
 It is not taken from the file. A camera's air temperature and humidity are its atmospheric correction's, for the air
 between it and the object; many cameras store their defaults there. Nothing is assumed: without a climate there is no
 dew point and no surface humidity.
@@ -147,6 +149,56 @@ image, or a range set by hand, ends it. Switched on by hand, it goes on to the n
 setting does; a file's saved analysis brings its own colour scale, which goes with that file (`docs/analysis.md`):
 following the climate only where that analysis was saved so. It is saved with the colour scale (`scale`'s
 `climate`), and `planck-cli render` uses the span of the analysis's climate unless `--min` or `--max` say otherwise.
+
+## A climate from a sensor log
+
+A data logger's CSV of the inside air (temperature and relative humidity) and, if it has one, the outside air's
+temperature gives each thermogram its climate at its capture time: **Load sensor log…** on the Climate card, or
+`climate.loadLog` with `path` and the columns (`time`, `air`, `humidity`, and `outside` if the log has it), each the
+text of its header or its number from 1. In the viewer, a window shows the log's first line to choose them from,
+guessing them from its words (the outside air only where a header names it); a column chosen whose header names it
+alone in ASCII is given by that header, and the first line the window read is given as `header`: the command
+refuses a log whose first line (the first that isn't blank, without a byte order mark, read on its own as UTF-8 or
+else Latin-1) is another by then, so a log whose columns moved meanwhile is refused rather than read wrong. On the
+desktop the window reads a log's first 64 KiB: one whose first line doesn't end there is refused.
+
+- **The log.** UTF-8 text, or else (a file not UTF-8 throughout) Latin-1, as older Windows programs write `°C`. One
+  reading per line, its fields separated by `;`, a tab or `,` (the first line decides: a line before the header
+  without one is refused, and one with another separator makes the log read with that one), quoted or not; a decimal comma where `,` doesn't separate the fields, or in quotes (`"21,5"`). Lines before the first whose time reads are its header.
+  A line without the time, the inside temperature or the humidity is a gap, passed over; one without the outside
+  temperature is a reading without it. A value or a time that doesn't read, after the header, is refused, naming its
+  line. Times: ISO 8601 (`2026-01-05T14:30:00`, or with a space; seconds optional), `05.01.2026 14:30`,
+  `2026/01/05 14:30`, or seconds since 1970 (UTC; a log whose times so start in 1970 is said, as line numbers taken
+  for the time would). With an offset (`+01:00`, `Z`) throughout, the times are instants,
+  compared with the capture's instant; without, they are the wall clock, compared with the camera's local time. A
+  log mixing the two is refused. At most 64 MiB and a million readings.
+- **Between readings.** The climate is linear between the two readings around the capture time if they are at most
+  `maxGap` minutes apart (30 by default; the window's "Readings at most … min apart"), or a reading at the capture
+  time itself is taken; either way to 0.01, as a climate is given by hand. The outside air only where both readings have it. `offset` (minutes, the
+  window's "Logger clock … min behind") is added to the log's times, for a logger whose clock ran behind the
+  camera's (negative: ahead).
+- **Which files.** While a log is loaded, each file opened without a climate of its own (none in its saved analysis)
+  takes the log's, and so does the open one when the log is loaded; the status bar says where it came from, or why
+  there is none (no capture time in the file, the log not covering it, readings too far apart). An outside temperature
+  less than 1 K below the inside air's is left out, and said; so is an outside temperature given by hand, which a
+  climate from the log without one removes. A humidity below 0.01 % is kept as read, not rounded to none. Taken as a file opens, the climate doesn't count as a
+  change to save (the log gives it again); taken for the file already open (loading the log, Take climate), it does. Saved, the analysis keeps it, with `climate`'s `from` naming the log (the report then says
+  "from the sensor log NAME", not "given by hand"). **Take climate** (`climate.fromLog`) takes it again for the open
+  file, in place of one given by hand or saved; given by hand afterwards, it is the file's own again. Remove
+  (`climate.removeLog`) unloads the log; the climates taken stay.
+- **Projects.** Loaded (or removed) while an analysis project is open, the project names the log (`sensors`, its path
+  relative to the project as its files are, with the columns and settings) and is written at once; opening the
+  project loads it in place of the one in use before its first file opens. A project naming none puts the one in use
+  away (its files take no climate from a log it doesn't name); a log that no longer loads is said, and the project
+  opens without one (`planck-cli --project` says it on stderr). A new project names the log in use. Leaving the
+  project (Close project, or opening a file it doesn't list) puts its log away with it. A project written while
+  naming the log failed (the status bar says so) names it at its next write (saving the analysis, adding a file);
+  a project whose log didn't load keeps naming it, and `climate.removeLog` (with no log loaded) takes it out. Loading
+  the same log again after a refused write tries the write again. A log whose path isn't UTF-8 text can't be named by a project:
+  refused, as a thermogram's is.
+- **Capture times.** Only thermograms that carry one can take a climate from a log: FLIR's radiometric JPEGs do.
+- In a browser, the page's picker reads the log; `climate.loadLog` with a path refuses there, as other commands
+  naming a file do.
 
 ## Where they are
 

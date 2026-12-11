@@ -7,6 +7,7 @@ mod profile;
 mod report_page;
 mod ribbon;
 mod scale;
+mod sensor_log;
 mod strip;
 mod tools;
 mod values;
@@ -173,6 +174,10 @@ pub struct App {
     /// In a browser: the file and analysis (the session's measurements generation) an emissivity image was asked for,
     /// so that one read after another file opened, or an analysis was applied or reverted, is not imported over it.
     emissivity_for: Option<u64>,
+    /// In a browser: a sensor log was asked for; the page shows its file picker for one.
+    sensor_log_requested: bool,
+    /// A sensor log picked, while its columns are chosen.
+    log_dialog: Option<sensor_log::LogDialog>,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
     /// The export whose format is being chosen, and the file and analysis it is for ([`App::report_shown`]):
@@ -674,6 +679,8 @@ impl App {
             open_requested: false,
             emissivity_requested: false,
             emissivity_for: None,
+            sensor_log_requested: false,
+            log_dialog: None,
             downloads: Vec::new(),
             export_choice: None,
             picture_format: ExportFormat::Render(RenderFormat::Png),
@@ -1962,6 +1969,7 @@ impl App {
         }
         self.windows(&ctx);
         self.profile_window(&ctx);
+        self.sensor_log_window(&ctx);
         // Closed by the window's close button or the system: what is still to be saved goes first.
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.hold(Leave::Quit) {

@@ -221,13 +221,13 @@ fn value(f: &str, unit: Unit) -> Option<f32> {
 }
 
 /// A field without surrounding spaces and quotes.
-fn unquote(f: &str) -> &str {
+pub(crate) fn unquote(f: &str) -> &str {
     let f = f.trim();
     f.strip_prefix('"').and_then(|f| f.strip_suffix('"')).unwrap_or(f).trim()
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Sep {
+pub(crate) enum Sep {
     Semicolon,
     Tab,
     Comma,
@@ -236,7 +236,7 @@ enum Sep {
 
 impl Sep {
     /// The separator a line uses: the first of `;`, tab and `,` that appears outside quotes, else spaces.
-    fn of(line: &str) -> Sep {
+    pub(crate) fn of(line: &str) -> Sep {
         let outside = |c: char| {
             let mut quoted = false;
             line.chars().any(|ch| {
@@ -257,7 +257,7 @@ impl Sep {
         }
     }
 
-    fn char(self) -> Option<char> {
+    pub(crate) fn char(self) -> Option<char> {
         match self {
             Sep::Semicolon => Some(';'),
             Sep::Tab => Some('\t'),
@@ -267,7 +267,7 @@ impl Sep {
     }
 
     /// The line's fields, lazily; a separator inside quotes belongs to the field.
-    fn fields(self, line: &str) -> Box<dyn Iterator<Item = &str> + '_> {
+    pub(crate) fn fields(self, line: &str) -> Box<dyn Iterator<Item = &str> + '_> {
         let Some(c) = self.char() else { return Box::new(line.split_whitespace()) };
         let mut quoted = false;
         Box::new(line.split(move |ch: char| {

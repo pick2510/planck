@@ -749,10 +749,10 @@ fn the_parameters_block_names_the_inside_climate_in_the_unit_shown() {
     use planck_thermogram::Unit;
     use planck_thermogram::humidity::Climate;
     let c = Climate::new(20.0, 50.0).unwrap();
-    assert_eq!(report_text(&c, Unit::Celsius), "Inside climate: 20.0 °C, 50 % (given by hand), dew point 9.3 °C");
-    assert_eq!(report_text(&c, Unit::Fahrenheit), "Inside climate: 68.0 °F, 50 % (given by hand), dew point 48.7 °F");
-    assert_eq!(report_text(&c, Unit::Kelvin), "Inside climate: 293.1 K, 50 % (given by hand), dew point 282.4 K");
-    let rh = |h: f64| report_text(&Climate::new(20.0, h).unwrap(), Unit::Celsius);
+    assert_eq!(report_text(&c, Unit::Celsius, None), "Inside climate: 20.0 °C, 50 % (given by hand), dew point 9.3 °C");
+    assert_eq!(report_text(&c, Unit::Fahrenheit, None), "Inside climate: 68.0 °F, 50 % (given by hand), dew point 48.7 °F");
+    assert_eq!(report_text(&c, Unit::Kelvin, None), "Inside climate: 293.1 K, 50 % (given by hand), dew point 282.4 K");
+    let rh = |h: f64| report_text(&Climate::new(20.0, h).unwrap(), Unit::Celsius, None);
     assert!(rh(55.5).contains(" 55.5 % "));
     assert!(rh(100.0).contains(" 100 % "));
     // Never rounded to none nor to saturation.
@@ -760,8 +760,8 @@ fn the_parameters_block_names_the_inside_climate_in_the_unit_shown() {
     assert!(rh(99.97).contains(" above 99.9 % "), "{}", rh(99.97));
     // A dew point below the formula's range, said in the unit shown.
     let dry = Climate::new(-30.0, 5.0).unwrap();
-    assert!(report_text(&dry, Unit::Celsius).ends_with("dew point below -40.0 °C, outside the formula's range"));
-    assert!(report_text(&dry, Unit::Kelvin).ends_with("dew point below 233.1 K, outside the formula's range"));
+    assert!(report_text(&dry, Unit::Celsius, None).ends_with("dew point below -40.0 °C, outside the formula's range"));
+    assert!(report_text(&dry, Unit::Kelvin, None).ends_with("dew point below 233.1 K, outside the formula's range"));
     // On the page: the Parameters block draws something more with a climate, and the same again without it.
     let mut s = opened(&flir());
     let layout = json!({ "blocks": [{ "kind": "parameters", "at": [10, 10, 190, 80] }] });
@@ -864,11 +864,11 @@ fn the_report_names_the_outside_air_and_what_the_cyan_marks() {
     use planck_thermogram::humidity::Climate;
     let climate = Climate::new(20.0, 50.0).unwrap();
     let inside = Building { climate, outside_c: None, limits: Limits::default() };
-    assert!(report_risk_lines(&inside, false, Unit::Celsius).is_empty());
-    assert_eq!(report_risk_lines(&inside, true, Unit::Celsius), ["Surfaces at risk, in cyan: at or below 12.6 °C (80 % surface humidity)"]);
+    assert!(report_risk_lines(&inside, false, Unit::Celsius, None).is_empty());
+    assert_eq!(report_risk_lines(&inside, true, Unit::Celsius, None), ["Surfaces at risk, in cyan: at or below 12.6 °C (80 % surface humidity)"]);
     let b = Building { outside_c: Some(0.0), limits: Limits::new(80.0, Some(0.75)).unwrap(), ..inside };
     assert_eq!(
-        report_risk_lines(&b, true, Unit::Fahrenheit),
+        report_risk_lines(&b, true, Unit::Fahrenheit, None),
         [
             "Outside air: 32.0 °F (given by hand), minimum fRsi 0.63",
             "Surfaces at risk, in cyan: at or below 59.0 °F (80 % surface humidity or fRsi 0.75)"

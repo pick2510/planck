@@ -378,7 +378,7 @@ pub mod keys {
     pub const SIZE: &[&str] = &["fov", "distance"];
     /// `climate`: the inside air given by hand, its temperature (°C) and relative humidity (%), and the outside air's
     /// temperature (°C) for fRsi.
-    pub const CLIMATE: &[&str] = &["air", "humidity", "outside"];
+    pub const CLIMATE: &[&str] = &["air", "humidity", "outside", "from"];
     /// `risk`: when a surface is at risk of mould or condensation (the surface humidity limit, %, and an fRsi limit),
     /// and whether those at risk are shown.
     pub const RISK: &[&str] = &["humidity", "frsi", "show"];
@@ -505,7 +505,7 @@ impl Session {
             core.insert("size".to_owned(), size);
         }
         if let Some(c) = &doc.climate {
-            core.insert("climate".to_owned(), crate::climate::to_json(c, doc.outside_c));
+            core.insert("climate".to_owned(), crate::climate::to_json(c, doc.outside_c, doc.climate_from.as_deref()));
             if let Some(risk) = crate::climate::risk_to_json(&doc.limits, doc.show_risk) {
                 core.insert("risk".to_owned(), risk);
             }
@@ -763,9 +763,11 @@ impl Session {
             doc.range_by_hand = false;
             doc.analysis_from = None;
         }
+        // Its own has no climate: the sensor log's, as on opening it.
+        let from_log = self.climate_from_log_on_open();
         self.follow_picture();
         self.replaced = self.replaced.wrapping_add(1);
-        Ok(format!("Back to the file's own measurements and settings{}", self.uncertainty_note()))
+        Ok(format!("Back to the file's own measurements and settings{from_log}{}", self.uncertainty_note()))
     }
 
     /// Before another file is shown: each setting of the colour scale and alignment that an applied analysis set,

@@ -144,6 +144,10 @@ it belongs to, what is refused) holds for it.
 }
 ```
 
+- `sensors`: the sensor log the project's files take their climate from (`docs/building.md`), written only with one:
+  its `path` (written as the files' are), and `time`, `air`, `humidity`, `outside`, `maxGap` and `offset` as
+  `climate.loadLog` takes them. Read back, any other key, or a missing `path` or column, is refused (planck versions
+  from before it refuse a project with it).
 - `files`: in order, at most 10 000, each `path` named once. A `path` is relative to the project's folder, with `/`
   between its parts, when the two share a folder below the root; else it is absolute (as is one on another drive),
   also with `/` on Windows. A path that climbs (`..`) is written absolute where read back it would not name the same
@@ -273,10 +277,13 @@ pixel.
   measurements' size, written only when either is (each left out when it is the file's), as `docs/measurements.md`
   ("Size") describes. Read back, a field of view outside 0–180° (exclusive), a distance below 0 or reaching 10⁶ m,
   or a distance for a file whose distance is one of its parameters (it is in `parameters` then) is refused.
-- **`climate`**: the inside air given by hand (`docs/building.md`), its temperature (`air`, °C) and relative
-  humidity (`humidity`, %), both always; written only when there is one. Read back, an air temperature outside −40 to
-  50 °C or a humidity not above 0 and at most 100 is refused. The outside air's temperature (`outside`, °C) only when
-  one is given; read back, one outside −40 to 50 °C or less than 1 K below the inside air's is refused.
+- **`climate`**: the inside air given by hand or taken from a sensor log (`docs/building.md`), its temperature
+  (`air`, °C) and relative humidity (`humidity`, %), both always; written only when there is one. Read back, an air
+  temperature outside −40 to 50 °C or a humidity not above 0 and at most 100 is refused. The outside air's temperature
+  (`outside`, °C) only when one is given; read back, one outside −40 to 50 °C or less than 1 K below the inside air's
+  is refused. Where it came from (`from`, as "the sensor log NAME") only when it came from a sensor log; read back,
+  one that isn't text of 1 to 300 characters on one line is refused (planck versions from before it refuse an
+  analysis with it).
 - **`risk`**: when a surface is at risk of mould or condensation (`docs/building.md`): the surface humidity limit
   (`humidity`, %), an fRsi limit (`frsi`, `null` for none) and whether the surfaces at risk are shown (`show`);
   written only with a climate, and only when they are not the defaults (80 %, none, not shown). Read back, each left

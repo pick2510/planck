@@ -38,6 +38,8 @@ pub struct Builder {
     pub window_c_none: bool,
     /// Window transmission written to the file instead of the one the raw values were made with (1).
     pub stored_window_transmission: Option<f64>,
+    /// The capture time: seconds since 1970 (UTC; 0 for none) and the camera's zone as minutes east of UTC.
+    pub captured: (u32, i16),
 }
 
 impl Builder {
@@ -61,6 +63,7 @@ impl Builder {
             stored_emissivity: None,
             window_c_none: false,
             stored_window_transmission: None,
+            captured: (1_700_000_000, 60),
         }
     }
 
@@ -142,8 +145,9 @@ impl Builder {
         v[0xd4..0xd4 + 10].copy_from_slice(b"Test Cam 1");
         v[0x308..0x30c].copy_from_slice(&(o as i32).to_le_bytes());
         f(&mut v, 0x30c, r2);
-        v[0x384..0x388].copy_from_slice(&1_700_000_000u32.to_le_bytes());
-        v[0x38c..0x38e].copy_from_slice(&(-60i16).to_le_bytes());
+        v[0x384..0x388].copy_from_slice(&self.captured.0.to_le_bytes());
+        // Stored as minutes behind UTC.
+        v[0x38c..0x38e].copy_from_slice(&(-self.captured.1).to_le_bytes());
         v
     }
 

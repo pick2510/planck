@@ -35,7 +35,22 @@ pub(crate) struct Project {
     /// The project file as it resolved (links followed) when last read or written here: a link in its path changed
     /// since to point elsewhere would make a save write another project.
     real: Option<PathBuf>,
+    /// The sensor log its files take their climate from: loaded again when it opens.
+    pub sensors: Option<Sensors>,
+    /// `sensors` as the session has it, its write refused: written by the project's next write, and tried again by
+    /// a load of the same log.
+    sensors_unwritten: bool,
 }
+
+/// A project's sensor log: its file (made absolute) and how it is read and matched.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Sensors {
+    pub path: PathBuf,
+    pub settings: crate::sensors::LogSettings,
+}
+
+/// The keys a project's `sensors` may hold: `climate.loadLog`'s parameters.
+const SENSOR_KEYS: [&str; 7] = ["path", "time", "air", "humidity", "outside", "maxGap", "offset"];
 
 /// A project's revision: its length and a hash of its bytes (not the time it changed, which a copy or a sync may
 /// keep, or a coarse clock may not tell apart).
@@ -100,6 +115,16 @@ impl Project {
         o.insert("version".to_owned(), json!(VERSION));
         o.insert("savedBy".to_owned(), Value::String(format!("planck {}", env!("CARGO_PKG_VERSION"))));
         o.insert("files".to_owned(), Value::Array(files));
+        // Only with one: a project without stays as an older planck reads it.
+        if let Some(s) = &self.sensors {
+            let mut v = crate::sensors::columns_json(&s.settings.columns);
+            if let Some(m) = v.as_object_mut() {
+                m.insert("path".to_owned(), Value::String(written(dir, &s.path)));
+                m.insert("maxGap".to_owned(), json!(s.settings.max_gap_min));
+                m.insert("offset".to_owned(), json!(s.settings.offset_min));
+            }
+            o.insert("sensors".to_owned(), v);
+        }
         Value::Object(o)
     }
 
@@ -170,7 +195,7 @@ impl Project {
             Some(n) => return Err(format!("{name} is a project of version {n}, made by a newer planck; this one reads version {VERSION}")),
             None => return Err(format!("{name}: version (a whole number) is required")),
         }
-        if let Some(k) = o.keys().find(|k| !["planck", "version", "savedBy", "files"].contains(&k.as_str())) {
+        if let Some(k) = o.keys().find(|k| !["planck", "version", "savedBy", "files", "sensors"].contains(&k.as_str())) {
             return Err(format!("{name}: unknown key {}", short(format!("{k:?}"))));
         }
         let list = o.get("files").and_then(Value::as_array).ok_or_else(|| format!("{name}: files (a list) is required"))?;
@@ -198,8 +223,105 @@ impl Project {
             }
             files.push(Entry { path: p, analysis });
         }
+        let sensors = match o.get("sensors") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(s)) => {
+                let at = |what: String| format!("{name}: sensors: {what}");
+                if let Some(k) = s.keys().find(|k| !SENSOR_KEYS.contains(&k.as_str())) {
+                    return Err(at(format!("unknown key {}", short(format!("{k:?}")))));
+                }
+                let p = s.get("path").and_then(Value::as_str).filter(|p| !p.is_empty() && !p.contains('\0'));
+                let p = p.ok_or_else(|| at("path (text) is required".to_owned()))?;
+                let settings = crate::sensors::settings_from(s).map_err(at)?;
+                Some(Sensors { path: key(&dir.join(p)), settings })
+            }
+            Some(_) => return Err(format!("{name}: sensors is the sensor log (an object) or null")),
+        };
         // The revision of the very bytes read.
-        Ok(Project { path, files, stamp: Some(stamp_of(text.as_bytes())), real: None })
+        Ok(Project { path, files, stamp: Some(stamp_of(text.as_bytes())), real: None, sensors, sensors_unwritten: false })
+    }
+}
+
+impl Session {
+    /// Loads the open project's sensor log: "" without one, else "; sensor log NAME" or why it isn't loaded.
+    /// The project's log replaces the one in use: a project naming none, or one that doesn't load, leaves none (its
+    /// files take no climate from a log it doesn't name).
+    fn load_project_log(&mut self, sensors: Option<Sensors>) -> String {
+        let Some(s) = sensors else {
+            return match self.sensor_log.take() {
+                Some(l) => format!("; sensor log {} put away (the project names none)", l.name),
+                None => String::new(),
+            };
+        };
+        match self.load_sensor_log_file(&s.path, s.settings, false, None) {
+            Ok(_) => format!("; sensor log {}", file_name(&s.path)),
+            Err(e) => {
+                self.sensor_log = None;
+                format!("; the project's sensor log not loaded: {e}")
+            }
+        }
+    }
+
+    /// The open project names the sensor log in use (none when it isn't read from a file): written when that
+    /// changes. "", or "; the project NAME takes it", or why it doesn't.
+    pub(crate) fn remember_log_in_project(&mut self) -> String {
+        let Some(mut project) = self.project.clone() else { return String::new() };
+        let sensors = match self.log_for_project() {
+            Ok(s) => s,
+            Err(e) => return format!("; not saved in the project: {e}"),
+        };
+        if project.sensors == sensors && !project.sensors_unwritten {
+            return String::new();
+        }
+        let name = file_name(&project.path);
+        let had = project.sensors.is_some();
+        project.sensors = sensors;
+        let now = project.sensors.is_some();
+        match project.write() {
+            Ok(()) => {
+                project.sensors_unwritten = false;
+                self.project = Some(project);
+                match (had, now) {
+                    (_, true) => format!("; saved in the project {name}"),
+                    _ => format!("; taken out of the project {name}"),
+                }
+            }
+            // Kept as the session has it: the project's next write (a save, a file added) names it.
+            Err(e) => {
+                project.sensors_unwritten = true;
+                self.project = Some(project);
+                format!("; not saved in the project yet: {e}")
+            }
+        }
+    }
+}
+
+impl Session {
+    /// The sensor log in use as a project names it (`None` for one not read from a file); refused for a path a
+    /// project can't write so that it reads back the same.
+    fn log_for_project(&self) -> Result<Option<Sensors>, String> {
+        let Some((path, settings)) = self.sensor_log_source() else { return Ok(None) };
+        if path.to_str().is_none_or(|s| s.contains('\0')) {
+            return Err(format!("the sensor log {} has a name a project can't hold (not UTF-8 text, or with a NUL)", short(file_name(&path))));
+        }
+        Ok(Some(Sensors { path, settings }))
+    }
+
+    /// The file name of the sensor log the open project names, loaded or not.
+    pub fn project_log_name(&self) -> Option<String> {
+        self.project.as_ref()?.sensors.as_ref().map(|s| file_name(&s.path))
+    }
+
+    /// Leaving `project`: the sensor log it names, in use, goes with it (a file opened later doesn't take a climate
+    /// from the project's log). "; the sensor log NAME put away with the project", or "".
+    pub(crate) fn put_away_project_log(&mut self, project: &Project) -> String {
+        if project.sensors.is_none() || self.log_for_project().ok().flatten() != project.sensors {
+            return String::new();
+        }
+        match self.sensor_log.take() {
+            Some(l) => format!("; the sensor log {} put away with the project", l.name),
+            None => String::new(),
+        }
     }
 }
 
@@ -528,7 +650,9 @@ impl Session {
             count(&mut total, analysis.as_ref())?;
             entries.push(Entry { path: f, analysis });
         }
-        let mut project = Project { path, files: entries, stamp: None, real: None };
+        // The sensor log in use, if read from a file: the project's files take their climate from it.
+        let sensors = self.log_for_project()?;
+        let mut project = Project { path, files: entries, stamp: None, real: None, sensors, sensors_unwritten: false };
         project.write()?;
         let n = project.files.len();
         let name = file_name(&project.path);
@@ -567,11 +691,16 @@ impl Session {
         if project.files.is_empty() {
             return Err(format!("{} lists no thermograms", file_name(&project.path)));
         }
+        let sensors = project.sensors.clone();
         let previous = self.project.replace(project);
+        // Its sensor log first, so its first file takes its climate from it.
+        let log = self.sensor_log.clone();
+        let loaded = self.load_project_log(sensors);
         match self.open_first() {
-            Ok(msg) => Ok(msg),
+            Ok(msg) => Ok(msg + &loaded),
             Err(e) => {
                 self.project = previous;
+                self.sensor_log = log;
                 Err(e)
             }
         }
@@ -581,14 +710,18 @@ impl Session {
     /// with its analysis (one it doesn't list closes it). The open file stays as it is.
     /// Only before a file is open: an analysis on screen was not read from this project's entries as they are now,
     /// and must not be saved over them.
-    pub fn use_project(&mut self, path: &Path) -> Result<(), String> {
+    /// Gives "", or what became of its sensor log ("; the project's sensor log not loaded: why").
+    pub fn use_project(&mut self, path: &Path) -> Result<String, String> {
         self.projects_allowed()?;
         if self.doc.is_some() {
             return Err("a project is taken before its file opens (Open project… opens one)".to_owned());
         }
-        self.project = Some(Project::read(path)?);
+        let project = Project::read(path)?;
+        let sensors = project.sensors.clone();
+        self.project = Some(project);
         self.project_refused = None;
-        Ok(())
+        // Its log, or none (one that doesn't load is left out; the project keeps naming it).
+        Ok(self.load_project_log(sensors))
     }
 
     /// Projects read and list the files they name past a read guard ([`Session::set_read_guard`]): none under one.
@@ -657,6 +790,7 @@ impl Session {
             added += 1;
         }
         project.write()?;
+        project.sensors_unwritten = false;
         self.list(project.paths());
         let name = file_name(&project.path);
         self.project = Some(project);
@@ -676,6 +810,7 @@ impl Session {
             return Err(format!("{} is not in the project", short(file_name(&file))));
         }
         project.write()?;
+        project.sensors_unwritten = false;
         self.list(project.paths());
         let name = file_name(&project.path);
         self.project = Some(project);
@@ -698,7 +833,8 @@ impl Session {
             let folder = folder.into_iter().filter(|p| *p == path || crate::folder::admitted(&self.read_guard, p)).collect();
             self.list(folder);
         }
-        Ok(format!("Closed the project {}", file_name(&project.path)))
+        let log = self.put_away_project_log(&project);
+        Ok(format!("Closed the project {}{log}", file_name(&project.path)))
     }
 
     /// The open file's analysis from the open project, as it opens: `None` when no project is open, or it doesn't
@@ -739,6 +875,7 @@ impl Session {
         if let Err(e) = project.write() {
             return Some(Err(e));
         }
+        project.sensors_unwritten = false;
         let name = file_name(&project.path);
         self.project = Some(project);
         if let Some(doc) = self.doc.as_mut() {

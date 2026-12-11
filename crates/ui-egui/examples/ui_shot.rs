@@ -17,6 +17,7 @@
 //! |---|---|
 //! | `{"open": "path"}` | opens a file as the Open dialog does (relative to the script's folder); in browser mode, that one file as the page's picker gives it (by name and bytes, no folder to browse) |
 //! | `{"cmd": "id", "params": {…}}` | runs a command by id: the engine's (`planck-cli commands`) or the window's (`ui.*`); for `mask.importEmissivity`, a relative `path` is taken from the script's folder (every other command's from the current folder) |
+//! | `{"pick": "path"}` | in browser mode, hands that file (relative to the script's folder) to the page's picker for one file that a control asked for (Import emissivity image…, Load sensor log…) |
 //! | `{"settle": true}` | draws frames until the folder search, the parallax fit and the strip's thumbnails are done |
 //! | `{"steps": n}` | draws `n` frames |
 //! | `{"click": "label", "role": "button", "right": false}` | clicks the control with that accessible label (role optional: `button` or `tab`), with the primary button or the right one (in its middle) |
@@ -190,7 +191,7 @@ fn settle(h: &mut Harness<'_, App>) -> Result<(), Failure> {
 }
 
 fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) -> Result<(), Failure> {
-    let actions = ["open", "cmd", "settle", "steps", "click", "key", "type", "hover", "drag", "clickAt", "scroll", "shot"];
+    let actions = ["open", "cmd", "pick", "settle", "steps", "click", "key", "type", "hover", "drag", "clickAt", "scroll", "shot"];
     let options = ["params", "role", "ctrl", "shift", "alt", "to", "dy", "double", "right", "held"];
     if let Some(k) = step.keys().find(|k| !actions.contains(&k.as_str()) && !options.contains(&k.as_str())) {
         return Err(Failure::Script(format!("unknown step field {k:?}")));
@@ -224,8 +225,9 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
     } else if let Some(id) = step.get("cmd") {
         let id = id.as_str().ok_or_else(|| Failure::Script("cmd takes a command id".to_owned()))?;
         let mut params = step.get("params").cloned().unwrap_or(Value::Null);
-        // An emissivity image beside the script wherever it is run from; other commands' paths as they were.
-        if id == "mask.importEmissivity"
+        // An emissivity image or a sensor log beside the script wherever it is run from; other commands' paths as
+        // they were.
+        if matches!(id, "mask.importEmissivity" | "climate.loadLog")
             && let Some(Value::String(p)) = params.get_mut("path")
             && Path::new(p.as_str()).is_relative()
         {
@@ -240,6 +242,21 @@ fn run_step(h: &mut Harness<'_, App>, step: &Map<String, Value>, base: &Path) ->
         if let Some(e) = status.strip_prefix("error: ").filter(|_| *status != before) {
             return Err(Failure::Step(format!("{id}: {e}")));
         }
+    } else if let Some(p) = step.get("pick") {
+        let p = p.as_str().ok_or_else(|| Failure::Script("pick takes a path".to_owned()))?;
+        let path = base.join(p);
+        let bytes = std::fs::read(&path).map_err(|e| Failure::Step(format!("{}: {e}", path.display())))?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if h.state_mut().take_sensor_log_request() {
+            if !h.state_mut().sensor_log_picked(&name, bytes) {
+                return Err(Failure::Step(format!("{name}: {}", h.state().session().status)));
+            }
+        } else if h.state_mut().take_emissivity_request() {
+            h.state_mut().import_emissivity(&name, &bytes);
+        } else {
+            return Err(Failure::Step("no control asked for the page's picker".to_owned()));
+        }
+        settle(h)?;
     } else if let Some(v) = step.get("settle") {
         if v != &Value::Bool(true) {
             return Err(Failure::Script("settle takes true".to_owned()));

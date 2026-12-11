@@ -73,7 +73,7 @@ fn need_file(s: &Session) -> Option<&'static str> {
 
 /// Why a command naming a file refuses in a browser, and where its files come from and go instead.
 const IN_A_BROWSER: &str = "in a browser, files are opened with Open… or dropped on the page (an emissivity image with \
-                            Import emissivity image…), and saved with Export";
+                            Import emissivity image…, a sensor log with Load sensor log…), and saved with Export";
 
 fn need_project(s: &Session) -> Option<&'static str> {
     s.project().is_none().then_some("Open or start a project first (File › Open project…, New project…)")
@@ -120,6 +120,19 @@ fn need_radiometric_measurement(s: &Session) -> Option<&'static str> {
 
 fn need_climate(s: &Session) -> Option<&'static str> {
     need_file(s).or_else(|| s.climate().is_none().then_some("No inside climate is given"))
+}
+
+fn need_log(s: &Session) -> Option<&'static str> {
+    s.sensor_log_info().is_none().then_some("No sensor log is loaded")
+}
+
+/// A log loaded, or one the open project names that didn't load (removing it takes it out of the project).
+fn need_log_or_named(s: &Session) -> Option<&'static str> {
+    need_log(s).filter(|_| s.project_log_name().is_none())
+}
+
+fn need_file_and_log(s: &Session) -> Option<&'static str> {
+    need_file(s).or_else(|| need_log(s))
 }
 
 fn need_outside(s: &Session) -> Option<&'static str> {
@@ -1102,6 +1115,30 @@ static COMMANDS: &[CommandSpec] = &[
         },
     ),
     spec("climate.clear", "Remove inside climate", "Inspector › Climate", "", &[], need_climate, |s, _| s.clear_climate()),
+    spec(
+        "climate.loadLog",
+        "Load sensor log…",
+        "Inspector › Climate",
+        "path: string (a data logger's CSV: one reading per line, fields separated by ; , or a tab), time, air, humidity: \
+         the columns of the time, the inside air temperature (°C) and its relative humidity (%), each the text of its \
+         header or its number from 1, outside?: the column of the outside air temperature (°C), maxGap?: number (how far \
+         apart, minutes, the readings around a capture time may be; default 30), offset?: number (minutes added to the \
+         log's times to bring its clock to the camera's; default 0), header?: string (the log's first line as the \
+         columns were chosen from it: refused if the file's is another, its columns moved): each file opened without a \
+         climate takes the log's at its capture time, between the readings around it",
+        &["path", "time", "air", "humidity", "outside", "maxGap", "offset", "header"],
+        always,
+        |s, p| {
+            let settings = crate::sensors::settings_from(p)?;
+            match p.get("header") {
+                None | Some(Value::Null) => s.load_sensor_log(&path(p)?, settings),
+                Some(Value::String(h)) => s.load_sensor_log_with_header(&path(p)?, settings, h),
+                Some(_) => Err("header: the log's first line, as text".to_owned()),
+            }
+        },
+    ),
+    spec("climate.fromLog", "Take climate from sensor log", "Inspector › Climate", "", &[], need_file_and_log, |s, _| s.climate_from_log()),
+    spec("climate.removeLog", "Remove sensor log", "Inspector › Climate", "", &[], need_log_or_named, |s, _| s.remove_sensor_log()),
     spec(
         "risk.set",
         "Mould and condensation risk",

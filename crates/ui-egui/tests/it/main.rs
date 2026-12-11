@@ -5570,3 +5570,70 @@ fn a_block_being_drawn_goes_with_esc_or_another_file_and_a_tool_letter_waits() {
     assert!(h.query_by_role_and_label(Role::Button, "Line tool").is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_sensor_log_gives_the_file_its_climate_from_the_climate_card() {
+    // In a browser, where the page's picker hands the log over; the desktop's file dialog leads to the same window.
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    let bytes = std::fs::read(testfile("flir_c2.jpg")).unwrap();
+    let captured = planck_thermogram::Thermogram::from_bytes(&bytes).unwrap().metadata.captured.unwrap().timestamp();
+    h.state_mut().open_files(vec![("flir_c2.jpg".to_owned(), bytes)]);
+    settle(&mut h);
+    for card in ["image", "histogram", "measurements", "parameters"] {
+        h.state_mut().command("ui.card", &json!({ "card": card, "on": false })).unwrap();
+    }
+    h.run_steps(2);
+    h.get_by_label("Climate").click();
+    h.run_steps(3);
+    h.get_by_label("Load sensor log…").click();
+    h.run_steps(2);
+    assert!(h.state_mut().take_sensor_log_request());
+    assert!(!h.state_mut().take_sensor_log_request(), "asked once");
+    // Seconds since 1970; the time last, the humidity before the temperature, and a fourth column no header names as
+    // the outside air: guessed from the header's words, the outside air left out.
+    let log = format!("Feuchte %;Temp °C;Taupunkt;Zeit\n40;21;7;{}\n60;23;15;{}\n", captured - 600, captured + 600);
+    assert!(h.state_mut().sensor_log_picked("first.csv", log.clone().into_bytes()));
+    h.run_steps(3);
+    assert!(h.state().session().sensor_log_info().is_none(), "nothing loaded before Load");
+    h.get_by_label("Load the sensor log").click();
+    h.run_steps(3);
+    let first = h.state().session().building().unwrap();
+    assert!(first.climate.air_c > 21.0 && first.climate.air_c < 23.0 && first.climate.humidity_pct > 40.0, "{first:?}");
+    assert_eq!(first.outside_c, None, "no header names the outside air");
+    // Another log in its place, its columns chosen by hand: the third as the outside air.
+    h.get_by_label("Load another sensor log").click();
+    h.run_steps(2);
+    assert!(h.state_mut().take_sensor_log_request());
+    let log = log.replacen("Feuchte %;Temp °C;Taupunkt", "rh;air;out", 1).replace(";7;", ";2;").replace(";15;", ";4;");
+    assert!(h.state_mut().sensor_log_picked("logger.csv", log.into_bytes()));
+    h.run_steps(3);
+    for (field, choice) in [("Column of the inside air", "2: air"), ("Column of the humidity", "1: rh"), ("Column of the outside air", "3: out")] {
+        h.get_by_label(field).click();
+        h.run_steps(2);
+        h.get_by_label(choice).click();
+        h.run_steps(2);
+    }
+    h.state_mut().command("climate.clear", &json!(null)).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Load the sensor log").click();
+    h.run_steps(3);
+    let s = h.state().session();
+    assert!(s.status.contains("Sensor log logger.csv"), "{}", s.status);
+    // About halfway between the readings (the capture time has milliseconds too): about halfway between their values.
+    let c = s.building().unwrap();
+    let near = |v: f64, mid: f64, step: f64| (v - mid).abs() <= step * 0.01;
+    assert!(near(c.climate.air_c, 22.0, 2.0) && near(c.climate.humidity_pct, 50.0, 20.0) && near(c.outside_c.unwrap(), 3.0, 2.0), "{c:?}");
+    assert_eq!(s.climate_from(), Some("the sensor log logger.csv"));
+    h.get_by_label("From the sensor log logger.csv");
+    // Given by hand, then taken from the log again.
+    h.state_mut().command("climate.set", &json!({ "air": 18, "humidity": 45 })).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Given by hand");
+    h.get_by_label("Take the climate from the sensor log").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session().building().unwrap(), c);
+    h.get_by_label("Remove the sensor log").click();
+    h.run_steps(3);
+    assert!(h.state().session().sensor_log_info().is_none() && h.state().session().climate().is_some());
+    h.get_by_label("Load sensor log…");
+}
