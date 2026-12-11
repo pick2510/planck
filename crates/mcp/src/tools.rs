@@ -596,7 +596,14 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
         // risk.
         "climate": s.building().map_or(Value::Null, |b| planck_engine::climate::inspect_json(&b, s.risk_shown(), s.climate_from())),
         // The sensor log files take their climate from (its file, columns, settings, readings and their span).
-        "sensorLog": s.sensor_log_info().map_or(Value::Null, |l| l.to_json()),
+        // Its file named from the read root, as the open file is.
+        "sensorLog": s.sensor_log_info().map_or(Value::Null, |l| {
+            let mut v = l.to_json();
+            if let (Some(p), Some(o)) = (&l.path, v.as_object_mut()) {
+                o.insert("path".to_owned(), json!(from_root(p)));
+            }
+            v
+        }),
     }))
 }
 

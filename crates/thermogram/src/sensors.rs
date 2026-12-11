@@ -84,6 +84,17 @@ pub fn first_line(data: &[u8]) -> Result<Vec<String>, String> {
     Ok(sep.fields(line).take(MAX_COLUMN).map(|f| unquote(f).to_owned()).collect())
 }
 
+/// The log's first line that isn't blank (its header, or its first reading), as text: read as UTF-8 where that line
+/// is UTF-8, else as Latin-1, so lines added after it don't change it as they may change how the whole file reads.
+/// Without the byte order mark and the line end; `None` without such a line.
+pub fn header_line(data: &[u8]) -> Option<String> {
+    let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    data.split(|&b| b == b'\n')
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
+        .map(|l| std::str::from_utf8(l).map_or_else(|_| l.iter().map(|&b| char::from(b)).collect(), str::to_owned))
+        .find(|l| !l.trim().is_empty())
+}
+
 /// Reads a log.
 pub fn read(data: &[u8], columns: &Columns) -> Result<Log, String> {
     let text = text(data)?;

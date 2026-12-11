@@ -253,7 +253,7 @@ impl Session {
                 None => String::new(),
             };
         };
-        match self.load_sensor_log_file(&s.path, s.settings, false) {
+        match self.load_sensor_log_file(&s.path, s.settings, false, None) {
             Ok(_) => format!("; sensor log {}", file_name(&s.path)),
             Err(e) => {
                 self.sensor_log = None;

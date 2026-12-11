@@ -16,10 +16,9 @@ pub(super) struct LogDialog {
     path: Option<std::path::PathBuf>,
     bytes: Option<Vec<u8>>,
     first_line: Vec<String>,
-    /// The first line's bytes as the window read them: the file read again must start with them, whatever the
-    /// encoding the rest of it makes the line read in.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    first_raw: Vec<u8>,
+    /// The first line as the window read it ([`planck_thermogram::sensors::header_line`]): the command refuses a file
+    /// whose first line is another by then (its columns moved, while a logger or a sync wrote it).
+    header: Option<String>,
     time: usize,
     air: usize,
     humidity: usize,
@@ -30,13 +29,13 @@ pub(super) struct LogDialog {
 }
 
 impl LogDialog {
-    fn new(name: String, path: Option<std::path::PathBuf>, bytes: Option<Vec<u8>>, first_line: Vec<String>, first_raw: Vec<u8>) -> LogDialog {
+    fn new(name: String, path: Option<std::path::PathBuf>, bytes: Option<Vec<u8>>, first_line: Vec<String>, header: Option<String>) -> LogDialog {
         let (time, air, humidity, outside) = guess(&first_line);
         LogDialog {
             name,
             path,
             bytes,
-            first_raw,
+            header,
             time,
             air,
             humidity,
@@ -56,6 +55,7 @@ impl LogDialog {
             "outside": self.outside.map(|i| self.column(i)),
             "maxGap": self.max_gap_min,
             "offset": self.offset_min,
+            "header": self.header,
         })
     }
 
@@ -151,9 +151,9 @@ impl App {
     pub(super) fn choose_log_columns(&mut self, name: String, path: Option<std::path::PathBuf>, bytes: Vec<u8>) -> bool {
         match planck_thermogram::sensors::first_line(&bytes) {
             Ok(first) if first.len() >= 3 => {
-                let raw = first_raw(&bytes).to_vec();
+                let header = preview_header(&bytes);
                 let keep = path.is_none().then_some(bytes);
-                self.log_dialog = Some(LogDialog::new(name, path, keep, first, raw));
+                self.log_dialog = Some(LogDialog::new(name, path, keep, first, header));
                 true
             }
             Ok(first) => {
@@ -249,39 +249,19 @@ impl App {
             }
             #[cfg(not(target_arch = "wasm32"))]
             (None, Some(path)) => {
-                // Read again as the window read it: a file whose first line changed since (columns moved, while a
-                // logger or a sync wrote it) is picked again, not read with numbers meant for other columns.
-                let still = first_line_still(path, &d.first_raw);
-                if let Err(e) = &still {
-                    self.session.status = format!("error: {e}");
-                } else if still == Ok(true) {
-                    self.run_on_path("climate.loadLog", path, params);
-                } else {
-                    self.session.status = format!("error: {}: its first line changed since its columns were chosen; load it again", d.name);
-                }
+                // Read again by the command, which refuses it if its first line changed since the window read it.
+                self.run_on_path("climate.loadLog", path, params);
             }
             _ => {}
         }
     }
 }
 
-/// The file at `path` still has the first line `first` (its bytes), as the window read it; why not, where it can't
-/// be read. Its bytes, not its text: lines added since may make the file read as Latin-1, not UTF-8.
-#[cfg(not(target_arch = "wasm32"))]
-fn first_line_still(path: &std::path::Path, first: &[u8]) -> Result<bool, String> {
-    Ok(first_raw(&read_start(path)?) == first)
-}
-
-/// The first line of `bytes` that isn't blank, as the log's first line is taken, without its line end.
-fn first_raw(bytes: &[u8]) -> &[u8] {
-    // Blank as its text: a line that isn't UTF-8 makes the file Latin-1, one byte a character.
-    let blank = |l: &[u8]| match std::str::from_utf8(l) {
-        Ok(t) => t.trim().is_empty(),
-        Err(_) => l.iter().all(|&b| char::from(b).is_whitespace()),
-    };
-    // Read as the log is: without the byte order mark.
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    bytes.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)).find(|l| !blank(l)).unwrap_or_default()
+/// The first line of a log's start read (`bytes`), for the command to check the file's against: only a whole line. A
+/// start without a line end (a first line longer than what was read of it) gives none, else the whole file's would
+/// never be the same.
+fn preview_header(bytes: &[u8]) -> Option<String> {
+    bytes.contains(&b'\n').then(|| planck_thermogram::sensors::header_line(bytes)).flatten()
 }
 
 /// The start of the file at `path`, enough for its first line.
@@ -312,7 +292,7 @@ mod tests {
     use super::*;
 
     fn dialog(first: &[&str]) -> LogDialog {
-        LogDialog::new("log.csv".to_owned(), None, None, first.iter().map(|s| (*s).to_owned()).collect(), Vec::new())
+        LogDialog::new("log.csv".to_owned(), None, None, first.iter().map(|s| (*s).to_owned()).collect(), None)
     }
 
     #[test]
@@ -330,46 +310,10 @@ mod tests {
         assert_eq!(d.column(1), json!(2));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_log_whose_columns_moved_since_they_were_chosen_is_not_loaded_by_their_numbers() {
-        let path = std::env::temp_dir().join(format!("planck-sensor-log-moved-{}.csv", std::process::id()));
-        std::fs::write(
-            &path,
-            "Time;Temp °C;RH
-2020-03-17T21:00:00;20;50
-",
-        )
-        .unwrap();
-        let first = first_raw(&read_start(&path).unwrap()).to_vec();
-        assert_eq!(first_line_still(&path, &first), Ok(true));
-        // A line added that isn't UTF-8 (the file now reads as Latin-1): its first line is still the one chosen.
-        let mut more = std::fs::read(&path).unwrap();
-        more.extend_from_slice(b"2020-03-17T21:10:00;21;51;\xff\n");
-        std::fs::write(&path, &more).unwrap();
-        assert_eq!(first_line_still(&path, &first), Ok(true));
-        std::fs::write(
-            &path,
-            "Time;RH;Temp °C
-2020-03-17T21:00:00;50;20
-",
-        )
-        .unwrap();
-        assert_eq!(first_line_still(&path, &first), Ok(false));
-        // Blank lines before the first: it is the one after them that is checked.
-        std::fs::write(&path, "\r\n \nTime;Temp °C;RH\n2020-03-17T21:00:00;20;50\n").unwrap();
-        let first = first_raw(&read_start(&path).unwrap()).to_vec();
-        assert_eq!(first, "Time;Temp °C;RH".as_bytes());
-        std::fs::write(&path, "\r\n \nTime;RH;Temp °C\n2020-03-17T21:00:00;50;20\n").unwrap();
-        assert_eq!(first_line_still(&path, &first), Ok(false));
-        // A byte order mark on a line of its own: blank too.
-        std::fs::write(&path, "\u{feff}\r\nTime;Temp °C;RH\n2020-03-17T21:00:00;20;50\n").unwrap();
-        let first = first_raw(&read_start(&path).unwrap()).to_vec();
-        assert_eq!(first, "Time;Temp °C;RH".as_bytes());
-        std::fs::write(&path, "\u{feff}\r\nTime;RH;Temp °C\n2020-03-17T21:00:00;50;20\n").unwrap();
-        assert_eq!(first_line_still(&path, &first), Ok(false));
-        // Gone meanwhile: said as such, not as a first line changed.
-        std::fs::remove_file(&path).unwrap();
-        assert!(first_line_still(&path, &first).is_err());
+    fn only_a_whole_first_line_is_given_to_be_checked() {
+        assert_eq!(preview_header(b"\r\nTime;Temp;RH\r\n0;20;50\n").as_deref(), Some("Time;Temp;RH"));
+        // Cut before its end: none, not its start.
+        assert_eq!(preview_header(b"Time;Temp;RH;Note 1;Note 2"), None);
     }
 }

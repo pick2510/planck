@@ -6,7 +6,7 @@ use planck_engine::Session;
 use planck_thermogram::sensors::{Column, Columns};
 use serde_json::{Value, json};
 
-use super::{fixture, opened, temp_dir};
+use super::{Cleanup, fixture, opened, temp_dir};
 
 /// The fixture's capture time, and its camera's zone (+01:00).
 const CAPTURED: u32 = 1_700_000_000;
@@ -443,6 +443,7 @@ fn a_file_larger_than_a_log_is_refused_before_it_is_read() {
 #[test]
 fn a_project_log_reached_through_a_link_is_put_away_after_the_link_moves() {
     let dir = temp_dir("sensors-project-link");
+    let _cleanup = Cleanup(dir.clone());
     // `link/..` is `a`, then `b`: the log's path names another folder once the link moves.
     for d in ["a/sub", "a/logs", "b/sub", "b/logs"] {
         std::fs::create_dir_all(dir.join(d)).unwrap();
@@ -463,4 +464,33 @@ fn a_project_log_reached_through_a_link_is_put_away_after_the_link_moves() {
     std::os::unix::fs::symlink(dir.join("b/sub"), dir.join("link")).unwrap();
     let msg = s.run("project.close", &Value::Null).unwrap();
     assert!(msg.contains("put away with the project") && s.sensor_log_info().is_none(), "{msg}");
+}
+
+#[test]
+fn a_log_whose_first_line_isnt_the_one_given_is_refused() {
+    let dir = temp_dir("sensors-header");
+    let _cleanup = Cleanup(dir.clone());
+    let path = dir.join("logger.csv");
+    let text = log_text();
+    let header = text.lines().next().unwrap().to_owned();
+    let by_number = |header: &str| json!({ "path": path, "time": 1, "air": 2, "humidity": 3, "header": header });
+    let mut s = Session::default();
+    // Blank lines and a byte order mark before it are passed over, as the log is read; a line added that isn't
+    // UTF-8 (the file now reads as Latin-1) leaves it as it was.
+    let mut bytes = format!("\u{feff}\r\n \n{text}").into_bytes();
+    let last = text.lines().last().unwrap().to_owned();
+    bytes.extend_from_slice(format!("{last};").as_bytes());
+    bytes.extend_from_slice(b"\xff\n");
+    std::fs::write(&path, &bytes).unwrap();
+    s.run("climate.loadLog", &by_number(&header)).unwrap();
+    // Its columns moved since: refused, and the log loaded before stays.
+    let moved = text.lines().map(|l| {
+        let f: Vec<&str> = l.split(';').collect();
+        format!("{};{};{};{}\n", f[0], f[2], f[1], f[3])
+    });
+    std::fs::write(&path, moved.collect::<String>()).unwrap();
+    let e = s.run("climate.loadLog", &by_number(&header)).unwrap_err();
+    assert!(e.contains("choose them again"), "{e}");
+    assert!(s.sensor_log_info().is_some());
+    assert!(s.run("climate.loadLog", &json!({ "path": path, "time": 1, "air": 2, "humidity": 3, "header": 5 })).is_err());
 }

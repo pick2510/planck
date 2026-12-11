@@ -157,8 +157,9 @@ temperature gives each thermogram its climate at its capture time: **Load sensor
 `climate.loadLog` with `path` and the columns (`time`, `air`, `humidity`, and `outside` if the log has it), each the
 text of its header or its number from 1. In the viewer, a window shows the log's first line to choose them from,
 guessing them from its words (the outside air only where a header names it); a column chosen whose header names it
-alone in ASCII is given by that header, and the file's first line is checked again before it is read, so a log
-whose columns moved meanwhile is refused rather than read wrong.
+alone in ASCII is given by that header, and the first line the window read is given as `header`: the command
+refuses a log whose first line (the first that isn't blank, without a byte order mark, read on its own as UTF-8 or
+else Latin-1) is another by then, so a log whose columns moved meanwhile is refused rather than read wrong.
 
 - **The log.** UTF-8 text, or else (a file not UTF-8 throughout) Latin-1, as older Windows programs write `°C`. One
   reading per line, its fields separated by `;`, a tab or `,` (the first line decides: a line before the header
@@ -170,9 +171,9 @@ whose columns moved meanwhile is refused rather than read wrong.
   for the time would). With an offset (`+01:00`, `Z`) throughout, the times are instants,
   compared with the capture's instant; without, they are the wall clock, compared with the camera's local time. A
   log mixing the two is refused. At most 64 MiB and a million readings.
-- **Between readings.** The climate is linear between the two readings around the capture time, to 0.01, if they are
-  at most `maxGap` minutes apart (30 by default; the window's "Readings at most … min apart"); a reading at the
-  capture time itself is taken as it is. The outside air only where both readings have it. `offset` (minutes, the
+- **Between readings.** The climate is linear between the two readings around the capture time if they are at most
+  `maxGap` minutes apart (30 by default; the window's "Readings at most … min apart"), or a reading at the capture
+  time itself is taken; either way to 0.01, as a climate is given by hand. The outside air only where both readings have it. `offset` (minutes, the
   window's "Logger clock … min behind") is added to the log's times, for a logger whose clock ran behind the
   camera's (negative: ahead).
 - **Which files.** While a log is loaded, each file opened without a climate of its own (none in its saved analysis)

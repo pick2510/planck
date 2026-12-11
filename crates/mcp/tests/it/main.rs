@@ -864,6 +864,8 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     assert_eq!(report["alignment_stored"], true, "the premise: a photo whose alignment is saved");
     assert_eq!(report["breaks_placed"], true, "the premise: breaks placed by hand");
     assert_eq!(report["breaks_celsius"], json!([15.0, 25.0]), "the breaks as placed");
+    // The sensor log named from the read root, as the open file is: not the server's own folders.
+    assert_eq!(report["sensorLog"]["path"], "log.csv");
     // Each measurement's size on the object: A (its own distance, 2 m) an area, B a spot's pixel.
     assert!(
         report["measurements"][0]["size"]["area"].is_f64() && report["measurements"][0]["size"]["distanceFrom"] == "measurement",

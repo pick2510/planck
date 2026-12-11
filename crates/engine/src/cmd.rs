@@ -1123,13 +1123,18 @@ static COMMANDS: &[CommandSpec] = &[
          the columns of the time, the inside air temperature (°C) and its relative humidity (%), each the text of its \
          header or its number from 1, outside?: the column of the outside air temperature (°C), maxGap?: number (how far \
          apart, minutes, the readings around a capture time may be; default 30), offset?: number (minutes added to the \
-         log's times to bring its clock to the camera's; default 0): each file opened without a climate takes the log's \
-         at its capture time, between the readings around it",
-        &["path", "time", "air", "humidity", "outside", "maxGap", "offset"],
+         log's times to bring its clock to the camera's; default 0), header?: string (the log's first line as the \
+         columns were chosen from it: refused if the file's is another, its columns moved): each file opened without a \
+         climate takes the log's at its capture time, between the readings around it",
+        &["path", "time", "air", "humidity", "outside", "maxGap", "offset", "header"],
         always,
         |s, p| {
             let settings = crate::sensors::settings_from(p)?;
-            s.load_sensor_log(&path(p)?, settings)
+            match p.get("header") {
+                None | Some(Value::Null) => s.load_sensor_log(&path(p)?, settings),
+                Some(Value::String(h)) => s.load_sensor_log_with_header(&path(p)?, settings, h),
+                Some(_) => Err("header: the log's first line, as text".to_owned()),
+            }
         },
     ),
     spec("climate.fromLog", "Take climate from sensor log", "Inspector › Climate", "", &[], need_file_and_log, |s, _| s.climate_from_log()),

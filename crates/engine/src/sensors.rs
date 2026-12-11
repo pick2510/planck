@@ -124,18 +124,33 @@ fn hundredths(v: f64) -> f64 {
 impl Session {
     /// Loads a sensor log from a file (`climate.loadLog`): see [`Session::load_sensor_log_bytes`].
     pub fn load_sensor_log(&mut self, path: &Path, settings: LogSettings) -> Result<String, String> {
-        self.load_sensor_log_file(path, settings, true)
+        self.load_sensor_log_file(path, settings, true, None)
+    }
+
+    /// [`Session::load_sensor_log`], refused when the log's first line (as [`sensors::header_line`] reads it) isn't
+    /// `header`: its columns, chosen by number from that line, may have moved since.
+    pub fn load_sensor_log_with_header(&mut self, path: &Path, settings: LogSettings, header: &str) -> Result<String, String> {
+        self.load_sensor_log_file(path, settings, true, Some(header))
     }
 
     /// Loads a sensor log from a file; the open file takes its climate from it only if `apply` (a project's log
     /// is loaded before its first file opens, not for the file it replaces).
-    pub(crate) fn load_sensor_log_file(&mut self, path: &Path, settings: LogSettings, apply: bool) -> Result<String, String> {
+    pub(crate) fn load_sensor_log_file(&mut self, path: &Path, settings: LogSettings, apply: bool, header: Option<&str>) -> Result<String, String> {
+        // The file as a project names it, worked out first and read there: the readings and the name a project keeps
+        // are of the same file, even with a link on the way changed meanwhile.
+        let key = crate::project::key(path);
         // A log's own limit, checked before reading, not the larger one of a thermogram.
-        let data = crate::read_regular_capped_at(path, sensors::MAX_LEN as u64)?;
-        let msg = self.load_log(&crate::file_name(path), &data, settings, apply)?;
+        let data = crate::read_regular_capped_at(&key, sensors::MAX_LEN as u64)?;
+        let name = crate::file_name(path);
+        if let Some(h) = header
+            && sensors::header_line(&data).as_deref() != Some(h)
+        {
+            return Err(format!("{name}: its first line isn't the one its columns were chosen from (they may have moved); choose them again"));
+        }
+        let msg = self.load_log(&name, &data, settings, apply)?;
         if let Some(l) = self.sensor_log.as_mut() {
             l.path = Some(path.to_path_buf());
-            l.key = Some(crate::project::key(path));
+            l.key = Some(key);
         }
         Ok(msg + &self.remember_log_in_project())
     }
