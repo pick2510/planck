@@ -1,0 +1,18 @@
+# Building diagnostics on the FLIR sample, light theme: the inside climate (20 °C, 55 %) and the outside air (0 °C) in
+# the Climate card with the dew point and minimum fRsi; the surfaces at risk of mould or condensation in cyan; a box
+# with its share at risk; the pointer giving a pixel's surface humidity and fRsi in the status bar.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "light"}
+{"open": "../../../../../testfiles/flir_c2.jpg"}
+{"cmd": "ui.strip", "params": {"on": false}}
+{"cmd": "climate.set", "params": {"air": 20, "humidity": 55, "outside": 0}}
+{"cmd": "risk.set", "params": {"show": true}}
+{"cmd": "scale.set", "params": {"low": 10, "high": 50}}
+{"cmd": "measure.add", "params": {"items": [{"shape": [30, 8, 30, 16], "name": "Roof edge"}]}}
+{"cmd": "ui.card", "params": {"card": "image", "on": false}}
+{"cmd": "ui.card", "params": {"card": "histogram", "on": false}}
+{"cmd": "ui.card", "params": {"card": "parameters", "on": false}}
+{"settle": true}
+{"steps": 3}
+{"hover": [400, 232]}
+{"steps": 3}
+{"shot": "building.png"}
