@@ -201,8 +201,8 @@ software.
 - [x] Per-region emissivity correction (a measurement's local parameters: `docs/measurements.md`)
 - [x] Pixel-wise emissivity correction (mask regions read pixel by pixel, and an emissivity image)
 - [x] Emissivity masks (the analysis key `mask`: `docs/analysis.md`)
-- [x] Explicit handling of overlapping measurement regions (the region listed last wins; a measurement's own
-  parameters win over the mask)
+- [x] Explicit handling of overlapping measurement regions (in the picture the region listed last wins, and a
+  measurement's own parameters win over the mask; each measurement's reading uses its own parameters throughout)
 - [x] Radiometric parameter provenance (each reading says where its parameters come from)
 
 Radiometric corrections are only enabled when sufficient underlying radiometric information is available.
@@ -215,7 +215,8 @@ Radiometric corrections are only enabled when sufficient underlying radiometric 
 - [x] Analysis parameter serialisation
 - [x] Temperature matrix CSV export
 - [x] Measurement statistics export (CSV or JSON: `docs/formats.md`)
-- [x] Reproducible analysis configuration (one saved analysis that `planck-cli` applies to give the viewer's numbers)
+- [x] Reproducible analysis configuration (one saved analysis that `planck-cli` applies to give the viewer's numbers;
+  the uncertainties assumed are not saved, and need the same `--u-…` options)
 
 **Completion criteria:** users can perform, save, reopen and reproduce comprehensive quantitative analysis of
 individual thermograms.
@@ -235,8 +236,8 @@ individual thermograms.
 - [x] Surface temperature factor (fRsi) maps
 - [x] Configurable building diagnostic thresholds
 - [x] Automatic standardised temperature scaling
-- [x] Integration of data from external environmental sensors (a data logger's CSV gives each thermogram its climate
-  at its capture time: `docs/building.md`)
+- [x] Integration of data from external environmental sensors (a data logger's CSV gives a thermogram with a capture
+  time its climate there, where the log has readings close enough around it: `docs/building.md`)
 
 ### Comparative image analysis
 
