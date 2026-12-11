@@ -66,10 +66,11 @@ command line is in [cli.md](cli.md).
   image, or the line on the image to mark the plot. Save the samples as CSV, or the plot as drawn as PNG. Drag a line
   or polyline to move it, or one of its points to move that point.
 - **Three views:** *Thermal*, *Overlay* (the visible-light photo with the thermal image inset where the camera
-  places it) and *Visible photo*. Measurements and the cursor readout work on the thermal part of the overlay too.
+  places it; for testo 883 files, where planck's placement for that camera puts it) and *Visible photo*. Measurements and the cursor readout work on the thermal part of the overlay too.
 - **Edges:** fine detail from the visible-light photo blended onto the thermal image (Thermal and Overlay view),
   with a strength slider. In the Thermal view the image is upscaled (up to 4×) so the edges stay sharp.
-- **Parallax correction:** the camera's stored photo alignment is right only at its calibration distance. planck
+- **Parallax correction:** the camera's stored photo alignment (for testo 883 files, which store none, one planck
+  fitted for that camera, [formats.md](formats.md#testo-bmt)) is right only at its calibration distance. planck
   checks it in the background by matching edge directions in both images and uses its own fit when that agrees
   clearly better (≥ 30 %). Fine-tune by hand with the X/Y shift.
 - **Measurement parameters:** change emissivity, distance, reflected and air temperature, humidity and IR window

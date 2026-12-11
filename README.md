@@ -63,6 +63,9 @@ the folder strip](docs/images/main.png)
 *Recomputed:* temperatures worked out again from the raw values with other measurement parameters. BMT files store
 the camera's finished temperatures.
 
+*Photo* for BMT: the files store no photo alignment; for the testo 883 planck uses one it fitted, so its files get
+the overlay and edges too.
+
 Tested with a FLIR Edge Pro, a testo 883 and an InfraTec VarioSCAN hr; IRB files compressed by IRBIS can't be read
 yet. Other cameras writing these formats should work: please report files that don't. Details:
 [formats](docs/formats.md), [validation](docs/validation.md).

@@ -13,7 +13,8 @@ use serde::Serialize;
 
 use crate::{Error, Result, Thermogram};
 
-/// The camera's stored picture-in-picture alignment.
+/// The camera's stored picture-in-picture alignment (for testo 883 BMT files, which store none, planck's own for that
+/// camera, `testo.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Pip {
     /// Photo field of view divided by thermal field of view.

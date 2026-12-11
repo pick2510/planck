@@ -314,7 +314,9 @@ automated workflows.
 - [ ] Wider camera compatibility for radiometric JPEG and FFF
 - [ ] BMT: temperatures recomputed with other measurement parameters, where feasible (the files store finished
   temperatures)
-- [ ] BMT: the visible photo aligned with the thermal image
+- [x] BMT: the visible photo aligned with the thermal image, for the testo 883 (a placement fitted on its files,
+  `docs/formats.md`)
+- [ ] BMT: the photo aligned for other Testo models, and checked with lenses other than the 883's 30° one
 - [ ] Compressed IRB files
 - [ ] Compatibility with further versions of each format
 - [ ] Documented radiometric capabilities for each format

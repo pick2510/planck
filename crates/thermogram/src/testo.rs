@@ -66,6 +66,41 @@ fn wanted(path: &str) -> bool {
             .and_then(|p| p.split_once('/'))
             .is_some_and(|(spot, field)| SPOTS.iter().any(|(s, _)| *s == spot) && (field == "Visible" || field == "Position"))
 }
+/// The testo 883's photo alignment, which its files don't store; fitted by planck's edge search on the maintainer's
+/// files (docs/formats.md). The camera model it holds for, as the file names it.
+const T883: &str = "testo 883";
+/// Tangent of half the photo's horizontal field of view (about 55°: 1.94 times as wide as the 30° lens).
+const T883_PHOTO_TAN: f32 = 0.5198;
+/// The photo size the offset was fitted on, and the offset of the thermal image's centre from the photo's centre
+/// there, photo pixels (right and down).
+const T883_PHOTO: (u32, u32) = (2592, 1944);
+const T883_OFFSET: (f32, f32) = (31.0, 42.0);
+
+/// The alignment planck assumes for a BMT file, which stores none: the testo 883's, for its lens's field of view
+/// (`fov_deg`, horizontal) and a photo of the 883's shape (`photo`); offsets scale with the photo. None for other
+/// cameras, an unknown lens or another photo shape.
+fn derived_pip(model: Option<&str>, fov_deg: Option<f32>, photo: (u32, u32)) -> Option<crate::align::Pip> {
+    if model != Some(T883) || photo.0 == 0 || u64::from(photo.0) * u64::from(T883_PHOTO.1) != u64::from(photo.1) * u64::from(T883_PHOTO.0) {
+        return None;
+    }
+    let fov = fov_deg.filter(|f| (1.0..=120.0).contains(f))?;
+    let real_to_ir = T883_PHOTO_TAN / (fov.to_radians() / 2.0).tan();
+    #[allow(clippy::cast_precision_loss)] // photo sizes are far below 2^24
+    let k = photo.0 as f32 / T883_PHOTO.0 as f32;
+    #[allow(clippy::cast_possible_truncation)] // a few dozen pixels on real photos; clamped
+    let offset = |o: f32| (o * k).round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+    Some(crate::align::Pip {
+        real_to_ir,
+        offset_x: offset(T883_OFFSET.0),
+        offset_y: offset(T883_OFFSET.1),
+        // The whole thermal image is shown.
+        crop_x1: 0,
+        crop_x2: i16::MAX,
+        crop_y1: 0,
+        crop_y2: i16::MAX,
+    })
+}
+
 /// The image's 16-bit values span this range, °C.
 const RANGE_C: (f64, f64) = (-101.0, 1001.0);
 
@@ -304,6 +339,16 @@ impl<'a> Fields<'a> {
                 },
                 None => notes.push("visible photo not shown: its length does not fit its field".to_owned()),
             }
+        }
+        if let Some(photo) = &t.visible
+            && let Some(pip) = derived_pip(t.metadata.camera_model.as_deref(), t.metadata.field_of_view_deg, photo.dimensions())
+        {
+            t.metadata.pip = Some(pip);
+            notes.push(format!(
+                "the file stores no photo alignment; planck places the thermal image on the photo as fitted on testo 883 \
+                 files (the photo sees {:.2} times as wide), and checks it for parallax as for FLIR files",
+                pip.real_to_ir
+            ));
         }
         t.measurements = self.measurements();
         t.metadata.notes.extend(notes);

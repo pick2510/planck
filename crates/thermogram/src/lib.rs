@@ -122,7 +122,8 @@ pub struct Metadata {
     pub camera_palette: Option<palette::CameraPalette>,
     /// Where the photo was taken, if the camera knew.
     pub gps: Option<Gps>,
-    /// The camera's alignment of the thermal image on the photo.
+    /// The camera's alignment of the thermal image on the photo (for testo 883 BMT files, which store none, the one
+    /// planck fitted for that camera).
     pub pip: Option<align::Pip>,
     /// Things the reader could not do (shown to the user, never silently dropped).
     pub notes: Vec<String>,
