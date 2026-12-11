@@ -213,13 +213,24 @@ their meaning comes from their names and from checking their values in [bmt-own]
 | `Palette/Colors` (vecuint8)              | colours as RGB bytes, cold to hot (9 for the 883's Hotcold, 120 for the sample's Ironbow) | [testo-sample]; order [bmt-own]: blue first, red last; the preview's cold areas are blue |
 | `Palette/ActivePalette`                  | palette name                                         | [bmt-own]: `Hotcold`, whose colours match the preview |
 | `DeviceInfo/DeviceName`, `Serial`, `DeviceInfo/FirmwareVersion` | camera model, serial number, firmware | [bmt-own]: `testo 883`, a serial number, `1.1.14`; not compared with the camera |
-| `ActiveLens/FovHorizontal` (uint16)      | horizontal field of view, degrees (30 in the files) | [bmt-own] |
+| `ActiveLens/FovHorizontal` (uint16)      | horizontal field of view, degrees (30 in the files); places the photo on a testo 883 (below) | [bmt-own] |
 | `ActiveMeasRange/Bottom`, `…/Top`        | the camera's measuring range                         | [bmt-own]: −30 to 100 °C; not compared with the camera |
 | `MeasPoints/<name>/Position`, `…/Visible` | spots (centre, hot, cold, points 1–5), shown ones only | [bmt-own]: the hot and cold spots sit on the image's maximum and minimum |
 | `MeasAreas/CenterArea/Rect`, `…/Visible` | the centre box                                       | [bmt-own]: 80, 60, 160, 120 on a 320 × 240 image |
 | `Environment/EmissivityValue`, `Environment/ReflectedTemperature`, `ProtectiveGlass/*` | shown as information | [bmt-own]: 0.95, 20 °C and 95 % in the files; not compared with the camera |
 
 The camera's preview blends smoothly between the palette colours [bmt-own], so planck does too.
+
+**Photo alignment** [bmt-own]. No field says where the thermal image lies on the photo, so for the overlay and the
+edges planck uses a placement it fitted on testo 883 files: planck's edge search (`align.rs`), started at every ratio
+from 0.6 to 2.2 and centred, settled on the same placement in 28 of 32 files, and started from that placement it
+found, over 221 files of two days outdoors (normal and super-resolution; 169 with an edge agreement above 0.15), a
+photo 1.94 times as wide as the thermal image (quartiles 1.93–1.96) whose centre lies 31 photo pixels right of and 42
+below the photo's centre (quartiles 28–35 and 35–48) on the 2592 × 1944 photo. planck takes these for every testo 883
+file whose photo can be read and has that shape and whose `FovHorizontal` is recorded and between 1° and 120° (offsets
+scaled with its size), with the ratio following the lens: `0.5198 / tan(FovHorizontal / 2)` (0.5198 = 1.94 · tan 15°:
+a photo field of view of about 55°); only the 30° lens was checked. The parallax correction refines the placement per
+file as for FLIR files. Other Testo models get no alignment, and so no overlay or edges.
 
 **Temperatures** [testo-sample]: `T = −101 °C + value × 1102 / 65535`, i.e. 0 → −101 °C and 65535 → 1001 °C. The
 values are the temperatures the camera shows, with its emissivity and reflected temperature already applied

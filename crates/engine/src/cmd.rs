@@ -1351,7 +1351,7 @@ static COMMANDS: &[CommandSpec] = &[
         Ok(if fit.is_improvement() {
             format!("Corrected for parallax (edge agreement {:.2} → {:.2})", fit.stored_score, fit.score)
         } else {
-            "Camera alignment kept (no clearly better fit)".to_owned()
+            "Alignment kept (no clearly better fit)".to_owned()
         })
     }),
     spec(

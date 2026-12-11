@@ -854,6 +854,51 @@ fn bmt_changed_later_in_pc_software_names_the_camera_settings_and_says_what_chan
 }
 
 #[test]
+fn testo_883_files_get_the_photo_alignment_fitted_for_that_camera() {
+    // A quarter of the 883's 2592 × 1944 photo: the offsets (31, 42) scale with it.
+    let photo = image::RgbImage::from_pixel(648, 486, image::Rgb([90, 90, 90]));
+    let b = Bmt { device_name: "testo 883".to_owned(), fov: Some(30), photo: Some(photo.clone()), ..Bmt::ramp(32, 24, 8000, 9000) };
+    let t = Thermogram::from_bytes(&b.bytes()).unwrap();
+    let pip = t.metadata.pip.expect("an alignment for the testo 883");
+    assert!((pip.real_to_ir - 1.94).abs() < 0.005, "{pip:?}");
+    assert_eq!((pip.offset_x, pip.offset_y), (8, 11));
+    let g = Geometry::stored(&t).unwrap();
+    // The thermal image is 1/1.94 of the photo wide, its centre right of and below the photo's, and shown whole.
+    assert!((g.scale * 32.0 - 648.0 / pip.real_to_ir).abs() < 0.01);
+    let (cx, cy) = g.to_photo(16.0, 12.0);
+    assert!((cx - 332.0).abs() < 0.01 && (cy - 254.0).abs() < 0.01, "{cx} {cy}");
+    assert_eq!(g.crop, [0.0, 0.0, 32.0, 24.0]);
+    assert!(t.metadata.notes.iter().any(|n| n.contains("stores no photo alignment")), "{:?}", t.metadata.notes);
+    // A narrower lens sees less of the photo: the ratio follows the tangent of half the field of view.
+    let tele = Thermogram::from_bytes(&Bmt { fov: Some(12), ..b.clone() }.bytes()).unwrap();
+    let r = tele.metadata.pip.unwrap().real_to_ir;
+    assert!((r - pip.real_to_ir * 15f32.to_radians().tan() / 6f32.to_radians().tan()).abs() < 1e-3, "{r}");
+    // An image wider than a stored crop could name is still shown whole.
+    let wide = Thermogram::from_bytes(
+        &Bmt { width: 40_000, height: 2, raw: vec![8000; 40_000 * 2], photo: Some(image::RgbImage::new(64, 48)), ..b.clone() }.bytes(),
+    )
+    .unwrap();
+    assert_eq!(Geometry::stored(&wide).unwrap().crop, [0.0, 0.0, 40_000.0, 2.0]);
+    // On the full-size photo the offsets are the fitted ones, unscaled.
+    let full = Thermogram::from_bytes(&Bmt { photo: Some(image::RgbImage::new(2592, 1944)), ..b.clone() }.bytes()).unwrap();
+    let p = full.metadata.pip.unwrap();
+    assert_eq!((p.offset_x, p.offset_y), (31, 42));
+    assert!((p.real_to_ir - pip.real_to_ir).abs() < 1e-6, "the ratio doesn't depend on the photo's size");
+    // Nothing is assumed for another camera, an unknown lens, a photo of another shape or no photo.
+    for other in [
+        Bmt { device_name: "testo 872".to_owned(), ..b.clone() },
+        Bmt { fov: None, ..b.clone() },
+        Bmt { fov: Some(150), ..b.clone() },
+        Bmt { photo: Some(image::RgbImage::new(640, 360)), ..b.clone() },
+        Bmt { photo: None, ..b.clone() },
+    ] {
+        let t = Thermogram::from_bytes(&other.bytes()).unwrap();
+        assert!(t.metadata.pip.is_none() && Geometry::stored(&t).is_none());
+        assert!(!t.metadata.notes.iter().any(|n| n.contains("photo alignment")), "{:?}", t.metadata.notes);
+    }
+}
+
+#[test]
 fn bmt_metadata_is_kept_to_a_displayable_size() {
     let long = Bmt { device_name: "M".repeat(10_000), colors: 5_000, ..Bmt::ramp(4, 3, 8000, 9000) };
     let t = Thermogram::from_bytes(&long.bytes()).unwrap();

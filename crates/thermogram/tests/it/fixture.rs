@@ -418,6 +418,8 @@ pub struct Bmt {
     /// Emissivity and reflected temperature (K) set later in PC software; the camera's (0.9, 293.15 K) are then
     /// kept as the originals.
     pub changed_later: Option<(f32, f32)>,
+    /// The lens's horizontal field of view, degrees (`ActiveLens/FovHorizontal`), if written.
+    pub fov: Option<u16>,
 }
 
 impl Bmt {
@@ -437,6 +439,7 @@ impl Bmt {
             device_name: "Test camera".to_owned(),
             colors: 3,
             changed_later: None,
+            fov: None,
         }
     }
 
@@ -480,6 +483,9 @@ impl Bmt {
         // Like the camera, write the settings twice; PC software overwrites the plain ones and marks the file.
         v.push(("Environment/EmissivityValueOriginal", "float", f32b(0.9)));
         v.push(("Environment/ReflectedTemperatureOriginal", "Temperature&lt;MarkedFloat&gt;", f32b(293.15)));
+        if let Some(fov) = self.fov {
+            v.push(("ActiveLens/FovHorizontal", "uint16", if be { fov.to_be_bytes().to_vec() } else { fov.to_le_bytes().to_vec() }));
+        }
         if self.changed_later.is_some() {
             v.push(("WAS_SAVED_BY_IRSOFT", "vecuint8", [u32b(1), vec![1]].concat()));
         }

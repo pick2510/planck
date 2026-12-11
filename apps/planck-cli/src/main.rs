@@ -179,7 +179,8 @@ enum Command {
         #[arg(long, default_value = "camera", value_parser = parse_palette)]
         palette: Palette,
     },
-    /// Where the thermal image lies on the photo: the stored alignment and the automatic parallax fit.
+    /// Where the thermal image lies on the photo: the stored alignment (for testo 883 files, which store none, the one
+    /// planck fitted for that camera) and the automatic parallax fit.
     Align {
         file: PathBuf,
         #[arg(long)]
@@ -349,7 +350,7 @@ fn parse_cmd(s: &str) -> Result<(String, serde_json::Value), String> {
 /// Photo alignment for overlay and edges.
 #[derive(Args, Default)]
 struct Alignment {
-    /// Use the camera's stored alignment as is (no automatic parallax correction).
+    /// Use the stored alignment as is (testo 883: planck's for that camera; no automatic parallax correction).
     #[arg(long)]
     stored_alignment: bool,
     /// Extra shift of the photo alignment in photo pixels, as X,Y (e.g. 4,-2).

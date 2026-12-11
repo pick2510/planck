@@ -2311,7 +2311,7 @@ impl App {
                             FitStatus::NotNeeded => None,
                             FitStatus::Running => Some("Checking alignment…".to_owned()),
                             FitStatus::Done(f) if f.is_improvement() => Some(format!("Parallax corrected ({:.2} → {:.2})", f.stored_score, f.score)),
-                            FitStatus::Done(_) => Some("Camera alignment kept".to_owned()),
+                            FitStatus::Done(_) => Some("Alignment kept".to_owned()),
                             FitStatus::Failed(e) => Some(format!("Alignment check failed: {e}")),
                         };
                         if let Some(fit) = fit {
