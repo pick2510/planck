@@ -29,9 +29,9 @@ that isn't available, or experimental validation.
 - **Local parameters:** a measurement read with its own emissivity, reflected temperature and distance; regions
   masked with their own parameters; an emissivity image, one emissivity per pixel; where each reading's parameters
   come from.
-- **Building physics:** the inside climate and the outside air given by hand; the dew point, each pixel's surface
-  humidity and temperature factor fRsi; the surfaces at risk of mould or condensation; alarms on fRsi or the
-  difference to the inside air; a colour range fitted to the climate.
+- **Building physics:** the inside climate and the outside air given by hand or taken from a data logger's CSV at
+  each capture time; the dew point, each pixel's surface humidity and temperature factor fRsi; the surfaces at risk
+  of mould or condensation; alarms on fRsi or the difference to the inside air; a colour range fitted to the climate.
 - **Saved analyses:** measurements, measurement parameters, colour scale and photo alignment kept in a sidecar
   beside the thermogram, which itself is never written, and applied when it opens again; or several thermograms'
   analyses kept together in a project.
@@ -198,11 +198,12 @@ software.
 
 ### Radiometric analysis
 
-- [ ] Per-region emissivity correction
-- [ ] Pixel-wise emissivity correction
-- [ ] Emissivity masks
-- [ ] Explicit handling of overlapping measurement regions
-- [ ] Radiometric parameter provenance
+- [x] Per-region emissivity correction (a measurement's local parameters: `docs/measurements.md`)
+- [x] Pixel-wise emissivity correction (mask regions read pixel by pixel, and an emissivity image)
+- [x] Emissivity masks (the analysis key `mask`: `docs/analysis.md`)
+- [x] Explicit handling of overlapping measurement regions (the region listed last wins; a measurement's own
+  parameters win over the mask)
+- [x] Radiometric parameter provenance (each reading says where its parameters come from)
 
 Radiometric corrections are only enabled when sufficient underlying radiometric information is available.
 
@@ -214,7 +215,7 @@ Radiometric corrections are only enabled when sufficient underlying radiometric 
 - [x] Analysis parameter serialisation
 - [x] Temperature matrix CSV export
 - [x] Measurement statistics export (CSV or JSON: `docs/formats.md`)
-- [ ] Reproducible analysis configuration
+- [x] Reproducible analysis configuration (one saved analysis that `planck-cli` applies to give the viewer's numbers)
 
 **Completion criteria:** users can perform, save, reopen and reproduce comprehensive quantitative analysis of
 individual thermograms.
@@ -234,7 +235,8 @@ individual thermograms.
 - [x] Surface temperature factor (fRsi) maps
 - [x] Configurable building diagnostic thresholds
 - [x] Automatic standardised temperature scaling
-- [ ] Integration of data from external environmental sensors
+- [x] Integration of data from external environmental sensors (a data logger's CSV gives each thermogram its climate
+  at its capture time: `docs/building.md`)
 
 ### Comparative image analysis
 
