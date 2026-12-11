@@ -4,13 +4,14 @@
 
 A viewer for thermograms (thermal images) from FLIR, testo and InfraTec cameras, for quantitative thermography and
 building diagnostics. It recomputes temperatures from the camera's raw values when you change emissivity and the
-other measurement parameters, measures them, and saves the analysis beside the file, which it never modifies.
+other measurement parameters (for the formats that store raw values), measures them, and saves the analysis beside the file, which it never modifies.
 Written in Rust with [egui](https://github.com/emilk/egui); the same viewer runs on Linux, Windows, macOS and in the
 browser.
 
 **[Open it in the browser](https://pick2510.github.io/planck/)** (files are read there, never uploaded) ·
 **[Downloads](https://github.com/pick2510/planck/releases)** · [Using the viewer](docs/viewer.md) ·
-[Command line](docs/cli.md) · [Roadmap](ROADMAP.md)
+[Command line](docs/cli.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) ·
+[Contributing](AGENTS.md)
 
 ![planck with a testo BMT thermogram: the tool pane, the camera's measurements and an added spot, the inspector and
 the folder strip](docs/images/main.png)
@@ -20,15 +21,16 @@ the folder strip](docs/images/main.png)
 - **Temperatures** under the pointer in °C, °F or K; palettes (the camera's own and others), discrete colours,
   isotherms, transparency, and a range fitted to the image or the climate, or dragged on the colour bar.
 - **Radiometry:** emissivity, reflected and air temperature, distance, humidity and IR window applied to the raw
-  values, per image, per measurement, per mask region or per pixel; every equation documented with its source
-  ([radiometry](docs/radiometry.md)), and the uncertainty you assume propagated to every reading.
+  values per image; emissivity, reflected temperature and distance also per measurement or mask region, and
+  emissivity per pixel. Every equation documented with its source ([radiometry](docs/radiometry.md)), and the
+  uncertainty you assume propagated to every reading.
 - **Measurements:** spots, boxes, ellipses, polygons, lines and polylines from the tool pane, a magic wand, hot and
   cold spots; statistics, histograms, profiles, differences, formulas, alarms, and length or area on the object
   ([measurements](docs/measurements.md)).
 - **Building diagnostics:** dew point, surface humidity, fRsi and the surfaces at risk of mould or condensation, from
   a climate given by hand or a data logger's CSV at each capture time ([building physics](docs/building.md)).
-- **Photo:** the camera's visible photo, with the thermal image inset, the parallax corrected automatically and the
-  photo's edges blended in.
+- **Photo:** the camera's visible photo, with the thermal image inset, the parallax between both cameras checked
+  automatically, and the photo's edges blended in.
 - **Reports:** a page laid out on the Report tab from the image, photo, tables, plots, parameters and notes, saved
   as PDF, PNG or JPEG ([report](docs/report.md)).
 - **Saved analyses and projects:** measurements, parameters and colour scale kept in a sidecar beside the thermogram,
@@ -49,14 +51,17 @@ the folder strip](docs/images/main.png)
 
 ## File formats
 
-| Format                                   | Temperatures | Photo | Measurements | Palette | GPS | Write |
-|------------------------------------------|:------------:|:-----:|:------------:|:-------:|:---:|:-----:|
-| Radiometric JPEG from FLIR cameras, FFF  | ✓            | ✓     | ✓            | ✓       | ✓   |       |
-| Testo BMT (testo 865 … 883)              | ✓            | ✓     | ✓            | ✓       |     |       |
-| InfraTec IRB from VarioSCAN cameras      | ✓            |       |              |         |     |       |
-| Single-band TIFF (°C as float, or cK)    | ✓            |       |              |         |     | ✓     |
-| 16-bit grayscale PNG (centikelvin)       | ✓            |       |              |         |     | ✓     |
-| CSV text, °C                             |              |       |              |         |     | ✓     |
+| Format                                   | Temperatures | Recomputed | Photo | Measurements | Palette | GPS | Write |
+|------------------------------------------|:------------:|:----------:|:-----:|:------------:|:-------:|:---:|:-----:|
+| Radiometric JPEG from FLIR cameras, FFF  | ✓            | ✓          | ✓     | ✓            | ✓       | ✓   |       |
+| Testo BMT (testo 865 … 883)              | ✓            |            | ✓     | ✓            | ✓       |     |       |
+| InfraTec IRB from VarioSCAN cameras      | ✓            | ✓          |       |              |         |     |       |
+| Single-band TIFF (°C as float, or cK)    | ✓            |            |       |              |         |     | ✓     |
+| 16-bit grayscale PNG (centikelvin)       | ✓            |            |       |              |         |     | ✓     |
+| CSV text, °C (export; `compare` reads it)|              |            |       |              |         |     | ✓     |
+
+*Recomputed:* temperatures worked out again from the raw values with other measurement parameters. BMT files store
+the camera's finished temperatures.
 
 Tested with a FLIR Edge Pro, a testo 883 and an InfraTec VarioSCAN hr; IRB files compressed by IRBIS can't be read
 yet. Other cameras writing these formats should work: please report files that don't. Details:
@@ -64,7 +69,7 @@ yet. Other cameras writing these formats should work: please report files that d
 
 ## Install
 
-Download a build from [Releases](https://github.com/pick2510/planck/releases): an AppImage for Linux (it updates
+Download a build from [Releases](https://github.com/pick2510/planck/releases): an AppImage for Linux (it can update
 itself with AppImageUpdate), a zip for Windows, an app for macOS (Apple Silicon; unsigned, so right-click ▸ Open the
 first time), and a zip of the web app to host yourself. Or build it:
 

@@ -55,7 +55,7 @@ command line is in [cli.md](cli.md).
   Mac); drag its outline to move it, a corner of its box to resize it. The **Polygon** tool (G): click
   its corners; clicking the first again, a double-click or Enter closes it. Drag a corner to move it, an edge or the
   label to move the whole polygon. Both show the same statistics as a box, read from the pixels whose centre lies
-  inside ([docs/measurements.md](measurements.md)).
+  inside ([measurements.md](measurements.md)).
 - **Magic wand, hot and cold spots:** the **Magic wand** tool (W), then click the image: the pixels connected to the
   clicked one within the tolerance (±2 K unless set in Measure › Find) become a polygon. Each click adds one (a
   double-click's second click adds none). **Hot spots** and **Cold spots** add the warmest and coldest regions (at or
@@ -77,11 +77,11 @@ command line is in [cli.md](cli.md).
   BMT files store finished temperatures, so theirs stay as the camera computed them). A measurement can have a local
   emissivity, reflected temperature and distance, for an object unlike the rest of the scene; the picture, the colour
   scale and the temperature under the pointer read its pixels with them too (the one listed last where several overlap,
-  [docs/measurements.md](measurements.md))
+  [measurements.md](measurements.md))
 - **Uncertainty:** give the parameters' uncertainties as you assume them (the ± column of the Parameters card) and
   every temperature shows the uncertainty propagated from them: ± on readings and under the pointer, an uncertainty
   map (Measure › Uncertainty map), saved as a TIFF. First-order propagation as the GUM describes it, checked
-  against a Monte Carlo simulation ([docs/radiometry.md](radiometry.md), section 8); an estimate from your
+  against a Monte Carlo simulation ([radiometry.md](radiometry.md), section 8); an estimate from your
   assumptions, not the camera's accuracy. Off until you give an uncertainty; its tools (the Uncertainty groups on
   Measure and Export, the ± column) show once View › **Uncertainty** is on, and always while uncertainties are given.
 - **Copy and paste values:** right-click the image, a measurement, or the inspector's Measurements or Parameters
@@ -97,7 +97,7 @@ command line is in [cli.md](cli.md).
   Leaving a file with changes not saved asks first. Where the folder cannot be written, *Save analysis as…*
   (Ctrl+Shift+S) keeps it elsewhere, to apply with *Apply analysis…*. A sidecar saved for another image is reported, not applied. In
   a browser the analysis downloads; pick or drop it with its thermogram. Format:
-  [docs/analysis.md](analysis.md)
+  [analysis.md](analysis.md)
 - **Analysis projects:** *New project…* (File menu) keeps several thermograms' analyses in one
   `NAME.planck-project.json`: the folder strip lists the project's files, each opens with its analysis from the
   project, and *Save analysis* writes into it. The thermograms and their sidecars stay untouched. *Open project…*,
@@ -131,13 +131,13 @@ command line is in [cli.md](cli.md).
   photo, the colour bar, the measurements' table, differences, formulas, a profile, a histogram, the parameters and
   where they come from, the file's source (with its SHA-256) and notes, each block placed freely; the layout and
   the notes are kept with the analysis, and layouts in template files (`planck-cli report`, commands `export.report`,
-  `report.set`, `notes.set`; [docs/report.md](report.md)). In the viewer, the Report tab beside the thermal image shows the page, laid out in the inspector:
+  `report.set`, `notes.set`; [report.md](report.md)). In the viewer, the Report tab beside the thermal image shows the page, laid out in the inspector:
   blocks are moved and resized on it with the pointer, added and removed, and a layout can be made the default
 - **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, a report page, check alignment,
   profiles along lines, and run any of the viewer's actions by id
 - **AI agents** (`planck-cli mcp`): a Model Context Protocol server, so an agent such as Claude Code can open
   thermograms, run the viewer's commands, read temperatures and look at the picture, reading and writing only in
-  the folders you give it ([docs/mcp.md](mcp.md))
+  the folders you give it ([mcp.md](mcp.md))
 
 ## In the browser
 
