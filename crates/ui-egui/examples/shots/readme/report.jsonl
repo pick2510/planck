@@ -1,0 +1,14 @@
+# The Report tab on the FLIR sample, dark theme: the page as it will be saved (thermal image with its measurements,
+# the colour bar, the measurements' table, parameters, source and notes), the report's blocks in the tool pane, and
+# the page's settings in the inspector.
+{"width": 1366, "height": 800, "pixelsPerPoint": 1, "theme": "dark"}
+{"open": "../../../../../testfiles/flir_c2.jpg"}
+{"cmd": "ui.strip", "params": {"on": false}}
+{"settle": true}
+{"cmd": "measure.add", "params": {"items": [{"shape": "40,30", "name": "Socket"}, {"shape": "10,10,30,25", "name": "Panel"}, {"shape": [[4, 55], [76, 20]], "name": "Across"}]}}
+{"cmd": "measure.addDifference", "params": {"a": "Panel", "ofA": "max", "b": "Socket"}}
+{"cmd": "measure.addFormula", "params": {"name": "Contrast", "formula": "(Panel.max - Socket) / Socket"}}
+{"cmd": "notes.set", "params": {"text": "Seen from the square, late afternoon. The facade on the right was in the sun."}}
+{"cmd": "ui.report", "params": {"on": true}}
+{"steps": 6}
+{"shot": "report.png"}

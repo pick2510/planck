@@ -4,6 +4,6 @@
 {"cmd": "measure.add", "params": {"items": [{"shape": [[20, 20], [120, 100], [300, 70]], "name": "Path"}]}}
 {"settle": true}
 {"steps": 5}
-{"clickAt": [644, 378]}
+{"clickAt": [657, 400]}
 {"steps": 10}
 {"shot": "profile.png"}
