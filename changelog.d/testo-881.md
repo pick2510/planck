@@ -7,3 +7,5 @@
   when they are named `.bmt`.
 - An analysis is no longer saved over a file that starts as a BMP does (as an older BMT does), like over other
   thermograms and images; nor is an export written over an older BMT, under any name.
+  Changes a default: an analysis is refused over any file that starts as a BMP does, whatever its name and
+  whatever `replace` says; before, an ordinary BMP there was replaced.
