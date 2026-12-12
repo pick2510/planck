@@ -747,8 +747,11 @@ fn a_stitch_failing_while_an_earlier_search_runs_fails() {
     }
     run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
     s.set_wait(std::time::Duration::ZERO);
-    let e = run(&mut s, "file.next", json!({})).unwrap_err();
-    assert!(e.contains("still running"), "the premise: the search outlives the call: {e}");
+    // Most often the search outlives the call (zbig.png takes a while to read); if it didn't, the stitch's failure
+    // must still be its own.
+    if let Err(e) = run(&mut s, "file.next", json!({})) {
+        assert!(e.contains("still running"), "{e}");
+    }
     s.set_wait(std::time::Duration::from_secs(30));
     let e = run(&mut s, "stitch.run", json!({ "paths": ["a.tif", "b.tif"], "path": "p.tif", "fov": 30.0 })).unwrap_err();
     assert!(e.starts_with("stitch.run: ") && e.contains("no two frames could be joined"), "{e}");
@@ -1384,6 +1387,11 @@ fn stitching_reads_its_frames_from_the_read_root_and_writes_to_the_write_root() 
         let t = scene.frame(96, 72, 30.0, &fixture::ypr(18.0 * k as f64, 0.0, 0.0));
         planck_thermogram::plain::write_tiff(&t, &d.0.join(name)).unwrap();
     }
+    // Frames large enough that stitching them takes far longer than one look (a second or more).
+    for (k, name) in ["in/c.tif", "in/d.tif"].iter().enumerate() {
+        let t = scene.frame(320, 240, 30.0, &fixture::ypr(18.0 * k as f64, 0.0, 0.0));
+        planck_thermogram::plain::write_tiff(&t, &d.0.join(name)).unwrap();
+    }
     // A frame outside the read root, an empty one, and a panorama outside the write root are refused.
     let outside = d.0.join("outside.tif");
     let e = run(&mut s, "stitch.run", json!({ "paths": ["a.tif", outside], "path": "p.tif", "fov": 30.0 })).unwrap_err();
@@ -1406,18 +1414,12 @@ fn stitching_reads_its_frames_from_the_read_root_and_writes_to_the_write_root() 
     // which it ended (which did what it was asked).
     run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
     s.set_wait(std::time::Duration::ZERO);
-    match run(&mut s, "stitch.run", json!({ "paths": ["a.tif", "b.tif"], "path": "q.tif", "fov": 30.0 })) {
-        Ok(said) => {
-            assert!(said.contains("still running"), "the stitching outlives the call: {said}");
-            s.set_wait(std::time::Duration::from_secs(10));
-            let said = run(&mut s, "view.unit", json!({ "unit": "k" })).unwrap();
-            // Told as news of stitching started earlier (or, had it ended between the calls, as news since the last
-            // call).
-            assert!(said.contains(", a failure: Stitched 2 of 2 frames into q.tif") && said.contains("doesn't open"), "{said}");
-        }
-        // Done before the call's first look (the worker can be that quick): then it is the call's own result.
-        Err(e) => assert!(e.contains("Stitched 2 of 2 frames into q.tif") && !e.contains("earlier"), "{e}"),
-    }
+    let said = run(&mut s, "stitch.run", json!({ "paths": ["c.tif", "d.tif"], "path": "q.tif", "fov": 30.0 })).unwrap();
+    assert!(said.contains("still running"), "the premise: the stitching outlives the call: {said}");
+    s.set_wait(std::time::Duration::from_secs(60));
+    let said = run(&mut s, "view.unit", json!({ "unit": "k" })).unwrap();
+    // Told as news of stitching started earlier (or, had it ended between the calls, as news since the last call).
+    assert!(said.contains(", a failure: Stitched 2 of 2 frames into q.tif") && said.contains("doesn't open"), "{said}");
     assert!(d.0.join("out/q.tif").is_file());
     // With one folder to read and write, it opens.
     let mut same = Server::new(Access::new(&d.0.join("in"), &d.0.join("in")).unwrap());

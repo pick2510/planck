@@ -258,6 +258,9 @@ fn a_panorama_tiff_keeps_its_temperatures_and_says_what_it_was_made_from() {
     assert_eq!(plain.celsius().len(), p.thermogram.celsius().len());
     // Only a panorama record is written as one.
     assert!(plain::panorama_tiff_bytes(&p.thermogram, "something else").is_err());
+    // A record whose lines end in CR LF is one still.
+    let crlf = plain::panorama_tiff_bytes(&p.thermogram, &record.replace('\n', "\r\n")).unwrap();
+    assert!(stitch::is_panorama(&Thermogram::from_bytes(&crlf).unwrap()));
     // Text that merely starts with the words, or a record cut short, leaves an ordinary TIFF (sizes measurable).
     let cut = record.lines().filter(|l| !l.starts_with("frame: frame00")).collect::<Vec<_>>().join("\n");
     for text in ["planck panorama of the barn, shot from the road".to_owned(), cut] {

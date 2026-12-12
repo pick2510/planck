@@ -1071,6 +1071,10 @@ impl Session {
     /// Collects finished background work and starts the parallax fit when what is shown needs it. Returns whether
     /// work is still running (poll again soon).
     pub fn poll(&mut self) -> bool {
+        // Stitching first: what a read or search ending in the same poll says (an open that failed, say) is said last,
+        // not replaced by the stitching's summary (kept as its news too); and a read still pending then keeps the
+        // panorama from replacing the file it opens.
+        self.poll_stitch();
         self.poll_search();
         // A choice that waited for an older read: started once that read has ended (its result is dropped).
         if self.opening.load(Ordering::Relaxed) == 0
@@ -1080,7 +1084,6 @@ impl Session {
             self.status = format!("error: {e}");
         }
         self.poll_fit();
-        self.poll_stitch();
         let thumbs = self.thumbs.poll();
         thumbs
             || self.search.is_some()

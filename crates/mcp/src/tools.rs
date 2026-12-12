@@ -131,7 +131,7 @@ pub(crate) fn call(server: &mut Server, name: &str, args: &Map<String, Value>) -
         return Err(format!("unknown tool {name:?}"));
     }
     // Kept on the server until the reply is built, so a panic in the tool still passes it on (lib.rs).
-    server.pending = take_in(&mut server.session).into_iter().collect();
+    server.pending = take_in(&mut server.session);
     let mut content = match name {
         "list_commands" => list_commands(&server.session, args),
         "run_command" => run_command(server, args),
@@ -149,8 +149,8 @@ pub(crate) fn call(server: &mut Server, name: &str, args: &Map<String, Value>) -
             // that file; work still running then is said after it.
             // Its arguments are checked before the wait, so a wrong one is refused at once.
             let running = view_format(args).is_ok() && doc(&server.session).is_ok() && settle(&mut server.session, Instant::now() + server.wait);
-            let during = std::mem::take(&mut server.session.status);
-            server.pending.extend((!during.is_empty()).then(|| said("from background work started earlier", &during)));
+            let during = taken(&mut server.session);
+            server.pending.extend(during.iter().map(|t| said("from background work started earlier", t)));
             view(&mut server.session, args).map(|mut c| {
                 if running {
                     c.push(text("background work is still running; the picture shows what is open now"));
@@ -205,10 +205,17 @@ pub(crate) fn closing_notes(server: &mut Server, whose: &str) -> Vec<String> {
 
 /// Collects work that finished since the last call (installing a file it opened, so what follows acts on the file
 /// shown) and takes what it left in the status, to be passed on once, as it is.
-fn take_in(s: &mut Session) -> Option<String> {
+fn take_in(s: &mut Session) -> Vec<String> {
     s.poll();
+    taken(s).iter().map(|t| said("from background work since the last call, taken in before this call ran", t)).collect()
+}
+
+/// What background work left in the status, taken, and what stitching that ended said when a read or search ending
+/// with it said something else last (both are told; neither is passed on again).
+fn taken(s: &mut Session) -> Vec<String> {
     let status = std::mem::take(&mut s.status);
-    (!status.is_empty()).then(|| said("from background work since the last call, taken in before this call ran", &status))
+    let news = s.take_stitch_news().filter(|n| *n != status);
+    (!status.is_empty()).then_some(status).into_iter().chain(news).collect()
 }
 
 /// What background work said, labelled: a failure as one ("…: failed: x"), so it reads as the docs say.

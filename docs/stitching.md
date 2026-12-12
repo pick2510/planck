@@ -14,7 +14,8 @@ For scripts and agents it is also the command `stitch.run` (`paths`: the frames,
 must finish before another starts, which takes a moment). When done, the panorama opens in place of the open file,
 unless that has changes not saved, a project is open, or another file was opened since stitching started or is
 being opened (the status then says so; a file only closed meanwhile doesn't count). It isn't written over a file that appeared or changed at its path while
-stitching ran (one of the frames moved there, say): stitch again to replace that. Over MCP, the tool `stitch_report` gives what the CLI's `--json` prints, and the outcome of stitching that
+stitching ran (one of the frames moved there, say), nor at all if a frame was moved or deleted meanwhile: stitch
+again to replace that. Over MCP, the tool `stitch_report` gives what the CLI's `--json` prints, and the outcome of stitching that
 ends during a later call is told as that stitching's, not as the call's.
 
 ## What it needs

@@ -203,6 +203,15 @@ impl Session {
             if let Some(p) = job.frames.iter().find(|p| planck_thermogram::same_file(p, &job.output)) {
                 return Err(format!("refusing to write the panorama over one of its frames ({})", p.display()));
             }
+            // A frame no longer where it was may have been moved over the output, keeping what tells files apart
+            // where a file's identity doesn't follow a rename (Windows): not written, to be safe.
+            if let Some(p) = job.frames.iter().find(|p| !p.exists()) {
+                return Err(format!(
+                    "{} is no longer there (moved or deleted while the panorama was stitched): not written, in case it was moved to {}",
+                    p.display(),
+                    job.output.display()
+                ));
+            }
             let now = file_state(&job.output);
             if now.is_some() && now != job.output_was {
                 return Err(format!(

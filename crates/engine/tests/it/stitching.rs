@@ -29,6 +29,7 @@ fn texts(paths: &[PathBuf]) -> Vec<String> {
 #[test]
 fn a_panorama_is_written_then_opened() {
     let dir = temp_dir("stitch-run");
+    let _cleanup = crate::Cleanup(dir.clone());
     let paths = frames(&dir);
     let out = dir.join("pano.tif");
     let mut s = Session::default();
@@ -60,6 +61,7 @@ fn a_panorama_is_written_then_opened() {
 #[test]
 fn stitching_never_writes_over_its_frames_a_camera_file_or_the_open_one() {
     let dir = temp_dir("stitch-refuse");
+    let _cleanup = crate::Cleanup(dir.clone());
     let paths = frames(&dir);
     let mut s = Session::default();
     let run = |s: &mut Session, out: &Path| s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0}));
@@ -89,6 +91,7 @@ fn stitching_never_writes_over_its_frames_a_camera_file_or_the_open_one() {
 #[test]
 fn stitching_runs_one_at_a_time_and_stops_when_asked() {
     let dir = temp_dir("stitch-stop");
+    let _cleanup = crate::Cleanup(dir.clone());
     let paths = frames(&dir);
     let out = dir.join("pano.tif");
     let mut s = Session::default();
@@ -120,6 +123,7 @@ fn stitching_runs_one_at_a_time_and_stops_when_asked() {
 #[test]
 fn a_panorama_never_replaces_an_open_file_with_changes_not_saved() {
     let dir = temp_dir("stitch-unsaved");
+    let _cleanup = crate::Cleanup(dir.clone());
     let paths = frames(&dir);
     let open = dir.join("open.tif");
     crate::tiff(&open, 20, 10, 20.0);
@@ -138,6 +142,7 @@ fn a_panorama_never_replaces_an_open_file_with_changes_not_saved() {
 #[test]
 fn a_file_put_at_the_output_while_stitching_is_never_written_over() {
     let dir = temp_dir("stitch-appeared");
+    let _cleanup = crate::Cleanup(dir.clone());
     let paths = frames(&dir);
     let out = dir.join("pano.tif");
     let mut s = Session::default();
@@ -153,6 +158,7 @@ fn a_file_put_at_the_output_while_stitching_is_never_written_over() {
 #[test]
 fn a_panorama_never_replaces_a_file_opened_while_it_was_stitched() {
     let dir = temp_dir("stitch-opened");
+    let _cleanup = crate::Cleanup(dir.clone());
     let paths = frames(&dir);
     let other = dir.join("other.tif");
     crate::tiff(&other, 20, 10, 20.0);
@@ -169,6 +175,7 @@ fn a_panorama_never_replaces_a_file_opened_while_it_was_stitched() {
 #[test]
 fn frames_given_as_bytes_holding_too_many_pixels_are_refused() {
     let dir = temp_dir("stitch-bytes-large");
+    let _cleanup = crate::Cleanup(dir.clone());
     let path = dir.join("big.tif");
     crate::tiff(&path, 4100, 4100, 20.0);
     let bytes = std::fs::read(&path).unwrap();
@@ -181,6 +188,7 @@ fn frames_given_as_bytes_holding_too_many_pixels_are_refused() {
 #[test]
 fn a_panorama_opens_when_the_file_was_only_closed_meanwhile() {
     let dir = temp_dir("stitch-closed");
+    let _cleanup = crate::Cleanup(dir.clone());
     let paths = frames(&dir);
     let other = dir.join("other.tif");
     crate::tiff(&other, 20, 10, 20.0);
@@ -192,4 +200,22 @@ fn a_panorama_opens_when_the_file_was_only_closed_meanwhile() {
     settle(&mut s);
     assert!(s.status.starts_with("Stitched 4 of 4 frames into pano.tif"), "{}", s.status);
     assert!(planck_thermogram::same_file(&s.doc().unwrap().path, &out));
+}
+
+#[test]
+fn a_frame_moved_over_an_existing_output_is_never_written_over() {
+    let dir = temp_dir("stitch-moved-over");
+    let _cleanup = crate::Cleanup(dir.clone());
+    let paths = frames(&dir);
+    let out = dir.join("pano.tif");
+    std::fs::write(&out, b"an older panorama").unwrap();
+    let mut s = Session::default();
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0})).unwrap();
+    // Before the stitching is taken in: the last frame is moved over the output. (Where a file's identity doesn't
+    // follow a rename and both had the same size and time, only the frame being gone tells it.)
+    let frame = std::fs::read(&paths[3]).unwrap();
+    std::fs::rename(&paths[3], &out).unwrap();
+    settle(&mut s);
+    assert!(s.status.starts_with("error: "), "{}", s.status);
+    assert_eq!(std::fs::read(&out).unwrap(), frame);
 }

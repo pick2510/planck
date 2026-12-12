@@ -160,6 +160,8 @@ fn panorama_record(data: &[u8]) -> Option<String> {
     let text = data.get(at..at.checked_add(count)?)?;
     let text = text.strip_suffix(&[0]).unwrap_or(text);
     let first = text.split(|b| *b == b'\n').next()?;
+    // Lines may end in CR LF (a record rewritten on Windows).
+    let first = first.strip_suffix(b"\r").unwrap_or(first);
     (first == crate::stitch::DESCRIPTION.as_bytes()).then(|| String::from_utf8_lossy(text).into_owned())
 }
 
