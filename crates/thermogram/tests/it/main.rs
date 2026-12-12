@@ -17,7 +17,7 @@ mod uncertainty;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
 
-use fixture::{Bmt, Builder, Irb, Tool};
+use fixture::{Bmt, Bmt881, Builder, Irb, Tool};
 use planck_thermogram::Radiometry;
 use planck_thermogram::align::{self, Geometry};
 use planck_thermogram::compose::{self, Mode};
@@ -994,6 +994,7 @@ fn hostile_input_sweep_never_panics() {
         Builder::pattern_with_photo(32, 24, 2.0, (3.0, 1.0)).jpeg(),
         Irb::ramp(12, 9).bytes(),
         Bmt { photo: Some(image::RgbImage::new(16, 12)), ..Bmt::ramp(12, 9, 8000, 9000) }.bytes(),
+        Bmt881 { photo: Some((16, 12, false)), ..Bmt881::ramp(12, 9, -5.0, 1.0) }.bytes(),
     ];
     let mut tiff = Vec::new();
     {
@@ -1029,6 +1030,8 @@ fn hostile_input_sweep_never_panics() {
             let result = catch_unwind(AssertUnwindSafe(|| {
                 let _ = planck_thermogram::emissivity::read(&case, "e", (3, 2));
                 let _ = planck_thermogram::emissivity::read(&case, "e.csv", (3, 2));
+                let _ = planck_thermogram::probe_bytes("x.bmt", &case);
+                let _ = planck_thermogram::is_camera_file(std::io::Cursor::new(&case), case.len() as u64);
                 if let Ok(t) = Thermogram::from_bytes(&case) {
                     let _ = t.stats();
                     for m in &t.measurements {
@@ -1363,4 +1366,122 @@ fn the_surfaces_at_risk_are_coloured_at_or_below_the_critical_temperature_and_ne
     }
     // Not finite: no risk at all.
     assert_eq!(Scale::new(&lut, 0.0, 40.0, &[]).with_risk(Some(f32::NAN)).color(5.0), Scale::new(&lut, 0.0, 40.0, &[]).color(5.0));
+}
+
+#[test]
+fn older_testo_bmt_reads_its_float_temperatures_photo_and_camera() {
+    let mut b = Bmt881 { photo: Some((16, 12, false)), ..Bmt881::ramp(6, 4, -5.0, 2.5) };
+    // Two pixels outside the measuring range, as the camera marks them.
+    b.celsius[7] = f32::from_bits(0x82);
+    b.celsius[8] = f32::from_bits(0x82);
+    let t = Thermogram::from_bytes(&b.bytes()).unwrap();
+    assert_eq!(t.format, SourceFormat::Bmt);
+    assert!(!t.is_radiometric(), "the camera already applied its parameters");
+    assert_eq!((t.width(), t.height()), (6, 4));
+    assert_eq!(t.at(0, 0), Some(-5.0));
+    assert_eq!(t.at(5, 3), Some(7.5));
+    assert!(t.celsius()[7].is_nan() && t.celsius()[8].is_nan() && t.at(1, 1).is_none());
+    assert_eq!(t.stats().unwrap().valid, 22);
+    assert_eq!(t.metadata.camera_model.as_deref(), Some("testo 881-3"));
+    assert_eq!(t.metadata.camera_range_celsius, Some((-20.0, 100.0)));
+    assert!(t.metadata.notes.iter().any(|n| n.contains("cannot recompute")));
+    assert!(t.metadata.notes.iter().any(|n| n.starts_with("2 pixels lie outside the camera's measuring range")));
+    assert!(t.metadata.pip.is_some(), "a 4:3 photo gets the 881's alignment");
+    // The photo's rows are read in either order; 5 bits per colour are widened to 8.
+    for top_down in [false, true] {
+        let t = Thermogram::from_bytes(&Bmt881 { photo: Some((16, 12, top_down)), ..b.clone() }.bytes()).unwrap();
+        let p = t.visible.as_ref().unwrap();
+        assert_eq!(p.dimensions(), (16, 12));
+        for (x, y) in [(0, 0), (15, 0), (0, 11), (15, 11), (7, 5), (8, 5)] {
+            assert_eq!(p.get_pixel(x, y).0, Bmt881::photo_pixel(16, x, y), "{top_down} {x},{y}");
+        }
+    }
+}
+
+#[test]
+fn older_testo_bmt_is_told_from_an_ordinary_bmp_and_damage_is_refused() {
+    let write = |name: &str, bytes: &[u8]| {
+        let p = temp_path(name);
+        std::fs::write(&p, bytes).unwrap();
+        p
+    };
+    let good = Bmt881::ramp(4, 3, 10.0, 1.0);
+    let bytes = good.bytes();
+    assert!(planck_thermogram::is_camera_file(std::io::Cursor::new(&bytes), bytes.len() as u64).unwrap());
+    assert!(planck_thermogram::probe(&write("probe-881.bmt", &bytes)));
+    // Ordinary BMPs are not read when browsing, even when their content would be one.
+    assert!(!planck_thermogram::probe(&write("probe-881.bmp", &bytes)));
+    assert!(Thermogram::open(&temp_path("probe-881.bmp")).is_ok());
+
+    assert!(planck_thermogram::probe_bytes("a.bmt", &bytes));
+    assert!(!planck_thermogram::probe_bytes("a.bmp", &bytes));
+
+    let plain = fixture::bmp16(8, 6, false, |_, _| [0, 0, 255]);
+    assert!(matches!(Thermogram::from_bytes(&plain), Err(planck_thermogram::Error::NotThermal(_))));
+    // Bytes after an ordinary BMP's pixels (padding, a colour profile) don't make it a damaged BMT.
+    let padded = [plain.as_slice(), &[0; 10]].concat();
+    assert!(matches!(Thermogram::from_bytes(&padded), Err(planck_thermogram::Error::NotThermal(_))));
+    assert!(!planck_thermogram::probe_bytes("a.bmt", &padded));
+    assert!(!planck_thermogram::is_camera_file(std::io::Cursor::new(&plain), plain.len() as u64).unwrap());
+    assert!(!planck_thermogram::probe(&write("probe-plain.bmt", &plain)));
+    // Another maker's name, or a record running past the end, is not this layout.
+    let other = Bmt881 { camera: "Other cam".to_owned(), ..good.clone() }.bytes();
+    assert!(matches!(Thermogram::from_bytes(&other), Err(planck_thermogram::Error::NotThermal(_))));
+    let cut = &bytes[..bytes.len() - 3];
+    assert!(Thermogram::from_bytes(cut).is_err());
+    assert!(!planck_thermogram::probe(&write("probe-881-cut.bmt", cut)));
+    // A thermal image whose size does not match the parameters' is refused.
+    let short = Bmt881 { celsius: vec![1.0; 11], ..good.clone() };
+    assert!(matches!(Thermogram::from_bytes(&short.bytes()), Err(planck_thermogram::Error::Malformed(_))));
+    // So is a parameter record too short to give the size.
+    let mut no_size = good.bytes();
+    let params = no_size.windows(8).position(|w| w == [0, 0, 0, 0, 58, 0, 0, 0]).unwrap();
+    no_size[params + 4] = 30;
+    no_size.drain(params + 8 + 30..params + 8 + 58);
+    assert!(matches!(Thermogram::from_bytes(&no_size), Err(planck_thermogram::Error::Malformed(_))));
+}
+
+#[test]
+fn older_testo_bmt_photo_it_cannot_decode_is_left_out_with_a_note() {
+    let good = Bmt881 { photo: Some((4, 2, false)), ..Bmt881::ramp(4, 3, 10.0, 1.0) };
+    let bytes = good.bytes();
+    let photo = bytes.windows(4).position(|w| w == [2, 0, 0, 0]).unwrap() + 8;
+    // Other bit depths or compressions (here 5-6-5 bit fields), and a photo cut short, are not decoded.
+    for (at, value, why) in [(photo + 30, 3u8, "compression 3"), (photo + 22, 200, "shorter than its pixels")] {
+        let mut b = bytes.clone();
+        b[at] = value;
+        let t = Thermogram::from_bytes(&b).unwrap();
+        assert!(t.visible.is_none() && t.metadata.pip.is_none(), "no photo, no alignment");
+        assert!(t.metadata.notes.iter().any(|n| n.starts_with("visible photo not shown") && n.contains(why)), "{:?}", t.metadata.notes);
+    }
+}
+
+#[test]
+fn testo_881_files_get_the_photo_alignment_fitted_for_that_camera() {
+    let b = Bmt881 { photo: Some((64, 48, false)), ..Bmt881::ramp(16, 12, 10.0, 1.0) };
+    let t = Thermogram::from_bytes(&b.bytes()).unwrap();
+    let pip = t.metadata.pip.unwrap();
+    // The photo is 1.03 times as wide; the offsets (−23, 8 on 640 × 480) scale with the photo.
+    assert!((pip.real_to_ir - 1.03).abs() < 1e-6);
+    assert_eq!((pip.offset_x, pip.offset_y), (-2, 1));
+    assert!(t.metadata.notes.iter().any(|n| n.contains("as fitted on testo 881 files")));
+    // The whole thermal image is shown, its centre where the offsets put it.
+    let g = Geometry::stored(&t).unwrap();
+    assert_eq!(g.crop, [0.0, 0.0, 16.0, 12.0]);
+    assert!((g.scale - 64.0 / (16.0 * 1.03)).abs() < 1e-4);
+    let (cx, cy) = g.to_photo(8.0, 6.0);
+    assert!((cx - 30.0).abs() < 1e-3 && (cy - 25.0).abs() < 1e-3, "{cx}, {cy}");
+    // At full size the fitted offsets are used as they are.
+    let full = Thermogram::from_bytes(&Bmt881 { photo: Some((640, 480, true)), ..b.clone() }.bytes()).unwrap().metadata.pip.unwrap();
+    assert_eq!((full.offset_x, full.offset_y), (-23, 8));
+    // Another model, another photo shape, or no photo: no alignment.
+    for other in [
+        Bmt881 { camera: "testo 875".to_owned(), ..b.clone() },
+        Bmt881 { camera: "testo 88".to_owned(), ..b.clone() },
+        Bmt881 { photo: Some((64, 36, false)), ..b.clone() },
+        Bmt881 { photo: None, ..b.clone() },
+    ] {
+        let t = Thermogram::from_bytes(&other.bytes()).unwrap();
+        assert!(t.metadata.pip.is_none() && !t.metadata.notes.iter().any(|n| n.contains("as fitted")));
+    }
 }

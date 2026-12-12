@@ -571,7 +571,7 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
         // Placed by hand (they stay when the range changes), or even across it.
         "breaks_placed": s.breaks_placed(),
         // The photo's alignment is kept with the analysis (the file stores how its photo lies on the thermal image, or,
-        // for a testo 883, planck assumes it).
+        // for a testo 883 or 881, planck assumes it).
         "alignment_stored": d.stored_geometry.is_some(),
         "measurements": measurements,
         "differences": differences,

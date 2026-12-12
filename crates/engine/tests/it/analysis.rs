@@ -508,6 +508,17 @@ fn saving_never_writes_a_thermogram_or_a_file_already_there() {
         assert!(s.run("analysis.save", &json!({"path": to.to_str().unwrap()})).is_err());
     }
     assert_eq!(std::fs::read(&other).unwrap(), before);
+    // Nor a BMP under a sidecar's name: an older Testo BMT, or an ordinary picture.
+    for (name, bytes) in
+        [("t881.planck.json", fixture::Bmt881::ramp(4, 3, 10.0, 1.0).bytes()), ("plain.planck.json", fixture::bmp16(4, 3, false, |_, _| [9, 9, 9]))]
+    {
+        let to = dir.join(name);
+        std::fs::write(&to, &bytes).unwrap();
+        let e = s.run("analysis.save", &json!({"path": to.to_str().unwrap()})).unwrap_err();
+        assert!(e.contains("it is a thermogram or an image"), "{name}: {e}");
+        assert_eq!(std::fs::read(&to).unwrap(), bytes, "{name}");
+        std::fs::remove_file(&to).unwrap();
+    }
     // A file by the old temporary name stays as it was; nothing else is left beside the sidecar.
     let lookalike = dir.join("a.jpg.planck.json.tmp");
     std::fs::write(&lookalike, b"mine").unwrap();

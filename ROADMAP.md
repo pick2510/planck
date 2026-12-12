@@ -316,7 +316,11 @@ automated workflows.
   temperatures)
 - [x] BMT: the visible photo aligned with the thermal image, for the testo 883 (a placement fitted on its files,
   `docs/formats.md`)
-- [ ] BMT: the photo aligned for other Testo models, and checked with lenses other than the 883's 30° one
+- [x] BMT: the photo aligned for the testo 881 too (a placement fitted on a public dataset's files)
+- [ ] BMT: the photo aligned for other Testo models, and checked with lenses other than the 883's 30° one and the
+  881's
+- [ ] BMT, older layout (testo 881): the camera's emissivity, reflected temperature and capture time read, once
+  files with other settings tell which fields hold them
 - [ ] Compressed IRB files
 - [ ] Compatibility with further versions of each format
 - [ ] Documented radiometric capabilities for each format

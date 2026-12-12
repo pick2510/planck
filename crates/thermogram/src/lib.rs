@@ -36,6 +36,7 @@ pub mod region;
 pub mod sensors;
 pub mod size;
 pub mod testo;
+pub mod testo881;
 pub mod threshold;
 pub mod uncertainty;
 pub mod units;
@@ -122,8 +123,8 @@ pub struct Metadata {
     pub camera_palette: Option<palette::CameraPalette>,
     /// Where the photo was taken, if the camera knew.
     pub gps: Option<Gps>,
-    /// The camera's alignment of the thermal image on the photo (for testo 883 BMT files, which store none, the one
-    /// planck fitted for that camera).
+    /// The camera's alignment of the thermal image on the photo (for testo 883 and 881 BMT files, which store none,
+    /// the one planck fitted for that camera).
     pub pip: Option<align::Pip>,
     /// Things the reader could not do (shown to the user, never silently dropped).
     pub notes: Vec<String>,
@@ -335,9 +336,10 @@ impl Thermogram {
     }
 
     /// Whether a file starting with `start` is of a kind planck reads thermograms from (by its first bytes, as
-    /// [`Thermogram::from_bytes`] chooses its reader): FLIR FFF, JPEG, TIFF, PNG or InfraTec IRB.
+    /// [`Thermogram::from_bytes`] chooses its reader): FLIR FFF, JPEG, TIFF, PNG, InfraTec IRB or BMP (an older
+    /// Testo BMT).
     pub fn looks_like_one(start: &[u8]) -> bool {
-        [&b"FFF\0"[..], &[0xFF, 0xD8], b"II*\0", b"MM\0*", b"\x89PNG\r\n\x1a\n", infratec::MAGIC].iter().any(|m| start.starts_with(m))
+        [&b"FFF\0"[..], &[0xFF, 0xD8], b"II*\0", b"MM\0*", b"\x89PNG\r\n\x1a\n", infratec::MAGIC, b"BM"].iter().any(|m| start.starts_with(m))
     }
 
     /// The SHA-256 of the file this was read from, as lower-case hex: the bytes [`Thermogram::from_bytes`] read, so it
@@ -373,6 +375,9 @@ impl Thermogram {
             plain::read_png16(data)
         } else if data.starts_with(infratec::MAGIC) {
             infratec::read(data)
+        } else if data.starts_with(b"BM") {
+            // An older Testo BMT starts with a BMP preview.
+            testo881::read(data)
         } else {
             Err(Error::NotThermal("unknown file type".to_owned()))
         }
@@ -419,11 +424,11 @@ pub fn probe(path: &Path) -> bool {
 }
 
 /// Whether an open file of `len` bytes, by its content alone (whatever its name), is a camera's thermogram that
-/// planck reads: an FFF container, an InfraTec IRB, or a JPEG holding FLIR thermal data or a Testo container
-/// anywhere in it, recognised as [`Thermogram::from_bytes`] recognises them. These are formats planck reads but
-/// never writes, so no export of planck's is one (a plain TIFF or 16-bit PNG may be). A JPEG is read whole (as
-/// its reader does, up to [`MAX_FILE_LEN`]; a larger one planck doesn't open); other files only their first bytes.
-/// An error if the file can't be read to tell.
+/// planck reads: an FFF container, an InfraTec IRB, a JPEG holding FLIR thermal data or a Testo container
+/// anywhere in it, or a BMP followed by an older Testo BMT's records, recognised as [`Thermogram::from_bytes`]
+/// recognises them. These are formats planck reads but never writes, so no export of planck's is one (a plain TIFF
+/// or 16-bit PNG may be). A JPEG or BMP is read whole (as its reader does, up to [`MAX_FILE_LEN`]; a larger one
+/// planck doesn't open); other files only their first bytes. An error if the file can't be read to tell.
 pub fn is_camera_file<R: std::io::Read + std::io::Seek>(mut f: R, len: u64) -> std::io::Result<bool> {
     use std::io::{Read, SeekFrom};
     let mut head = Vec::with_capacity(8);
@@ -431,12 +436,16 @@ pub fn is_camera_file<R: std::io::Read + std::io::Seek>(mut f: R, len: u64) -> s
     if head.starts_with(b"FFF\0") || head.starts_with(infratec::MAGIC) {
         return Ok(true);
     }
-    if !head.starts_with(&[0xFF, 0xD8]) || len > MAX_FILE_LEN {
+    let bmp = head.starts_with(b"BM");
+    if !(head.starts_with(&[0xFF, 0xD8]) || bmp) || len > MAX_FILE_LEN {
         return Ok(false);
     }
     f.seek(SeekFrom::Start(0))?;
     let mut data = Vec::new();
     f.take(MAX_FILE_LEN).read_to_end(&mut data)?;
+    if bmp {
+        return Ok(testo881::is_file(&data));
+    }
     // FLIR segments found as its reader walks them (not joined), or a Testo container whose header reads and whose
     // parts fit in the file, as its reader needs: not merely the marker text somewhere.
     Ok(flir::has_fff(&data) || testo::container_fits(&data, data.len() as u64))
@@ -462,6 +471,15 @@ fn probe_reader<R: std::io::Read + std::io::Seek>(mut f: R, len: u64, bmt: bool)
     }
     if head.starts_with(b"FFF\0") || head.starts_with(infratec::MAGIC) {
         return true;
+    }
+    // An older Testo BMT: a BMP preview and its records (about 1 MB), read whole as its reader does. Only files
+    // named .bmt are read, so folders of ordinary BMPs are not.
+    if head.starts_with(b"BM") {
+        let mut data = Vec::new();
+        return bmt
+            && len <= MAX_FILE_LEN
+            && f.seek(SeekFrom::Start(0)).and_then(|_| (&mut f).take(MAX_FILE_LEN).read_to_end(&mut data)).is_ok()
+            && testo881::is_file(&data);
     }
     if head.starts_with(b"\x89PNG\r\n\x1a\n") {
         // IHDR: bit depth 16, colour type 0 (grayscale).

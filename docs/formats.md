@@ -15,6 +15,10 @@ the maintainer's own camera files. Each fact names its source:
 - **[testo-sample]**: Testo's own sample reader, <https://github.com/testo/read_bmt> (commit `268ef7e`,
   2026-04-16; no licence, so read as documentation only and nothing copied).
 - **[bmt-own]**: the maintainer's own testo 883 files (not committed), normal and super-resolution.
+- **[bmt-881]**: 126 testo 881-3 files of the Australian Antarctic Data Centre's dataset *Infrared building
+  surface temperature, collected in the field with a thermal imaging camera* (Verghese and Crossin, 2018,
+  [doi:10.4225/15/551B6834796C1](https://doi.org/10.4225/15/551B6834796C1), CC BY 4.0; not committed), indoors and
+  outdoors in Antarctica, 2015.
 - **[irb-notes]**: the prose format notes in `docs/` of <https://github.com/jonathanschilling/irb> (Apache-2.0),
   read for the file header and block index only. Not its source code.
 
@@ -181,7 +185,8 @@ correction.
 
 ## Testo BMT
 
-Files from testo 865/868/871/872/883 cameras [testo-sample]. In order [testo-sample, bmt-own]:
+Files from testo 865/868/871/872/883 cameras [testo-sample]; the testo 881 writes an older layout (below). In order
+[testo-sample, bmt-own]:
 
 1. A JPEG preview (320 × 240, coloured with the camera palette over its display range). Ordinary JPEG readers show
    it; planck opens the file as BMT only when the JPEG carries no FLIR data.
@@ -230,7 +235,8 @@ below the photo's centre (quartiles 28–35 and 35–48) on the 2592 × 1944 pho
 file whose photo can be read and has that shape and whose `FovHorizontal` is recorded and between 1° and 120° (offsets
 scaled with its size), with the ratio following the lens: `0.5198 / tan(FovHorizontal / 2)` (0.5198 = 1.94 · tan 15°:
 a photo field of view of about 55°); only the 30° lens was checked. The parallax correction refines the placement per
-file as for FLIR files. Other Testo models get no alignment, and so no overlay or edges.
+file as for FLIR files. Other models of this layout get no alignment, and so no overlay or edges; for the testo 881's
+older layout see below.
 
 **Temperatures** [testo-sample]: `T = −101 °C + value × 1102 / 65535`, i.e. 0 → −101 °C and 65535 → 1001 °C. The
 values are the temperatures the camera shows, with its emissivity and reflected temperature already applied
@@ -251,6 +257,50 @@ recomputes temperatures only for display. planck therefore names the original va
 were computed with, and for files saved again by the PC software says so and names what changed.
 
 Not used yet: `FileInfo/DateTime` (seconds since 1970 of the camera's local time, without a time zone).
+
+### Older layout (testo 881)
+
+A file of an older layout with the same extension [bmt-881]. Everything below is from inspecting those files; Testo's
+sample reader does not read it. Little-endian throughout.
+
+1. A BMP preview: 320 × 240, 16 bits per pixel (5 bits each of red, green and blue, BMP's default for 16 bits),
+   rows bottom to top, coloured with the camera palette. The BMP header's file size is that of the whole file, so
+   the records start where the preview's pixels end (pixel offset + rows of `width × 2` bytes padded to 4).
+2. Records to the end of the file, each a `u32` tag, a `u32` length and that many bytes. The files hold, in this
+   order:
+
+| Tag | Length | Contents | Used |
+|---|---|---|---|
+| 7 | 36 | 4 bytes (the same in every file; perhaps a serial number), then the camera's name as UTF-16 up to a NUL: `testo 881-3` | the name; a name starting with `testo` tells the layout from an ordinary BMP |
+| 6 | 8 | a Windows FILETIME (100 ns steps since 1601): 2015-02-05 to 02-22, as the dataset was taken; the time zone is not known | not yet |
+| 2 | 614 454 | the visible-light photo: a BMP like the preview, 640 × 480 | shown as the photo, with the overlay and edges (below) |
+| 11, 8, 10 | 6, 17, 24 | not known. Record 10 holds four `u16` (60, 45, 40, 30 in every file: a box in the middle of a 160 × 120 image) and two points (`u16` x, y, `f32` °C) that in most files are the box's coldest and warmest pixels; it is not drawn on the preview, so planck shows no measurement | no |
+| 0 | 58 | parameters, below | the range and the image size |
+| 1 | 76 800 | the thermal image: `f32` °C per pixel, rows top to bottom | the temperatures |
+
+Record 0 (byte offsets): at 17 and 21 the measuring range as `f32` °C (−20 and 100 in every file); at 38 and 40 the
+thermal image's width and height as `u16` (160, 120); at 42 the image's maximum (`f32` °C, then its x and y as
+`u16`) and at 50 its minimum likewise. The other bytes are the same in every file: a 6 at 0; `f32` 20, 10 at 1 and 5;
+`u32` 132, 132 at 9 and 13; a 0 at 25; `f32` 20.61, 28.26 and 0.92 at 26, 30 and 34. The 0.92 may be the
+emissivity and one of the others the reflected temperature, but with every file alike that can't be told, so planck
+names none of them.
+
+**Temperatures.** The values are the temperatures the camera showed: the preview shows the same picture, and the
+camera's maximum and minimum in record 0 sit on the image's in files within the range. A pixel outside the range
+holds the bits `0x00000082` (a denormal close to 0) instead [bmt-881: 45 112 pixels in 19 of the 21 cold outdoor
+files whose record-0 minimum lies below −20 °C; in those 19 the image's valid values stop near −22 °C, and no other
+denormal or non-finite value occurs in any file]. planck reads such a pixel as no temperature and says how many
+there are; any other denormal or non-finite value likewise, counted apart as no valid temperature. As for the newer
+layout, planck cannot recompute the temperatures with other parameters.
+
+**Photo alignment** [bmt-881]. No record is known to say where the thermal image lies on the photo, so planck uses a
+placement it fitted as for the testo 883: its edge search (`align.rs`), started at every ratio from 0.6 to 2.2 and
+centred, settled in 87 of 126 files on a photo 0.95–1.12 times as wide as the thermal image (quartiles 1.02–1.07);
+started from there, it found over the 123 files with an edge agreement above 0.15 a photo 1.03 times as wide
+(quartiles 1.01–1.06) whose centre lies 23 photo pixels left of and 8 below the photo's centre (quartiles 17–30 left
+and 2–17 below) on the 640 × 480 photo. planck takes these for every file whose camera's name starts with `testo 881`
+and whose photo can be read and is 4:3 (offsets scaled with its size); the files have no field naming the lens, and
+only the dataset's lens was checked. The parallax correction refines the placement per file as for FLIR files.
 
 ## Plain thermal data
 
