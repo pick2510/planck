@@ -134,3 +134,62 @@ fn a_panorama_never_replaces_an_open_file_with_changes_not_saved() {
     assert!(planck_thermogram::same_file(&s.doc().unwrap().path, &open));
     assert_eq!(crate::labels(&s), ["Sp1"]);
 }
+
+#[test]
+fn a_file_put_at_the_output_while_stitching_is_never_written_over() {
+    let dir = temp_dir("stitch-appeared");
+    let paths = frames(&dir);
+    let out = dir.join("pano.tif");
+    let mut s = Session::default();
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0})).unwrap();
+    // Before the stitching is taken in (`poll`): a file appears where the panorama goes (on Windows, a frame moved
+    // there keeps no identity planck can follow; this is that case on every system).
+    std::fs::write(&out, b"someone else's").unwrap();
+    settle(&mut s);
+    assert!(s.status.starts_with("error: ") && s.status.contains("changed while the panorama was stitched"), "{}", s.status);
+    assert_eq!(std::fs::read(&out).unwrap(), b"someone else's");
+}
+
+#[test]
+fn a_panorama_never_replaces_a_file_opened_while_it_was_stitched() {
+    let dir = temp_dir("stitch-opened");
+    let paths = frames(&dir);
+    let other = dir.join("other.tif");
+    crate::tiff(&other, 20, 10, 20.0);
+    let out = dir.join("pano.tif");
+    let mut s = Session::default();
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0})).unwrap();
+    s.open(&other, true).unwrap();
+    settle(&mut s);
+    assert!(s.status.ends_with("; not opened, as another file was opened meanwhile"), "{}", s.status);
+    assert!(out.is_file());
+    assert!(planck_thermogram::same_file(&s.doc().unwrap().path, &other));
+}
+
+#[test]
+fn frames_given_as_bytes_holding_too_many_pixels_are_refused() {
+    let dir = temp_dir("stitch-bytes-large");
+    let path = dir.join("big.tif");
+    crate::tiff(&path, 4100, 4100, 20.0);
+    let bytes = std::fs::read(&path).unwrap();
+    let given = vec![("a.tif".to_owned(), bytes.clone()), ("b.tif".to_owned(), bytes)];
+    let opts = planck_thermogram::stitch::Options { fov_deg: Some(30.0), ..Default::default() };
+    let e = Session::default().stitch_bytes(&given, opts).unwrap_err();
+    assert!(e.contains("million pixels together"), "{e}");
+}
+
+#[test]
+fn a_panorama_opens_when_the_file_was_only_closed_meanwhile() {
+    let dir = temp_dir("stitch-closed");
+    let paths = frames(&dir);
+    let other = dir.join("other.tif");
+    crate::tiff(&other, 20, 10, 20.0);
+    let out = dir.join("pano.tif");
+    let mut s = Session::default();
+    s.open(&other, true).unwrap();
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0})).unwrap();
+    s.run("file.close", &json!({})).unwrap();
+    settle(&mut s);
+    assert!(s.status.starts_with("Stitched 4 of 4 frames into pano.tif"), "{}", s.status);
+    assert!(planck_thermogram::same_file(&s.doc().unwrap().path, &out));
+}

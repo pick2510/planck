@@ -17,10 +17,28 @@ pub(crate) struct Job {
     cancel: Arc<AtomicBool>,
     rx: mpsc::Receiver<Result<Stitched, String>>,
     output: PathBuf,
-    /// The frames, never written over (checked again before the panorama is written): their paths, and the files
-    /// themselves as they were when stitching started (so one renamed to the output meanwhile is still known).
+    /// The file at the output when stitching started (none if none was): a file that is there instead when the
+    /// panorama is done (one of the frames moved there, say) isn't written over.
+    output_was: Option<FileState>,
+    /// The frames, never written over (checked again before the panorama is written).
     frames: Vec<PathBuf>,
-    frame_ids: Vec<planck_thermogram::FileId>,
+    /// The file opened when stitching started ([`Session::generation`]): the panorama doesn't replace one opened
+    /// since (but opens if the file was closed, with none opened after).
+    generation: u64,
+}
+
+/// What tells a file from another at one path: its identity ([`planck_thermogram::FileId`], which follows a file
+/// renamed on Unix only), size and time last written.
+#[derive(Debug, PartialEq, Eq)]
+struct FileState {
+    id: planck_thermogram::FileId,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn file_state(path: &Path) -> Option<FileState> {
+    let m = std::fs::metadata(path).ok()?;
+    Some(FileState { id: planck_thermogram::file_id(path)?, len: m.len(), modified: m.modified().ok() })
 }
 
 /// A job dropped (stopped, or its session gone) stops its worker too.
@@ -44,6 +62,21 @@ fn stitch_read(frames: &[(String, Thermogram)], opts: &Options, cancel: &AtomicB
     let sha: Vec<Option<String>> = frames.iter().map(|(_, t)| t.source_sha256()).collect();
     let tiff = plain::panorama_tiff_bytes(&pano.thermogram, &pano.record(&sha)).map_err(|e| e.to_string())?;
     Ok(Stitched { tiff, report: pano.report })
+}
+
+/// A frame read, taken in: only its temperatures are kept (not its photo), and the frames' pixels together are
+/// bounded as [`stitch::stitch`] bounds them, as each is read (so a batch too large is refused before all of it is
+/// held).
+fn take_in(mut t: Thermogram, pixels: &mut usize) -> Result<Thermogram, String> {
+    t.visible = None;
+    *pixels = pixels.saturating_add(t.width().saturating_mul(t.height()));
+    if *pixels > stitch::MAX_TOTAL_PIXELS {
+        return Err(format!(
+            "the frames hold over {:.2} million pixels together, more than one panorama takes: give fewer",
+            stitch::MAX_TOTAL_PIXELS as f64 / 1e6
+        ));
+    }
+    Ok(t)
 }
 
 /// Refuses too few frames or too many.
@@ -89,7 +122,7 @@ impl Session {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
         let frames = paths.to_vec();
-        let frame_ids = paths.iter().filter_map(|p| planck_thermogram::file_id(p)).collect();
+        let output_was = file_state(output);
         let paths = paths.to_vec();
         let count = paths.len();
         let worker = Arc::new(());
@@ -103,17 +136,8 @@ impl Session {
                     if flag.load(Ordering::Relaxed) {
                         return Err("stitching stopped".to_owned());
                     }
-                    let mut t = files.open(p).map_err(|e| format!("{}: {e}", p.display()))?;
-                    // Only the temperatures are stitched: the photo isn't kept.
-                    t.visible = None;
-                    pixels = pixels.saturating_add(t.width() * t.height());
-                    if pixels > stitch::MAX_TOTAL_PIXELS {
-                        return Err(format!(
-                            "the frames hold over {:.2} million pixels together, more than one panorama takes: give fewer",
-                            stitch::MAX_TOTAL_PIXELS as f64 / 1e6
-                        ));
-                    }
-                    frames.push((file_name(p), t));
+                    let t = files.open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+                    frames.push((file_name(p), take_in(t, &mut pixels)?));
                 }
                 stitch_read(&frames, &opts, &flag)
             };
@@ -121,7 +145,7 @@ impl Session {
             let _ = tx.send(r);
         })
         .map_err(|e| format!("cannot start stitching: {e}"))?;
-        self.stitch = Some(Job { cancel, rx, output: output.to_path_buf(), frames, frame_ids });
+        self.stitch = Some(Job { cancel, rx, output: output.to_path_buf(), output_was, frames, generation: self.generation() });
         self.stitch_worker = Some(worker);
         self.stitch_report = None;
         Ok(format!("Stitching {count} frames…"))
@@ -130,10 +154,12 @@ impl Session {
     /// Stitches frames given as bytes with their names (a browser's files), at once: the panorama's TIFF and report.
     pub fn stitch_bytes(&self, frames: &[(String, Vec<u8>)], opts: Options) -> Result<Stitched, String> {
         check_frames(frames.len())?;
-        let read = frames
-            .iter()
-            .map(|(name, data)| Thermogram::from_bytes(data).map(|t| (name.clone(), t)).map_err(|e| format!("{name}: {e}")))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut read = Vec::with_capacity(frames.len());
+        let mut pixels = 0usize;
+        for (name, data) in frames {
+            let t = Thermogram::from_bytes(data).map_err(|e| format!("{name}: {e}"))?;
+            read.push((name.clone(), take_in(t, &mut pixels)?));
+        }
         stitch_read(&read, &opts, &AtomicBool::new(false))
     }
 
@@ -161,7 +187,7 @@ impl Session {
     }
 
     /// Finishes stitching that is done: writes the panorama and opens it (unless the open file has changes not
-    /// saved, a project is open or another file is being opened).
+    /// saved, a project is open or another file was opened or is being opened since it started).
     pub(crate) fn poll_stitch(&mut self) {
         let Some(job) = self.stitch.as_ref() else { return };
         let result = match job.rx.try_recv() {
@@ -172,13 +198,17 @@ impl Session {
         let Some(job) = self.stitch.take() else { return };
         let done = result.and_then(|s| {
             // Checked again: the destination may have changed while the frames were stitched (one of the frames
-            // renamed to it, say).
+            // moved to it, say).
             self.refuse_input(&job.output)?;
             if let Some(p) = job.frames.iter().find(|p| planck_thermogram::same_file(p, &job.output)) {
                 return Err(format!("refusing to write the panorama over one of its frames ({})", p.display()));
             }
-            if planck_thermogram::file_id(&job.output).is_some_and(|id| job.frame_ids.contains(&id)) {
-                return Err(format!("refusing to write the panorama over one of its frames, moved to {}", job.output.display()));
+            let now = file_state(&job.output);
+            if now.is_some() && now != job.output_was {
+                return Err(format!(
+                    "{} changed while the panorama was stitched (a file was moved or written there): not written over; stitch again to replace it",
+                    job.output.display()
+                ));
             }
             crate::analysis::write_replacing(&job.output, &s.tiff).map_err(|e| format!("{}: {e}", job.output.display()))?;
             Ok(s.report)
@@ -203,9 +233,9 @@ impl Session {
                     Some("the open file has changes not saved")
                 } else if self.project().is_some() {
                     Some("a project is open")
-                } else if self.searching().is_some() || self.next_open.is_some() {
-                    // A file asked for meanwhile (opened, or browsed to) is what was asked for last.
-                    Some("another file is being opened")
+                } else if self.searching().is_some() || self.next_open.is_some() || (self.generation() != job.generation && self.doc().is_some()) {
+                    // A file asked for meanwhile (opened, being opened, or browsed to) is what was asked for last.
+                    Some("another file was opened meanwhile")
                 } else {
                     None
                 };

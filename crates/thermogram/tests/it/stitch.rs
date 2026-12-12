@@ -258,6 +258,12 @@ fn a_panorama_tiff_keeps_its_temperatures_and_says_what_it_was_made_from() {
     assert_eq!(plain.celsius().len(), p.thermogram.celsius().len());
     // Only a panorama record is written as one.
     assert!(plain::panorama_tiff_bytes(&p.thermogram, "something else").is_err());
+    // Text that merely starts with the words, or a record cut short, leaves an ordinary TIFF (sizes measurable).
+    let cut = record.lines().filter(|l| !l.starts_with("frame: frame00")).collect::<Vec<_>>().join("\n");
+    for text in ["planck panorama of the barn, shot from the road".to_owned(), cut] {
+        let t = Thermogram::from_bytes(&plain::panorama_tiff_bytes(&p.thermogram, &text).unwrap()).unwrap();
+        assert!(!stitch::is_panorama(&t), "{text}");
+    }
 }
 
 #[test]
@@ -377,6 +383,44 @@ fn a_narrow_frame_joins_a_wide_one_it_lies_in() {
     let pixel = 20.0 / 128.0;
     assert!((narrow.yaw_deg - wide.yaw_deg - 8.0).abs() < 2.0 * pixel, "{:#?}", p.report.frames);
     assert!((narrow.pitch_deg - wide.pitch_deg - 3.0).abs() < 2.0 * pixel, "{:#?}", p.report.frames);
+}
+
+#[test]
+fn a_frame_too_narrow_beside_the_widest_is_refused_with_the_reason() {
+    let scene = Scene::new(3);
+    // 60° across and a strip 3° across, 64 × 16 pixels: at the wide frame's finest detail the strip is under four
+    // cells tall, too few to be told from anywhere else. Refused, not matched by chance or failed without a word.
+    let frames = [scene.frame(256, 192, 60.0, &ypr(0.0, 0.0, 0.0)), scene.frame(64, 16, 3.0, &ypr(6.0, 2.0, 0.0))];
+    let e = run(&frames, &names(2), &Options::default()).unwrap_err().to_string();
+    assert!(e.contains("frame01.tif is too narrow beside the others"), "{e}");
+}
+
+#[test]
+fn the_overlap_is_the_same_either_way_round() {
+    let scene = Scene::new(5);
+    // Frames of very different resolution: the overlap is of the pictures, not of where the cells' centres are.
+    let fine = scene.frame(160, 120, FOV, &ypr(0.0, 0.0, 0.0));
+    let coarse = scene.frame(24, 18, FOV, &ypr(18.0, 0.0, 0.0));
+    let overlap = |frames: &[Thermogram]| {
+        let p = run(frames, &names(2), &Options::default()).unwrap();
+        let pair = p.report.pairs.iter().find(|q| q.accepted).cloned();
+        pair.unwrap_or_else(|| panic!("{:?}", p.report.pairs)).overlap
+    };
+    let (one, other) = (overlap(&[fine.clone(), coarse.clone()]), overlap(&[coarse, fine]));
+    // Alike either way round (each found the turn on its own, so not to the last digit); 12° of 30° across, all the
+    // way up, less half a coarse cell where the cells' centres end.
+    assert!((one - other).abs() < 0.02, "{one} {other}");
+    assert!((one - 0.4).abs() < 0.06 && (other - 0.4).abs() < 0.06, "{one} {other}");
+}
+
+#[test]
+fn frames_diagonal_to_one_another_are_matched_corner_to_corner() {
+    let scene = Scene::new(29);
+    // Square frames stepped 10° across and 10° up: the first and last overlap only near their corners.
+    let frames: Vec<Thermogram> = [0.0, 10.0, 20.0].iter().map(|&d| scene.frame(96, 96, FOV, &ypr(d, d, 0.0))).collect();
+    let p = run(&frames, &names(3), &Options::default()).unwrap();
+    assert_eq!(p.report.frames.len(), 3, "{:?}", p.report.pairs);
+    assert!(p.report.pairs.iter().any(|q| (q.a, q.b) == (0, 2)), "{:?}", p.report.pairs);
 }
 
 #[test]

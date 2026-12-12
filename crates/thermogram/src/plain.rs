@@ -159,7 +159,8 @@ fn panorama_record(data: &[u8]) -> Option<String> {
     let at = u32_at(entry.checked_add(8)?)?;
     let text = data.get(at..at.checked_add(count)?)?;
     let text = text.strip_suffix(&[0]).unwrap_or(text);
-    text.starts_with(crate::stitch::DESCRIPTION.as_bytes()).then(|| String::from_utf8_lossy(text).into_owned())
+    let first = text.split(|b| *b == b'\n').next()?;
+    (first == crate::stitch::DESCRIPTION.as_bytes()).then(|| String::from_utf8_lossy(text).into_owned())
 }
 
 /// Reads a single-band TIFF of temperatures; planck's uncertainty map is refused.
@@ -208,7 +209,8 @@ fn decode_tiff(data: &[u8], uncertainty: bool) -> Result<Thermogram> {
 }
 
 /// What planck's panorama record ([`crate::stitch::Panorama::record`]) says, as a note (no field of view: its pixels
-/// are angles of an equirectangular grid, not a lens's).
+/// are angles of an equirectangular grid, not a lens's). Text that isn't a whole record (two frames or more, as many
+/// as it says, and its span) is left alone: the TIFF is then an ordinary one.
 fn read_panorama_record(t: &mut Thermogram, record: &str) {
     let value = |key: &str| record.lines().find_map(|l| l.strip_prefix(key).map(str::trim));
     let frames: Vec<String> =
@@ -220,12 +222,13 @@ fn read_panorama_record(t: &mut Thermogram, record: &str) {
             let mut n = v.split_whitespace().filter_map(|w| w.parse::<f64>().ok()).filter(|d| d.is_finite() && *d > 0.0 && *d <= 360.5);
             Some((n.next()?, n.next()?))
         })
-        .map_or_else(String::new, |(a, b)| format!(", spanning {a:.0}° × {b:.0}°"));
+        .map(|(a, b)| format!(", spanning {a:.0}° × {b:.0}°"));
+    let said = value("frames:").and_then(|v| v.parse::<usize>().ok());
+    let Some(span) = span.filter(|_| frames.len() >= 2 && said == Some(frames.len())) else { return };
     let mut note = format!(
-        "{} from {} frame{} ({}){span}: each pixel holds the temperature its nearest frame (by centre) measured, as that frame's camera computed it",
+        "{} from {} frames ({}){span}: each pixel holds the temperature its nearest frame (by centre) measured, as that frame's camera computed it",
         crate::stitch::PANORAMA_NOTE,
         frames.len(),
-        if frames.len() == 1 { "" } else { "s" },
         frames.join(", ")
     );
     if !left_out.is_empty() {

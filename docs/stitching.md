@@ -12,8 +12,9 @@ planck-cli stitch frame*.tif -o panorama.tif --fov 30                # frames th
 For scripts and agents it is also the command `stitch.run` (`paths`: the frames, `path`: the panorama, `fov`,
 `minOverlap`), which runs in the background and is stopped by `stitch.stop` (one stitching at a time: a stopped one
 must finish before another starts, which takes a moment). When done, the panorama opens in place of the open file,
-unless that has changes not saved, a project is open or another file is being opened meanwhile (the status then
-says so). Over MCP, the tool `stitch_report` gives what the CLI's `--json` prints, and the outcome of stitching that
+unless that has changes not saved, a project is open, or another file was opened since stitching started or is
+being opened (the status then says so; a file only closed meanwhile doesn't count). It isn't written over a file that appeared or changed at its path while
+stitching ran (one of the frames moved there, say): stitch again to replace that. Over MCP, the tool `stitch_report` gives what the CLI's `--json` prints, and the outcome of stitching that
 ends during a later call is told as that stitching's, not as the call's.
 
 ## What it needs
@@ -34,9 +35,13 @@ ends during a later call is told as that stitching's, not as the call's.
   those joined, within a budget of searches (as many as there are frames, and four more): a few frames out of
   place are found, a burst given in random order loses most of its frames.
 - Frames at least 8 pixels each way and at most 4 times as wide as tall (or as tall as wide); at most 64 frames,
-  holding at most 32 Mi pixels together, and a panorama of at most 32 Mi pixels (coarser beyond that). Matching
+  holding at most 32 Mi pixels together (counted as each is read, so a batch too large is refused early), and a panorama of at most 32 Mi pixels (coarser beyond that). Matching
   keeps at most 8 Mi cells of the frames' coarse copies: beyond that (many very wide frames) the finest copies are
   left out, and a note says how finely the frames were matched. A panorama planck made is not taken as a frame.
+- A frame far narrower than the others (one that spans fewer than four cells up or across at the finest detail
+  matching uses, which is set by the widest frame and the coarsest pixels; such as a 3° strip beside a 60° frame)
+  is refused with the reason: so little of it would match by chance. Leave it out, or stitch it with frames nearer
+  its own field of view.
 
 ## How
 
@@ -49,12 +54,13 @@ ends during a later call is told as that stitching's, not as the call's.
    (the turn times the tangent of the pitch), and 5° more. Frames are compared by their edges, not their
    temperatures: the strength of the temperature gradient, without its sign, so frames whose readings differ by an
    offset or whose range differs still match. The match's score is the normalised correlation of the edges where
-   they overlap; the overlap is measured as an angle, a share of the smaller frame.
+   they overlap; the overlap is measured as an angle, a share of the smaller frame, from both frames' sides (so it
+   is the same whichever is given first), as far as their cells' centres reach.
 3. **Which pairs count.** A pair is kept when its score is at least 0.4, it overlaps by the least overlap plus two
    points, no other turn matched nearly as well (the runner-up below 85 % of the best: else a repeating facade could
    join anywhere), and the temperatures it puts side by side differ by a median of at most 8 K.
-4. **Closing loops.** Once placed, frames predicted to overlap, side by side or one above the other (the last and
-   the first of a full circle), are matched too. A pair that closes a loop must agree with the way round it, within
+4. **Closing loops.** Once placed, frames predicted to overlap by half the least overlap or more, side by side, one
+   above the other or corner to corner (the last and the first of a full circle), are matched too. A pair that closes a loop must agree with the way round it, within
    1° or two pixels plus 4 % of the turning along that way (drift adds up): else it is dropped, being more likely a
    false match than the many it contradicts.
 5. **Placing.** The frames' rotations are averaged so that every kept pair agrees as well as it can, then levelled:

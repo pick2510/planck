@@ -462,12 +462,22 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     // What the session said, taken (so the next call doesn't pass it on again).
     let mut status = std::mem::take(&mut s.status);
     let mut notes: Vec<String> = dropped.into_iter().collect();
-    if let Some(news) = s.take_stitch_news().filter(|_| stitching_before) {
-        if status == news {
-            status.clear();
+    // What stitching that ended during the call said: an earlier call's news, or (stitching this command started,
+    // `stitch.run`) this command's own result, kept apart from what an earlier search said.
+    let own_stitch = match s.take_stitch_news() {
+        Some(news) => {
+            if status == news {
+                status.clear();
+            }
+            if stitching_before {
+                notes.push(said("from stitching started earlier", &news));
+                None
+            } else {
+                Some(news)
+            }
         }
-        notes.push(said("from stitching started earlier", &news));
-    }
+        None => None,
+    };
     if earlier_running && !status.is_empty() {
         // The command ran (`run` returned); this is the earlier work's news, told as such.
         notes.push(said("from background work started earlier", &status));
@@ -478,6 +488,16 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
             "background work is still running; it goes on between calls (run_command file.stopSearch stops a search, stitch.stop stitching)"
                 .to_owned(),
         );
+    }
+    if let Some(own) = own_stitch {
+        // An error comes first, whichever said it (the reply fails on it).
+        status = if status.is_empty() {
+            own
+        } else if status.starts_with("error: ") {
+            format!("{status}\n{own}")
+        } else {
+            format!("{own}\n{status}")
+        };
     }
     let reply = |first: String, notes: Vec<String>| [first].into_iter().chain(notes).collect::<Vec<_>>().join("\n");
     if let Some(e) = status.strip_prefix("error: ") {

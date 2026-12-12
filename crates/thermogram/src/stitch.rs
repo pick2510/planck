@@ -372,14 +372,22 @@ impl Camera {
         }
         Some((self.width as f64 / 2.0 + self.f * d.x / d.z, self.height as f64 / 2.0 + self.f * d.y / d.z))
     }
+    /// Whether a point (in pixels) lies in the picture.
+    fn holds(&self, u: f64, v: f64) -> bool {
+        u >= 0.0 && v >= 0.0 && u < self.width as f64 && v < self.height as f64
+    }
     /// The pixel a direction falls on, if inside.
     fn pixel(&self, d: V3) -> Option<(usize, usize)> {
         let (u, v) = self.project(d)?;
-        if !(u >= 0.0 && v >= 0.0 && u < self.width as f64 && v < self.height as f64) {
+        if !self.holds(u, v) {
             return None;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked inside
         Some((u as usize, v as usize))
+    }
+    /// The angle from the picture's centre to its corner, radians.
+    fn corner_angle(&self) -> f64 {
+        ((self.width as f64 / 2.0).hypot(self.height as f64 / 2.0) / self.f).atan()
     }
     /// The angle one pixel at the centre spans, radians.
     fn pixel_angle(&self) -> f64 {
@@ -507,8 +515,18 @@ fn agreement(a: &Prepared, b: &Prepared, k: usize, q: &M3) -> (f32, f32) {
     let cell_area = |l: &Level, cam: &Camera| (l.cell / cam.f).powi(2);
     let area = |l: &Level, cam: &Camera| l.rays.len() as f64 * cell_area(l, cam);
     let smaller = area(la, &a.cam).min(area(lb, &b.cam));
+    // Measured from both frames (b's cells within a's, a's within b's) and the two taken together: the same either
+    // way round, however unlike their cells.
+    let back = q.t();
     #[allow(clippy::cast_possible_truncation)]
-    let overlap = if smaller > 0.0 { (inside as f64 * cell_area(lb, &b.cam) / smaller).min(1.0) as f32 } else { 0.0 };
+    let inside_b = la
+        .rays
+        .iter()
+        .filter(|d| b.cam.project(back.apply(**d)).is_some_and(|(u, v)| lb.edges.sample((u / lb.cell) as f32, (v / lb.cell) as f32).is_some()))
+        .count();
+    let shared = (inside as f64 * cell_area(lb, &b.cam) + inside_b as f64 * cell_area(la, &a.cam)) / 2.0;
+    #[allow(clippy::cast_possible_truncation)]
+    let overlap = if smaller > 0.0 { (shared / smaller).min(1.0) as f32 } else { 0.0 };
     let d = (na * nb).sqrt();
     #[allow(clippy::cast_possible_truncation)]
     let score = if d > 1e-12 { (num / d) as f32 } else { 0.0 };
@@ -1094,7 +1112,7 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
         }
         cams.push(cam);
     }
-    let total: usize = frames.iter().map(|f| f.thermogram.width() * f.thermogram.height()).sum();
+    let total = frames.iter().fold(0usize, |n, f| n.saturating_add(f.thermogram.width().saturating_mul(f.thermogram.height())));
     if total > MAX_TOTAL_PIXELS {
         return Err(Error::Unsupported(format!(
             "the frames hold {:.2} million pixels together, over the {:.2} million one panorama takes: give fewer",
@@ -1103,6 +1121,21 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
         )));
     }
     let mut angles = level_angles(&cams);
+    // A frame with none of these levels is too narrow beside the widest to be matched: at the widest frame's
+    // finest detail it spans too few cells to be told from anywhere else (a level of its own, finer than the wide
+    // frame's pixels, matches by chance).
+    for (f, c) in frames.iter().zip(&cams) {
+        if !angles.iter().any(|a| level_size(c, cell_of(*a, c)).is_some()) {
+            let widest = cams.iter().map(|c| c.hfov.max(c.vfov)).fold(0.0f64, f64::max);
+            return Err(Error::Unsupported(format!(
+                "{} is too narrow beside the others to be matched ({:.1}° × {:.1}°, the widest frame {:.0}°): stitch it with frames nearer its own field of view",
+                f.name,
+                c.hfov.to_degrees(),
+                c.vfov.to_degrees(),
+                widest.to_degrees()
+            )));
+        }
+    }
     // The finest levels left out while the levels would hold too many cells together (very wide frames, whose
     // cells are finest at the centre, have many).
     let cells = |angles: &[f64]| -> usize {
@@ -1202,12 +1235,18 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
             }
             let (Some(pa), Some(pb), Some(ra), Some(rb)) = (prepared.get(a), prepared.get(b), rot.get(a), rot.get(b)) else { continue };
             let axis_angle = ra.apply(V3::new(0.0, 0.0, 1.0)).dot(rb.apply(V3::new(0.0, 0.0, 1.0))).clamp(-1.0, 1.0).acos();
-            // Overlapping across or up and down (frames side by side, or one above the other).
-            let reach = |c: &Camera| c.hfov.max(c.vfov);
-            if axis_angle > 0.9 * (reach(&pa.cam) + reach(&pb.cam)) / 2.0 {
+            // Frames whose pictures can overlap at all, side by side, one above the other or corner to corner: their
+            // centres closer than the angles from centre to corner together.
+            if axis_angle >= pa.cam.corner_angle() + pb.cam.corner_angle() {
                 continue;
             }
             let q = ra.t().mul(rb);
+            // And predicted to overlap by half the least overlap at least (frames that only touch would only match
+            // somewhere wrong, and cost a search).
+            let common = (0..angles.len()).find(|&k| matches!((pa.levels.get(k), pb.levels.get(k)), (Some(Some(_)), Some(Some(_)))));
+            if common.is_none_or(|k| agreement(pa, pb, k, &q).1 < min_overlap / 2.0) {
+                continue;
+            }
             let mut found = confirm(pa, pb, &angles, &q, min_overlap, cancel);
             if !found.is_some_and(|f| f.score >= MIN_SCORE) && budget > 0 {
                 budget -= 1;
