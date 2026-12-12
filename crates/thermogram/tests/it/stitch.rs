@@ -1,7 +1,6 @@
 //! Panorama stitching on frames rendered from a synthetic scene round the camera: hot and cold patches with sharp
 //! edges over a smooth background, so the rotations the frames were taken at are known.
 
-use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 
 use crate::fixture::{M, Scene, apply, mul, transpose, ypr};
@@ -92,7 +91,11 @@ fn a_sweep_all_the_way_round_is_placed_as_it_was_shot_and_closes() {
         assert!(q.disagreement.unwrap().median_k < 0.5, "{q:?}");
     }
     assert_eq!(p.thermogram.width() * p.thermogram.height(), p.source.len());
-    assert_eq!(p.thermogram.metadata.field_of_view_deg, Some(360.0));
+    // A panorama, said as such (and as its TIFF says when read back); no lens's field of view, as its pixels are
+    // angles of an equirectangular grid.
+    assert!(stitch::is_panorama(&p.thermogram));
+    assert!(p.thermogram.metadata.notes[0].starts_with("panorama stitched by planck from 18 frames"), "{:?}", p.thermogram.metadata.notes);
+    assert_eq!(p.thermogram.metadata.field_of_view_deg, None);
 }
 
 #[test]
@@ -104,7 +107,6 @@ fn each_pixel_holds_a_value_its_nearest_frame_measured() {
     let r = &p.report;
     assert_eq!(r.frames.len(), 6);
     assert!(!r.full_circle);
-    let measured: Vec<HashSet<u32>> = frames.iter().map(|t| t.celsius().iter().map(|c| c.to_bits()).collect()).collect();
     let rot: Vec<(usize, M)> = r.frames.iter().map(|f| (f.frame, placement(f))).collect();
     let f = W as f64 / 2.0 / (FOV.to_radians() / 2.0).tan();
     let (w, h) = (p.thermogram.width(), p.thermogram.height());
@@ -128,14 +130,18 @@ fn each_pixel_holds_a_value_its_nearest_frame_measured() {
                         return None;
                     }
                     let (u, v) = (W as f64 / 2.0 + f * d[0] / d[2], H as f64 / 2.0 + f * d[1] / d[2]);
-                    (u >= 0.0 && v >= 0.0 && u < W as f64 && v < H as f64).then_some((*k, d[2]))
+                    (u >= 0.0 && v >= 0.0 && u < W as f64 && v < H as f64).then_some((*k, d[2], u, v))
                 })
                 .max_by(|a, b| a.1.total_cmp(&b.1));
             match nearest {
                 None => assert!(value.is_nan() && source == u8::MAX, "({x},{y}) seen by no frame holds {value}"),
-                Some((k, _)) => {
+                Some((k, _, u, v)) => {
                     assert_eq!(usize::from(source), k, "({x},{y})");
-                    assert!(measured[k].contains(&value.to_bits()), "({x},{y}): {value} is not a value frame {k} measured");
+                    // The reading of the pixel the direction falls on (either side of a pixel's edge, where the
+                    // placements, rounded as the report gives them, may put it).
+                    let near = |c: f64, n: usize| [c - 1e-6, c + 1e-6].map(|c| (c.max(0.0) as usize).min(n - 1));
+                    let readings: Vec<f32> = near(v, H).iter().flat_map(|&py| near(u, W).map(|px| frames[k].celsius()[py * W + px])).collect();
+                    assert!(readings.iter().any(|r| r.to_bits() == value.to_bits()), "({x},{y}): {value}, not frame {k}'s {readings:?}");
                     checked += 1;
                 }
             }
@@ -226,6 +232,8 @@ fn a_panorama_tiff_keeps_its_temperatures_and_says_what_it_was_made_from() {
     let mut names = names(3);
     // Any name survives the record, which a TIFF holds as ASCII.
     names[1] = "Bild ä 100%\t.tif".to_owned();
+    // Spaces at either end too.
+    names[2] = " frame two.tif ".to_owned();
     let p = run(&frames, &names, &Options::default()).unwrap();
     let record = p.record(&[Some("ab".repeat(32)), None, None]);
     assert!(record.is_ascii());
@@ -235,9 +243,19 @@ fn a_panorama_tiff_keeps_its_temperatures_and_says_what_it_was_made_from() {
     assert_eq!(back.celsius().len(), p.thermogram.celsius().len());
     assert!(back.celsius().iter().zip(p.thermogram.celsius()).all(|(a, b)| a.to_bits() == b.to_bits()));
     let note = back.metadata.notes.iter().find(|n| n.starts_with("panorama stitched by planck from 3 frames")).unwrap();
-    assert!(note.contains("Bild ä 100%\t.tif"), "{note}");
-    let fov = back.metadata.field_of_view_deg.unwrap();
-    assert!((f64::from(fov) - p.report.span_deg[0]).abs() < 0.01, "{fov} vs {}", p.report.span_deg[0]);
+    assert!(note.contains("(frame00.tif, Bild ä 100%\t.tif,  frame two.tif )"), "{note}");
+    let span = format!("spanning {:.0}° × {:.0}°", p.report.span_deg[0], p.report.span_deg[1]);
+    assert!(note.contains(&span), "{note}");
+    assert_eq!(back.metadata.field_of_view_deg, None);
+    assert!(stitch::is_panorama(&back));
+    // A description declaring far more bytes than the file holds (or than a record takes) is passed over unread:
+    // the temperatures are read, as a plain TIFF's.
+    let mut huge = bytes.clone();
+    let at = huge.windows(4).position(|w| w == [0x0E, 0x01, 0x02, 0x00]).unwrap();
+    huge[at + 4..at + 8].copy_from_slice(&500_000_000u32.to_le_bytes());
+    let plain = Thermogram::from_bytes(&huge).unwrap();
+    assert!(!stitch::is_panorama(&plain));
+    assert_eq!(plain.celsius().len(), p.thermogram.celsius().len());
     // Only a panorama record is written as one.
     assert!(plain::panorama_tiff_bytes(&p.thermogram, "something else").is_err());
 }
@@ -327,6 +345,10 @@ fn a_panorama_and_frames_of_extreme_shape_are_not_frames() {
     let pano = Thermogram::from_bytes(&tiff).unwrap();
     let e = run(&[pano, frames[0].clone()], &names(2), &Options::default()).unwrap_err().to_string();
     assert!(e.contains("is a panorama already"), "{e}");
+    // As it is made too, not only once saved and read back.
+    let e =
+        run(&[p.thermogram.clone(), frames[0].clone()], &names(2), &Options { fov_deg: Some(30.0), ..Default::default() }).unwrap_err().to_string();
+    assert!(e.contains("is a panorama already"), "{e}");
     // 16 × 4000 at 10° would be some 175° tall: refused at once, not searched for minutes.
     let tall: Vec<Thermogram> =
         (0..2).map(|_| Thermogram::new(16, 4000, (0..64_000).map(|i| (i % 97) as f32).collect(), SourceFormat::Tiff).unwrap()).collect();
@@ -338,4 +360,45 @@ fn a_panorama_and_frames_of_extreme_shape_are_not_frames() {
         (0..2).map(|_| Thermogram::new(16, 64, (0..1024).map(|i| (i % 7) as f32).collect(), SourceFormat::Tiff).unwrap()).collect();
     let e = run(&narrow, &names(2), &Options { fov_deg: Some(150.0), ..Default::default() }).unwrap_err().to_string();
     assert!(e.contains("too wide for its shape"), "{e}");
+}
+
+#[test]
+fn a_narrow_frame_joins_a_wide_one_it_lies_in() {
+    let scene = Scene::new(3);
+    // 60° across, and a strip 20° across and 5° up: too narrow for the coarsest cells, so the two are searched on
+    // a level both have; its overlap is all of it, never more.
+    let frames = [scene.frame(W, H, 60.0, &ypr(0.0, 0.0, 0.0)), scene.frame(128, 32, 20.0, &ypr(8.0, 3.0, 0.0))];
+    let p = run(&frames, &names(2), &Options::default()).unwrap();
+    assert_eq!(p.report.frames.len(), 2, "{:?}", p.report.pairs);
+    let pair = p.report.pairs.iter().find(|q| q.accepted).unwrap();
+    assert!(pair.overlap > 0.9 && pair.overlap <= 1.0, "{pair:?}");
+    let narrow = p.report.frames.iter().find(|f| f.frame == 1).unwrap();
+    let wide = p.report.frames.iter().find(|f| f.frame == 0).unwrap();
+    let pixel = 20.0 / 128.0;
+    assert!((narrow.yaw_deg - wide.yaw_deg - 8.0).abs() < 2.0 * pixel, "{:#?}", p.report.frames);
+    assert!((narrow.pitch_deg - wide.pitch_deg - 3.0).abs() < 2.0 * pixel, "{:#?}", p.report.frames);
+}
+
+#[test]
+fn frames_one_above_another_are_matched_up_and_down_too() {
+    let scene = Scene::new(29);
+    // Tall frames (30° across, some 56° up) shot upwards: the first and last overlap up and down, though farther
+    // apart than they are wide, and are matched as well as each with the next.
+    let frames: Vec<Thermogram> = [0.0, 17.5, 35.0].iter().map(|&p| scene.frame(64, 128, FOV, &ypr(0.0, p, 0.0))).collect();
+    let p = run(&frames, &names(3), &Options::default()).unwrap();
+    assert_eq!(p.report.frames.len(), 3, "{:?}", p.report.pairs);
+    assert!(p.report.pairs.iter().any(|q| (q.a, q.b) == (0, 2)), "{:?}", p.report.pairs);
+}
+
+#[test]
+fn frames_holding_too_many_pixels_together_are_refused_at_once() {
+    let big = |seed: usize| {
+        let mut t = Thermogram::new(4100, 4100, (0..4100 * 4100).map(|i| ((i * seed) % 101) as f32).collect(), SourceFormat::Tiff).unwrap();
+        t.metadata.field_of_view_deg = Some(30.0);
+        t
+    };
+    let started = std::time::Instant::now();
+    let e = run(&[big(3), big(7)], &names(2), &Options::default()).unwrap_err().to_string();
+    assert!(e.contains("million pixels") && e.contains("give fewer"), "{e}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }

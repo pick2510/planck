@@ -476,6 +476,10 @@ pub struct Session {
     stitch: Option<stitching::Job>,
     /// What the last panorama stitched found.
     stitch_report: Option<planck_thermogram::stitch::Report>,
+    /// What the stitching that ended last said, until taken ([`Session::take_stitch_news`]).
+    stitch_news: Option<String>,
+    /// Held by the last stitching worker while it runs (stopped or not): one worker at a time.
+    stitch_worker: Option<Arc<()>>,
     /// Reads started by [`Session::open_at`] (for tests).
     #[cfg(test)]
     reads: usize,
@@ -531,6 +535,8 @@ impl Session {
             next_open: None,
             stitch: None,
             stitch_report: None,
+            stitch_news: None,
+            stitch_worker: None,
             #[cfg(test)]
             reads: 0,
             view: View { edges: view.edges.clamp(0.0, 1.0), colours: clamp_colours(view.colours), ..view },

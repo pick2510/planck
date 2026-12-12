@@ -43,8 +43,10 @@ pub const MAX_DISAGREEMENT_K: f32 = 8.0;
 pub const DISAGREEMENT_NOTE_K: f32 = 1.0;
 /// The ImageDescription that marks planck's panorama TIFF (followed by its record, [`Panorama::record`]).
 pub const DESCRIPTION: &str = "planck panorama";
-/// How the note a panorama's TIFF gets when read starts (`plain::read_tiff`).
+/// How a panorama's first note starts, as [`stitch`] makes it and as `plain::read_tiff` reads its TIFF back.
 pub const PANORAMA_NOTE: &str = "panorama stitched by planck";
+/// The most temperatures all the frames of one panorama hold together (each frame's pixels added up).
+pub const MAX_TOTAL_PIXELS: usize = 32 * 1024 * 1024;
 /// The most a frame may be wider than tall, or taller than wide.
 pub const MAX_ASPECT: usize = 4;
 
@@ -52,6 +54,11 @@ pub const MAX_ASPECT: usize = 4;
 const COARSE_CELLS: f64 = 40.0;
 /// Most cells across a frame at the finest level.
 const FINE_CELLS: f64 = 192.0;
+/// The most cells the frames' search levels hold together (some 32 bytes each): finer levels are left out beyond it.
+const MAX_REGISTRATION_CELLS: usize = 8 * 1024 * 1024;
+/// The most turns tried each way in a search from scratch (a coarser step beyond it): enough for a step of a cell
+/// on the third level, whose cells are a 160th of the widest frame.
+const MAX_SEARCH_STEPS: f64 = 160.0;
 /// The smallest frame accepted, in pixels each way.
 const MIN_SIDE: usize = 8;
 /// How far a pair's rotation may differ from the solved ones before it counts as a wrong match, degrees (at least two
@@ -178,6 +185,12 @@ pub struct Panorama {
     /// none.
     pub source: Vec<u8>,
     pub report: Report,
+}
+
+/// Whether a thermogram is a panorama planck stitched (its pixels are angles of an equirectangular grid, not a
+/// camera's): its first note says so.
+pub fn is_panorama(t: &Thermogram) -> bool {
+    t.metadata.notes.iter().any(|n| n.starts_with(PANORAMA_NOTE))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -415,11 +428,7 @@ struct Level {
 /// Edge-direction planes of a frame at cells of `cell` pixels. Cells next to a pixel without a temperature carry no
 /// edge.
 fn level(t: &Thermogram, cam: &Camera, cell: f64) -> Option<Level> {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // positive, bounded by the frame's size
-    let (w, h) = ((t.width() as f64 / cell).floor() as usize, (t.height() as f64 / cell).floor() as usize);
-    if w < 4 || h < 4 {
-        return None;
-    }
+    let (w, h) = level_size(cam, cell)?;
     let mean = t.stats()?.mean;
     let temps: Vec<f32> = t.celsius().iter().map(|c| if c.is_finite() { *c } else { mean }).collect();
     let invalid: Vec<f32> = t.celsius().iter().map(|c| if c.is_finite() { 0.0 } else { 1.0 }).collect();
@@ -454,6 +463,18 @@ fn level(t: &Thermogram, cam: &Camera, cell: f64) -> Option<Level> {
     Some(Level { cell, edges: Edges { width: w, height: h, data }, rays })
 }
 
+/// A level's cells of `alpha` radians: `alpha · f` pixels (at least one).
+fn cell_of(alpha: f64, cam: &Camera) -> f64 {
+    (alpha * cam.f).max(1.0)
+}
+
+/// How many cells of `cell` pixels a frame's level has across and down; `None` for fewer than four each way.
+fn level_size(cam: &Camera, cell: f64) -> Option<(usize, usize)> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // positive, bounded by the frame's size
+    let (w, h) = ((cam.width as f64 / cell).floor() as usize, (cam.height as f64 / cell).floor() as usize);
+    (w >= 4 && h >= 4).then_some((w, h))
+}
+
 /// A frame ready for stitching.
 struct Prepared<'a> {
     frame: Frame<'a>,
@@ -481,9 +502,13 @@ fn agreement(a: &Prepared, b: &Prepared, k: usize, q: &M3) -> (f32, f32) {
         na += f64::from(ar * ar + ai * ai);
         nb += f64::from(br * br + bi * bi);
     }
-    let cells = |l: &Level| l.rays.len().max(1);
+    // Compared as angles (as solid angles at the frames' centres): a small frame's cells may be coarser than the
+    // level's (a cell is at least a pixel), so counting cells would compare unlike things.
+    let cell_area = |l: &Level, cam: &Camera| (l.cell / cam.f).powi(2);
+    let area = |l: &Level, cam: &Camera| l.rays.len() as f64 * cell_area(l, cam);
+    let smaller = area(la, &a.cam).min(area(lb, &b.cam));
     #[allow(clippy::cast_possible_truncation)]
-    let overlap = (inside as f64 / cells(la).min(cells(lb)) as f64) as f32;
+    let overlap = if smaller > 0.0 { (inside as f64 * cell_area(lb, &b.cam) / smaller).min(1.0) as f32 } else { 0.0 };
     let d = (na * nb).sqrt();
     #[allow(clippy::cast_possible_truncation)]
     let score = if d > 1e-12 { (num / d) as f32 } else { 0.0 };
@@ -604,12 +629,15 @@ fn about(axis: V3, angle: f64) -> M3 {
     Quat([c, axis.x * s, axis.y * s, axis.z * s]).normalised().map_or(M3::IDENTITY, Quat::to_m3)
 }
 
-/// Registers frame `b` against frame `a` from scratch: every turn on the coarse level that leaves them
+/// Registers frame `b` against frame `a` from scratch: every turn on the coarsest level both have that leaves them
 /// overlapping, then the three best distinct ones refined.
 fn register(a: &Prepared, b: &Prepared, angles: &[f64], min_overlap: f32, cancel: &AtomicBool) -> Option<Found> {
-    let alpha = *angles.first()?;
+    // The coarsest level both frames have (a narrow frame has none of the coarsest cells).
+    let base = (0..angles.len()).find(|&k| matches!((a.levels.get(k), b.levels.get(k)), (Some(Some(_)), Some(Some(_)))))?;
     let yaw_range = (a.cam.hfov + b.cam.hfov) / 2.0;
     let pitch_range = (a.cam.vfov + b.cam.vfov) / 2.0;
+    // Turns a cell apart, or farther apart where that would be too many to try.
+    let alpha = angles.get(base)?.max(yaw_range.max(pitch_range) / MAX_SEARCH_STEPS);
     #[allow(clippy::cast_possible_truncation)]
     let (ny, np) = ((yaw_range / alpha).ceil() as i64, (pitch_range / alpha).ceil() as i64);
     let mut found: Vec<(f32, f64, f64)> = Vec::new();
@@ -619,7 +647,7 @@ fn register(a: &Prepared, b: &Prepared, angles: &[f64], min_overlap: f32, cancel
         }
         for i in -ny..=ny {
             let (y, p) = (i as f64 * alpha, j as f64 * alpha);
-            let (s, o) = agreement(a, b, 0, &M3::ypr(y, p, 0.0));
+            let (s, o) = agreement(a, b, base, &M3::ypr(y, p, 0.0));
             if o >= min_overlap {
                 found.push((s, y, p));
             }
@@ -637,17 +665,17 @@ fn register(a: &Prepared, b: &Prepared, angles: &[f64], min_overlap: f32, cancel
     }
     // The starts compared after the next level (or the only one); the best refined on the rest, the best other one
     // kept as the runner-up.
-    let split = angles.len().saturating_sub(1).clamp(1, 2);
-    let rest = if split >= angles.len() { 0 } else { split };
+    let split = base + (angles.len() - base).saturating_sub(1).clamp(1, 2);
+    let rest = if split >= angles.len() { base } else { split };
     let mut tried: Vec<Found> =
-        starts.into_iter().filter_map(|(y, p)| refine(a, b, angles, 0..split, M3::ypr(y, p, 0.0), min_overlap, cancel)).collect();
+        starts.into_iter().filter_map(|(y, p)| refine(a, b, angles, base..split, M3::ypr(y, p, 0.0), min_overlap, cancel)).collect();
     tried.sort_by(|x, y| y.score.total_cmp(&x.score));
-    let first = *tried.first()?;
-    let apart = 2.5 * angles.get(1).copied().unwrap_or(alpha);
+    let best = *tried.first()?;
+    let apart = 2.5 * angles.get(base + 1).copied().unwrap_or(alpha);
     let centre = |q: &M3| q.apply(V3::new(0.0, 0.0, 1.0));
     let runner_up =
-        tried.iter().skip(1).find(|f| centre(&f.q).dot(centre(&first.q)).clamp(-1.0, 1.0).acos() > apart).map(|f| f.score / first.score.max(1e-6));
-    refine(a, b, angles, rest..angles.len(), first.q, min_overlap, cancel).map(|f| Found { runner_up, ..f })
+        tried.iter().skip(1).find(|f| centre(&f.q).dot(centre(&best.q)).clamp(-1.0, 1.0).acos() > apart).map(|f| f.score / best.score.max(1e-6));
+    refine(a, b, angles, rest..angles.len(), best.q, min_overlap, cancel).map(|f| Found { runner_up, ..f })
 }
 
 /// Re-registers two frames from a predicted rotation (`d_a = q · d_b`).
@@ -1049,7 +1077,7 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
                 t.height()
             )));
         }
-        if t.metadata.notes.iter().any(|n| n.starts_with(PANORAMA_NOTE)) {
+        if is_panorama(t) {
             return Err(Error::Unsupported(format!("{} is a panorama already: stitch the frames it was made from", f.name)));
         }
         if t.stats().is_none() {
@@ -1066,14 +1094,41 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
         }
         cams.push(cam);
     }
-    let angles = level_angles(&cams);
+    let total: usize = frames.iter().map(|f| f.thermogram.width() * f.thermogram.height()).sum();
+    if total > MAX_TOTAL_PIXELS {
+        return Err(Error::Unsupported(format!(
+            "the frames hold {:.2} million pixels together, over the {:.2} million one panorama takes: give fewer",
+            total as f64 / 1e6,
+            MAX_TOTAL_PIXELS as f64 / 1e6
+        )));
+    }
+    let mut angles = level_angles(&cams);
+    // The finest levels left out while the levels would hold too many cells together (very wide frames, whose
+    // cells are finest at the centre, have many).
+    let cells = |angles: &[f64]| -> usize {
+        cams.iter().map(|c| angles.iter().map(|a| level_size(c, cell_of(*a, c)).map_or(0, |(w, h)| w * h)).sum::<usize>()).sum()
+    };
+    let mut notes = Vec::new();
+    // Each frame keeps a level (a narrow one has none of the coarsest).
+    let every_frame_has_one = |angles: &[f64]| cams.iter().all(|c| angles.iter().any(|a| level_size(c, cell_of(*a, c)).is_some()));
+    if cells(&angles) > MAX_REGISTRATION_CELLS {
+        while angles.len() > 1 && cells(&angles) > MAX_REGISTRATION_CELLS && every_frame_has_one(angles.get(..angles.len() - 1).unwrap_or_default()) {
+            angles.pop();
+        }
+        if cells(&angles) > MAX_REGISTRATION_CELLS {
+            return Err(Error::Unsupported("the frames are too many and too large to match: give fewer".to_owned()));
+        }
+        notes.push(format!(
+            "matched to {:.3}°, coarser than the frames' pixels, to bound the memory matching takes",
+            angles.last().copied().unwrap_or(0.0).to_degrees()
+        ));
+    }
     let mut prepared = Vec::with_capacity(frames.len());
     for (f, cam) in frames.iter().zip(&cams) {
         if cancel.load(Ordering::Relaxed) {
             return Err(stopped());
         }
-        // Cells of `alpha` radians are `alpha · f` pixels (at least one).
-        let levels = angles.iter().map(|a| level(f.thermogram, cam, (a * cam.f).max(1.0))).collect();
+        let levels = angles.iter().map(|a| level(f.thermogram, cam, cell_of(*a, cam))).collect();
         prepared.push(Prepared { frame: *f, cam: *cam, levels });
     }
     let n = prepared.len();
@@ -1147,7 +1202,9 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
             }
             let (Some(pa), Some(pb), Some(ra), Some(rb)) = (prepared.get(a), prepared.get(b), rot.get(a), rot.get(b)) else { continue };
             let axis_angle = ra.apply(V3::new(0.0, 0.0, 1.0)).dot(rb.apply(V3::new(0.0, 0.0, 1.0))).clamp(-1.0, 1.0).acos();
-            if axis_angle > 0.9 * (pa.cam.hfov + pb.cam.hfov) / 2.0 {
+            // Overlapping across or up and down (frames side by side, or one above the other).
+            let reach = |c: &Camera| c.hfov.max(c.vfov);
+            if axis_angle > 0.9 * (reach(&pa.cam) + reach(&pb.cam)) / 2.0 {
                 continue;
             }
             let q = ra.t().mul(rb);
@@ -1208,7 +1265,6 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
     let lat_top = fps.iter().map(|(_, f)| f.lat.1).fold(f64::MIN, f64::max).min(1.55);
     let lat_bottom = fps.iter().map(|(_, f)| f.lat.0).fold(f64::MAX, f64::min).max(-1.55);
     let mut step = used.iter().filter_map(|&i| prepared.get(i)).map(|p| p.cam.pixel_angle()).fold(f64::MAX, f64::min);
-    let mut notes = Vec::new();
     let size = |step: f64| {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // positive, bounded below
         ((span / step).round().max(1.0) as usize, ((lat_top - lat_bottom) / step).ceil().max(1.0) as usize)
@@ -1299,8 +1355,10 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
     notes.insert(
         0,
         format!(
-            "panorama of {} frames shot from one standpoint, stitched by planck: each pixel holds the temperature its nearest frame (by centre) measured; temperatures as each frame's camera computed them",
-            used.len()
+            "{PANORAMA_NOTE} from {} frames shot from one standpoint, spanning {:.0}° × {:.0}°: each pixel holds the temperature its nearest frame (by centre) measured, as that frame's camera computed it",
+            used.len(),
+            (step_x * width as f64).to_degrees(),
+            (step * height as f64).to_degrees()
         ),
     );
     if !left_out.is_empty() {
@@ -1338,10 +1396,7 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
         t.metadata.camera_model = Some((*first).clone());
     }
     t.metadata.captured = used.iter().filter_map(|&i| prepared.get(i)?.frame.thermogram.metadata.captured).min();
-    #[allow(clippy::cast_possible_truncation)]
-    {
-        t.metadata.field_of_view_deg = Some((step_x * width as f64).to_degrees() as f32);
-    }
+    // No field of view: its pixels are angles of an equirectangular grid, not a lens's (sizes on it would be wrong).
     t.metadata.notes = notes.clone();
     let report = Report {
         width,

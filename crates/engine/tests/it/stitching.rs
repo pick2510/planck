@@ -44,6 +44,10 @@ fn a_panorama_is_written_then_opened() {
         "{:?}",
         doc.t.metadata.notes
     );
+    // Its pixels are angles, not a lens's: no field of view, and no sizes measured on it.
+    assert_eq!(doc.t.metadata.field_of_view_deg, None);
+    let e = s.scale().unwrap().unwrap_err();
+    assert!(e.contains("panorama"), "{e}");
     let report = s.stitch_report().unwrap();
     assert_eq!(report.frames.len(), 4);
     assert_eq!((report.width, report.height), (doc.t.width(), doc.t.height()));
@@ -100,6 +104,17 @@ fn stitching_runs_one_at_a_time_and_stops_when_asked() {
     assert!(!s.stitching());
     assert!(!out.exists());
     assert!(s.doc().is_none());
+    // Started again once the stopped worker has let go of its frames (one worker at a time).
+    let started = std::time::Instant::now();
+    loop {
+        match s.run("stitch.run", &params) {
+            Ok(_) => break,
+            Err(e) if e.contains("still finishing") && started.elapsed().as_secs() < 30 => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(e) => panic!("{e}"),
+        }
+    }
+    settle(&mut s);
+    assert!(out.is_file(), "{}", s.status);
 }
 
 #[test]

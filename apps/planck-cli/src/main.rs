@@ -2087,8 +2087,14 @@ fn run(command: Command) -> Result<String, String> {
                     if let Some(e) = s.status.strip_prefix("error: ") {
                         return Err(e.to_owned());
                     }
+                    // Taken whatever the message, so it is never told again by a later command.
+                    let stitched = s.take_stitch_news().is_some();
                     if message.is_empty() {
                         message = std::mem::take(&mut s.status);
+                    } else if stitched && !s.status.is_empty() {
+                        // Stitching started ("Stitching 12 frames…") and, waited for, ended: how is said too (the
+                        // panorama written, and opened or why not).
+                        message = format!("{message}\n{}", std::mem::take(&mut s.status));
                     }
                     // Browsing that found no other file fails: later commands would act on the wrong file.
                     if browse && !stopping && s.generation() == generation {

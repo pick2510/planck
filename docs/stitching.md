@@ -10,9 +10,11 @@ planck-cli stitch frame*.tif -o panorama.tif --fov 30                # frames th
 ```
 
 For scripts and agents it is also the command `stitch.run` (`paths`: the frames, `path`: the panorama, `fov`,
-`minOverlap`), which runs in the background and is stopped by `stitch.stop`. When done, the panorama opens in
-place of the open file, unless that has changes not saved or a project is open (the status then says so). Over
-MCP, the tool `stitch_report` gives what the CLI's `--json` prints.
+`minOverlap`), which runs in the background and is stopped by `stitch.stop` (one stitching at a time: a stopped one
+must finish before another starts, which takes a moment). When done, the panorama opens in place of the open file,
+unless that has changes not saved, a project is open or another file is being opened meanwhile (the status then
+says so). Over MCP, the tool `stitch_report` gives what the CLI's `--json` prints, and the outcome of stitching that
+ends during a later call is told as that stitching's, not as the call's.
 
 ## What it needs
 
@@ -32,26 +34,29 @@ MCP, the tool `stitch_report` gives what the CLI's `--json` prints.
   those joined, within a budget of searches (as many as there are frames, and four more): a few frames out of
   place are found, a burst given in random order loses most of its frames.
 - Frames at least 8 pixels each way and at most 4 times as wide as tall (or as tall as wide); at most 64 frames,
-  and a panorama of at most 32 Mi pixels (coarser beyond that). A panorama planck made is not taken as a frame.
+  holding at most 32 Mi pixels together, and a panorama of at most 32 Mi pixels (coarser beyond that). Matching
+  keeps at most 8 Mi cells of the frames' coarse copies: beyond that (many very wide frames) the finest copies are
+  left out, and a note says how finely the frames were matched. A panorama planck made is not taken as a frame.
 
 ## How
 
 1. **Each frame as a camera.** A pinhole: its focal length in pixels is half the width over the tangent of half
    the field of view. Lens distortion is not corrected (a note says so); at the edges of a wide lens, frames then
    meet a pixel or two apart.
-2. **Pairs.** For two frames, planck searches every turn (right–left, up–down) that leaves them overlapping, on a
-   coarse copy of each, and refines the best few on finer copies, with a roll: as much as turning about the
-   vertical gives a camera pitched up to 45° (the turn times the tangent of the pitch), and 5° more. Frames are
-   compared by their edges, not their temperatures: the strength of the temperature gradient, without its sign, so frames whose
-   readings differ by an offset or whose range differs still match. The match's score is the normalised
-   correlation of the edges where they overlap.
+2. **Pairs.** For two frames, planck searches every turn (right–left, up–down) that leaves them overlapping, on the
+   coarsest copy both have (a narrow frame has none of the coarsest), in at most 160 steps each way, and refines the
+   best few on finer copies, with a roll: as much as turning about the vertical gives a camera pitched up to 45°
+   (the turn times the tangent of the pitch), and 5° more. Frames are compared by their edges, not their
+   temperatures: the strength of the temperature gradient, without its sign, so frames whose readings differ by an
+   offset or whose range differs still match. The match's score is the normalised correlation of the edges where
+   they overlap; the overlap is measured as an angle, a share of the smaller frame.
 3. **Which pairs count.** A pair is kept when its score is at least 0.4, it overlaps by the least overlap plus two
-   points,
-   no other turn matched nearly as well (the runner-up below 85 % of the best: else a repeating facade could join
-   anywhere), and the temperatures it puts side by side differ by a median of at most 8 K.
-4. **Closing loops.** Once placed, frames predicted to overlap (the last and the first of a full circle) are matched
-   too. A pair that closes a loop must agree with the way round it, within 1° or two pixels plus 4 % of the turning
-   along that way (drift adds up): else it is dropped, being more likely a false match than the many it contradicts.
+   points, no other turn matched nearly as well (the runner-up below 85 % of the best: else a repeating facade could
+   join anywhere), and the temperatures it puts side by side differ by a median of at most 8 K.
+4. **Closing loops.** Once placed, frames predicted to overlap, side by side or one above the other (the last and
+   the first of a full circle), are matched too. A pair that closes a loop must agree with the way round it, within
+   1° or two pixels plus 4 % of the turning along that way (drift adds up): else it is dropped, being more likely a
+   false match than the many it contradicts.
 5. **Placing.** The frames' rotations are averaged so that every kept pair agrees as well as it can, then levelled:
    the camera's horizontal axis stays level as it turns about the vertical, however it is pitched, so the vertical
    is the axis the frames' horizontal axes are all nearly square to (for a sweep of some 40° or more; for a
@@ -94,8 +99,10 @@ placed: yaw counted right from the panorama's first column (0–360°), pitch up
 clockwise (as seen from behind it), and its field of view, all in degrees. Fields are separated by a tab; a name's
 `%`, tab and other control characters and anything not ASCII are written as `%XX`, one per UTF-8 byte.
 
-planck opens such a TIFF as a thermogram, with a note saying which frames it was stitched from and how its pixels
-were chosen, and its field of view (the span). Other programs read the temperatures and ignore the text.
+planck opens such a TIFF as a thermogram, with a note saying which frames it was stitched from, its span and how its
+pixels were chosen. It has no field of view: its pixels are angles of an equirectangular grid, not a lens's, so sizes
+(`docs/measurements.md`, Size) aren't measured on it. A record longer than 1 MiB is not read. Other programs read the
+temperatures and ignore the text.
 
 ## Limits
 

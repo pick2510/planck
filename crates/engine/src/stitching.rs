@@ -17,6 +17,17 @@ pub(crate) struct Job {
     cancel: Arc<AtomicBool>,
     rx: mpsc::Receiver<Result<Stitched, String>>,
     output: PathBuf,
+    /// The frames, never written over (checked again before the panorama is written): their paths, and the files
+    /// themselves as they were when stitching started (so one renamed to the output meanwhile is still known).
+    frames: Vec<PathBuf>,
+    frame_ids: Vec<planck_thermogram::FileId>,
+}
+
+/// A job dropped (stopped, or its session gone) stops its worker too.
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 /// A stitched panorama: its TIFF's bytes and what the stitching found.
@@ -49,11 +60,15 @@ fn check_frames(count: usize) -> Result<(), String> {
 impl Session {
     /// Starts stitching the thermograms at `paths`, shot from one standpoint and best given in the order they were
     /// shot, into a panorama written to `output` (a .tif or .tiff, never over a thermogram, a saved analysis or one
-    /// of the frames), which then opens (unless the open file has changes not saved or a project is open). Runs in the background: [`Session::poll`] finishes it,
-    /// [`Session::stop_stitch`] stops it.
+    /// of the frames), which then opens (unless the open file has changes not saved, a project is open or another file
+    /// is being opened). Runs in the background: [`Session::poll`] finishes it, [`Session::stop_stitch`] stops it.
     pub fn stitch(&mut self, paths: &[PathBuf], output: &Path, opts: Options) -> Result<String, String> {
         if self.stitch.is_some() {
             return Err("a panorama is being stitched already: stop it first".to_owned());
+        }
+        // One worker at a time: a stopped one still holds its frames until it notices.
+        if self.stitch_worker.as_ref().is_some_and(|w| Arc::strong_count(w) > 1) {
+            return Err("the stitching stopped is still finishing: try again in a moment".to_owned());
         }
         check_frames(paths.len())?;
         let ext = output.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
@@ -73,16 +88,31 @@ impl Session {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
+        let frames = paths.to_vec();
+        let frame_ids = paths.iter().filter_map(|p| planck_thermogram::file_id(p)).collect();
         let paths = paths.to_vec();
         let count = paths.len();
+        let worker = Arc::new(());
+        let alive = Arc::clone(&worker);
         background("planck-stitch", move || {
+            let _alive = alive;
             let work = || -> Result<Stitched, String> {
                 let mut frames = Vec::with_capacity(paths.len());
+                let mut pixels = 0usize;
                 for p in &paths {
                     if flag.load(Ordering::Relaxed) {
                         return Err("stitching stopped".to_owned());
                     }
-                    let t = files.open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+                    let mut t = files.open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+                    // Only the temperatures are stitched: the photo isn't kept.
+                    t.visible = None;
+                    pixels = pixels.saturating_add(t.width() * t.height());
+                    if pixels > stitch::MAX_TOTAL_PIXELS {
+                        return Err(format!(
+                            "the frames hold over {:.2} million pixels together, more than one panorama takes: give fewer",
+                            stitch::MAX_TOTAL_PIXELS as f64 / 1e6
+                        ));
+                    }
                     frames.push((file_name(p), t));
                 }
                 stitch_read(&frames, &opts, &flag)
@@ -91,7 +121,8 @@ impl Session {
             let _ = tx.send(r);
         })
         .map_err(|e| format!("cannot start stitching: {e}"))?;
-        self.stitch = Some(Job { cancel, rx, output: output.to_path_buf() });
+        self.stitch = Some(Job { cancel, rx, output: output.to_path_buf(), frames, frame_ids });
+        self.stitch_worker = Some(worker);
         self.stitch_report = None;
         Ok(format!("Stitching {count} frames…"))
     }
@@ -113,9 +144,15 @@ impl Session {
 
     /// Stops stitching.
     pub fn stop_stitch(&mut self) -> Option<String> {
-        let job = self.stitch.take()?;
-        job.cancel.store(true, Ordering::Relaxed);
+        // Dropping the job stops its worker.
+        self.stitch.take()?;
         Some("Stitching stopped".to_owned())
+    }
+
+    /// What the stitching that ended last said (as the status said it then), taken: so a caller can tell it from what
+    /// a command of its own said.
+    pub fn take_stitch_news(&mut self) -> Option<String> {
+        self.stitch_news.take()
     }
 
     /// What the last panorama stitched here found (none while another is stitched, or after it failed).
@@ -124,7 +161,7 @@ impl Session {
     }
 
     /// Finishes stitching that is done: writes the panorama and opens it (unless the open file has changes not
-    /// saved or a project is open).
+    /// saved, a project is open or another file is being opened).
     pub(crate) fn poll_stitch(&mut self) {
         let Some(job) = self.stitch.as_ref() else { return };
         let result = match job.rx.try_recv() {
@@ -134,8 +171,15 @@ impl Session {
         };
         let Some(job) = self.stitch.take() else { return };
         let done = result.and_then(|s| {
-            // Checked again: the destination may have changed while the frames were stitched.
+            // Checked again: the destination may have changed while the frames were stitched (one of the frames
+            // renamed to it, say).
             self.refuse_input(&job.output)?;
+            if let Some(p) = job.frames.iter().find(|p| planck_thermogram::same_file(p, &job.output)) {
+                return Err(format!("refusing to write the panorama over one of its frames ({})", p.display()));
+            }
+            if planck_thermogram::file_id(&job.output).is_some_and(|id| job.frame_ids.contains(&id)) {
+                return Err(format!("refusing to write the panorama over one of its frames, moved to {}", job.output.display()));
+            }
             crate::analysis::write_replacing(&job.output, &s.tiff).map_err(|e| format!("{}: {e}", job.output.display()))?;
             Ok(s.report)
         });
@@ -159,6 +203,9 @@ impl Session {
                     Some("the open file has changes not saved")
                 } else if self.project().is_some() {
                     Some("a project is open")
+                } else if self.searching().is_some() || self.next_open.is_some() {
+                    // A file asked for meanwhile (opened, or browsed to) is what was asked for last.
+                    Some("another file is being opened")
                 } else {
                     None
                 };
@@ -172,5 +219,6 @@ impl Session {
             }
             Err(e) => self.status = format!("error: {e}"),
         }
+        self.stitch_news = Some(self.status.clone());
     }
 }

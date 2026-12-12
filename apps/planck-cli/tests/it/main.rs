@@ -1652,4 +1652,12 @@ fn stitch_writes_a_panorama_and_reports_it() {
     let before = std::fs::read(&frames[1]).unwrap();
     assert_eq!(cli(&["stitch", &frames[0], &frames[1], "-o", &frames[1], "--fov", "30"]).status.code(), Some(1));
     assert_eq!(std::fs::read(&frames[1]).unwrap(), before);
+    // As a command `run` takes: it says that stitching started, then how it ended.
+    let again = d.join("r.tif").to_string_lossy().into_owned();
+    let cmd = format!("stitch.run={}", serde_json::json!({ "paths": frames, "path": again, "fov": 30.0 }));
+    let o = cli(&["run", &frames[0], "--cmd", &cmd, "--json"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let message = v[0]["message"].as_str().unwrap();
+    assert!(message.starts_with("Stitching 3 frames…\nStitched 3 of 3 frames into r.tif"), "{message}");
 }

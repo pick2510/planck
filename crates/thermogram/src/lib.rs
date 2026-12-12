@@ -397,6 +397,30 @@ pub(crate) fn checked_pixels(width: usize, height: usize) -> Result<usize> {
     Ok(n)
 }
 
+/// What identifies a file whatever its path: its device and inode on Unix (so a file renamed keeps it), its
+/// canonical path elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileId {
+    #[cfg(unix)]
+    id: (u64, u64),
+    #[cfg(not(unix))]
+    id: std::path::PathBuf,
+}
+
+/// The identity of the file at `path`, if there is one.
+pub fn file_id(path: &Path) -> Option<FileId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path).ok()?;
+        Some(FileId { id: (m.dev(), m.ino()) })
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::canonicalize(path).ok().map(|id| FileId { id })
+    }
+}
+
 /// Whether two paths name the same existing file, also through symbolic and (on Unix) hard links.
 pub fn same_file(a: &Path, b: &Path) -> bool {
     let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };

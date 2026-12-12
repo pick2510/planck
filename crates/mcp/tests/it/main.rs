@@ -1381,6 +1381,17 @@ fn stitching_reads_its_frames_from_the_read_root_and_writes_to_the_write_root() 
     let report = tool_json(&mut s, "stitch_report", json!({}));
     assert_eq!(report["frames"].as_array().unwrap().len(), 2, "{report}");
     assert!(report["pairs"][0]["accepted"].as_bool().unwrap());
+    // Stitching left running between calls: its failure to open is its own news, not that of the call during
+    // which it ended (which did what it was asked).
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    s.set_wait(std::time::Duration::ZERO);
+    let said = run(&mut s, "stitch.run", json!({ "paths": ["a.tif", "b.tif"], "path": "q.tif", "fov": 30.0 })).unwrap();
+    assert!(said.contains("still running"), "the premise: the stitching outlives the call: {said}");
+    s.set_wait(std::time::Duration::from_secs(10));
+    let said = run(&mut s, "view.unit", json!({ "unit": "k" })).unwrap();
+    // Told as news of stitching started earlier (or, had it ended between the calls, as news since the last call).
+    assert!(said.contains(", a failure: Stitched 2 of 2 frames into q.tif") && said.contains("doesn't open"), "{said}");
+    assert!(d.0.join("out/q.tif").is_file());
     // With one folder to read and write, it opens.
     let mut same = Server::new(Access::new(&d.0.join("in"), &d.0.join("in")).unwrap());
     let said = run(&mut same, "stitch.run", json!({ "paths": ["a.tif", "b.tif"], "path": "p.tif", "fov": 30.0 })).unwrap();

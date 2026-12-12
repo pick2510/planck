@@ -74,6 +74,10 @@ pub fn distance_is_parameter(doc: &Doc) -> bool {
 
 /// The scale with `own`, a measurement's own distance, if it has one.
 fn scale_of(doc: &Doc, own: Option<f64>) -> Result<Scale, String> {
+    // Its pixels are angles of an equirectangular grid: a lens's scale, flat across the image, would be wrong.
+    if planck_thermogram::stitch::is_panorama(&doc.t) {
+        return Err("sizes aren't measured on a panorama: measure on one of its frames".to_owned());
+    }
     let (fov_deg, fov_from) = match (doc.size.fov_deg, doc.t.metadata.field_of_view_deg) {
         (Some(v), _) => (v, Source::Hand),
         // As short as the 32-bit float it is stored as (40.974026°, not 40.97402572631836°).

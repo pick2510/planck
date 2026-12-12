@@ -406,6 +406,11 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     let before = s.searching();
     let opens = matches!(id, "file.open" | "file.openAt");
     let generation = s.generation();
+    // Stitching running before the command is earlier work too: what it says when it ends is its own news (its
+    // panorama written, or not), never this command's result. (News of stitching that ended before was told by
+    // `call`.)
+    s.take_stitch_news();
+    let stitching_before = s.stitching();
     let result = s.run(id, &Value::Object(params));
     // A file still being read and dropped by this command, seen once it has run: said, as the open file doesn't
     // change to tell it (a browse goes from the file shown, file.openAt of the file shown keeps it). file.stopSearch
@@ -457,6 +462,12 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     // What the session said, taken (so the next call doesn't pass it on again).
     let mut status = std::mem::take(&mut s.status);
     let mut notes: Vec<String> = dropped.into_iter().collect();
+    if let Some(news) = s.take_stitch_news().filter(|_| stitching_before) {
+        if status == news {
+            status.clear();
+        }
+        notes.push(said("from stitching started earlier", &news));
+    }
     if earlier_running && !status.is_empty() {
         // The command ran (`run` returned); this is the earlier work's news, told as such.
         notes.push(said("from background work started earlier", &status));
