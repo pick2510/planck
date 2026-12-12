@@ -145,6 +145,11 @@ fn decode_tiff(data: &[u8], uncertainty: bool) -> Result<Thermogram> {
     }
     let (w, h) = decoder.dimensions().map_err(tiff_err)?;
     let (width, height) = (crate::bytes::us(w), crate::bytes::us(h));
+    let panorama = if uncertainty {
+        None
+    } else {
+        decoder.get_tag_ascii_string(Tag::ImageDescription).ok().filter(|d| d.starts_with(crate::stitch::DESCRIPTION))
+    };
     let n = checked_pixels(width, height)?;
     match decoder.colortype().map_err(tiff_err)? {
         tiff::ColorType::Gray(_) => {}
@@ -160,7 +165,61 @@ fn decode_tiff(data: &[u8], uncertainty: bool) -> Result<Thermogram> {
     if celsius.len() != n {
         return Err(Error::Malformed(format!("TIFF has {} samples for {width}×{height} pixels", celsius.len())));
     }
-    Thermogram::new(width, height, celsius, SourceFormat::Tiff)
+    let mut t = Thermogram::new(width, height, celsius, SourceFormat::Tiff)?;
+    if let Some(record) = panorama {
+        read_panorama_record(&mut t, &record);
+    }
+    Ok(t)
+}
+
+/// What planck's panorama record ([`crate::stitch::Panorama::record`]) says, as notes; its span across as the
+/// field of view.
+fn read_panorama_record(t: &mut Thermogram, record: &str) {
+    let value = |key: &str| record.lines().find_map(|l| l.strip_prefix(key).map(str::trim));
+    let frames: Vec<String> = record
+        .lines()
+        .filter_map(|l| l.strip_prefix("frame: "))
+        .map(|l| crate::stitch::decode_name(l.split('\t').next().unwrap_or(l).trim()))
+        .collect();
+    let left_out: Vec<String> = record.lines().filter_map(|l| l.strip_prefix("left out: ")).map(|l| crate::stitch::decode_name(l.trim())).collect();
+    let mut note = format!(
+        "{} from {} frame{} ({}): each pixel holds the temperature its nearest frame (by centre) measured, as that frame's camera computed it",
+        crate::stitch::PANORAMA_NOTE,
+        frames.len(),
+        if frames.len() == 1 { "" } else { "s" },
+        frames.join(", ")
+    );
+    if !left_out.is_empty() {
+        note.push_str(&format!("; left out: {}", left_out.join(", ")));
+    }
+    t.metadata.notes.push(note);
+    // Its span across (a full circle's columns are a little wider than the rows are tall), else the rows'
+    // degrees per pixel times the width.
+    let across = value("span:").and_then(|v| v.split_whitespace().next()?.parse::<f64>().ok());
+    let per_pixel = value("degrees per pixel:").and_then(|v| v.parse::<f64>().ok()).map(|dpp| dpp * t.width() as f64);
+    if let Some(span) = across.or(per_pixel) {
+        #[allow(clippy::cast_possible_truncation)]
+        let fov = span as f32;
+        if fov.is_finite() && fov > 0.0 && fov <= 360.5 {
+            t.metadata.field_of_view_deg = Some(fov.min(360.0));
+        }
+    }
+}
+
+/// The bytes of a panorama: its temperatures as a 32-bit float TIFF (°C), with planck's panorama record
+/// ([`crate::stitch::Panorama::record`], which starts with [`crate::stitch::DESCRIPTION`]) as its ImageDescription.
+pub fn panorama_tiff_bytes(t: &Thermogram, record: &str) -> Result<Vec<u8>> {
+    if !record.starts_with(crate::stitch::DESCRIPTION) {
+        return Err(Error::Unsupported("not a panorama record".to_owned()));
+    }
+    let (w, h) = dims(t)?;
+    let err = |e: tiff::TiffError| Error::Image(format!("cannot encode the panorama: {e}"));
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut enc = TiffEncoder::new(&mut out).map_err(err)?;
+    let mut image = enc.new_image::<colortype::Gray32Float>(w, h).map_err(err)?;
+    image.encoder().write_tag(Tag::ImageDescription, record).map_err(err)?;
+    image.write_data(t.celsius()).map_err(err)?;
+    Ok(out.into_inner())
 }
 
 /// Reads a 16-bit grayscale PNG in centikelvin.

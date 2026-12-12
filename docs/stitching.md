@@ -1,0 +1,108 @@
+# Panoramas
+
+planck joins thermograms shot from one standpoint, turning the camera between shots, into one panorama whose
+pixels are still temperatures. It uses only what every format gives: the temperatures and the horizontal field of
+view. So it works for frames of any camera, and frames of different cameras or sizes can be mixed.
+
+```sh
+planck-cli stitch SR002012.BMT SR002013.BMT … -o panorama.tif      # the report as text (--json: as JSON)
+planck-cli stitch frame*.tif -o panorama.tif --fov 30                # frames that don't record their field of view
+```
+
+For scripts and agents it is also the command `stitch.run` (`paths`: the frames, `path`: the panorama, `fov`,
+`minOverlap`), which runs in the background and is stopped by `stitch.stop`. When done, the panorama opens in
+place of the open file, unless that has changes not saved or a project is open (the status then says so). Over
+MCP, the tool `stitch_report` gives what the CLI's `--json` prints.
+
+## What it needs
+
+- **One standpoint.** The camera turns about itself, by hand or on a tripod head; it doesn't move between shots.
+  Near objects then stay in place against far ones. When it moves, they shift (parallax), the frames cannot all
+  agree, and frames that don't fit are left out, or, rarely, placed where something similar is.
+- **The field of view.** The frames' horizontal field of view in degrees, from the file (FLIR's and the testo
+  883's record it) or given (`--fov`, the command's `fov`), which then counts for every frame. It must lie between
+  1° and 170°. A frame without one is refused with the reason.
+- **Overlap.** Each frame overlaps another by more than the least overlap, 15 % of the smaller frame by default
+  (`--min-overlap`, `minOverlap`, 0.02–0.9) plus two points (so a pair barely at the limit, likely a match at the
+  edge of the search, doesn't count), and more is safer: a quarter to a third, as a sweep by hand gives.
+- **Something to match.** Edges in the temperatures: windows, frames, trees, people. A plain wall or the sky gives
+  nothing to match, and frames that see only that are left out.
+- **The order shot.** Frames are first matched each with the next in the order given; a burst given in the order
+  it was shot (by name, for most cameras) is joined fastest. Frames out of order are then searched for among
+  those joined, within a budget of searches (as many as there are frames, and four more): a few frames out of
+  place are found, a burst given in random order loses most of its frames.
+- Frames at least 8 pixels each way and at most 4 times as wide as tall (or as tall as wide); at most 64 frames,
+  and a panorama of at most 32 Mi pixels (coarser beyond that). A panorama planck made is not taken as a frame.
+
+## How
+
+1. **Each frame as a camera.** A pinhole: its focal length in pixels is half the width over the tangent of half
+   the field of view. Lens distortion is not corrected (a note says so); at the edges of a wide lens, frames then
+   meet a pixel or two apart.
+2. **Pairs.** For two frames, planck searches every turn (right–left, up–down) that leaves them overlapping, on a
+   coarse copy of each, and refines the best few on finer copies, with a roll: as much as turning about the
+   vertical gives a camera pitched up to 45° (the turn times the tangent of the pitch), and 5° more. Frames are
+   compared by their edges, not their temperatures: the strength of the temperature gradient, without its sign, so frames whose
+   readings differ by an offset or whose range differs still match. The match's score is the normalised
+   correlation of the edges where they overlap.
+3. **Which pairs count.** A pair is kept when its score is at least 0.4, it overlaps by the least overlap plus two
+   points,
+   no other turn matched nearly as well (the runner-up below 85 % of the best: else a repeating facade could join
+   anywhere), and the temperatures it puts side by side differ by a median of at most 8 K.
+4. **Closing loops.** Once placed, frames predicted to overlap (the last and the first of a full circle) are matched
+   too. A pair that closes a loop must agree with the way round it, within 1° or two pixels plus 4 % of the turning
+   along that way (drift adds up): else it is dropped, being more likely a false match than the many it contradicts.
+5. **Placing.** The frames' rotations are averaged so that every kept pair agrees as well as it can, then levelled:
+   the camera's horizontal axis stays level as it turns about the vertical, however it is pitched, so the vertical
+   is the axis the frames' horizontal axes are all nearly square to (for a sweep of some 40° or more; for a
+   narrower one, the frames' mean "up"). The largest group of joined frames is placed; frames joined to none of
+   it are left out and named.
+6. **The image.** An equirectangular grid (longitude across, latitude down) with the finest frame's pixel angle. A
+   full circle when the frames cover every direction round, else cut where the widest gap lies.
+
+## Each pixel is a reading
+
+Where frames overlap, each pixel takes the value of the frame whose **centre is nearest** that direction, from
+that frame's **nearest pixel**: nothing is averaged or interpolated, so every pixel holds a temperature some frame
+measured, as its camera computed it (with that frame's emissivity and other parameters). Pixels no frame sees have
+no temperature.
+
+Overlapping frames rarely measure exactly alike: the scene changes between shots (sun, people, a heater), and
+uncooled cameras drift, between shots and towards a frame's edges. planck compares each kept pair where both
+measured: the median, 95th percentile and largest difference. A median over 1 K gets a note naming both frames,
+and frames read with different emissivities get one too. The seams between frames then show as steps; their
+values are still each frame's own.
+
+## The file
+
+The panorama is saved as planck's 32-bit float °C TIFF (`docs/formats.md`). Its ImageDescription holds what it
+was made from, as lines of ASCII text:
+
+```text
+planck panorama
+frames: 20
+degrees per pixel: 0.046875
+span: 360 x 41.1 degrees
+full circle: yes
+frame: SR002012.BMT	sha256 3f…	yaw 0.0000	pitch 1.2300	roll -0.4100	fov 30.0000
+…
+left out: SR002031.BMT
+```
+
+Each frame's line gives its name, the SHA-256 of its file (`unknown` when not read from one), and where it was
+placed: yaw counted right from the panorama's first column (0–360°), pitch up, roll with the camera turned
+clockwise (as seen from behind it), and its field of view, all in degrees. Fields are separated by a tab; a name's
+`%`, tab and other control characters and anything not ASCII are written as `%XX`, one per UTF-8 byte.
+
+planck opens such a TIFF as a thermogram, with a note saying which frames it was stitched from and how its pixels
+were chosen, and its field of view (the span). Other programs read the temperatures and ignore the text.
+
+## Limits
+
+- **Parallax.** A camera that moves between shots (handheld, walking) leaves near and far objects at different
+  places in each frame. Frames whose near objects dominate are left out; in a scene with much parallax, a frame can
+  still be placed where something similar is. Check the panorama by eye, and the report's left-out frames.
+- **Lens distortion** isn't corrected: lines bend a little at the frames' edges, and frames meet a pixel or two
+  apart there.
+- **A flat facade walked along** (a mosaic) is not a panorama: the camera moves. Not supported yet.
+- **The field of view** is taken as given; a wrong one shows as frames that fit their neighbours but not the loop.

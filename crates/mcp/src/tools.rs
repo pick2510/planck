@@ -18,7 +18,7 @@ pub(crate) const SETTLE: Duration = Duration::from_secs(10);
 /// The least time left for which a paused folder search is taken up again within a call.
 const MIN_STEP: Duration = Duration::from_millis(200);
 
-const NAMES: &[&str] = &["list_commands", "run_command", "inspect", "temperature_at", "profile", "histogram", "view", "report"];
+const NAMES: &[&str] = &["list_commands", "run_command", "inspect", "temperature_at", "profile", "histogram", "view", "report", "stitch_report"];
 
 pub(crate) fn exists(name: &str) -> bool {
     NAMES.contains(&name)
@@ -91,6 +91,13 @@ pub(crate) fn list() -> Value {
             "annotations": read_only,
         },
         {
+            "name": "stitch_report",
+            "title": "What stitching found",
+            "description": "The last panorama stitched in this session (run_command stitch.run): its size and span in degrees, each frame placed (name, yaw to the right from the first column, pitch up, roll, field of view, degrees), the frames left out, and each pair of frames matched (score, overlap, runner_up, whether accepted, residual_deg after placing, and how much their temperatures disagree where they overlap: median_k, p95_k, max_k), with the notes. docs/stitching.md.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": read_only,
+        },
+        {
             "name": "view",
             "title": "Look at the picture",
             "description": "The picture as the viewer composes it with the current view mode, palette, range, edges and alignment, as an image.",
@@ -132,6 +139,11 @@ pub(crate) fn call(server: &mut Server, name: &str, args: &Map<String, Value>) -
         "temperature_at" => temperature_at(&server.session, args),
         "profile" => profile(&server.session, args),
         "histogram" => histogram(&server.session, args),
+        "stitch_report" => match server.session.stitch_report() {
+            Some(r) => Ok(vec![text(&serde_json::to_string_pretty(r).map_err(|e| e.to_string())?)]),
+            None if server.session.stitching() => Err("a panorama is still being stitched (run_command stitch.stop stops it)".to_owned()),
+            None => Err("no panorama has been stitched in this session: run_command stitch.run first".to_owned()),
+        },
         "view" => {
             // The wait comes first, and what it brought (a file opened) is news told before the picture, which shows
             // that file; work still running then is said after it.
@@ -285,6 +297,24 @@ fn admit(server: &Server, id: &str, mut params: Map<String, Value>) -> Result<Ma
     let kind = match crate::access::files(id) {
         Some(Files::Read) => Kind::Read,
         Some(Files::Write) => Kind::Write,
+        Some(Files::Stitch) => {
+            // Each frame read, and the panorama written, within the roots; anything but a list of strings left to the
+            // command, which refuses it.
+            if let Some(Value::Array(list)) = params.get("paths") {
+                let mut resolved = Vec::with_capacity(list.len());
+                for v in list {
+                    match v {
+                        Value::String(p) if !p.is_empty() => {
+                            let r = server.access.check(&PathBuf::from(p), Kind::Read)?;
+                            resolved.push(Value::String(r.to_str().ok_or_else(|| format!("{} is not valid UTF-8", r.display()))?.to_owned()));
+                        }
+                        other => resolved.push(other.clone()),
+                    }
+                }
+                params.insert("paths".into(), Value::Array(resolved));
+            }
+            Kind::Write
+        }
         Some(Files::SaveAnalysis) => {
             if params.get("path").is_none_or(Value::is_null) {
                 // Beside the open thermogram: that folder must be in the write root too.
@@ -321,10 +351,10 @@ fn admit(server: &Server, id: &str, mut params: Map<String, Value>) -> Result<Ma
     Ok(params)
 }
 
-/// Whether work a command waits for is running: a folder search (or an open) or the parallax fit. Thumbnails, which
+/// Whether work a command waits for is running: a folder search (or an open), stitching or the parallax fit. Thumbnails, which
 /// `Session::poll` also reports, are not waited for (the MCP server asks for none, but a session may hold some).
 fn busy(s: &Session) -> bool {
-    s.searching().is_some() || matches!(s.fit_status(), planck_engine::FitStatus::Running)
+    s.searching().is_some() || s.stitching() || matches!(s.fit_status(), planck_engine::FitStatus::Running)
 }
 
 /// That work done, or `deadline` passed: whether it is still running.
@@ -433,7 +463,10 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
         status.clear();
     }
     if running {
-        notes.push("background work is still running; it goes on between calls (run_command file.stopSearch stops a search)".to_owned());
+        notes.push(
+            "background work is still running; it goes on between calls (run_command file.stopSearch stops a search, stitch.stop stitching)"
+                .to_owned(),
+        );
     }
     let reply = |first: String, notes: Vec<String>| [first].into_iter().chain(notes).collect::<Vec<_>>().join("\n");
     if let Some(e) = status.strip_prefix("error: ") {
@@ -476,8 +509,9 @@ fn failed(s: &mut Session, first: &str, dropped: Option<String>) -> String {
     // Not repeated when it is the failure `first` already gives (`id: error`).
     let said = left.strip_prefix("error: ").unwrap_or(&left);
     let left = (!left.is_empty() && !(!said.is_empty() && first.ends_with(&format!(": {said}")))).then(|| format!("planck also said: {left}"));
-    let running =
-        busy(s).then(|| "background work is still running; it goes on between calls (run_command file.stopSearch stops a search)".to_owned());
+    let running = busy(s).then(|| {
+        "background work is still running; it goes on between calls (run_command file.stopSearch stops a search, stitch.stop stitching)".to_owned()
+    });
     [first.to_owned()].into_iter().chain(left).chain(dropped).chain(running).collect::<Vec<_>>().join("\n")
 }
 

@@ -35,6 +35,7 @@ pub mod radiometry;
 pub mod region;
 pub mod sensors;
 pub mod size;
+pub mod stitch;
 pub mod testo;
 pub mod testo881;
 pub mod threshold;

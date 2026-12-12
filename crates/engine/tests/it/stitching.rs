@@ -1,0 +1,121 @@
+//! Stitching a panorama through the session: written as a TIFF, opened, and never over what it must not replace.
+
+use std::path::{Path, PathBuf};
+
+use planck_thermogram::plain;
+use serde_json::json;
+
+use crate::fixture::{Scene, ypr};
+use crate::{Session, flir, settle, temp_dir};
+
+/// Four frames of one scene, 20° apart (30° across), as TIFFs (which hold no field of view).
+fn frames(dir: &Path) -> Vec<PathBuf> {
+    let scene = Scene::new(21);
+    (0..4)
+        .map(|k| {
+            let path = dir.join(format!("frame{k}.tif"));
+            let mut t = scene.frame(96, 72, 30.0, &ypr(20.0 * f64::from(k), 0.5 * f64::from(k), 0.0));
+            t.metadata.field_of_view_deg = None;
+            plain::write_tiff(&t, &path).unwrap();
+            path
+        })
+        .collect()
+}
+
+fn texts(paths: &[PathBuf]) -> Vec<String> {
+    paths.iter().map(|p| p.to_string_lossy().into_owned()).collect()
+}
+
+#[test]
+fn a_panorama_is_written_then_opened() {
+    let dir = temp_dir("stitch-run");
+    let paths = frames(&dir);
+    let out = dir.join("pano.tif");
+    let mut s = Session::default();
+    let started = s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0})).unwrap();
+    assert_eq!(started, "Stitching 4 frames…");
+    settle(&mut s);
+    assert!(s.status.starts_with("Stitched 4 of 4 frames into pano.tif"), "{}", s.status);
+    assert!(!s.stitching());
+    let doc = s.doc().unwrap();
+    assert!(planck_thermogram::same_file(&doc.path, &out));
+    assert!(
+        doc.t.metadata.notes.iter().any(|n| n.starts_with("panorama stitched by planck from 4 frames (frame0.tif")),
+        "{:?}",
+        doc.t.metadata.notes
+    );
+    let report = s.stitch_report().unwrap();
+    assert_eq!(report.frames.len(), 4);
+    assert_eq!((report.width, report.height), (doc.t.width(), doc.t.height()));
+    // The frames' bytes given at once (as a browser gives them) make the same file.
+    let given: Vec<(String, Vec<u8>)> = paths.iter().map(|p| (planck_engine::file_name(p), std::fs::read(p).unwrap())).collect();
+    let opts = planck_thermogram::stitch::Options { fov_deg: Some(30.0), ..Default::default() };
+    assert_eq!(s.stitch_bytes(&given, opts).unwrap().tiff, std::fs::read(&out).unwrap());
+}
+
+#[test]
+fn stitching_never_writes_over_its_frames_a_camera_file_or_the_open_one() {
+    let dir = temp_dir("stitch-refuse");
+    let paths = frames(&dir);
+    let mut s = Session::default();
+    let run = |s: &mut Session, out: &Path| s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0}));
+    let e = run(&mut s, &paths[2]).unwrap_err();
+    assert!(e.contains("one of its frames"), "{e}");
+    assert!(run(&mut s, &dir.join("pano.png")).unwrap_err().contains(".tif"));
+    let camera = dir.join("camera.tif");
+    std::fs::copy(flir(), &camera).unwrap();
+    assert!(run(&mut s, &camera).is_err());
+    assert_eq!(std::fs::read(&camera).unwrap(), std::fs::read(flir()).unwrap());
+    s.open(&paths[0], false).unwrap();
+    let open = dir.join("open.tif");
+    std::fs::copy(&paths[0], &open).unwrap();
+    s.open(&open, false).unwrap();
+    assert!(run(&mut s, &open).unwrap_err().contains("open thermogram"));
+    // A frame given twice, too few, and frames whose field of view is unknown.
+    let twice = json!({"paths": [&texts(&paths)[0], &texts(&paths)[0]], "path": dir.join("p.tif")});
+    assert!(s.run("stitch.run", &twice).unwrap_err().contains("twice"));
+    let one = json!({"paths": [&texts(&paths)[0]], "path": dir.join("p.tif")});
+    assert!(s.run("stitch.run", &one).unwrap_err().contains("at least two"));
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": dir.join("p.tif")})).unwrap();
+    settle(&mut s);
+    assert!(s.status.starts_with("error: ") && s.status.contains("fov"), "{}", s.status);
+    assert!(!dir.join("p.tif").exists());
+}
+
+#[test]
+fn stitching_runs_one_at_a_time_and_stops_when_asked() {
+    let dir = temp_dir("stitch-stop");
+    let paths = frames(&dir);
+    let out = dir.join("pano.tif");
+    let mut s = Session::default();
+    let params = json!({"paths": texts(&paths), "path": out, "fov": 30.0});
+    assert_eq!(s.run("stitch.stop", &json!({})), Err("No panorama is being stitched".to_owned()));
+    s.run("stitch.run", &params).unwrap();
+    // In a browser's build (and under WASI) the work is done already; on the desktop it runs on.
+    if s.stitching() {
+        assert_eq!(s.run("stitch.run", &params), Err("A panorama is being stitched".to_owned()));
+    }
+    assert_eq!(s.run("stitch.stop", &json!({})).unwrap(), "Stitching stopped");
+    settle(&mut s);
+    assert!(!s.stitching());
+    assert!(!out.exists());
+    assert!(s.doc().is_none());
+}
+
+#[test]
+fn a_panorama_never_replaces_an_open_file_with_changes_not_saved() {
+    let dir = temp_dir("stitch-unsaved");
+    let paths = frames(&dir);
+    let open = dir.join("open.tif");
+    crate::tiff(&open, 20, 10, 20.0);
+    let mut s = Session::default();
+    s.open(&open, true).unwrap();
+    s.run("measure.add", &json!({"items": [{"shape": "1,1"}]})).unwrap();
+    let out = dir.join("pano.tif");
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0})).unwrap();
+    settle(&mut s);
+    assert!(s.status.ends_with("; not opened, as the open file has changes not saved"), "{}", s.status);
+    assert!(out.is_file());
+    assert!(planck_thermogram::same_file(&s.doc().unwrap().path, &open));
+    assert_eq!(crate::labels(&s), ["Sp1"]);
+}

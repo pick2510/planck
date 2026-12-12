@@ -6,6 +6,11 @@ use planck_mcp::access::{self, Kind};
 use planck_mcp::{Access, Server};
 use serde_json::{Map, Value, json};
 
+// The synthetic scenes the reading crate's tests build.
+#[allow(dead_code, reason = "shared with the reading crate's tests, which use more of it")]
+#[path = "../../../thermogram/tests/it/fixture.rs"]
+mod fixture;
+
 /// A folder of its own per test, removed when the test ends.
 struct Dir(PathBuf);
 
@@ -1347,4 +1352,38 @@ mod http {
         assert!(!head(b"POST /mcp HTTP/1.1\r\nContent-Length: 2\r\n\r\n").expects_continue());
         assert!(!head(b"POST /mcp HTTP/1.0\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n").expects_continue());
     }
+}
+
+#[test]
+fn stitching_reads_its_frames_from_the_read_root_and_writes_to_the_write_root() {
+    let (d, mut s) = setup("stitch");
+    assert!(s.call_tool("stitch_report", &args(json!({}))).unwrap_err().contains("no panorama has been stitched"));
+    let scene = fixture::Scene::new(5);
+    for (k, name) in ["in/a.tif", "in/b.tif", "outside.tif"].iter().enumerate() {
+        let t = scene.frame(96, 72, 30.0, &fixture::ypr(18.0 * k as f64, 0.0, 0.0));
+        planck_thermogram::plain::write_tiff(&t, &d.0.join(name)).unwrap();
+    }
+    // A frame outside the read root, an empty one, and a panorama outside the write root are refused.
+    let outside = d.0.join("outside.tif");
+    let e = run(&mut s, "stitch.run", json!({ "paths": ["a.tif", outside], "path": "p.tif", "fov": 30.0 })).unwrap_err();
+    assert!(e.starts_with(&s.access().refusal(&outside, Kind::Read)), "{e}");
+    assert!(run(&mut s, "stitch.run", json!({ "paths": ["a.tif", ""], "path": "p.tif", "fov": 30.0 })).is_err());
+    for path in [d.0.join("in/p.tif"), PathBuf::from("../p.tif")] {
+        assert!(run(&mut s, "stitch.run", json!({ "paths": ["a.tif", "b.tif"], "path": path, "fov": 30.0 })).is_err(), "{}", path.display());
+    }
+    assert!(!d.0.join("in/p.tif").exists() && !d.0.join("p.tif").exists());
+    // Inside both, the command waits for the panorama. It is written, but opens only where the session may read.
+    let e = run(&mut s, "stitch.run", json!({ "paths": ["a.tif", "b.tif"], "path": "p.tif", "fov": 30.0 })).unwrap_err();
+    assert!(e.contains("Stitched 2 of 2 frames into p.tif") && e.contains("doesn't open"), "{e}");
+    assert!(d.0.join("out/p.tif").is_file());
+    assert!(!s.session().stitching());
+    // What was made, all the same.
+    let report = tool_json(&mut s, "stitch_report", json!({}));
+    assert_eq!(report["frames"].as_array().unwrap().len(), 2, "{report}");
+    assert!(report["pairs"][0]["accepted"].as_bool().unwrap());
+    // With one folder to read and write, it opens.
+    let mut same = Server::new(Access::new(&d.0.join("in"), &d.0.join("in")).unwrap());
+    let said = run(&mut same, "stitch.run", json!({ "paths": ["a.tif", "b.tif"], "path": "p.tif", "fov": 30.0 })).unwrap();
+    assert!(said.contains("Stitched 2 of 2 frames into p.tif"), "{said}");
+    assert_eq!(same.session().doc().unwrap().path.file_name().unwrap(), "p.tif");
 }

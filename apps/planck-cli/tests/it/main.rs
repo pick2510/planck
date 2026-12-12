@@ -1611,3 +1611,45 @@ fn mcp_listens_over_http_only_with_a_token_and_on_this_machine() {
     // Nothing on stdout: the protocol goes over HTTP.
     assert!(stdout.is_empty(), "{}", String::from_utf8_lossy(&stdout));
 }
+
+// The synthetic scenes the reading crate's tests build.
+#[allow(dead_code, reason = "shared with the reading crate's tests, which use more of it")]
+#[path = "../../../../crates/thermogram/tests/it/fixture.rs"]
+mod fixture;
+
+#[test]
+fn stitch_writes_a_panorama_and_reports_it() {
+    let d = dir().join("stitch");
+    std::fs::create_dir_all(&d).unwrap();
+    let scene = fixture::Scene::new(9);
+    let frames: Vec<String> = (0..3)
+        .map(|k| {
+            let path = d.join(format!("f{k}.tif"));
+            let t = scene.frame(96, 72, 30.0, &fixture::ypr(18.0 * f64::from(k), 0.0, 0.0));
+            planck_thermogram::plain::write_tiff(&t, &path).unwrap();
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    let out = d.join("p.tif").to_string_lossy().into_owned();
+    let mut args: Vec<&str> = vec!["stitch"];
+    args.extend(frames.iter().map(String::as_str));
+    args.extend(["-o", &out, "--fov", "30", "--json"]);
+    let o = cli(&args);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(report["frames"].as_array().unwrap().len(), 3);
+    assert!(report["width"].as_u64().unwrap() > 96);
+    let inspect = cli(&["inspect", &out]);
+    assert!(String::from_utf8_lossy(&inspect.stdout).contains("panorama stitched by planck from 3 frames"));
+    // Without a field of view (TIFFs hold none) it fails; out of range, or one frame, or the output one of the
+    // frames, it is a usage error or a refusal, and nothing is written.
+    let gone = d.join("q.tif").to_string_lossy().into_owned();
+    assert_eq!(cli(&["stitch", &frames[0], &frames[1], "-o", &gone]).status.code(), Some(1));
+    assert_eq!(cli(&["stitch", &frames[0], &frames[1], "-o", &gone, "--fov", "0"]).status.code(), Some(2));
+    assert_eq!(cli(&["stitch", &frames[0], &frames[1], "-o", &gone, "--min-overlap", "2"]).status.code(), Some(2));
+    assert_eq!(cli(&["stitch", &frames[0], "-o", &gone, "--fov", "30"]).status.code(), Some(2));
+    assert!(!Path::new(&gone).exists());
+    let before = std::fs::read(&frames[1]).unwrap();
+    assert_eq!(cli(&["stitch", &frames[0], &frames[1], "-o", &frames[1], "--fov", "30"]).status.code(), Some(1));
+    assert_eq!(std::fs::read(&frames[1]).unwrap(), before);
+}

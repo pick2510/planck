@@ -98,7 +98,7 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
     over ordinary images and stops after as many files that fail to open as a search does.
   - *Commands with a path* (`file.open`, `export.*`, `measure.saveProfile`, `measure.compare`, `analysis.apply`,
     `mask.importEmissivity`, `analysis.save` with a path, `report.loadTemplate`, `report.saveTemplate`,
-    `climate.loadLog`, as `planck-cli run` uses them) refuse in a browser, saying where files come from and go
+    `climate.loadLog`, `stitch.run`, as `planck-cli run` uses them) refuse in a browser, saying where files come from and go
     instead; the ribbon's Open and Export don't use a path there, and Import emissivity image… and Load sensor log…
     show the page's picker for one file (`App::take_emissivity_request`, `App::import_emissivity`;
     `App::take_sensor_log_request`, `App::sensor_log_picked`, then the same window choosing its columns).

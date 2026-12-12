@@ -250,6 +250,28 @@ enum Command {
         #[command(flatten)]
         u: UncertaintyArgs,
     },
+    /// Join thermograms shot from one standpoint, turning the camera, into one panorama whose pixels are still
+    /// temperatures (docs/stitching.md): a 32-bit float TIFF in °C holding a record of its frames. Give the frames in
+    /// the order they were shot; each needs its horizontal field of view, from its file or --fov. Prints what was
+    /// joined, what was left out and where overlapping frames disagree.
+    Stitch {
+        /// The frames: 2 to 64 thermograms.
+        #[arg(required = true, num_args = 2..)]
+        files: Vec<PathBuf>,
+        /// The panorama: .tif or .tiff.
+        #[arg(short, long, value_parser = parse_tiff_output)]
+        output: PathBuf,
+        /// The frames' horizontal field of view in degrees (1 to 170), for files that don't hold it; overrides theirs.
+        #[arg(long)]
+        fov: Option<f32>,
+        /// The overlap two frames must share to be joined, as a share of the smaller one (0.02 to 0.9).
+        #[arg(long = "min-overlap", default_value_t = planck_thermogram::stitch::DEFAULT_MIN_OVERLAP)]
+        min_overlap: f32,
+        /// Print what the stitching found as JSON: the panorama's size and span, each frame's placement, each pair
+        /// tried and the frames left out.
+        #[arg(long)]
+        json: bool,
+    },
     /// Save FILE's report page as a picture or a PDF (docs/report.md): laid out by a template given, else as its
     /// saved analysis keeps it, else as built in; a picture at the layout's dpi (300 unless set).
     Report {
@@ -786,6 +808,14 @@ fn parse_paper(s: &str) -> Result<planck_engine::report::Paper, String> {
     planck_engine::report::Paper::custom(w, h)
 }
 
+fn parse_tiff_output(s: &str) -> Result<PathBuf, String> {
+    let p = PathBuf::from(s);
+    match p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("tif" | "tiff") => Ok(p),
+        _ => Err("a panorama is saved as .tif or .tiff".to_owned()),
+    }
+}
+
 fn parse_export_output(s: &str) -> Result<PathBuf, String> {
     let p = PathBuf::from(s);
     match p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
@@ -858,6 +888,25 @@ fn main() -> ExitCode {
         {
             eprintln!("error: --uncertainty writes a 32-bit float TIFF: give -o a .tif or .tiff name");
             return ExitCode::from(2);
+        }
+    }
+    if let Command::Stitch { files, output, fov, min_overlap, .. } = &cli.command {
+        let (lo, hi) = planck_thermogram::stitch::FOV_RANGE;
+        if fov.is_some_and(|f| !(f.is_finite() && (lo..=hi).contains(&f))) {
+            eprintln!("error: --fov is the horizontal field of view in degrees, {lo} to {hi}");
+            return ExitCode::from(2);
+        }
+        if !(min_overlap.is_finite() && (0.02..=0.9).contains(min_overlap)) {
+            eprintln!("error: --min-overlap is a share of the smaller frame, 0.02 to 0.9");
+            return ExitCode::from(2);
+        }
+        if files.len() > planck_thermogram::stitch::MAX_FRAMES {
+            eprintln!("error: a panorama joins at most {} frames", planck_thermogram::stitch::MAX_FRAMES);
+            return ExitCode::from(2);
+        }
+        if files.iter().any(|f| planck_thermogram::same_file(f, output)) {
+            eprintln!("error: refusing to overwrite an input file");
+            return ExitCode::from(1);
         }
     }
     if let Command::Render { file, output, .. }
@@ -1878,6 +1927,43 @@ fn run(command: Command) -> Result<String, String> {
                 let csv = String::from_utf8(s.profile_csv(i)?).map_err(|e| e.to_string())?;
                 Ok(csv.trim_end().to_owned())
             }
+        }
+        Command::Stitch { files, output, fov, min_overlap, json: as_json } => {
+            let mut s = Session::default();
+            s.stitch(&files, &output, planck_thermogram::stitch::Options { fov_deg: fov, min_overlap })?;
+            while s.poll() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if let Some(e) = s.status.strip_prefix("error: ") {
+                return Err(e.to_owned());
+            }
+            let report = s.stitch_report().ok_or("stitching gave no result")?;
+            if as_json {
+                return json(report);
+            }
+            let mut out = vec![s.status.clone()];
+            out.push(format!(
+                "{:.4}° per pixel; {}",
+                report.degrees_per_pixel,
+                if report.full_circle { "all the way round" } else { "not all the way round" }
+            ));
+            for f in &report.frames {
+                out.push(format!(
+                    "frame {}: yaw {:.2}°, pitch {:.2}°, roll {:.2}° (field of view {:.1}°)",
+                    f.name, f.yaw_deg, f.pitch_deg, f.roll_deg, f.fov_deg
+                ));
+            }
+            let name = |i: usize| files.get(i).map(|p| planck_engine::file_name(p)).unwrap_or_default();
+            for p in report.pairs.iter().filter(|p| p.accepted) {
+                let d = p.disagreement.map(|d| format!(", differ by {:.2} K (median), {:.2} K (95 %)", d.median_k, d.p95_k)).unwrap_or_default();
+                out.push(format!("joined {} and {}: agreement {:.2}, overlap {:.0} %{d}", name(p.a), name(p.b), p.score, p.overlap * 100.0));
+            }
+            let tried = report.pairs.iter().filter(|p| !p.accepted).count();
+            if tried > 0 {
+                out.push(format!("{tried} other pairs tried and not joined (--json lists them)"));
+            }
+            out.extend(report.notes.iter().map(|n| format!("note: {n}")));
+            Ok(out.join("\n"))
         }
         Command::Compare { file, reference, csv_unit, params, check, json: as_json } => {
             let s = load(&file, &params)?;

@@ -11,6 +11,7 @@ mod region;
 mod sensors;
 mod shapes;
 mod size;
+mod stitch;
 mod threshold;
 mod uncertainty;
 
@@ -1002,6 +1003,13 @@ fn hostile_input_sweep_never_panics() {
         enc.write_image::<tiff::encoder::colortype::Gray32Float>(3, 2, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
     }
     inputs.push(tiff);
+    // A panorama's TIFF, with its record of frames.
+    let mut t = Thermogram::new(4, 2, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, f32::NAN], SourceFormat::Tiff).unwrap();
+    t.metadata.field_of_view_deg = Some(30.0);
+    inputs.push(
+        plain::panorama_tiff_bytes(&t, "planck panorama\nframes: 2\ndegrees per pixel: 0.5\nframe: a%C3%A4.bmt\tsha256 x\nframe: b\nleft out: c%\n")
+            .unwrap(),
+    );
     // Emissivity images: an 8-bit PNG and a CSV (the TIFF above too).
     let mut png = Vec::new();
     image::GrayImage::from_fn(3, 2, |x, _| image::Luma([100 + x as u8]))

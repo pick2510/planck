@@ -22,6 +22,7 @@ pub mod report;
 pub mod sensors;
 pub mod size;
 pub mod stats;
+pub mod stitching;
 pub mod thresholds;
 pub mod thumbs;
 
@@ -471,6 +472,10 @@ pub struct Session {
     /// A file chosen from the folder while another was still being read: opened when that read ends.
     /// A file chosen while another is read, with the analysis shown when it was chosen.
     next_open: Option<(PathBuf, Option<analysis::Seen>)>,
+    /// A panorama being stitched ([`Session::stitch`]).
+    stitch: Option<stitching::Job>,
+    /// What the last panorama stitched found.
+    stitch_report: Option<planck_thermogram::stitch::Report>,
     /// Reads started by [`Session::open_at`] (for tests).
     #[cfg(test)]
     reads: usize,
@@ -524,6 +529,8 @@ impl Session {
             project_refused: None,
             read_guard: None,
             next_open: None,
+            stitch: None,
+            stitch_report: None,
             #[cfg(test)]
             reads: 0,
             view: View { edges: view.edges.clamp(0.0, 1.0), colours: clamp_colours(view.colours), ..view },
@@ -1067,8 +1074,13 @@ impl Session {
             self.status = format!("error: {e}");
         }
         self.poll_fit();
+        self.poll_stitch();
         let thumbs = self.thumbs.poll();
-        thumbs || self.search.is_some() || self.next_open.is_some() || matches!(self.doc.as_ref().map(|d| &d.fit), Some(FitJob::Running { .. }))
+        thumbs
+            || self.search.is_some()
+            || self.next_open.is_some()
+            || self.stitch.is_some()
+            || matches!(self.doc.as_ref().map(|d| &d.fit), Some(FitJob::Running { .. }))
     }
 
     fn poll_search(&mut self) {
