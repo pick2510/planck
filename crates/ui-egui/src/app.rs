@@ -8,6 +8,7 @@ mod report_page;
 mod ribbon;
 mod scale;
 mod sensor_log;
+mod stitch_window;
 mod strip;
 mod tools;
 mod values;
@@ -178,6 +179,8 @@ pub struct App {
     sensor_log_requested: bool,
     /// A sensor log picked, while its columns are chosen.
     log_dialog: Option<sensor_log::LogDialog>,
+    /// The panorama window's choices, while it is open (`ui.stitch`).
+    stitch_window: Option<stitch_window::StitchWindow>,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
     /// The export whose format is being chosen, and the file and analysis it is for ([`App::report_shown`]):
@@ -549,6 +552,12 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         "on?: bool (default: toggle)",
     ),
     ui_cmd("ui.closeReport", "Close the report tab", None, ""),
+    ui_cmd(
+        "ui.stitch",
+        "Panorama: show the window stitching frames shot from one standpoint into one picture of temperatures",
+        None,
+        "on?: bool (default: toggle)",
+    ),
     ui_cmd("ui.quit", "Quit", None, ""),
 ];
 
@@ -680,6 +689,7 @@ impl App {
             emissivity_requested: false,
             emissivity_for: None,
             sensor_log_requested: false,
+            stitch_window: None,
             log_dialog: None,
             downloads: Vec::new(),
             export_choice: None,
@@ -779,7 +789,7 @@ impl App {
         }
         let allowed: &[&str] = match id {
             "ui.theme" => &["mode"],
-            "ui.ribbon" | "ui.inspector" | "ui.tools" | "ui.strip" | "ui.uncertainty" | "ui.report" => &["on"],
+            "ui.ribbon" | "ui.inspector" | "ui.tools" | "ui.strip" | "ui.uncertainty" | "ui.report" | "ui.stitch" => &["on"],
             "ui.tool" => &["tool"],
             "ui.card" => &["card", "on"],
             "ui.wand" => &["on", "tolerance"],
@@ -957,6 +967,11 @@ impl App {
             "ui.report" => {
                 let on = on(self.report_page.open)?;
                 self.toggle_report(Some(on));
+                Ok(String::new())
+            }
+            "ui.stitch" => {
+                let on = on(self.stitch_window_open())?;
+                self.show_stitch_window(on);
                 Ok(String::new())
             }
             _ => Err(format!("unknown command {id:?}")),
@@ -1447,8 +1462,9 @@ impl App {
         self.save_analysis_as();
     }
 
+    /// Background work runs: a folder search (or an open), the parallax fit or stitching.
     pub fn busy(&self) -> bool {
-        self.session.searching().is_some() || self.session.fit_status() == FitStatus::Running
+        self.session.searching().is_some() || self.session.fit_status() == FitStatus::Running || self.session.stitching()
     }
 
     /// The uncertainty tools are shown: chosen on the View tab, or uncertainties are given (their ± shows, so the
@@ -1970,6 +1986,7 @@ impl App {
         self.windows(&ctx);
         self.profile_window(&ctx);
         self.sensor_log_window(&ctx);
+        self.stitch_window(&ctx);
         // Closed by the window's close button or the system: what is still to be saved goes first.
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.hold(Leave::Quit) {

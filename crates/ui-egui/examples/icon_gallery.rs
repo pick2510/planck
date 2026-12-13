@@ -23,6 +23,7 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::Previous, "Previous file"),
             (Icon::Next, "Next file"),
             (Icon::StopSearch, "Stop search"),
+            (Icon::Panorama, "Panorama…"),
         ],
     ),
     (

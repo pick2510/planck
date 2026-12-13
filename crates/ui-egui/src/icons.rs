@@ -85,6 +85,7 @@ pub enum Icon {
     Inspector,
     ToolPane,
     Strip,
+    Panorama,
     RibbonCollapse,
     RibbonExpand,
     Keyboard,
@@ -95,7 +96,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 76] = [
+    pub const ALL: [Icon; 77] = [
         Icon::Open,
         Icon::CloseFile,
         Icon::Previous,
@@ -166,6 +167,7 @@ impl Icon {
         Icon::Inspector,
         Icon::ToolPane,
         Icon::Strip,
+        Icon::Panorama,
         Icon::RibbonCollapse,
         Icon::RibbonExpand,
         Icon::Keyboard,
@@ -1222,6 +1224,18 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             }
             g.frame(6.5, 5.2, 13.5, 13.8, 0.8, ACTION, a1);
             g.line(&[(2.0, 16.2), (18.0, 16.2)], OUTLINE, c.ink);
+        }
+        Icon::Panorama => {
+            // A wide thermal picture joined from three frames, under the camera's turn.
+            g.thermal(1.5, 9.0, 18.5, 16.5, 0.75);
+            for x in [7.2, 12.8] {
+                g.line(&[(x, 9.0), (x, 16.5)], OUTLINE, c.ink);
+            }
+            g.frame(1.5, 9.0, 18.5, 16.5, 0.8, OUTLINE, c.ink);
+            let (a0, a1) = (-PI * 0.66, -PI * 0.36);
+            g.action(&Grid::arc_points(10.0, 21.0, 17.0, a0, a1 - 0.04));
+            let tip = (10.0 + 17.0 * a1.cos(), 21.0 + 17.0 * a1.sin());
+            g.head(tip, -a1.sin(), a1.cos(), 2.6, c.active[2]);
         }
         Icon::RibbonCollapse => g.nav(&[(4.5, 12.5), (10.0, 7.0), (15.5, 12.5)]),
         Icon::RibbonExpand => g.nav(&[(4.5, 7.5), (10.0, 13.0), (15.5, 7.5)]),

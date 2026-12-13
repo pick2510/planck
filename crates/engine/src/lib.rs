@@ -480,6 +480,8 @@ pub struct Session {
     stitch_news: Option<String>,
     /// Which opening the last panorama stitched opened as ([`Session::stitch_opened`]).
     stitch_opened: Option<u64>,
+    /// How many stitchings have begun ([`Session::stitches_begun`]).
+    stitches_begun: u64,
     /// Held by the last stitching worker while it runs (stopped or not): one worker at a time.
     stitch_worker: Option<Arc<()>>,
     /// Reads started by [`Session::open_at`] (for tests).
@@ -539,6 +541,7 @@ impl Session {
             stitch_report: None,
             stitch_news: None,
             stitch_opened: None,
+            stitches_begun: 0,
             stitch_worker: None,
             #[cfg(test)]
             reads: 0,

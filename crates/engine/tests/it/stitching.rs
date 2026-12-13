@@ -121,6 +121,38 @@ fn stitching_runs_one_at_a_time_and_stops_when_asked() {
 }
 
 #[test]
+fn an_earlier_stitching_s_news_goes_when_another_begins() {
+    let dir = temp_dir("stitch-news");
+    let _cleanup = crate::Cleanup(dir.clone());
+    let paths = frames(&dir);
+    let out = dir.join("pano.tif");
+    let mut s = Session::default();
+    // A frame that is no thermogram fails the stitching: its error is the news.
+    let broken = dir.join("broken.tif");
+    std::fs::write(&broken, b"not a thermogram").unwrap();
+    let mut with_broken = paths.clone();
+    with_broken.push(broken);
+    let begun = s.stitches_begun();
+    s.run("stitch.run", &json!({"paths": texts(&with_broken), "path": out, "fov": 30.0})).unwrap();
+    settle(&mut s);
+    assert!(s.stitch_news().is_some_and(|n| n.starts_with("error: ")), "{:?}", s.stitch_news());
+    assert!(s.stitches_begun() > begun);
+    // Refused before it begins: nothing begun, the news stays.
+    let begun = s.stitches_begun();
+    assert!(s.run("stitch.run", &json!({"paths": texts(&paths), "path": dir.join("pano.png"), "fov": 30.0})).is_err());
+    assert_eq!(s.stitches_begun(), begun);
+    assert!(s.stitch_news().is_some_and(|n| n.starts_with("error: ")));
+    // Begun again, then stopped: the earlier failure is not what this one said.
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0})).unwrap();
+    assert!(s.stitches_begun() > begun);
+    assert_eq!(s.stitch_news(), None);
+    s.run("stitch.stop", &json!({})).unwrap();
+    settle(&mut s);
+    assert_eq!(s.stitch_news(), None);
+    assert!(s.stitch_report().is_none());
+}
+
+#[test]
 fn a_panorama_never_replaces_an_open_file_with_changes_not_saved() {
     let dir = temp_dir("stitch-unsaved");
     let _cleanup = crate::Cleanup(dir.clone());
@@ -332,4 +364,55 @@ fn a_file_being_opened_is_never_replaced_under_it_by_the_panorama() {
     // Shown before the panorama was written: so the panorama wasn't written over it.
     assert!(s.stitch_news().is_some_and(|n| n.contains("refusing to overwrite the open thermogram")), "{:?}", s.stitch_news());
     assert_eq!((on_disk.width(), on_disk.height()), (12, 8));
+}
+
+#[test]
+fn frames_given_together_stitch_into_a_panorama_added_to_them() {
+    let dir = temp_dir("stitch-given");
+    let _cleanup = crate::Cleanup(dir.clone());
+    let paths = frames(&dir);
+    let given: Vec<(String, Vec<u8>)> = paths.iter().map(|p| (planck_engine::file_name(p), std::fs::read(p).unwrap())).collect();
+    let names: Vec<PathBuf> = given.iter().map(|(n, _)| PathBuf::from(n)).collect();
+    let opts = planck_thermogram::stitch::Options { fov_deg: Some(30.0), ..Default::default() };
+    let mut s = Session::default();
+    // Files on disk are stitched in the background.
+    assert!(s.stitch_given(&paths, opts).unwrap_err().contains("stitch.run"));
+    s.open_files(given.clone()).unwrap();
+    let (name, tiff) = s.stitch_given(&names, opts).unwrap();
+    assert_eq!(name, "frame0-panorama.tif");
+    // The bytes stitching on disk writes, opened and listed with the frames.
+    assert_eq!(tiff, s.stitch_bytes(&given, opts).unwrap().tiff);
+    assert!(s.status.starts_with("Stitched 4 of 4 frames into frame0-panorama.tif"), "{}", s.status);
+    assert_eq!(s.stitch_news(), Some(s.status.as_str()));
+    assert_eq!(s.doc().unwrap().path, PathBuf::from(&name));
+    assert_eq!(s.stitch_report().unwrap().frames.len(), 4);
+    assert_eq!(s.folder().len(), names.len() + 1);
+    assert!(names.iter().all(|n| s.folder().contains(n)));
+    // A frame is reached as before; the panorama is not a frame.
+    let at = s.folder().iter().position(|p| *p == names[1]).unwrap();
+    s.run("file.openAt", &json!({ "index": at })).unwrap();
+    settle(&mut s);
+    assert_eq!(s.doc().unwrap().path, names[1]);
+    let mut with_pano = names.clone();
+    with_pano.push(PathBuf::from(&name));
+    assert!(s.stitch_given(&with_pano, opts).is_err());
+    // Again: a name of its own. With changes not saved, not opened (nor added).
+    let (again, _) = s.stitch_given(&names, opts).unwrap();
+    assert_eq!(again, "frame0-panorama (2).tif");
+    s.run("measure.addSpot", &json!(null)).unwrap();
+    let before = s.folder().len();
+    let (third, _) = s.stitch_given(&names, opts).unwrap();
+    assert!(s.status.ends_with("not opened, as the open file has changes not saved"), "{}", s.status);
+    assert_eq!(third, "frame0-panorama (3).tif");
+    // Still added, as on the desktop it is in the folder; the file and its changes stay.
+    assert_eq!(s.folder().len(), before + 1);
+    assert!(s.folder().contains(&PathBuf::from(&third)));
+    assert_eq!(s.doc().unwrap().path, PathBuf::from(&again));
+    assert!(s.unsaved());
+    // Only files given, each once. A failure takes the earlier report away and is the stitching's news.
+    assert!(s.stitch_report().is_some());
+    assert!(s.stitch_given(&[names[0].clone(), PathBuf::from("other.tif")], opts).unwrap_err().contains("not among"));
+    assert!(s.stitch_report().is_none());
+    assert!(s.stitch_news().is_some_and(|n| n.starts_with("error: ") && n.contains("not among")));
+    assert!(s.stitch_given(&[names[0].clone(), names[0].clone()], opts).unwrap_err().contains("twice"));
 }

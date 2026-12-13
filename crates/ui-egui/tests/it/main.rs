@@ -5637,3 +5637,108 @@ fn a_sensor_log_gives_the_file_its_climate_from_the_climate_card() {
     assert!(h.state().session().sensor_log_info().is_none() && h.state().session().climate().is_some());
     h.get_by_label("Load sensor log…");
 }
+
+/// Four frames of one scene, 20° apart (30° across), as TIFFs written to `dir`.
+fn panorama_frames(dir: &Path) -> Vec<PathBuf> {
+    let scene = fixture::Scene::new(21);
+    (0..4)
+        .map(|k| {
+            let path = dir.join(format!("frame{k}.tif"));
+            let mut t = scene.frame(96, 72, 30.0, &fixture::ypr(20.0 * f64::from(k), 0.5 * f64::from(k), 0.0));
+            t.metadata.field_of_view_deg = None;
+            planck_thermogram::plain::write_tiff(&t, &path).unwrap();
+            path
+        })
+        .collect()
+}
+
+fn disabled(h: &Harness<'_, App>, label: &str) -> bool {
+    h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn the_panorama_window_picks_frames_among_the_folder_and_shows_what_stitching_found() {
+    let dir = temp_dir("panorama");
+    let frames = panorama_frames(&dir);
+    let mut h = harness(Start { file: Some(frames[0].clone()), ..Start::default() });
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Export").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Panorama…").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "frame3.tif").is_some(), "the folder's files are listed");
+    // Fewer than two frames picked: not stitched, and said why.
+    assert!(disabled(&h, "Stitch the frames picked into a panorama"));
+    assert!(disabled(&h, "Stop stitching"));
+    h.get_by_label("Pick every file as a frame").click();
+    h.run_steps(2);
+    assert!(!disabled(&h, "Stitch the frames picked into a panorama"));
+    h.get_by_label("Pick no frame").click();
+    h.run_steps(2);
+    assert!(disabled(&h, "Stitch the frames picked into a panorama"));
+    // Stitched (as the window's Stitch… does, after the system's dialog): Stop while it runs, then what it found.
+    let out = dir.join("pano.tif");
+    let paths: Vec<String> = frames.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    h.state_mut().command("stitch.run", &json!({ "paths": paths, "path": out, "fov": 30.0 })).unwrap();
+    // Held running: Stop is offered, and another stitching isn't.
+    h.state_mut().hold_background(true);
+    h.get_by_label("Pick every file as a frame").click();
+    h.run_steps(2);
+    assert!(!disabled(&h, "Stop stitching"));
+    assert!(disabled(&h, "Stitch the frames picked into a panorama"));
+    assert!(h.query_by_label("Stitching…").is_some());
+    h.state_mut().hold_background(false);
+    settle(&mut h);
+    assert!(h.state().session().status.starts_with("Stitched 4 of 4 frames into pano.tif"), "{}", h.state().session().status);
+    assert!(h.query_by_label("4 of 4 frames placed").is_some());
+    // The window's × (or `ui.stitch` again) closes it.
+    h.state_mut().command("ui.stitch", &json!({ "on": false })).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("Pick no frame").is_none());
+}
+
+#[test]
+fn in_a_browser_the_panorama_is_stitched_from_the_files_given_and_downloaded() {
+    let dir = temp_dir("panorama-web");
+    let frames = panorama_frames(&dir);
+    let given: Vec<(String, Vec<u8>)> = frames.iter().map(|p| (planck_engine::file_name(p), std::fs::read(p).unwrap())).collect();
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.state_mut().open_files(given.clone());
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Export").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Panorama…").click();
+    h.run_steps(2);
+    // The first three frames ticked.
+    for name in ["frame0.tif", "frame1.tif", "frame2.tif"] {
+        h.get_by_role_and_label(Role::CheckBox, name).click();
+        h.run_steps(1);
+    }
+    h.get_by_label("Give the field of view").click();
+    h.run_steps(2);
+    let stitch = "Stitch the frames picked into a panorama";
+    h.get_by_role_and_label(Role::Button, stitch).click();
+    h.run_steps(3);
+    let downloads = h.state_mut().take_downloads();
+    assert_eq!(downloads.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["frame0-panorama.tif"]);
+    // The bytes the desktop writes of those three, opened among the files given.
+    let opts = planck_thermogram::stitch::Options { fov_deg: Some(30.0), ..Default::default() };
+    let session = planck_engine::Session::default();
+    assert_eq!(downloads[0].bytes, session.stitch_bytes(&given[..3], opts).unwrap().tiff);
+    let status = h.state().session().status.clone();
+    assert!(status.starts_with("Stitched 3 of 3 frames into frame0-panorama.tif"), "{status}");
+    assert!(h.query_by_label("3 of 3 frames placed").is_some());
+    assert_eq!(h.state().session().doc().unwrap().path, PathBuf::from("frame0-panorama.tif"));
+    assert_eq!(h.state().session().folder().len(), given.len() + 1);
+    // Frames that share nothing (the first and the last, 60° apart): the failure shows, not the last panorama.
+    for name in ["frame1.tif", "frame2.tif", "frame3.tif"] {
+        h.get_by_role_and_label(Role::CheckBox, name).click();
+        h.run_steps(1);
+    }
+    h.get_by_role_and_label(Role::Button, stitch).click();
+    h.run_steps(3);
+    assert!(h.state_mut().take_downloads().is_empty());
+    assert!(h.state().session().status.starts_with("error: "), "{}", h.state().session().status);
+    assert!(h.query_by_label("3 of 3 frames placed").is_none());
+    assert!(h.query_by_label("Last panorama").is_none());
+}

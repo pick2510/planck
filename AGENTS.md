@@ -102,6 +102,10 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
     instead; the ribbon's Open and Export don't use a path there, and Import emissivity image… and Load sensor log…
     show the page's picker for one file (`App::take_emissivity_request`, `App::import_emissivity`;
     `App::take_sensor_log_request`, `App::sensor_log_picked`, then the same window choosing its columns).
+  - *Panoramas:* the window's frames are the files given together; Stitch and download stitches them at once
+    (`Session::stitch_given`: the page waits, having no threads), downloads the panorama and adds it to the files
+    given, where it opens (each panorama added stays in the page's memory beside the batch's 512 MiB); the desktop
+    asks where to save it and stitches in the background (`stitch.run`).
   - *Analysis projects* (`project.*`) name files in folders, which a browser doesn't have: the File menu's project
     section is not shown there, and the commands refuse (`project.close` has no project to close).
   - *The saved analysis* (`docs/analysis.md`): Save analysis and Save analysis as… download the sidecar (the page
