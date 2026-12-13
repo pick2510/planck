@@ -178,6 +178,19 @@ fn a_frame_of_another_scene_is_left_out_and_named() {
     assert!(p.source.iter().all(|&s| s != 2));
 }
 
+/// A match must stand clear of the best other one: by share (a repeating facade) and by a lead in score (a weak match
+/// among others nearly as good); either alone is not enough.
+#[test]
+fn a_match_must_stand_clear_of_the_runner_up() {
+    use stitch::{MAX_RUNNER_UP, MIN_LEAD, clear_of_runner_up};
+    assert!(clear_of_runner_up(None, None));
+    assert!(clear_of_runner_up(Some(MAX_RUNNER_UP), Some(MIN_LEAD)));
+    // Within the share, but too close.
+    assert!(!clear_of_runner_up(Some(MAX_RUNNER_UP), Some(MIN_LEAD * 0.9)));
+    // Far enough behind, but too near in share.
+    assert!(!clear_of_runner_up(Some(MAX_RUNNER_UP + 0.01), Some(MIN_LEAD * 2.0)));
+}
+
 #[test]
 fn frames_that_measured_alike_surfaces_differently_are_flagged() {
     let mut scene = Scene::new(9);

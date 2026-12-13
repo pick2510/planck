@@ -36,6 +36,9 @@ pub const MIN_SCORE: f32 = 0.4;
 pub const FOV_RANGE: (f32, f32) = (1.0, 170.0);
 /// The largest share of a match's score another, distinct match of the same two frames may reach for it to count.
 pub const MAX_RUNNER_UP: f32 = 0.85;
+/// The least lead, in agreement, a match must have over another, distinct match of the same two frames, the two
+/// scored on the same level: a weak match is ambiguous with a runner-up a share allows.
+pub const MIN_LEAD: f32 = 0.11;
 /// A median disagreement above which two frames are not taken to match, in kelvin: the same surfaces measured
 /// moments apart don't differ by that much, so edges that agree with such temperatures are a coincidence.
 pub const MAX_DISAGREEMENT_K: f32 = 8.0;
@@ -142,6 +145,9 @@ pub struct Pair {
     /// The next-best distinct match's score as a share of this one's, where they were searched from scratch: near 1,
     /// the frames match about as well in two places (repeating detail), so neither is trusted.
     pub runner_up: Option<f32>,
+    /// How far ahead of that next-best match this one scored, where the two were compared (a coarser level than
+    /// `score`'s): small, the frames match about as well elsewhere.
+    pub lead: Option<f32>,
     /// Whether it joined them (score and overlap high enough).
     pub accepted: bool,
     /// How far the final rotations differ from this pair's own, in degrees (accepted pairs).
@@ -185,6 +191,13 @@ pub struct Panorama {
     /// none.
     pub source: Vec<u8>,
     pub report: Report,
+}
+
+/// Whether a match stands clear of the best other, distinct match of the same two frames ([`Pair::runner_up`], its
+/// share of the match's score, and [`Pair::lead`], how far behind it is): at most [`MAX_RUNNER_UP`] of it, and behind
+/// it by [`MIN_LEAD`] at least.
+pub fn clear_of_runner_up(runner_up: Option<f32>, lead: Option<f32>) -> bool {
+    runner_up.is_none_or(|r| r <= MAX_RUNNER_UP) && lead.is_none_or(|l| l >= MIN_LEAD)
 }
 
 /// Whether a thermogram is a panorama planck stitched (its pixels are angles of an equirectangular grid, not a
@@ -541,6 +554,8 @@ struct Found {
     overlap: f32,
     /// The next-best distinct match's score, as a share of this one's (searches from scratch).
     runner_up: Option<f32>,
+    /// How far ahead of it this one scored, on the level where they were compared.
+    lead: Option<f32>,
 }
 
 /// The search levels' cell angles, coarsest first (radians per cell).
@@ -612,7 +627,7 @@ fn refine(
             step /= 2.0;
         }
     }
-    (best.0 > f32::MIN).then_some(Found { q, score: best.0, overlap: best.1, runner_up: None })
+    (best.0 > f32::MIN).then_some(Found { q, score: best.0, overlap: best.1, runner_up: None, lead: None })
 }
 
 /// The steps tried from a rotation: every combination of a turn right or left, up or down and about the overlap's
@@ -691,9 +706,9 @@ fn register(a: &Prepared, b: &Prepared, angles: &[f64], min_overlap: f32, cancel
     let best = *tried.first()?;
     let apart = 2.5 * angles.get(base + 1).copied().unwrap_or(alpha);
     let centre = |q: &M3| q.apply(V3::new(0.0, 0.0, 1.0));
-    let runner_up =
-        tried.iter().skip(1).find(|f| centre(&f.q).dot(centre(&best.q)).clamp(-1.0, 1.0).acos() > apart).map(|f| f.score / best.score.max(1e-6));
-    refine(a, b, angles, rest..angles.len(), best.q, min_overlap, cancel).map(|f| Found { runner_up, ..f })
+    let second = tried.iter().skip(1).find(|f| centre(&f.q).dot(centre(&best.q)).clamp(-1.0, 1.0).acos() > apart);
+    let (runner_up, lead) = (second.map(|f| f.score / best.score.max(1e-6)), second.map(|f| best.score - f.score));
+    refine(a, b, angles, rest..angles.len(), best.q, min_overlap, cancel).map(|f| Found { runner_up, lead, ..f })
 }
 
 /// Re-registers two frames from a predicted rotation (`d_a = q · d_b`).
@@ -1003,7 +1018,7 @@ fn record(
             *t = true;
         }
     }
-    let (score, overlap, runner_up) = found.map_or((0.0, 0.0, None), |f| (f.score, f.overlap, f.runner_up));
+    let (score, overlap, runner_up, lead) = found.map_or((0.0, 0.0, None, None), |f| (f.score, f.overlap, f.runner_up, f.lead));
     let disagreement = match (found, prepared.get(a), prepared.get(b)) {
         (Some(f), Some(pa), Some(pb)) => disagreement(pa, pb, &f.q),
         _ => None,
@@ -1011,9 +1026,9 @@ fn record(
     // A match pressed against the least overlap allowed is what chance agreement looks like: the search shrank the
     // overlap as far as it could.
     let accepted = found.is_some_and(|f| f.score >= MIN_SCORE && f.overlap >= min_overlap + BOUNDARY)
-        && runner_up.is_none_or(|r| r <= MAX_RUNNER_UP)
+        && clear_of_runner_up(runner_up, lead)
         && disagreement.is_some_and(|d| d.median_k <= MAX_DISAGREEMENT_K);
-    pairs.push(Pair { a, b, score, overlap, runner_up, accepted, residual_deg: None, disagreement });
+    pairs.push(Pair { a, b, score, overlap, runner_up, lead, accepted, residual_deg: None, disagreement });
     if let (true, Some(found)) = (accepted, found) {
         edges.push(Edge { a, b, found });
     }
@@ -1226,7 +1241,9 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
     let (kept, _) = select(n, &edges, limit);
     let (joined, root) = group(&kept)?;
     let rot = solve(n, root, &kept, cancel);
-    // 3. Every two placed frames that overlap and weren't tried yet (closes a full circle).
+    // 3. Every two placed frames that overlap and weren't tried yet (closes a full circle). With a budget of its own
+    // for searches from scratch: frames that match nothing must not use up what closing a loop needs.
+    let mut budget = n + 4;
     for a in 0..n {
         for b in a + 1..n {
             if !(joined.get(a).copied().unwrap_or(false) && joined.get(b).copied().unwrap_or(false)) || tried.get(a * n + b).copied().unwrap_or(true)

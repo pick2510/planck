@@ -59,10 +59,13 @@ ends during a later call is told as that stitching's, not as the call's.
    they overlap; the overlap is measured as an angle, a share of the smaller frame, from both frames' sides (so it
    is the same whichever is given first), as far as their cells' centres reach.
 3. **Which pairs count.** A pair is kept when its score is at least 0.4, it overlaps by the least overlap plus two
-   points, no other turn matched nearly as well (the runner-up below 85 % of the best: else a repeating facade could
-   join anywhere), and the temperatures it puts side by side differ by a median of at most 8 K.
+   points, no other turn matched nearly as well (the runner-up, compared with the best on the same level, at most
+   85 % of its score and behind it by 0.11 at least: else a repeating facade, or a weak match among many as good, could join anywhere), and the temperatures it puts side by side differ by a median of at most 8 K.
 4. **Closing loops.** Once placed, frames predicted to overlap by half the least overlap or more, side by side, one
-   above the other or corner to corner (the last and the first of a full circle), are matched too. A pair that closes a loop must agree with the way round it, within
+   above the other or corner to corner (the last and the first of a full circle), are matched too, from where they
+   are predicted; where that fails (drift along a long chain), searched for from scratch, within a budget of its own
+   (as many searches as there are frames, and four more: frames that match nothing don't use up what closing a loop
+   needs). A pair that closes a loop must agree with the way round it, within
    1° or two pixels plus 4 % of the turning along that way (drift adds up): else it is dropped, being more likely a
    false match than the many it contradicts.
 5. **Placing.** The frames' rotations are averaged so that every kept pair agrees as well as it can, then levelled:
