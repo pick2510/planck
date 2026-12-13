@@ -3,4 +3,4 @@
   `stitch.run`, `docs/stitching.md`). It needs the frames' field of view (from the file, or given) and an overlap
   between them. How much overlapping frames disagree is reported, and frames it cannot join are left out and named.
   The panorama is saved as a TIFF of temperatures that records its frames, which planck opens as a thermogram
-  (without a field of view, so no sizes are measured on it).
+  (without a field of view, so no sizes are measured on it; its temperatures exported as a TIFF keep the record).

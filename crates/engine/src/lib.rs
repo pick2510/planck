@@ -478,6 +478,8 @@ pub struct Session {
     stitch_report: Option<planck_thermogram::stitch::Report>,
     /// What the stitching that ended last said, until taken ([`Session::take_stitch_news`]).
     stitch_news: Option<String>,
+    /// Which opening the last panorama stitched opened as ([`Session::stitch_opened`]).
+    stitch_opened: Option<u64>,
     /// Held by the last stitching worker while it runs (stopped or not): one worker at a time.
     stitch_worker: Option<Arc<()>>,
     /// Reads started by [`Session::open_at`] (for tests).
@@ -536,6 +538,7 @@ impl Session {
             stitch: None,
             stitch_report: None,
             stitch_news: None,
+            stitch_opened: None,
             stitch_worker: None,
             #[cfg(test)]
             reads: 0,
@@ -769,13 +772,19 @@ impl Session {
     pub fn open(&mut self, path: &Path, list_folder: bool) -> Result<String, planck_thermogram::Error> {
         let files = folder::Files::Disk(self.read_guard.clone());
         let t = files.open(path)?;
+        Ok(self.show_read(path, t, files, list_folder))
+    }
+
+    /// Shows `t`, read already from `path` on disk (its bytes, or the bytes written there, [`Session::poll_stitch`])
+    /// through `files`.
+    pub(crate) fn show_read(&mut self, path: &Path, t: Thermogram, files: folder::Files, list_folder: bool) -> String {
         // Absolute, so the folder listing and the open file compare equal (after reading: errors name the path as
         // given).
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let folder = if list_folder { folder::list_or_self(&path) } else { vec![path.clone()] };
         let folder = folder.into_iter().filter(|p| *p == path || folder::admitted(&self.read_guard, p)).collect();
         self.files = files;
-        Ok(self.install(path, t, folder))
+        self.install(path, t, folder)
     }
 
     /// Opens files given as bytes with their names (a browser's picked or dropped files): the first by name that

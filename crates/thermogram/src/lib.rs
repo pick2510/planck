@@ -162,6 +162,9 @@ pub struct Thermogram {
     pub format: SourceFormat,
     /// The SHA-256 of the file's bytes as read ([`Thermogram::from_bytes`]); `None` when built otherwise.
     source_sha256: Option<[u8; 32]>,
+    /// planck's panorama record, for a panorama read from its TIFF ([`crate::stitch::is_panorama`]): kept so a TIFF
+    /// written of its temperatures keeps it too (its pixels are angles, not a camera's).
+    pub(crate) panorama_record: Option<String>,
 }
 
 /// Minimum, maximum and mean of the valid temperatures.
@@ -191,6 +194,7 @@ impl Thermogram {
             measurements: Vec::new(),
             format,
             source_sha256: None,
+            panorama_record: None,
         })
     }
 
@@ -347,6 +351,12 @@ impl Thermogram {
     /// names exactly the file the temperatures come from even if the file changes later.
     pub fn source_sha256(&self) -> Option<String> {
         self.source_sha256.map(|d| d.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    /// planck's panorama record, for a panorama read from its TIFF: what a TIFF of its temperatures keeps
+    /// ([`plain::tiff_bytes`]).
+    pub fn panorama_record(&self) -> Option<&str> {
+        self.panorama_record.as_deref()
     }
 
     /// Reads a thermogram from the bytes of a file.

@@ -78,6 +78,14 @@ impl Server {
         self.told = None;
     }
 
+    /// Narrows what the session reads by itself to what `also` admits too (within the read root still): for tests,
+    /// a check that holds background work at a file until the test lets it go on.
+    #[doc(hidden)]
+    pub fn narrow_reads(&mut self, also: impl Fn(&std::path::Path) -> bool + Send + Sync + 'static) {
+        let guard = self.access.clone();
+        self.session.set_read_guard(Some(std::sync::Arc::new(move |p: &std::path::Path| guard.check(p, access::Kind::Read).is_ok() && also(p))));
+    }
+
     pub fn session(&self) -> &Session {
         &self.session
     }

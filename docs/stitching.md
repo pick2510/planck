@@ -15,7 +15,8 @@ must finish before another starts, which takes a moment). When done, the panoram
 unless that has changes not saved, a project is open, or another file was opened since stitching started or is
 being opened (the status then says so; a file only closed meanwhile doesn't count). It isn't written over a file that appeared or changed at its path while
 stitching ran (one of the frames moved there, say), nor at all if a frame was moved or deleted meanwhile: stitch
-again to replace that. Over MCP, the tool `stitch_report` gives what the CLI's `--json` prints, and the outcome of stitching that
+again to replace that. What opens is the panorama as written (not the file read back: one put at its path just
+after isn't taken for it). Over MCP, the tool `stitch_report` gives what the CLI's `--json` prints, and the outcome of stitching that
 ends during a later call is told as that stitching's, not as the call's.
 
 ## What it needs
@@ -109,7 +110,9 @@ clockwise (as seen from behind it), and its field of view, all in degrees. Field
 planck opens such a TIFF as a thermogram, with a note saying which frames it was stitched from, its span and how its
 pixels were chosen. It has no field of view: its pixels are angles of an equirectangular grid, not a lens's, so sizes
 (`docs/measurements.md`, Size) aren't measured on it. A record longer than 1 MiB is not read. Other programs read the
-temperatures and ignore the text.
+temperatures and ignore the text. Its temperatures exported as a TIFF keep the record, so the export is still a
+panorama to planck; exported as a PNG or CSV they are only pixels, which planck can't tell from a camera's: don't
+measure sizes on those.
 
 ## Limits
 

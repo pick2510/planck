@@ -375,16 +375,27 @@ fn settle_search(s: &mut Session, deadline: Instant) -> bool {
 }
 
 fn settle_on(s: &mut Session, deadline: Instant, busy: fn(&Session) -> bool) -> bool {
-    loop {
+    // What the session says while stitching runs (an open failing, a search ending) is held: stitching that ends in
+    // a later poll would write over it, its own news kept apart (`take_stitch_news`). An error is held first.
+    let mut held = String::new();
+    let running = loop {
+        if s.stitching() && !s.status.is_empty() && (held.is_empty() || s.status.starts_with("error: ")) {
+            held = std::mem::take(&mut s.status);
+        }
         s.poll();
         if !busy(s) {
-            return false;
+            break false;
         }
         if Instant::now() >= deadline {
-            return true;
+            break true;
         }
         std::thread::sleep(Duration::from_millis(5));
+    };
+    // Back, unless something said since is not the stitching's (and so the later word).
+    if !held.is_empty() && (s.status.is_empty() || s.stitch_news() == Some(s.status.as_str()) || held.starts_with("error: ")) {
+        s.status = held;
     }
+    running
 }
 
 fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Value>, String> {
@@ -452,7 +463,7 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     if let Some(delta) = delta {
         // As `planck-cli run`: a folder search that paused at its limit goes on, as pressing again would. The
         // search's own state decides (not other work, such as the fit, which may still run).
-        while s.searching().is_none() && s.generation() == generation && s.search_paused(delta) && !s.status.starts_with("error: ") {
+        while s.searching().is_none() && !browsed(s, generation) && s.search_paused(delta) && !s.status.starts_with("error: ") {
             // A search is started only with time left to wait for some of it.
             if Instant::now() + MIN_STEP >= deadline {
                 paused = true;
@@ -512,7 +523,7 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     }
     // Browsing that hasn't opened another file fails, as in `planck-cli run`: what the agent does next would act on
     // the file it meant to leave. It says whether the search ended, paused or still runs.
-    if delta.is_some() && s.generation() == generation {
+    if delta.is_some() && !browsed(s, generation) {
         let why = if s.searching().is_some() {
             "the search is still running and has opened nothing yet (file.stopSearch stops it)".to_owned()
         } else if paused {
@@ -538,6 +549,12 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
         message = if started { "started" } else { "done" }.to_owned();
     }
     Ok(vec![text(&reply(message, notes))])
+}
+
+/// Whether another file opened since `generation`, and not as the panorama stitching opened (in place of a browse
+/// that found nothing).
+fn browsed(s: &Session, generation: u64) -> bool {
+    s.generation() != generation && s.stitch_opened() != Some(s.generation())
 }
 
 /// A command's failure before its wait ended, with what the session said meanwhile and the note of a dropped open:

@@ -618,6 +618,28 @@ fn large_thermogram(path: &Path) {
     img.save(path).unwrap();
 }
 
+/// Where background work waits (a minute at most) until the test lets it go on.
+#[derive(Clone, Default)]
+struct Gate(std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+
+impl Gate {
+    fn open(&self) {
+        *self.0.0.lock().unwrap() = true;
+        self.0.1.notify_all();
+    }
+
+    fn wait(&self) {
+        let (open, changed) = &*self.0;
+        let _ = changed.wait_timeout_while(open.lock().unwrap(), std::time::Duration::from_secs(60), |open| !*open).unwrap();
+    }
+}
+
+/// Whether `path` is read by the background thread `thread` (planck's: "browse", "open", "planck-stitch") and is named
+/// `name`.
+fn read_by(path: &Path, thread: &str, name: &str) -> bool {
+    std::thread::current().name() == Some(thread) && path.file_name().is_some_and(|n| n == name)
+}
+
 /// What background work left between calls is told once, in the next reply that finds it, with the file it opened.
 #[test]
 fn news_from_between_calls_is_told_once() {
@@ -745,13 +767,22 @@ fn a_stitch_failing_while_an_earlier_search_runs_fails() {
         let t = planck_thermogram::Thermogram::new(64, 48, vec![20.0; 64 * 48], planck_thermogram::SourceFormat::Tiff).unwrap();
         planck_thermogram::plain::write_tiff(&t, &d.0.join("in").join(name)).unwrap();
     }
+    // The search waits at zbig.png until the stitching has read its frames.
+    let gate = Gate::default();
+    let g = gate.clone();
+    s.narrow_reads(move |p| {
+        if read_by(p, "browse", "zbig.png") {
+            g.wait();
+        }
+        if read_by(p, "planck-stitch", "b.tif") {
+            g.open();
+        }
+        true
+    });
     run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
     s.set_wait(std::time::Duration::ZERO);
-    // Most often the search outlives the call (zbig.png takes a while to read); if it didn't, the stitch's failure
-    // must still be its own.
-    if let Err(e) = run(&mut s, "file.next", json!({})) {
-        assert!(e.contains("still running"), "{e}");
-    }
+    let e = run(&mut s, "file.next", json!({})).unwrap_err();
+    assert!(e.contains("still running"), "{e}");
     s.set_wait(std::time::Duration::from_secs(30));
     let e = run(&mut s, "stitch.run", json!({ "paths": ["a.tif", "b.tif"], "path": "p.tif", "fov": 30.0 })).unwrap_err();
     assert!(e.starts_with("stitch.run: ") && e.contains("no two frames could be joined"), "{e}");
@@ -1387,11 +1418,15 @@ fn stitching_reads_its_frames_from_the_read_root_and_writes_to_the_write_root() 
         let t = scene.frame(96, 72, 30.0, &fixture::ypr(18.0 * k as f64, 0.0, 0.0));
         planck_thermogram::plain::write_tiff(&t, &d.0.join(name)).unwrap();
     }
-    // Frames large enough that stitching them takes far longer than one look (a second or more).
-    for (k, name) in ["in/c.tif", "in/d.tif"].iter().enumerate() {
-        let t = scene.frame(320, 240, 30.0, &fixture::ypr(18.0 * k as f64, 0.0, 0.0));
-        planck_thermogram::plain::write_tiff(&t, &d.0.join(name)).unwrap();
-    }
+    // Stitching waits at b.tif, once armed, until the test lets it go on.
+    let (armed, gate) = (std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), Gate::default());
+    let (a, g) = (armed.clone(), gate.clone());
+    s.narrow_reads(move |p| {
+        if a.load(std::sync::atomic::Ordering::SeqCst) && read_by(p, "planck-stitch", "b.tif") {
+            g.wait();
+        }
+        true
+    });
     // A frame outside the read root, an empty one, and a panorama outside the write root are refused.
     let outside = d.0.join("outside.tif");
     let e = run(&mut s, "stitch.run", json!({ "paths": ["a.tif", outside], "path": "p.tif", "fov": 30.0 })).unwrap_err();
@@ -1414,8 +1449,10 @@ fn stitching_reads_its_frames_from_the_read_root_and_writes_to_the_write_root() 
     // which it ended (which did what it was asked).
     run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
     s.set_wait(std::time::Duration::ZERO);
-    let said = run(&mut s, "stitch.run", json!({ "paths": ["c.tif", "d.tif"], "path": "q.tif", "fov": 30.0 })).unwrap();
-    assert!(said.contains("still running"), "the premise: the stitching outlives the call: {said}");
+    armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let said = run(&mut s, "stitch.run", json!({ "paths": ["a.tif", "b.tif"], "path": "q.tif", "fov": 30.0 })).unwrap();
+    assert!(said.contains("still running"), "{said}");
+    gate.open();
     s.set_wait(std::time::Duration::from_secs(60));
     let said = run(&mut s, "view.unit", json!({ "unit": "k" })).unwrap();
     // Told as news of stitching started earlier (or, had it ended between the calls, as news since the last call).
@@ -1426,4 +1463,86 @@ fn stitching_reads_its_frames_from_the_read_root_and_writes_to_the_write_root() 
     let said = run(&mut same, "stitch.run", json!({ "paths": ["a.tif", "b.tif"], "path": "p.tif", "fov": 30.0 })).unwrap();
     assert!(said.contains("Stitched 2 of 2 frames into p.tif"), "{said}");
     assert_eq!(same.session().doc().unwrap().path.file_name().unwrap(), "p.tif");
+}
+
+/// A browse that finds no other file fails even when the panorama stitching from an earlier call opens meanwhile.
+#[test]
+fn a_browse_finding_nothing_fails_when_a_panorama_opens_meanwhile() {
+    let (d, _) = setup("stitch-browse");
+    let scene = fixture::Scene::new(5);
+    for (k, name) in ["in/a.tif", "in/b.tif"].iter().enumerate() {
+        let t = scene.frame(96, 72, 30.0, &fixture::ypr(18.0 * k as f64, 0.0, 0.0));
+        planck_thermogram::plain::write_tiff(&t, &d.0.join(name)).unwrap();
+    }
+    // One folder to read and write, so the panorama opens. The stitching waits at b.tif until the search's thread
+    // ends (its result sent).
+    struct OpensWhenDropped(Gate);
+    impl Drop for OpensWhenDropped {
+        fn drop(&mut self) {
+            self.0.open();
+        }
+    }
+    thread_local! {
+        static ON_EXIT: std::cell::RefCell<Option<OpensWhenDropped>> = const { std::cell::RefCell::new(None) };
+    }
+    let mut s = Server::new(Access::new(&d.0.join("in"), &d.0.join("in")).unwrap());
+    let gate = Gate::default();
+    let g = gate.clone();
+    s.narrow_reads(move |p| {
+        if read_by(p, "planck-stitch", "b.tif") {
+            g.wait();
+        }
+        if std::thread::current().name() == Some("browse") {
+            ON_EXIT.with(|e| {
+                e.borrow_mut().get_or_insert_with(|| OpensWhenDropped(g.clone()));
+            });
+        }
+        true
+    });
+    // The last in the folder (a.tif, b.tif, t.png): browsing on finds nothing.
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    s.set_wait(std::time::Duration::ZERO);
+    let said = run(&mut s, "stitch.run", json!({ "paths": ["a.tif", "b.tif"], "path": "p.tif", "fov": 30.0 })).unwrap();
+    assert!(said.contains("still running"), "{said}");
+    s.set_wait(std::time::Duration::from_secs(60));
+    let e = run(&mut s, "file.next", json!({})).unwrap_err();
+    assert!(e.contains("this browse opened nothing"), "{e}");
+    // Most often the panorama opened (the search's end taken in first); had both ended by one poll, it didn't, as
+    // the search was still to be taken in. Either way the browse failed.
+    assert!(e.contains("Stitched 2 of 2 frames into p.tif"), "{e}");
+}
+
+/// An open (read in the background) failing while stitching from an earlier call runs fails, whenever the stitching ends during the call: its
+/// news, told too, never takes the open's failure's place.
+#[test]
+fn an_open_failing_while_stitching_runs_fails() {
+    let (d, mut s) = setup("stitch-open");
+    let scene = fixture::Scene::new(5);
+    for (k, name) in ["in/a.tif", "in/b.tif"].iter().enumerate() {
+        let t = scene.frame(96, 72, 30.0, &fixture::ypr(18.0 * k as f64, 0.0, 0.0));
+        planck_thermogram::plain::write_tiff(&t, &d.0.join(name)).unwrap();
+    }
+    std::fs::write(d.0.join("in/broken.tif"), b"II*\0 and nothing a TIFF holds").unwrap();
+    // The stitching waits at b.tif until broken.tif is being opened.
+    let gate = Gate::default();
+    let g = gate.clone();
+    s.narrow_reads(move |p| {
+        if read_by(p, "planck-stitch", "b.tif") {
+            g.wait();
+        }
+        if read_by(p, "open", "broken.tif") {
+            g.open();
+        }
+        true
+    });
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    s.set_wait(std::time::Duration::ZERO);
+    let said = run(&mut s, "stitch.run", json!({ "paths": ["a.tif", "b.tif"], "path": "q.tif", "fov": 30.0 })).unwrap();
+    assert!(said.contains("still running"), "{said}");
+    s.set_wait(std::time::Duration::from_secs(60));
+    // Read in the background, from the folder (a.tif, b.tif, broken.tif, t.png).
+    let e = run(&mut s, "file.openAt", json!({ "index": 2 })).unwrap_err();
+    assert!(e.starts_with("file.openAt: broken.tif: "), "{e}");
+    assert!(e.contains("from stitching started earlier") && e.contains("Stitched 2 of 2 frames into q.tif"), "{e}");
+    assert!(!s.session().stitching());
 }

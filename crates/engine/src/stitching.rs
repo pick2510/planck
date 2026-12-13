@@ -186,6 +186,27 @@ impl Session {
         self.stitch_report.as_ref()
     }
 
+    /// The panorama just written to `path`, opened from the bytes written (not read back: a file put there since is
+    /// never taken for it), where the session may read.
+    fn open_written(&mut self, path: &Path, tiff: &[u8]) -> Result<(), planck_thermogram::Error> {
+        let files = folder::Files::Disk(self.read_guard.clone());
+        files.admit(path)?;
+        let t = Thermogram::from_bytes(tiff)?;
+        self.show_read(path, t, files, true);
+        Ok(())
+    }
+
+    /// Which opening ([`Session::generation`]) the last panorama stitched opened as: so a caller waiting for a file it
+    /// asked for can tell that one from the panorama.
+    pub fn stitch_opened(&self) -> Option<u64> {
+        self.stitch_opened
+    }
+
+    /// What the stitching that ended last said, not taken.
+    pub fn stitch_news(&self) -> Option<&str> {
+        self.stitch_news.as_deref()
+    }
+
     /// Finishes stitching that is done: writes the panorama and opens it (unless the open file has changes not
     /// saved, a project is open or another file was opened or is being opened since it started).
     pub(crate) fn poll_stitch(&mut self) {
@@ -220,10 +241,10 @@ impl Session {
                 ));
             }
             crate::analysis::write_replacing(&job.output, &s.tiff).map_err(|e| format!("{}: {e}", job.output.display()))?;
-            Ok(s.report)
+            Ok(s)
         });
         match done {
-            Ok(report) => {
+            Ok(Stitched { tiff, report }) => {
                 let summary = format!(
                     "Stitched {} of {} frames into {} ({} × {} px, {:.0}° × {:.0}°{})",
                     report.frames.len(),
@@ -250,8 +271,11 @@ impl Session {
                 };
                 self.status = match keep {
                     Some(why) => format!("{summary}; not opened, as {why}"),
-                    None => match self.open(&job.output, true) {
-                        Ok(_) => summary,
+                    None => match self.open_written(&job.output, &tiff) {
+                        Ok(()) => {
+                            self.stitch_opened = Some(self.generation());
+                            summary
+                        }
                         Err(e) => format!("error: {summary}, but it doesn't open: {e}"),
                     },
                 };

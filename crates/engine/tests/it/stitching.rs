@@ -208,14 +208,68 @@ fn a_frame_moved_over_an_existing_output_is_never_written_over() {
     let _cleanup = crate::Cleanup(dir.clone());
     let paths = frames(&dir);
     let out = dir.join("pano.tif");
-    std::fs::write(&out, b"an older panorama").unwrap();
+    // What was there: a file of the same size and time as the frame moved over it (where a file's identity doesn't
+    // follow a rename, Windows, only the frame being gone tells them apart).
+    let frame = std::fs::read(&paths[2]).unwrap();
+    std::fs::write(&out, &frame).unwrap();
+    let time = std::fs::metadata(&paths[2]).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(&out).unwrap().set_modified(time).unwrap();
+    let mut s = Session::default();
+    // Once the third frame is read (as the fourth is about to be), it is moved over the output.
+    let (moved_from, moved_to, last) = (paths[2].clone(), out.clone(), paths[3].clone());
+    let moved = std::sync::atomic::AtomicBool::new(false);
+    s.set_read_guard(Some(std::sync::Arc::new(move |p: &Path| {
+        if p.file_name() == last.file_name() && !moved.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            std::fs::rename(&moved_from, &moved_to).unwrap();
+        }
+        true
+    })));
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0})).unwrap();
+    settle(&mut s);
+    assert!(s.status.starts_with("error: ") && s.status.contains("frame2.tif is no longer there"), "{}", s.status);
+    assert_eq!(std::fs::read(&out).unwrap(), frame);
+}
+
+#[test]
+fn the_panorama_opened_is_the_one_written_not_a_file_put_there_after() {
+    let dir = temp_dir("stitch-replaced-after");
+    let _cleanup = crate::Cleanup(dir.clone());
+    let paths = frames(&dir);
+    let out = dir.join("pano.tif");
+    let mut s = Session::default();
+    // As the panorama written is opened, another thermogram is put in its place.
+    let (put, other) = (out.clone(), paths[0].clone());
+    let done = std::sync::atomic::AtomicBool::new(false);
+    s.set_read_guard(Some(std::sync::Arc::new(move |p: &Path| {
+        if p.file_name() == put.file_name() && !done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            std::fs::copy(&other, &put).unwrap();
+        }
+        true
+    })));
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0})).unwrap();
+    settle(&mut s);
+    assert!(s.status.starts_with("Stitched 4 of 4 frames into pano.tif"), "{}", s.status);
+    let report = s.stitch_report().unwrap();
+    let doc = s.doc().unwrap();
+    assert_eq!((doc.t.width(), doc.t.height()), (report.width, report.height));
+    assert!(planck_thermogram::stitch::is_panorama(&doc.t));
+    assert_eq!(s.stitch_opened(), Some(s.generation()));
+}
+
+#[test]
+fn a_panorama_exported_as_a_tiff_is_still_a_panorama() {
+    let dir = temp_dir("stitch-export");
+    let _cleanup = crate::Cleanup(dir.clone());
+    let paths = frames(&dir);
+    let out = dir.join("pano.tif");
     let mut s = Session::default();
     s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0})).unwrap();
-    // Before the stitching is taken in: the last frame is moved over the output. (Where a file's identity doesn't
-    // follow a rename and both had the same size and time, only the frame being gone tells it.)
-    let frame = std::fs::read(&paths[3]).unwrap();
-    std::fs::rename(&paths[3], &out).unwrap();
     settle(&mut s);
-    assert!(s.status.starts_with("error: "), "{}", s.status);
-    assert_eq!(std::fs::read(&out).unwrap(), frame);
+    let copy = dir.join("copy.tif");
+    s.export_temperatures(&copy, None).unwrap();
+    s.open(&copy, false).unwrap();
+    // Still known for one: no sizes measured on it.
+    assert!(planck_thermogram::stitch::is_panorama(&s.doc().unwrap().t));
+    let e = s.scale().unwrap().unwrap_err();
+    assert!(e.contains("panorama"), "{e}");
 }

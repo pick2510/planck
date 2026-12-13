@@ -204,16 +204,18 @@ fn decode_tiff(data: &[u8], uncertainty: bool) -> Result<Thermogram> {
         return Err(Error::Malformed(format!("TIFF has {} samples for {width}×{height} pixels", celsius.len())));
     }
     let mut t = Thermogram::new(width, height, celsius, SourceFormat::Tiff)?;
-    if let Some(record) = panorama {
-        read_panorama_record(&mut t, &record);
+    if let Some(record) = panorama
+        && read_panorama_record(&mut t, &record)
+    {
+        t.panorama_record = Some(record);
     }
     Ok(t)
 }
 
 /// What planck's panorama record ([`crate::stitch::Panorama::record`]) says, as a note (no field of view: its pixels
 /// are angles of an equirectangular grid, not a lens's). Text that isn't a whole record (two frames or more, as many
-/// as it says, and its span) is left alone: the TIFF is then an ordinary one.
-fn read_panorama_record(t: &mut Thermogram, record: &str) {
+/// as it says, and its span) is left alone: the TIFF is then an ordinary one. Whether it was a record.
+fn read_panorama_record(t: &mut Thermogram, record: &str) -> bool {
     let value = |key: &str| record.lines().find_map(|l| l.strip_prefix(key).map(str::trim));
     let frames: Vec<String> =
         record.lines().filter_map(|l| l.strip_prefix("frame: ")).map(|l| crate::stitch::decode_name(l.split('\t').next().unwrap_or(l))).collect();
@@ -226,7 +228,7 @@ fn read_panorama_record(t: &mut Thermogram, record: &str) {
         })
         .map(|(a, b)| format!(", spanning {a:.0}° × {b:.0}°"));
     let said = value("frames:").and_then(|v| v.parse::<usize>().ok());
-    let Some(span) = span.filter(|_| frames.len() >= 2 && said == Some(frames.len())) else { return };
+    let Some(span) = span.filter(|_| frames.len() >= 2 && said == Some(frames.len())) else { return false };
     let mut note = format!(
         "{} from {} frames ({}){span}: each pixel holds the temperature its nearest frame (by centre) measured, as that frame's camera computed it",
         crate::stitch::PANORAMA_NOTE,
@@ -237,6 +239,7 @@ fn read_panorama_record(t: &mut Thermogram, record: &str) {
         note.push_str(&format!("; left out: {}", left_out.join(", ")));
     }
     t.metadata.notes.push(note);
+    true
 }
 
 /// The bytes of a panorama: its temperatures as a 32-bit float TIFF (°C), with planck's panorama record
@@ -291,8 +294,12 @@ pub fn write_tiff(t: &Thermogram, path: &Path) -> Result<()> {
     std::fs::write(path, tiff_bytes(t)?).map_err(|e| write_err(path, e))
 }
 
-/// The bytes [`write_tiff`] writes.
+/// The bytes [`write_tiff`] writes. A panorama read from planck's TIFF keeps its record
+/// ([`Thermogram::panorama_record`]), so the TIFF is still known for one (not a camera's image, to be sized by).
 pub fn tiff_bytes(t: &Thermogram) -> Result<Vec<u8>> {
+    if let Some(record) = t.panorama_record() {
+        return panorama_tiff_bytes(t, record);
+    }
     let (w, h) = dims(t)?;
     let err = |e: tiff::TiffError| Error::Image(format!("cannot encode the temperatures: {e}"));
     let mut out = std::io::Cursor::new(Vec::new());
