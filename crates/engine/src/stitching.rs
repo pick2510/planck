@@ -187,13 +187,15 @@ impl Session {
     }
 
     /// The panorama just written to `path`, opened from the bytes written (not read back: a file put there since is
-    /// never taken for it), where the session may read.
-    fn open_written(&mut self, path: &Path, tiff: &[u8]) -> Result<(), planck_thermogram::Error> {
+    /// never taken for it), where the session may read. What opening it said after "Opened NAME": an analysis saved
+    /// there applied or refused, a climate from the sensor log, notes on uncertainties; "" for none.
+    fn open_written(&mut self, path: &Path, tiff: &[u8]) -> Result<String, planck_thermogram::Error> {
         let files = folder::Files::Disk(self.read_guard.clone());
         files.admit(path)?;
         let t = Thermogram::from_bytes(tiff)?;
-        self.show_read(path, t, files, true);
-        Ok(())
+        let msg = self.show_read(path, t, files, true);
+        let opened = self.doc().map(|d| format!("Opened {}", file_name(&d.path))).unwrap_or_default();
+        Ok(msg.strip_prefix(opened.as_str()).unwrap_or(&msg).to_owned())
     }
 
     /// Which opening ([`Session::generation`]) the last panorama stitched opened as: so a caller waiting for a file it
@@ -272,9 +274,9 @@ impl Session {
                 self.status = match keep {
                     Some(why) => format!("{summary}; not opened, as {why}"),
                     None => match self.open_written(&job.output, &tiff) {
-                        Ok(()) => {
+                        Ok(note) => {
                             self.stitch_opened = Some(self.generation());
-                            summary
+                            summary + &note
                         }
                         Err(e) => format!("error: {summary}, but it doesn't open: {e}"),
                     },

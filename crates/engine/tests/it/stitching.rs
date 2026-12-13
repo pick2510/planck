@@ -273,3 +273,33 @@ fn a_panorama_exported_as_a_tiff_is_still_a_panorama() {
     let e = s.scale().unwrap().unwrap_err();
     assert!(e.contains("panorama"), "{e}");
 }
+
+#[test]
+fn an_analysis_saved_for_another_image_where_the_panorama_goes_is_said_not_applied() {
+    let dir = temp_dir("stitch-sidecar");
+    let _cleanup = crate::Cleanup(dir.clone());
+    let paths = frames(&dir);
+    let out = dir.join("pano.tif");
+    // A frame's analysis put where the panorama's goes: for another image.
+    let mut s = Session::default();
+    s.open(&paths[0], false).unwrap();
+    s.run("analysis.save", &serde_json::Value::Null).unwrap();
+    let side = planck_engine::analysis::sidecar_path(&paths[0]);
+    std::fs::copy(&side, planck_engine::analysis::sidecar_path(&out)).unwrap();
+    std::fs::remove_file(&side).unwrap();
+    s.run("file.close", &serde_json::Value::Null).ok();
+
+    let mut s = Session::default();
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0})).unwrap();
+    settle(&mut s);
+    // Opened, and the status says the analysis there wasn't applied, not only that the stitching worked.
+    assert!(s.status.starts_with("Stitched 4 of 4 frames") && s.status.contains("pano.tif.planck.json not applied"), "{}", s.status);
+    assert_eq!(s.stitch_news(), Some(s.status.as_str()));
+
+    // The panorama's own analysis saved, and the same panorama stitched there again: applied, and said.
+    s.run("analysis.save", &json!({ "replace": true })).unwrap();
+    let mut s = Session::default();
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0})).unwrap();
+    settle(&mut s);
+    assert!(s.status.starts_with("Stitched 4 of 4 frames") && s.status.ends_with("; analysis from pano.tif.planck.json"), "{}", s.status);
+}
