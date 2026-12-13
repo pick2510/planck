@@ -1529,7 +1529,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "stitch.run",
         "Stitch panorama…",
-        "planck-cli › stitch (no control in the viewer yet)",
+        "Export › Panorama",
         "paths: [string] (2 to 64 thermograms shot from one standpoint, best in the order shot), path: string (the panorama, .tif or .tiff), fov?: number (the frames' horizontal field of view in degrees, when their files don't hold it), minOverlap?: number (the overlap frames must share to be joined, 0.02 to 0.9 of the smaller one; default 0.15)",
         &["paths", "path", "fov", "minOverlap"],
         need_no_stitch,
@@ -1542,9 +1542,7 @@ static COMMANDS: &[CommandSpec] = &[
             s.stitch(&paths(p, "paths")?, &path(p)?, opts)
         },
     ),
-    spec("stitch.stop", "Stop stitching", "planck-cli › stitch (no control in the viewer yet)", "", &[], need_stitch, |s, _| {
-        Ok(s.stop_stitch().unwrap_or_default())
-    }),
+    spec("stitch.stop", "Stop stitching", "Export › Panorama", "", &[], need_stitch, |s, _| Ok(s.stop_stitch().unwrap_or_default())),
 ];
 
 fn need_no_stitch(s: &Session) -> Option<&'static str> {

@@ -359,6 +359,10 @@ impl App {
             ui.close();
             self.export_dialog(Export::Measurements);
         }
+        if self.toggle(ui, Size::Small, "ui.stitch", Icon::Panorama, "Panorama…", self.stitch_window_open()) {
+            ui.close();
+            self.run_ui("ui.stitch", &Value::Null);
+        }
         ui.separator();
         if self.button(ui, Size::Small, "ui.quit", Icon::Quit, "Quit") {
             self.run_ui("ui.quit", &Value::Null);
@@ -773,6 +777,11 @@ map…",
         self.group(ui, "Measurements", |this, ui| {
             if this.button(ui, Size::Big, "export.measurements", Icon::ExportMeasurements, "Measure-\nments…") {
                 this.export_dialog(Export::Measurements);
+            }
+        });
+        self.group(ui, "Panorama", |this, ui| {
+            if this.toggle(ui, Size::Big, "ui.stitch", Icon::Panorama, "Panorama…", this.stitch_window_open()) {
+                this.run_ui("ui.stitch", &Value::Null);
             }
         });
         self.group(ui, "Report", |this, ui| {

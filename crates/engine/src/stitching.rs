@@ -90,6 +90,34 @@ fn check_frames(count: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// What the status says of a panorama stitched and written as `name`.
+fn summary(report: &Report, name: &str) -> String {
+    format!(
+        "Stitched {} of {} frames into {name} ({} × {} px, {:.0}° × {:.0}°{})",
+        report.frames.len(),
+        report.frames.len() + report.left_out.len(),
+        report.width,
+        report.height,
+        report.span_deg[0],
+        report.span_deg[1],
+        if report.left_out.is_empty() { String::new() } else { format!("; left out: {}", report.left_out.len()) }
+    )
+}
+
+/// The name a panorama of frames given (in a browser, where the frames are names) gets: the first frame's, with
+/// `-panorama.tif` for its extension, numbered where one of `taken` has it (any case).
+fn panorama_name(first: &Path, taken: &[PathBuf]) -> PathBuf {
+    let stem = first.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let is_taken = |name: &str| taken.iter().any(|t| t.to_string_lossy().eq_ignore_ascii_case(name));
+    let mut name = format!("{stem}-panorama.tif");
+    let mut n = 2;
+    while is_taken(&name) && n < usize::MAX {
+        name = format!("{stem}-panorama ({n}).tif");
+        n += 1;
+    }
+    PathBuf::from(name)
+}
+
 impl Session {
     /// Starts stitching the thermograms at `paths`, shot from one standpoint and best given in the order they were
     /// shot, into a panorama written to `output` (a .tif or .tiff, never over a thermogram, a saved analysis or one
@@ -148,6 +176,9 @@ impl Session {
         self.stitch = Some(Job { cancel, rx, output: output.to_path_buf(), output_was, frames, generation: self.generation() });
         self.stitch_worker = Some(worker);
         self.stitch_report = None;
+        // What an earlier stitching said is not what this one says (stopped, it says nothing).
+        self.stitch_news = None;
+        self.stitches_begun += 1;
         Ok(format!("Stitching {count} frames…"))
     }
 
@@ -161,6 +192,102 @@ impl Session {
             read.push((name.clone(), take_in(t, &mut pixels)?));
         }
         stitch_read(&read, &opts, &AtomicBool::new(false))
+    }
+
+    /// In a browser: stitches `paths`, frames among the files given together ([`Session::open_files`]), at once (the
+    /// page waits; stitching on disk runs in the background, [`Session::stitch`]). The panorama is added to the
+    /// files given, named after the first frame (`NAME-panorama.tif`), and opened in place of the open file unless
+    /// that has changes not saved (the status says what was done, as [`Session::stitch`]'s does). Its name and TIFF
+    /// (the bytes [`Session::stitch`] writes), for the page to download. As on the desktop, the report of an earlier
+    /// panorama goes as this one starts, and a failure is the stitching's news.
+    pub fn stitch_given(&mut self, paths: &[PathBuf], opts: Options) -> Result<(String, Vec<u8>), String> {
+        let folder::Files::Memory(list, given) = &self.files else {
+            return Err("stitching files on disk runs in the background (stitch.run)".to_owned());
+        };
+        let (list, given) = (Arc::clone(list), Arc::clone(given));
+        self.stitch_report = None;
+        self.stitch_news = None;
+        self.stitches_begun += 1;
+        let stitched = self.stitch_listed(&list, paths, opts);
+        let Stitched { tiff, report } = match stitched {
+            Ok(s) => s,
+            Err(e) => {
+                self.stitch_news = Some(format!("error: {e}"));
+                return Err(e);
+            }
+        };
+        let first = paths.first().map(PathBuf::as_path).unwrap_or(Path::new("frames"));
+        let taken: Vec<PathBuf> = list.iter().map(|(p, _)| p.clone()).collect();
+        let name = panorama_name(first, &taken);
+        let summary = summary(&report, &file_name(&name));
+        self.stitch_report = Some(report);
+        // Added to the files given whether it opens or not, as on the desktop it is in the folder.
+        let mut files: Vec<(PathBuf, Arc<Vec<u8>>)> = list.iter().cloned().collect();
+        files.push((name.clone(), Arc::new(tiff.clone())));
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let folder: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
+        self.files = folder::Files::Memory(Arc::new(files), given);
+        self.status = match self.keeps_open_file() {
+            Some(why) => {
+                self.list_given(folder);
+                format!("{summary}; not opened, as {why}")
+            }
+            None => match Thermogram::from_bytes(&tiff) {
+                Ok(t) => {
+                    let msg = self.install(name.clone(), t, folder);
+                    let opened = format!("Opened {}", file_name(&name));
+                    self.stitch_opened = Some(self.generation());
+                    summary + msg.strip_prefix(opened.as_str()).unwrap_or(&msg)
+                }
+                Err(e) => {
+                    self.list_given(folder);
+                    format!("error: {summary}, but it doesn't open: {e}")
+                }
+            },
+        };
+        self.stitch_news = Some(self.status.clone());
+        Ok((file_name(&name), tiff))
+    }
+
+    /// The files given, with a panorama added, listed without opening it: a search or a choice waiting to be read
+    /// ends (as opening a file ends it), else it would bring back the listing it began with, without the panorama.
+    fn list_given(&mut self, folder: Vec<PathBuf>) {
+        if let Some(search) = self.search.take() {
+            search.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.next_open = None;
+        self.folder = folder;
+        self.thumbs.set_files(&self.files, &self.folder);
+    }
+
+    /// The frames `paths`, each once among `list` (the files given), read and stitched.
+    fn stitch_listed(&self, list: &[(PathBuf, Arc<Vec<u8>>)], paths: &[PathBuf], opts: Options) -> Result<Stitched, String> {
+        check_frames(paths.len())?;
+        let mut frames = Vec::with_capacity(paths.len());
+        let mut pixels = 0usize;
+        for (i, p) in paths.iter().enumerate() {
+            if !list.iter().any(|(q, _)| q == p) {
+                return Err(format!("{} is not among the files given", p.display()));
+            }
+            if paths.iter().take(i).any(|q| q == p) {
+                return Err(format!("{} is given twice", p.display()));
+            }
+            let t = self.files.open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            frames.push((file_name(p), take_in(t, &mut pixels)?));
+        }
+        stitch_read(&frames, &opts, &AtomicBool::new(false))
+    }
+
+    /// Why a panorama done doesn't open in place of the open file, if it doesn't: that would lose work (its changes
+    /// not saved, or a project, which opening another file closes).
+    fn keeps_open_file(&self) -> Option<&'static str> {
+        if self.unsaved() {
+            Some("the open file has changes not saved")
+        } else if self.project().is_some() {
+            Some("a project is open")
+        } else {
+            None
+        }
     }
 
     /// Whether a panorama is being stitched.
@@ -202,6 +329,12 @@ impl Session {
     /// asked for can tell that one from the panorama.
     pub fn stitch_opened(&self) -> Option<u64> {
         self.stitch_opened
+    }
+
+    /// How many stitchings have begun here (started in the background or run at once): so a caller can tell what it
+    /// showed of an earlier one from what a later one did.
+    pub fn stitches_begun(&self) -> u64 {
+        self.stitches_begun
     }
 
     /// What the stitching that ended last said, not taken.
@@ -254,30 +387,13 @@ impl Session {
         });
         match done {
             Ok(Stitched { tiff, report }) => {
-                let summary = format!(
-                    "Stitched {} of {} frames into {} ({} × {} px, {:.0}° × {:.0}°{})",
-                    report.frames.len(),
-                    report.frames.len() + report.left_out.len(),
-                    file_name(&job.output),
-                    report.width,
-                    report.height,
-                    report.span_deg[0],
-                    report.span_deg[1],
-                    if report.left_out.is_empty() { String::new() } else { format!("; left out: {}", report.left_out.len()) }
-                );
+                let summary = summary(&report, &file_name(&job.output));
                 self.stitch_report = Some(report);
-                // Opened in place of the open file, unless that would lose work: its changes not saved, or a
-                // project (which opening another file closes).
-                let keep = if self.unsaved() {
-                    Some("the open file has changes not saved")
-                } else if self.project().is_some() {
-                    Some("a project is open")
-                } else if self.searching().is_some() || self.next_open.is_some() || (self.generation() != job.generation && self.doc().is_some()) {
+                let keep = self.keeps_open_file().or_else(|| {
                     // A file asked for meanwhile (opened, being opened, or browsed to) is what was asked for last.
-                    Some("another file was opened meanwhile")
-                } else {
-                    None
-                };
+                    (self.searching().is_some() || self.next_open.is_some() || (self.generation() != job.generation && self.doc().is_some()))
+                        .then_some("another file was opened meanwhile")
+                });
                 self.status = match keep {
                     Some(why) => format!("{summary}; not opened, as {why}"),
                     None => match self.open_written(&job.output, &tiff) {
