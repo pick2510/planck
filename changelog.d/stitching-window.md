@@ -8,3 +8,5 @@
   `planck-cli › stitch`; the window's own command is `ui.stitch`.
 - Changes a default: a stitching begun clears what the one before said (`Session::stitch_news`), so a stitching
   stopped no longer shows an earlier one's error; `Session::stitches_begun` counts the stitchings begun.
+- Stitch… never writes the panorama over a file the save dialog didn't ask about: a name given without an
+  extension gets `.tif`, and is refused when a file of that name exists already.

@@ -41,6 +41,20 @@ impl StitchWindow {
     }
 }
 
+/// Where the panorama goes, from the name the save dialog gave: `.tif` added to a name without an extension, but
+/// never over a file of that name, which the dialog didn't ask about (it asked about the name given).
+#[cfg(not(target_arch = "wasm32"))]
+fn panorama_path(mut chosen: PathBuf) -> Result<PathBuf, String> {
+    if chosen.extension().is_some() {
+        return Ok(chosen);
+    }
+    chosen.set_extension("tif");
+    if chosen.exists() {
+        return Err(format!("{} exists already: pick it in the dialog to replace it, or give another name", chosen.display()));
+    }
+    Ok(chosen)
+}
+
 /// Why the frames picked can't be stitched, if they can't (as the engine would refuse them).
 fn frames_reason(count: usize) -> Option<String> {
     if count < 2 {
@@ -169,9 +183,12 @@ impl App {
             self.run("stitch.stop", &Value::Null);
         }
         if go {
-            let refused = self.stitch_frames(&frames, opts).map(|e| (e, self.session.stitches_begun()));
-            if let Some(w) = self.stitch_window.as_mut() {
-                w.refused = refused;
+            // A refusal is shown until a stitching begins (above): the save dialog cancelled keeps one shown.
+            if let Some(e) = self.stitch_frames(&frames, opts) {
+                let begun = self.session.stitches_begun();
+                if let Some(w) = self.stitch_window.as_mut() {
+                    w.refused = Some((e, begun));
+                }
             }
         }
     }
@@ -231,11 +248,7 @@ impl App {
         if let Some(dir) = first.parent() {
             dialog = dialog.set_directory(dir);
         }
-        let mut out = dialog.save_file()?;
-        if out.extension().is_none() {
-            out.set_extension("tif");
-        }
-        let refused = match self.session.stitch(frames, &out, opts) {
+        let refused = match panorama_path(dialog.save_file()?).and_then(|out| self.session.stitch(frames, &out, opts)) {
             Ok(m) => {
                 self.session.status = m;
                 None
@@ -263,5 +276,20 @@ mod tests {
         let w = StitchWindow::default();
         assert_eq!(w.options().fov_deg, None);
         assert!((w.options().min_overlap - stitch::DEFAULT_MIN_OVERLAP).abs() < 1e-6);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn tif_added_to_a_name_without_extension_never_goes_over_a_file_not_asked_about() {
+        let dir = std::env::temp_dir().join(format!("planck-panorama-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A name with an extension is what the dialog asked about.
+        assert_eq!(panorama_path(dir.join("a.tiff")).unwrap(), dir.join("a.tiff"));
+        assert_eq!(panorama_path(dir.join("pano")).unwrap(), dir.join("pano.tif"));
+        std::fs::write(dir.join("pano.tif"), b"kept").unwrap();
+        let e = panorama_path(dir.join("pano")).unwrap_err();
+        assert!(e.contains("exists already"), "{e}");
+        assert_eq!(std::fs::read(dir.join("pano.tif")).unwrap(), b"kept");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
