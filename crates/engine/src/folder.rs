@@ -79,13 +79,21 @@ impl Files {
         }
     }
 
-    pub(crate) fn open(&self, path: &Path) -> planck_thermogram::Result<Thermogram> {
+    /// A file on disk outside what the guard admits, refused: an access refusal, not a format problem ("cannot read
+    /// x.png: outside the folders …").
+    pub(crate) fn admit(&self, path: &Path) -> planck_thermogram::Result<()> {
         match self {
-            // An access refusal, not a format problem: "cannot read x.png: outside the folders …".
             Files::Disk(guard) if !admitted(guard, path) => Err(planck_thermogram::Error::Io {
                 path: crate::file_name(path),
                 source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, OUTSIDE),
             }),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn open(&self, path: &Path) -> planck_thermogram::Result<Thermogram> {
+        self.admit(path)?;
+        match self {
             Files::Disk(_) => Thermogram::open(path),
             Files::Memory(files, _) => match Self::given(files, path) {
                 // The limit a file on disk has.

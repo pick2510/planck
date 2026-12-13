@@ -18,7 +18,7 @@ pub(crate) const SETTLE: Duration = Duration::from_secs(10);
 /// The least time left for which a paused folder search is taken up again within a call.
 const MIN_STEP: Duration = Duration::from_millis(200);
 
-const NAMES: &[&str] = &["list_commands", "run_command", "inspect", "temperature_at", "profile", "histogram", "view", "report"];
+const NAMES: &[&str] = &["list_commands", "run_command", "inspect", "temperature_at", "profile", "histogram", "view", "report", "stitch_report"];
 
 pub(crate) fn exists(name: &str) -> bool {
     NAMES.contains(&name)
@@ -91,6 +91,13 @@ pub(crate) fn list() -> Value {
             "annotations": read_only,
         },
         {
+            "name": "stitch_report",
+            "title": "What stitching found",
+            "description": "The last panorama stitched in this session (run_command stitch.run): its size and span in degrees, each frame placed (name, yaw to the right from the first column, pitch up, roll, field of view, degrees), the frames left out, and each pair of frames matched (score, overlap, runner_up and lead, whether accepted, residual_deg after placing, and how much their temperatures disagree where they overlap: median_k, p95_k, max_k), with the notes. docs/stitching.md.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": read_only,
+        },
+        {
             "name": "view",
             "title": "Look at the picture",
             "description": "The picture as the viewer composes it with the current view mode, palette, range, edges and alignment, as an image.",
@@ -124,7 +131,7 @@ pub(crate) fn call(server: &mut Server, name: &str, args: &Map<String, Value>) -
         return Err(format!("unknown tool {name:?}"));
     }
     // Kept on the server until the reply is built, so a panic in the tool still passes it on (lib.rs).
-    server.pending = take_in(&mut server.session).into_iter().collect();
+    server.pending = take_in(&mut server.session);
     let mut content = match name {
         "list_commands" => list_commands(&server.session, args),
         "run_command" => run_command(server, args),
@@ -132,13 +139,18 @@ pub(crate) fn call(server: &mut Server, name: &str, args: &Map<String, Value>) -
         "temperature_at" => temperature_at(&server.session, args),
         "profile" => profile(&server.session, args),
         "histogram" => histogram(&server.session, args),
+        "stitch_report" => match server.session.stitch_report() {
+            Some(r) => Ok(vec![text(&serde_json::to_string_pretty(r).map_err(|e| e.to_string())?)]),
+            None if server.session.stitching() => Err("a panorama is still being stitched (run_command stitch.stop stops it)".to_owned()),
+            None => Err("no panorama has been stitched in this session: run_command stitch.run first".to_owned()),
+        },
         "view" => {
             // The wait comes first, and what it brought (a file opened) is news told before the picture, which shows
             // that file; work still running then is said after it.
             // Its arguments are checked before the wait, so a wrong one is refused at once.
             let running = view_format(args).is_ok() && doc(&server.session).is_ok() && settle(&mut server.session, Instant::now() + server.wait);
-            let during = std::mem::take(&mut server.session.status);
-            server.pending.extend((!during.is_empty()).then(|| said("from background work started earlier", &during)));
+            let during = taken(&mut server.session);
+            server.pending.extend(during.iter().map(|t| said("from background work started earlier", t)));
             view(&mut server.session, args).map(|mut c| {
                 if running {
                     c.push(text("background work is still running; the picture shows what is open now"));
@@ -193,10 +205,17 @@ pub(crate) fn closing_notes(server: &mut Server, whose: &str) -> Vec<String> {
 
 /// Collects work that finished since the last call (installing a file it opened, so what follows acts on the file
 /// shown) and takes what it left in the status, to be passed on once, as it is.
-fn take_in(s: &mut Session) -> Option<String> {
+fn take_in(s: &mut Session) -> Vec<String> {
     s.poll();
+    taken(s).iter().map(|t| said("from background work since the last call, taken in before this call ran", t)).collect()
+}
+
+/// What background work left in the status, taken, and what stitching that ended said when a read or search ending
+/// with it said something else last (both are told; neither is passed on again).
+fn taken(s: &mut Session) -> Vec<String> {
     let status = std::mem::take(&mut s.status);
-    (!status.is_empty()).then(|| said("from background work since the last call, taken in before this call ran", &status))
+    let news = s.take_stitch_news().filter(|n| *n != status);
+    (!status.is_empty()).then_some(status).into_iter().chain(news).collect()
 }
 
 /// What background work said, labelled: a failure as one ("…: failed: x"), so it reads as the docs say.
@@ -285,6 +304,24 @@ fn admit(server: &Server, id: &str, mut params: Map<String, Value>) -> Result<Ma
     let kind = match crate::access::files(id) {
         Some(Files::Read) => Kind::Read,
         Some(Files::Write) => Kind::Write,
+        Some(Files::Stitch) => {
+            // Each frame read, and the panorama written, within the roots; anything but a list of strings left to the
+            // command, which refuses it.
+            if let Some(Value::Array(list)) = params.get("paths") {
+                let mut resolved = Vec::with_capacity(list.len());
+                for v in list {
+                    match v {
+                        Value::String(p) if !p.is_empty() => {
+                            let r = server.access.check(&PathBuf::from(p), Kind::Read)?;
+                            resolved.push(Value::String(r.to_str().ok_or_else(|| format!("{} is not valid UTF-8", r.display()))?.to_owned()));
+                        }
+                        other => resolved.push(other.clone()),
+                    }
+                }
+                params.insert("paths".into(), Value::Array(resolved));
+            }
+            Kind::Write
+        }
         Some(Files::SaveAnalysis) => {
             if params.get("path").is_none_or(Value::is_null) {
                 // Beside the open thermogram: that folder must be in the write root too.
@@ -321,10 +358,10 @@ fn admit(server: &Server, id: &str, mut params: Map<String, Value>) -> Result<Ma
     Ok(params)
 }
 
-/// Whether work a command waits for is running: a folder search (or an open) or the parallax fit. Thumbnails, which
+/// Whether work a command waits for is running: a folder search (or an open), stitching or the parallax fit. Thumbnails, which
 /// `Session::poll` also reports, are not waited for (the MCP server asks for none, but a session may hold some).
 fn busy(s: &Session) -> bool {
-    s.searching().is_some() || matches!(s.fit_status(), planck_engine::FitStatus::Running)
+    s.searching().is_some() || s.stitching() || matches!(s.fit_status(), planck_engine::FitStatus::Running)
 }
 
 /// That work done, or `deadline` passed: whether it is still running.
@@ -338,16 +375,27 @@ fn settle_search(s: &mut Session, deadline: Instant) -> bool {
 }
 
 fn settle_on(s: &mut Session, deadline: Instant, busy: fn(&Session) -> bool) -> bool {
-    loop {
+    // What the session says while stitching runs (an open failing, a search ending) is held: stitching that ends in
+    // a later poll would write over it, its own news kept apart (`take_stitch_news`). An error is held first.
+    let mut held = String::new();
+    let running = loop {
+        if s.stitching() && !s.status.is_empty() && (held.is_empty() || s.status.starts_with("error: ")) {
+            held = std::mem::take(&mut s.status);
+        }
         s.poll();
         if !busy(s) {
-            return false;
+            break false;
         }
         if Instant::now() >= deadline {
-            return true;
+            break true;
         }
         std::thread::sleep(Duration::from_millis(5));
+    };
+    // Back, unless something said since is not the stitching's (and so the later word).
+    if !held.is_empty() && (s.status.is_empty() || s.stitch_news() == Some(s.status.as_str()) || held.starts_with("error: ")) {
+        s.status = held;
     }
+    running
 }
 
 fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Value>, String> {
@@ -376,6 +424,11 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     let before = s.searching();
     let opens = matches!(id, "file.open" | "file.openAt");
     let generation = s.generation();
+    // Stitching running before the command is earlier work too: what it says when it ends is its own news (its
+    // panorama written, or not), never this command's result. (News of stitching that ended before was told by
+    // `call`.)
+    s.take_stitch_news();
+    let stitching_before = s.stitching();
     let result = s.run(id, &Value::Object(params));
     // A file still being read and dropped by this command, seen once it has run: said, as the open file doesn't
     // change to tell it (a browse goes from the file shown, file.openAt of the file shown keeps it). file.stopSearch
@@ -410,7 +463,7 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     if let Some(delta) = delta {
         // As `planck-cli run`: a folder search that paused at its limit goes on, as pressing again would. The
         // search's own state decides (not other work, such as the fit, which may still run).
-        while s.searching().is_none() && s.generation() == generation && s.search_paused(delta) && !s.status.starts_with("error: ") {
+        while s.searching().is_none() && !browsed(s, generation) && s.search_paused(delta) && !s.status.starts_with("error: ") {
             // A search is started only with time left to wait for some of it.
             if Instant::now() + MIN_STEP >= deadline {
                 paused = true;
@@ -427,13 +480,42 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     // What the session said, taken (so the next call doesn't pass it on again).
     let mut status = std::mem::take(&mut s.status);
     let mut notes: Vec<String> = dropped.into_iter().collect();
+    // What stitching that ended during the call said: an earlier call's news, or (stitching this command started,
+    // `stitch.run`) this command's own result, kept apart from what an earlier search said.
+    let own_stitch = match s.take_stitch_news() {
+        Some(news) => {
+            if status == news {
+                status.clear();
+            }
+            if stitching_before {
+                notes.push(said("from stitching started earlier", &news));
+                None
+            } else {
+                Some(news)
+            }
+        }
+        None => None,
+    };
     if earlier_running && !status.is_empty() {
         // The command ran (`run` returned); this is the earlier work's news, told as such.
         notes.push(said("from background work started earlier", &status));
         status.clear();
     }
     if running {
-        notes.push("background work is still running; it goes on between calls (run_command file.stopSearch stops a search)".to_owned());
+        notes.push(
+            "background work is still running; it goes on between calls (run_command file.stopSearch stops a search, stitch.stop stitching)"
+                .to_owned(),
+        );
+    }
+    if let Some(own) = own_stitch {
+        // An error comes first, whichever said it (the reply fails on it).
+        status = if status.is_empty() {
+            own
+        } else if status.starts_with("error: ") {
+            format!("{status}\n{own}")
+        } else {
+            format!("{own}\n{status}")
+        };
     }
     let reply = |first: String, notes: Vec<String>| [first].into_iter().chain(notes).collect::<Vec<_>>().join("\n");
     if let Some(e) = status.strip_prefix("error: ") {
@@ -441,7 +523,7 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     }
     // Browsing that hasn't opened another file fails, as in `planck-cli run`: what the agent does next would act on
     // the file it meant to leave. It says whether the search ended, paused or still runs.
-    if delta.is_some() && s.generation() == generation {
+    if delta.is_some() && !browsed(s, generation) {
         let why = if s.searching().is_some() {
             "the search is still running and has opened nothing yet (file.stopSearch stops it)".to_owned()
         } else if paused {
@@ -469,6 +551,12 @@ fn run_command(server: &mut Server, args: &Map<String, Value>) -> Result<Vec<Val
     Ok(vec![text(&reply(message, notes))])
 }
 
+/// Whether another file opened since `generation`, and not as the panorama stitching opened (in place of a browse
+/// that found nothing).
+fn browsed(s: &Session, generation: u64) -> bool {
+    s.generation() != generation && s.stitch_opened() != Some(s.generation())
+}
+
 /// A command's failure before its wait ended, with what the session said meanwhile and the note of a dropped open:
 /// taken, so the next call doesn't pass it on again.
 fn failed(s: &mut Session, first: &str, dropped: Option<String>) -> String {
@@ -476,8 +564,9 @@ fn failed(s: &mut Session, first: &str, dropped: Option<String>) -> String {
     // Not repeated when it is the failure `first` already gives (`id: error`).
     let said = left.strip_prefix("error: ").unwrap_or(&left);
     let left = (!left.is_empty() && !(!said.is_empty() && first.ends_with(&format!(": {said}")))).then(|| format!("planck also said: {left}"));
-    let running =
-        busy(s).then(|| "background work is still running; it goes on between calls (run_command file.stopSearch stops a search)".to_owned());
+    let running = busy(s).then(|| {
+        "background work is still running; it goes on between calls (run_command file.stopSearch stops a search, stitch.stop stitching)".to_owned()
+    });
     [first.to_owned()].into_iter().chain(left).chain(dropped).chain(running).collect::<Vec<_>>().join("\n")
 }
 

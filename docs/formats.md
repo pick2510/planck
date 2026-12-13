@@ -333,6 +333,10 @@ only the dataset's lens was checked. The parallax correction refines the placeme
     temperatures". Its CSV form is plain text as the temperatures' above. planck 0.3 and earlier know only the other
     two markers: they would read an fRsi map as temperatures.
 
+- **planck's panoramas** (`docs/stitching.md`) are temperatures, as above, with an ImageDescription that starts
+  "planck panorama" and lists the frames they were stitched from and where each was placed. planck opens them as
+  thermograms and makes that list a note; they have no field of view (their pixels are angles, not a lens's).
+
 These are planck's own conventions, documented here so other tools can read the files.
 
 ## Emissivity image

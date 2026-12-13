@@ -22,6 +22,7 @@ pub mod report;
 pub mod sensors;
 pub mod size;
 pub mod stats;
+pub mod stitching;
 pub mod thresholds;
 pub mod thumbs;
 
@@ -471,6 +472,16 @@ pub struct Session {
     /// A file chosen from the folder while another was still being read: opened when that read ends.
     /// A file chosen while another is read, with the analysis shown when it was chosen.
     next_open: Option<(PathBuf, Option<analysis::Seen>)>,
+    /// A panorama being stitched ([`Session::stitch`]).
+    stitch: Option<stitching::Job>,
+    /// What the last panorama stitched found.
+    stitch_report: Option<planck_thermogram::stitch::Report>,
+    /// What the stitching that ended last said, until taken ([`Session::take_stitch_news`]).
+    stitch_news: Option<String>,
+    /// Which opening the last panorama stitched opened as ([`Session::stitch_opened`]).
+    stitch_opened: Option<u64>,
+    /// Held by the last stitching worker while it runs (stopped or not): one worker at a time.
+    stitch_worker: Option<Arc<()>>,
     /// Reads started by [`Session::open_at`] (for tests).
     #[cfg(test)]
     reads: usize,
@@ -524,6 +535,11 @@ impl Session {
             project_refused: None,
             read_guard: None,
             next_open: None,
+            stitch: None,
+            stitch_report: None,
+            stitch_news: None,
+            stitch_opened: None,
+            stitch_worker: None,
             #[cfg(test)]
             reads: 0,
             view: View { edges: view.edges.clamp(0.0, 1.0), colours: clamp_colours(view.colours), ..view },
@@ -756,13 +772,19 @@ impl Session {
     pub fn open(&mut self, path: &Path, list_folder: bool) -> Result<String, planck_thermogram::Error> {
         let files = folder::Files::Disk(self.read_guard.clone());
         let t = files.open(path)?;
+        Ok(self.show_read(path, t, files, list_folder))
+    }
+
+    /// Shows `t`, read already from `path` on disk (its bytes, or the bytes written there, [`Session::poll_stitch`])
+    /// through `files`.
+    pub(crate) fn show_read(&mut self, path: &Path, t: Thermogram, files: folder::Files, list_folder: bool) -> String {
         // Absolute, so the folder listing and the open file compare equal (after reading: errors name the path as
         // given).
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let folder = if list_folder { folder::list_or_self(&path) } else { vec![path.clone()] };
         let folder = folder.into_iter().filter(|p| *p == path || folder::admitted(&self.read_guard, p)).collect();
         self.files = files;
-        Ok(self.install(path, t, folder))
+        self.install(path, t, folder)
     }
 
     /// Opens files given as bytes with their names (a browser's picked or dropped files): the first by name that
@@ -1058,6 +1080,10 @@ impl Session {
     /// Collects finished background work and starts the parallax fit when what is shown needs it. Returns whether
     /// work is still running (poll again soon).
     pub fn poll(&mut self) -> bool {
+        // Stitching first: what a read or search ending in the same poll says (an open that failed, say) is said last,
+        // not replaced by the stitching's summary (kept as its news too); and a read still pending then keeps the
+        // panorama from replacing the file it opens.
+        self.poll_stitch();
         self.poll_search();
         // A choice that waited for an older read: started once that read has ended (its result is dropped).
         if self.opening.load(Ordering::Relaxed) == 0
@@ -1068,7 +1094,11 @@ impl Session {
         }
         self.poll_fit();
         let thumbs = self.thumbs.poll();
-        thumbs || self.search.is_some() || self.next_open.is_some() || matches!(self.doc.as_ref().map(|d| &d.fit), Some(FitJob::Running { .. }))
+        thumbs
+            || self.search.is_some()
+            || self.next_open.is_some()
+            || self.stitch.is_some()
+            || matches!(self.doc.as_ref().map(|d| &d.fit), Some(FitJob::Running { .. }))
     }
 
     fn poll_search(&mut self) {

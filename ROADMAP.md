@@ -250,7 +250,12 @@ individual thermograms.
 
 ### Advanced spatial analysis
 
-- [ ] Radiometric panorama stitching
+- [x] Radiometric panorama stitching: frames from one standpoint, any camera, each pixel as its nearest frame
+  measured it (`docs/stitching.md`). Follow-ups:
+  - [ ] the viewer's window for it (pick a burst, field of view, Stitch, Stop)
+  - [ ] lens distortion corrected, per camera where it is known
+  - [ ] the field of view refined from a closed loop, for files that don't record it
+  - [ ] the seams shown, and each pixel's frame (`inspect`, the viewer)
 - [ ] Radiometric image mosaics
 - [ ] Interactive 3D temperature surface visualisation
 - [ ] Spatial temperature gradient maps

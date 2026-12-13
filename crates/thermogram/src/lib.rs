@@ -35,6 +35,7 @@ pub mod radiometry;
 pub mod region;
 pub mod sensors;
 pub mod size;
+pub mod stitch;
 pub mod testo;
 pub mod testo881;
 pub mod threshold;
@@ -161,6 +162,9 @@ pub struct Thermogram {
     pub format: SourceFormat,
     /// The SHA-256 of the file's bytes as read ([`Thermogram::from_bytes`]); `None` when built otherwise.
     source_sha256: Option<[u8; 32]>,
+    /// planck's panorama record, for a panorama read from its TIFF ([`crate::stitch::is_panorama`]): kept so a TIFF
+    /// written of its temperatures keeps it too (its pixels are angles, not a camera's).
+    pub(crate) panorama_record: Option<String>,
 }
 
 /// Minimum, maximum and mean of the valid temperatures.
@@ -190,6 +194,7 @@ impl Thermogram {
             measurements: Vec::new(),
             format,
             source_sha256: None,
+            panorama_record: None,
         })
     }
 
@@ -348,6 +353,12 @@ impl Thermogram {
         self.source_sha256.map(|d| d.iter().map(|b| format!("{b:02x}")).collect())
     }
 
+    /// planck's panorama record, for a panorama read from its TIFF: what a TIFF of its temperatures keeps
+    /// ([`plain::tiff_bytes`]).
+    pub fn panorama_record(&self) -> Option<&str> {
+        self.panorama_record.as_deref()
+    }
+
     /// Reads a thermogram from the bytes of a file.
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
         use sha2::Digest;
@@ -394,6 +405,30 @@ pub(crate) fn checked_pixels(width: usize, height: usize) -> Result<usize> {
         return Err(Error::Unsupported(format!("image of {width}×{height} pixels is too large")));
     }
     Ok(n)
+}
+
+/// What identifies a file whatever its path: its device and inode on Unix (so a file renamed keeps it), its
+/// canonical path elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileId {
+    #[cfg(unix)]
+    id: (u64, u64),
+    #[cfg(not(unix))]
+    id: std::path::PathBuf,
+}
+
+/// The identity of the file at `path`, if there is one.
+pub fn file_id(path: &Path) -> Option<FileId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path).ok()?;
+        Some(FileId { id: (m.dev(), m.ino()) })
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::canonicalize(path).ok().map(|id| FileId { id })
+    }
 }
 
 /// Whether two paths name the same existing file, also through symbolic and (on Unix) hard links.

@@ -219,6 +219,7 @@ pub fn files(id: &str) -> Option<Files> {
         | "export.report"
         | "report.saveTemplate" => Some(Files::Write),
         "analysis.save" => Some(Files::SaveAnalysis),
+        "stitch.run" => Some(Files::Stitch),
         // A project names the files it lists and reads and writes them later, beyond what the roots check here.
         "project.new" | "project.open" | "project.add" | "project.remove" | "project.close" => Some(Files::NotOffered),
         _ => None,
@@ -234,6 +235,8 @@ pub enum Files {
     Write,
     /// Writes at its `path`, or without one beside the open thermogram.
     SaveAnalysis,
+    /// Reads the files at its `paths` and writes the one at its `path`.
+    Stitch,
     /// Not offered over MCP: refused whatever its parameters.
     NotOffered,
 }

@@ -35,6 +35,8 @@ the folder strip](docs/images/main.png)
   as PDF, PNG or JPEG ([report](docs/report.md)).
 - **Saved analyses and projects:** measurements, parameters and colour scale kept in a sidecar beside the thermogram,
   or several thermograms' in one project ([analysis](docs/analysis.md)).
+- **Panoramas:** frames shot from one standpoint joined into one image of temperatures, each pixel as the nearest
+  frame measured it, with any camera ([panoramas](docs/stitching.md)).
 - **Export:** the view as an image, the temperatures as TIFF, 16-bit PNG or CSV, statistics as CSV or JSON, maps of
   uncertainty, surface humidity and fRsi.
 - **Scripts and agents:** `planck-cli` runs every viewer action ([command line](docs/cli.md)); `planck-cli mcp` serves
@@ -92,6 +94,7 @@ planck-cli inspect IR_0001.jpg                    # format, temperatures, camera
 planck-cli render IR_0001.jpg -o view.jpg --mode overlay --palette turbo
 planck-cli export IR_0001.jpg -o temps.tiff       # the temperatures as 32-bit float °C
 planck-cli run IR_0001.jpg --cmd measure.add='{"items":[{"shape":"40,30"}]}' --cmd analysis.save
+planck-cli stitch SR*.BMT -o panorama.tif         # a burst joined into one panorama of temperatures
 ```
 
 More in [docs/cli.md](docs/cli.md).

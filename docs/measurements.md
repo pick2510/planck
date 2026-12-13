@@ -456,7 +456,8 @@ pixel covers
 metres, `width` being the thermal image's width in pixels. The camera is taken as a pinhole looking straight at a
 flat object, its lens without distortion and its pixels square, so a pixel covers the same everywhere in the image.
 An object at a slant, a curved one, or a wide lens's distortion at the edges make the true size differ; the size
-is a guide, not a survey.
+is a guide, not a survey. A panorama planck stitched (`docs/stitching.md`) has no size: its pixels are angles, not
+a lens's, so none is given on it, a field of view given by hand or not.
 
 The size comes from the shape's geometry in pixels, not from which pixels it reads: a box `w × h`, an ellipse
 `π/4 · w · h`, a polygon its area inside its corners (the shoelace formula), a line its length from end to end, a

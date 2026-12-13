@@ -123,6 +123,48 @@ pub fn map_of<R: Read + Seek>(mut r: R) -> Option<Map> {
     None
 }
 
+/// The most a panorama's record ([`crate::stitch::Panorama::record`]) may take, bytes: some 64 frames' lines and
+/// names, with room to spare.
+const MAX_RECORD: usize = 1 << 20;
+
+/// planck's panorama record, if the TIFF's ImageDescription is one: read from the file's bytes as they are, so a
+/// description that declares more bytes than [`MAX_RECORD`] (or than the file holds) is passed over unread.
+fn panorama_record(data: &[u8]) -> Option<String> {
+    let little = match data.get(..4)? {
+        b"II*\0" => true,
+        b"MM\0*" => false,
+        _ => return None,
+    };
+    let u16_at = |i: usize| {
+        data.get(i..i.checked_add(2)?)
+            .and_then(|s| <[u8; 2]>::try_from(s).ok())
+            .map(|s| if little { u16::from_le_bytes(s) } else { u16::from_be_bytes(s) })
+    };
+    let u32_at = |i: usize| {
+        data.get(i..i.checked_add(4)?)
+            .and_then(|s| <[u8; 4]>::try_from(s).ok())
+            .map(|s| if little { u32::from_le_bytes(s) } else { u32::from_be_bytes(s) })
+            .and_then(|v| usize::try_from(v).ok())
+    };
+    let ifd = u32_at(4)?;
+    let entries = usize::from(u16_at(ifd)?);
+    let entry = (0..entries)
+        .filter_map(|i| ifd.checked_add(2)?.checked_add(i.checked_mul(12)?))
+        .find(|&e| u16_at(e) == Some(270) && e.checked_add(2).and_then(u16_at) == Some(2))?;
+    let count = u32_at(entry.checked_add(4)?)?;
+    // A record is longer than four bytes, so it lies at the offset the entry gives.
+    if count <= 4 || count > MAX_RECORD {
+        return None;
+    }
+    let at = u32_at(entry.checked_add(8)?)?;
+    let text = data.get(at..at.checked_add(count)?)?;
+    let text = text.strip_suffix(&[0]).unwrap_or(text);
+    let first = text.split(|b| *b == b'\n').next()?;
+    // Lines may end in CR LF (a record rewritten on Windows).
+    let first = first.strip_suffix(b"\r").unwrap_or(first);
+    (first == crate::stitch::DESCRIPTION.as_bytes()).then(|| String::from_utf8_lossy(text).into_owned())
+}
+
 /// Reads a single-band TIFF of temperatures; planck's uncertainty map is refused.
 pub fn read_tiff(data: &[u8]) -> Result<Thermogram> {
     decode_tiff(data, false)
@@ -145,6 +187,7 @@ fn decode_tiff(data: &[u8], uncertainty: bool) -> Result<Thermogram> {
     }
     let (w, h) = decoder.dimensions().map_err(tiff_err)?;
     let (width, height) = (crate::bytes::us(w), crate::bytes::us(h));
+    let panorama = if uncertainty { None } else { panorama_record(data) };
     let n = checked_pixels(width, height)?;
     match decoder.colortype().map_err(tiff_err)? {
         tiff::ColorType::Gray(_) => {}
@@ -160,7 +203,59 @@ fn decode_tiff(data: &[u8], uncertainty: bool) -> Result<Thermogram> {
     if celsius.len() != n {
         return Err(Error::Malformed(format!("TIFF has {} samples for {width}×{height} pixels", celsius.len())));
     }
-    Thermogram::new(width, height, celsius, SourceFormat::Tiff)
+    let mut t = Thermogram::new(width, height, celsius, SourceFormat::Tiff)?;
+    if let Some(record) = panorama
+        && read_panorama_record(&mut t, &record)
+    {
+        t.panorama_record = Some(record);
+    }
+    Ok(t)
+}
+
+/// What planck's panorama record ([`crate::stitch::Panorama::record`]) says, as a note (no field of view: its pixels
+/// are angles of an equirectangular grid, not a lens's). Text that isn't a whole record (two frames or more, as many
+/// as it says, and its span) is left alone: the TIFF is then an ordinary one. Whether it was a record.
+fn read_panorama_record(t: &mut Thermogram, record: &str) -> bool {
+    let value = |key: &str| record.lines().find_map(|l| l.strip_prefix(key).map(str::trim));
+    let frames: Vec<String> =
+        record.lines().filter_map(|l| l.strip_prefix("frame: ")).map(|l| crate::stitch::decode_name(l.split('\t').next().unwrap_or(l))).collect();
+    let left_out: Vec<String> = record.lines().filter_map(|l| l.strip_prefix("left out: ")).map(crate::stitch::decode_name).collect();
+    // Its span across and up, as the record gives it ("span: 360 x 41.2 degrees").
+    let span = value("span:")
+        .and_then(|v| {
+            let mut n = v.split_whitespace().filter_map(|w| w.parse::<f64>().ok()).filter(|d| d.is_finite() && *d > 0.0 && *d <= 360.5);
+            Some((n.next()?, n.next()?))
+        })
+        .map(|(a, b)| format!(", spanning {a:.0}° × {b:.0}°"));
+    let said = value("frames:").and_then(|v| v.parse::<usize>().ok());
+    let Some(span) = span.filter(|_| frames.len() >= 2 && said == Some(frames.len())) else { return false };
+    let mut note = format!(
+        "{} from {} frames ({}){span}: each pixel holds the temperature its nearest frame (by centre) measured, as that frame's camera computed it",
+        crate::stitch::PANORAMA_NOTE,
+        frames.len(),
+        frames.join(", ")
+    );
+    if !left_out.is_empty() {
+        note.push_str(&format!("; left out: {}", left_out.join(", ")));
+    }
+    t.metadata.notes.push(note);
+    true
+}
+
+/// The bytes of a panorama: its temperatures as a 32-bit float TIFF (°C), with planck's panorama record
+/// ([`crate::stitch::Panorama::record`], which starts with [`crate::stitch::DESCRIPTION`]) as its ImageDescription.
+pub fn panorama_tiff_bytes(t: &Thermogram, record: &str) -> Result<Vec<u8>> {
+    if !record.starts_with(crate::stitch::DESCRIPTION) {
+        return Err(Error::Unsupported("not a panorama record".to_owned()));
+    }
+    let (w, h) = dims(t)?;
+    let err = |e: tiff::TiffError| Error::Image(format!("cannot encode the panorama: {e}"));
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut enc = TiffEncoder::new(&mut out).map_err(err)?;
+    let mut image = enc.new_image::<colortype::Gray32Float>(w, h).map_err(err)?;
+    image.encoder().write_tag(Tag::ImageDescription, record).map_err(err)?;
+    image.write_data(t.celsius()).map_err(err)?;
+    Ok(out.into_inner())
 }
 
 /// Reads a 16-bit grayscale PNG in centikelvin.
@@ -199,8 +294,12 @@ pub fn write_tiff(t: &Thermogram, path: &Path) -> Result<()> {
     std::fs::write(path, tiff_bytes(t)?).map_err(|e| write_err(path, e))
 }
 
-/// The bytes [`write_tiff`] writes.
+/// The bytes [`write_tiff`] writes. A panorama read from planck's TIFF keeps its record
+/// ([`Thermogram::panorama_record`]), so the TIFF is still known for one (not a camera's image, to be sized by).
 pub fn tiff_bytes(t: &Thermogram) -> Result<Vec<u8>> {
+    if let Some(record) = t.panorama_record() {
+        return panorama_tiff_bytes(t, record);
+    }
     let (w, h) = dims(t)?;
     let err = |e: tiff::TiffError| Error::Image(format!("cannot encode the temperatures: {e}"));
     let mut out = std::io::Cursor::new(Vec::new());

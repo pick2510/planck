@@ -190,14 +190,14 @@ impl Fit {
 
 /// Edge-direction field: for each cell the gradient's doubled angle `(gx² − gy², 2·gx·gy) / |g|`, so edges
 /// that are bright-on-dark in one image and dark-on-bright in the other still agree.
-struct Field {
+pub(crate) struct Field {
     width: usize,
     height: usize,
-    re: Vec<f32>,
-    im: Vec<f32>,
+    pub(crate) re: Vec<f32>,
+    pub(crate) im: Vec<f32>,
 }
 
-fn field(p: &Plane) -> Field {
+pub(crate) fn field(p: &Plane) -> Field {
     let (w, h) = (p.width, p.height);
     let mut re = vec![0.0; w * h];
     let mut im = vec![0.0; w * h];
@@ -220,14 +220,14 @@ fn field(p: &Plane) -> Field {
 }
 
 /// Summed-area table of a plane, for O(1) box averages at any cell size.
-struct Integral {
+pub(crate) struct Integral {
     width: usize,
     height: usize,
     data: Vec<f64>,
 }
 
 impl Integral {
-    fn new(src: &Plane) -> Integral {
+    pub(crate) fn new(src: &Plane) -> Integral {
         let (sw, sh) = (src.width, src.height);
         let mut data = vec![0.0f64; (sw + 1) * (sh + 1)];
         for y in 0..sh {
@@ -248,7 +248,7 @@ impl Integral {
     }
 
     /// Averages over cells of `cell` pixels (non-integer allowed) starting at the origin.
-    fn resample(&self, cell: f32, width: usize, height: usize) -> Plane {
+    pub(crate) fn resample(&self, cell: f32, width: usize, height: usize) -> Plane {
         let mut data = Vec::with_capacity(width * height);
         for j in 0..height {
             for i in 0..width {

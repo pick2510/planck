@@ -611,3 +611,101 @@ impl Bmt881 {
         out
     }
 }
+
+// ---- Panoramas: a scene round the camera, and frames of it at known rotations ----
+
+/// A 3×3 matrix by rows.
+pub type M = [[f64; 3]; 3];
+
+pub fn mul(a: &M, b: &M) -> M {
+    let mut m = [[0.0; 3]; 3];
+    for (i, row) in m.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    m
+}
+
+pub fn transpose(a: &M) -> M {
+    let mut m = [[0.0; 3]; 3];
+    for (i, row) in m.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = a[j][i];
+        }
+    }
+    m
+}
+
+pub fn apply(a: &M, v: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2])
+}
+
+/// A rotation as the stitcher reports one: `Ry(yaw) · Rx(pitch) · Rz(roll)` in camera coordinates (x right, y down,
+/// z forward), degrees: yaw to the right, pitch up.
+pub fn ypr(yaw: f64, pitch: f64, roll: f64) -> M {
+    let (a, b, r) = (yaw.to_radians(), pitch.to_radians(), roll.to_radians());
+    let ry = [[a.cos(), 0.0, a.sin()], [0.0, 1.0, 0.0], [-a.sin(), 0.0, a.cos()]];
+    let rx = [[1.0, 0.0, 0.0], [0.0, b.cos(), -b.sin()], [0.0, b.sin(), b.cos()]];
+    let rz = [[r.cos(), -r.sin(), 0.0], [r.sin(), r.cos(), 0.0], [0.0, 0.0, 1.0]];
+    mul(&mul(&ry, &rx), &rz)
+}
+
+/// A scene round the camera: °C for a direction's longitude and latitude (radians). Blobs of many shapes and
+/// orientations, hot and cold, with sharp edges, over a smooth background: edges of every direction, as a real scene
+/// has.
+pub struct Scene {
+    /// Centre longitude and latitude, half axes, orientation (radians), temperature.
+    blobs: Vec<(f64, f64, f64, f64, f64, f32)>,
+    pub offset: f32,
+}
+
+impl Scene {
+    pub fn new(seed: u64) -> Scene {
+        let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s % 10_000) as f64 / 10_000.0
+        };
+        let blobs = (0..900)
+            .map(|_| {
+                let lon = next() * std::f64::consts::TAU;
+                let lat = (next() - 0.5) * 0.8;
+                let (a, b) = ((0.4 + next() * 2.5).to_radians(), (0.4 + next() * 2.0).to_radians());
+                (lon, lat, a, b, next() * std::f64::consts::PI, 5.0 + 40.0 * next() as f32)
+            })
+            .collect();
+        Scene { blobs, offset: 0.0 }
+    }
+
+    pub fn at(&self, lon: f64, lat: f64) -> f32 {
+        let wrap = |a: f64| (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+        for &(blon, blat, a, b, turn, t) in &self.blobs {
+            let (dx, dy) = (wrap(lon - blon) * blat.cos(), lat - blat);
+            let (u, v) = (dx * turn.cos() + dy * turn.sin(), -dx * turn.sin() + dy * turn.cos());
+            if (u / a).powi(2) + (v / b).powi(2) < 1.0 {
+                return t + self.offset;
+            }
+        }
+        (15.0 + 4.0 * (3.0 * lon).sin() * (5.0 * lat).cos() + 8.0 * lat) as f32 + self.offset
+    }
+
+    /// A frame of `w` × `h` pixels and `fov` degrees across, turned by `r` (camera to world).
+    pub fn frame(&self, w: usize, h: usize, fov: f64, r: &M) -> planck_thermogram::Thermogram {
+        let f = w as f64 / 2.0 / (fov.to_radians() / 2.0).tan();
+        let mut c = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                let d = [x as f64 + 0.5 - w as f64 / 2.0, y as f64 + 0.5 - h as f64 / 2.0, f];
+                let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                let world = apply(r, [d[0] / n, d[1] / n, d[2] / n]);
+                c.push(self.at(world[0].atan2(world[2]), (-world[1]).atan2(world[0].hypot(world[2]))));
+            }
+        }
+        let mut t = planck_thermogram::Thermogram::new(w, h, c, planck_thermogram::SourceFormat::Tiff).unwrap();
+        t.metadata.field_of_view_deg = Some(fov as f32);
+        t
+    }
+}
