@@ -303,3 +303,33 @@ fn an_analysis_saved_for_another_image_where_the_panorama_goes_is_said_not_appli
     settle(&mut s);
     assert!(s.status.starts_with("Stitched 4 of 4 frames") && s.status.ends_with("; analysis from pano.tif.planck.json"), "{}", s.status);
 }
+
+#[test]
+fn a_file_being_opened_is_never_replaced_under_it_by_the_panorama() {
+    let dir = temp_dir("stitch-opening");
+    let _cleanup = crate::Cleanup(dir.clone());
+    let paths = frames(&dir);
+    let other = dir.join("other.tif");
+    crate::tiff(&other, 20, 10, 20.0);
+    // An image of planck's own where the panorama goes: replaceable, as long as it isn't what is shown.
+    let out = dir.join("pano.tif");
+    crate::tiff(&out, 12, 8, 25.0);
+    let mut s = Session::default();
+    s.open(&other, true).unwrap();
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": out, "fov": 30.0})).unwrap();
+    // The stitching done but not taken in (nothing polled yet), then the file chosen in the folder: read in the
+    // background while the stitching's result waits.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let index = s.folder().iter().position(|p| planck_thermogram::same_file(p, &out)).unwrap();
+    s.open_at(index).unwrap();
+    assert!(s.searching().is_some());
+    settle(&mut s);
+    // Whichever came first, what is shown under the panorama's name is what the file holds.
+    let doc = s.doc().unwrap();
+    assert!(planck_thermogram::same_file(&doc.path, &out), "{}", s.status);
+    let on_disk = planck_thermogram::Thermogram::open(&out).unwrap();
+    assert_eq!((doc.t.width(), doc.t.height()), (on_disk.width(), on_disk.height()), "{}", s.status);
+    // Shown before the panorama was written: so the panorama wasn't written over it.
+    assert!(s.stitch_news().is_some_and(|n| n.contains("refusing to overwrite the open thermogram")), "{:?}", s.stitch_news());
+    assert_eq!((on_disk.width(), on_disk.height()), (12, 8));
+}

@@ -15,7 +15,9 @@ must finish before another starts, which takes a moment). When done, the panoram
 unless that has changes not saved, a project is open, or another file was opened since stitching started or is
 being opened (the status then says so; a file only closed meanwhile doesn't count). It isn't written over a file that appeared or changed at its path while
 stitching ran (one of the frames moved there, say), nor at all if a frame was moved or deleted meanwhile: stitch
-again to replace that. What opens is the panorama as written (not the file read back: one put at its path just
+again to replace that. While a file is being opened, a panorama that would replace a file waits for that open to
+end (it may be that very file, which is then the open one and not written over); an open that hangs (a file on a
+network share that doesn't answer) holds it until stopped (`file.stopSearch`). What opens is the panorama as written (not the file read back: one put at its path just
 after isn't taken for it). Over MCP, the tool `stitch_report` gives what the CLI's `--json` prints, and the outcome of stitching that
 ends during a later call is told as that stitching's, not as the call's.
 

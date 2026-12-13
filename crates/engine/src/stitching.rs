@@ -210,9 +210,16 @@ impl Session {
     }
 
     /// Finishes stitching that is done: writes the panorama and opens it (unless the open file has changes not
-    /// saved, a project is open or another file was opened or is being opened since it started).
+    /// saved, a project is open or another file was opened or is being opened since it started). Over a file that
+    /// exists, not while a file is being opened: it waits for that open to end.
     pub(crate) fn poll_stitch(&mut self) {
         let Some(job) = self.stitch.as_ref() else { return };
+        // A file being opened (a choice in the folder, Previous or Next) may be the one the panorama would replace:
+        // read, but not shown yet, it would then show the old image under the panorama's name. Its open ends
+        // first; then the open file is checked as ever (and never written over).
+        if self.searching().is_some() && job.output.exists() {
+            return;
+        }
         let result = match job.rx.try_recv() {
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => return,
