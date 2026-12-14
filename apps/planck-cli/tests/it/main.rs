@@ -1641,6 +1641,19 @@ fn stitch_writes_a_panorama_and_reports_it() {
     assert!(report["width"].as_u64().unwrap() > 96);
     let inspect = cli(&["inspect", &out]);
     assert!(String::from_utf8_lossy(&inspect.stdout).contains("panorama stitched by planck from 3 frames"));
+    // A pixel's frame, as the viewer names it: one of the three; a frame given has none.
+    let (cx, cy) = ((report["width"].as_u64().unwrap() / 2).to_string(), (report["height"].as_u64().unwrap() / 2).to_string());
+    let frame_of = |file: &str| {
+        let o = cli(&["at", file, &cx, &cy, "--json"]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap()["panorama_frame"].as_str().map(str::to_owned)
+    };
+    let named = frame_of(&out).expect("the panorama names its frame");
+    assert!(["f0.tif", "f1.tif", "f2.tif"].contains(&named.as_str()), "{named}");
+    let o = cli(&["at", &frames[0], "10", "10", "--json"]);
+    assert!(serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap().get("panorama_frame").is_none());
+    let text = cli(&["at", &out, &cx, &cy]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains(&format!("measured by frame {named}")));
     // Without a field of view (TIFFs hold none) it fails; out of range, or one frame, or the output one of the
     // frames, it is a usage error or a refusal, and nothing is written.
     let gone = d.join("q.tif").to_string_lossy().into_owned();

@@ -1010,6 +1010,23 @@ fn hostile_input_sweep_never_panics() {
         plain::panorama_tiff_bytes(&t, "planck panorama\nframes: 2\ndegrees per pixel: 0.5\nframe: a%C3%A4.bmt\tsha256 x\nframe: b\nleft out: c%\n")
             .unwrap(),
     );
+    // A whole panorama record, with its second page naming each pixel's frame (which the sweep's changes reach).
+    let mut pano = Vec::new();
+    {
+        use tiff::encoder::{TiffEncoder, colortype};
+        let mut enc = TiffEncoder::new(std::io::Cursor::new(&mut pano)).unwrap();
+        let mut image = enc.new_image::<colortype::Gray32Float>(4, 2).unwrap();
+        image
+            .encoder()
+            .write_tag(tiff::tags::Tag::ImageDescription, "planck panorama\nframes: 2\nspan: 40 x 20 degrees\nframe: a\nframe: b\n")
+            .unwrap();
+        image.write_data(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, f32::NAN]).unwrap();
+        let mut page = enc.new_image::<colortype::Gray8>(4, 2).unwrap();
+        page.encoder().write_tag(tiff::tags::Tag::ImageDescription, "planck panorama frames").unwrap();
+        page.write_data(&[0, 0, 1, 1, 0, 1, 1, 255]).unwrap();
+    }
+    assert!(Thermogram::from_bytes(&pano).unwrap().panorama_frames().is_some(), "the sweep starts from frames read");
+    inputs.push(pano);
     // Emissivity images: an 8-bit PNG and a CSV (the TIFF above too).
     let mut png = Vec::new();
     image::GrayImage::from_fn(3, 2, |x, _| image::Luma([100 + x as u8]))

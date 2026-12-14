@@ -462,3 +462,170 @@ fn frames_holding_too_many_pixels_together_are_refused_at_once() {
     assert!(e.contains("million pixels") && e.contains("give fewer"), "{e}");
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
+
+#[test]
+fn each_pixel_names_the_frame_it_came_from_and_its_tiff_keeps_that() {
+    let scene = Scene::new(8);
+    let (_, all) = sweep(&scene);
+    let frames: Vec<Thermogram> = all.into_iter().take(4).collect();
+    let names = names(4);
+    let p = run(&frames, &names, &Options::default()).unwrap();
+    let t = &p.thermogram;
+    let f = t.panorama_frames().expect("a panorama knows each pixel's frame");
+    // The frames as the record lists those placed.
+    assert_eq!(f.names(), p.report.frames.iter().map(|q| q.name.clone()).collect::<Vec<_>>());
+    assert_eq!(f.index().len(), t.celsius().len());
+    for (i, (&source, c)) in p.source.iter().zip(t.celsius()).enumerate() {
+        let (x, y) = (i % t.width(), i / t.width());
+        let named = t.panorama_frame_at(x, y);
+        // The frame whose temperature the pixel holds, by name; none where no frame measured it.
+        assert_eq!(named, names.get(usize::from(source)).map(String::as_str), "pixel {x}, {y}");
+        assert_eq!(named.is_none(), c.is_nan(), "pixel {x}, {y}");
+    }
+    assert_eq!(t.panorama_frame_at(t.width(), 0), None);
+    // Kept by its TIFF, and by a TIFF written of its temperatures again.
+    let bytes = plain::panorama_tiff_bytes(t, &p.record(&[None, None, None, None])).unwrap();
+    let back = Thermogram::from_bytes(&bytes).unwrap();
+    assert_eq!(back.panorama_frames(), Some(f));
+    let again = Thermogram::from_bytes(&plain::tiff_bytes(&back).unwrap()).unwrap();
+    assert_eq!(again.panorama_frames(), Some(f));
+    // The temperatures are still the TIFF's first page: a reader of one page gets them.
+    let mut first = tiff::decoder::Decoder::new(std::io::Cursor::new(&bytes)).unwrap();
+    let tiff::decoder::DecodingResult::F32(v) = first.read_image().unwrap() else { panic!("not 32-bit float") };
+    assert!(v.iter().zip(t.celsius()).all(|(a, b)| a.to_bits() == b.to_bits()));
+    // An image that is no panorama names none.
+    assert!(frames[0].panorama_frames().is_none() && frames[0].panorama_frame_at(0, 0).is_none());
+}
+
+#[test]
+fn a_frames_page_that_does_not_fit_its_panorama_is_passed_over() {
+    let scene = Scene::new(8);
+    let (_, all) = sweep(&scene);
+    let frames: Vec<Thermogram> = all.into_iter().take(3).collect();
+    let p = run(&frames, &names(3), &Options::default()).unwrap();
+    let t = &p.thermogram;
+    let record = p.record(&[None, None, None]);
+    let (w, h) = (t.width() as u32, t.height() as u32);
+    // The temperatures with the record, then a second page as given.
+    let with_page = |pw: u32, ph: u32, description: &str, values: &[u8]| {
+        use tiff::encoder::{TiffEncoder, colortype};
+        use tiff::tags::Tag;
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut enc = TiffEncoder::new(&mut out).unwrap();
+        let mut image = enc.new_image::<colortype::Gray32Float>(w, h).unwrap();
+        image.encoder().write_tag(Tag::ImageDescription, record.as_str()).unwrap();
+        image.write_data(t.celsius()).unwrap();
+        let mut page = enc.new_image::<colortype::Gray8>(pw, ph).unwrap();
+        page.encoder().write_tag(Tag::ImageDescription, description).unwrap();
+        page.write_data(values).unwrap();
+        Thermogram::from_bytes(&out.into_inner()).unwrap()
+    };
+    let n = t.celsius().len();
+    let placed = p.report.frames.len() as u8;
+    let good = with_page(w, h, "planck panorama frames", &vec![0; n]);
+    assert!(good.panorama_frames().is_some());
+    // A frame the record doesn't list, another size, or another page: still the panorama, without the frames.
+    for t in [
+        with_page(w, h, "planck panorama frames", &vec![placed; n]),
+        with_page(w, h - 1, "planck panorama frames", &vec![0; n - w as usize]),
+        with_page(w, h, "a mask", &vec![0; n]),
+    ] {
+        assert!(stitch::is_panorama(&t));
+        assert!(t.panorama_frames().is_none());
+        assert!(t.panorama_frame_at(0, 0).is_none());
+    }
+    // A record listing 256 frames: the 256th is never a pixel's, 255 being none.
+    let mut many: Vec<String> = record.lines().map(|l| if l.starts_with("frames: ") { "frames: 256".to_owned() } else { l.to_owned() }).collect();
+    many.extend((placed as usize..256).map(|k| format!("frame: extra{k}")));
+    let many = many.join("\n");
+    let t = {
+        use tiff::encoder::{TiffEncoder, colortype};
+        use tiff::tags::Tag;
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut enc = TiffEncoder::new(&mut out).unwrap();
+        let mut image = enc.new_image::<colortype::Gray32Float>(w, h).unwrap();
+        image.encoder().write_tag(Tag::ImageDescription, many.as_str()).unwrap();
+        image.write_data(t.celsius()).unwrap();
+        let mut page = enc.new_image::<colortype::Gray8>(w, h).unwrap();
+        page.encoder().write_tag(Tag::ImageDescription, "planck panorama frames").unwrap();
+        page.write_data(&vec![stitch::PanoramaFrames::NONE; n]).unwrap();
+        Thermogram::from_bytes(&out.into_inner()).unwrap()
+    };
+    assert_eq!(t.panorama_frames().map(|f| f.names().len()), Some(256));
+    assert_eq!(t.panorama_frame_at(0, 0), None);
+}
+
+#[test]
+fn the_seams_are_every_edge_between_two_frames_and_no_other() {
+    let scene = Scene::new(8);
+    let (_, all) = sweep(&scene);
+    let frames: Vec<Thermogram> = all.into_iter().take(4).collect();
+    let p = run(&frames, &names(4), &Options::default()).unwrap();
+    let t = &p.thermogram;
+    let f = t.panorama_frames().unwrap();
+    let (w, h) = (t.width(), t.height());
+    let none = stitch::PanoramaFrames::NONE;
+    let at = |x: usize, y: usize| f.index()[y * w + x];
+    // Each unit edge the seams run along: (x, y, down) is the edge from (x, y) one pixel down, else across.
+    let mut drawn = std::collections::HashSet::new();
+    for [(x0, y0), (x1, y1)] in f.seams() {
+        assert!(x0 == x1 || y0 == y1, "a seam runs straight");
+        if x0 == x1 {
+            assert!(y1 > y0);
+            for y in y0..y1 {
+                assert!(drawn.insert((x0, y, true)), "drawn once");
+            }
+        } else {
+            assert!(x1 > x0);
+            for x in x0..x1 {
+                assert!(drawn.insert((x, y0, false)), "drawn once");
+            }
+        }
+    }
+    let mut between = std::collections::HashSet::new();
+    for y in 0..h {
+        for x in 0..w {
+            let here = at(x, y);
+            if x > 0 && here != none && at(x - 1, y) != none && here != at(x - 1, y) {
+                between.insert((x, y, true));
+            }
+            if y > 0 && here != none && at(x, y - 1) != none && here != at(x, y - 1) {
+                between.insert((x, y, false));
+            }
+        }
+    }
+    assert!(!between.is_empty(), "frames that overlap meet somewhere");
+    assert_eq!(drawn, between);
+}
+
+#[test]
+fn seams_taken_every_few_pixels_are_the_seams_of_those_pixels() {
+    let scene = Scene::new(8);
+    let (_, all) = sweep(&scene);
+    let frames: Vec<Thermogram> = all.into_iter().take(4).collect();
+    let p = run(&frames, &names(4), &Options::default()).unwrap();
+    let f = p.thermogram.panorama_frames().unwrap();
+    let (w, h) = (p.thermogram.width(), p.thermogram.height());
+    assert_eq!(f.seams_every(1), f.seams());
+    assert_eq!(f.seams_every(0), f.seams());
+    // At most so many: all of them when they fit, else none.
+    let all = f.seams().len();
+    assert_eq!(f.seams_at_most(1, all), Some(f.seams()));
+    assert_eq!(f.seams_at_most(1, all - 1), None);
+    for step in [2, 3, 8] {
+        let coarse = f.seams_every(step);
+        assert!(!coarse.is_empty() && coarse.len() < f.seams().len(), "fewer runs at step {step}");
+        for [(x0, y0), (x1, y1)] in coarse {
+            // On the coarse grid's lines, inside the panorama, straight.
+            assert!(x0 <= w && x1 <= w && y0 <= h && y1 <= h);
+            assert!((x0 == x1 && x0 % step == 0 && y0 % step == 0) || (y0 == y1 && y0 % step == 0 && x0 % step == 0));
+            // A run down a column line separates the two coarse pixels beside it at its start: different frames.
+            let at = |x: usize, y: usize| f.index()[y * w + x];
+            if x0 == x1 {
+                assert_ne!(at(x0 - step, y0), at(x0, y0));
+            } else {
+                assert_ne!(at(x0, y0 - step), at(x0, y0));
+            }
+        }
+    }
+}

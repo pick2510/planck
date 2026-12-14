@@ -335,7 +335,9 @@ only the dataset's lens was checked. The parallax correction refines the placeme
 
 - **planck's panoramas** (`docs/stitching.md`) are temperatures, as above, with an ImageDescription that starts
   "planck panorama" and lists the frames they were stitched from and where each was placed. planck opens them as
-  thermograms and makes that list a note; they have no field of view (their pixels are angles, not a lens's).
+  thermograms and makes that list a note; they have no field of view (their pixels are angles, not a lens's). A
+  second page, one byte a pixel (ImageDescription `planck panorama frames`), names the frame each pixel came from:
+  its number in that list, from 0, or 255 for none.
 
 These are planck's own conventions, documented here so other tools can read the files.
 
