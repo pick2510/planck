@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use planck_thermogram::plain;
+use planck_thermogram::{plain, stitch};
 use serde_json::json;
 
 use crate::fixture::{Scene, ypr};
@@ -415,4 +415,24 @@ fn frames_given_together_stitch_into_a_panorama_added_to_them() {
     assert!(s.stitch_report().is_none());
     assert!(s.stitch_news().is_some_and(|n| n.starts_with("error: ") && n.contains("not among")));
     assert!(s.stitch_given(&[names[0].clone(), names[0].clone()], opts).unwrap_err().contains("twice"));
+}
+
+#[test]
+fn stitch_run_takes_refine_fov_as_the_core_does() {
+    let dir = temp_dir("stitch-refine");
+    let _cleanup = crate::Cleanup(dir.clone());
+    let paths = frames(&dir);
+    let mut s = Session::default();
+    let e = s.run("stitch.run", &json!({"paths": texts(&paths), "path": dir.join("a.tif"), "fov": 30.0, "refineFov": "yes"})).unwrap_err();
+    assert!(e.contains("refineFov"), "{e}");
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": dir.join("b.tif"), "fov": 30.0, "refineFov": true})).unwrap();
+    settle(&mut s);
+    // As the core stitches the same frames with the same options: four frames 60° round close no circle.
+    let given: Vec<(String, Vec<u8>)> = paths.iter().map(|p| (planck_engine::file_name(p), std::fs::read(p).unwrap())).collect();
+    let opts = stitch::Options { fov_deg: Some(30.0), refine_fov: true, ..Default::default() };
+    let core = s.stitch_bytes(&given, opts).unwrap();
+    let report = s.stitch_report().unwrap();
+    assert_eq!(report.notes, core.report.notes);
+    assert!(report.fov_refined.is_none());
+    assert!(report.notes.iter().any(|n| n.contains("not refined")), "{:?}", report.notes);
 }

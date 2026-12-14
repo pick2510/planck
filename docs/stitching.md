@@ -18,7 +18,7 @@ panorama as `FIRST-panorama.tif` (the bytes the desktop writes) and adds it to t
 the desktop (not over changes not saved).
 
 For scripts and agents it is also the command `stitch.run` (`paths`: the frames, `path`: the panorama, `fov`,
-`minOverlap`), which runs in the background and is stopped by `stitch.stop` (one stitching at a time: a stopped one
+`minOverlap`, `refineFov`), which runs in the background and is stopped by `stitch.stop` (one stitching at a time: a stopped one
 must finish before another starts, which takes a moment). When done, the panorama opens in place of the open file,
 unless that has changes not saved, a project is open, or another file was opened since stitching started or is
 being opened (the status then says so; a file only closed meanwhile doesn't count). It isn't written over a file that appeared or changed at its path while
@@ -37,6 +37,18 @@ ends during a later call is told as that stitching's, not as the call's.
 - **The field of view.** The frames' horizontal field of view in degrees, from the file (FLIR's and the testo
   883's record it) or given (`--fov`, the command's `fov`), which then counts for every frame. It must lie between
   1° and 170°. A frame without one is refused with the reason.
+
+  For frames shot all the way round, the field of view can be **refined from the circle** (`--refine-fov`, the
+  command's `refineFov`, the window's Refine it from a full circle): starting from the one given (or the one the
+  files share), the turns between frames round the circle must add up to 360°; they add up to less when the field
+  of view used is too narrow, to more when it is too wide. planck stitches again at the field of view scaled by
+  360° over what they added up to, until it changes by less than 0.02° (at most five stitchings), and the report
+  says what it found (`fov_refined`: `given_deg`, `found_deg`, and `turning_deg`, what the turns added up to with
+  the one given) and every frame is placed with it. For that the last frame given is also matched with the first,
+  from scratch: give the frames in the order shot. A field of view more than a quarter off the one started from
+  isn't taken (more likely a wrong match than a field of view so far off), and frames that don't close a circle
+  are stitched as they are, with a note. What is found takes up what lens distortion makes of the frames' turns
+  too: it is the field of view that closes the circle, not the lens's as made.
 - **Overlap.** Each frame overlaps another by more than the least overlap, 15 % of the smaller frame by default
   (`--min-overlap`, `minOverlap`, 0.02–0.9) plus two points (so a pair barely at the limit, likely a match at the
   edge of the search, doesn't count), and more is safer: a quarter to a third, as a sweep by hand gives.

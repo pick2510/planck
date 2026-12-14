@@ -40,12 +40,18 @@ fn run(frames: &[Thermogram], names: &[String], opts: &Options) -> planck_thermo
 /// How far, at most, a frame's centre or corners land from where the truth puts them, seen from any other placed
 /// frame: degrees.
 fn worst_displacement(p: &Panorama, truth: &[M], neighbours_only: bool) -> f64 {
+    worst_displacement_at(p, truth, neighbours_only, W, H, FOV)
+}
+
+/// [`worst_displacement`] for frames of `w × h` pixels, `fov` degrees across.
+fn worst_displacement_at(p: &Panorama, truth: &[M], neighbours_only: bool, w: usize, h: usize, fov: f64) -> f64 {
     let placed: Vec<(usize, M)> = p.report.frames.iter().map(|f| (f.frame, placement(f))).collect();
-    let f = W as f64 / 2.0 / (FOV.to_radians() / 2.0).tan();
-    let rays: Vec<[f64; 3]> = [(0.0, 0.0), (0.0, H as f64), (W as f64, 0.0), (W as f64, H as f64), (W as f64 / 2.0, H as f64 / 2.0)]
+    let (wf, hf) = (w as f64, h as f64);
+    let f = wf / 2.0 / (fov.to_radians() / 2.0).tan();
+    let rays: Vec<[f64; 3]> = [(0.0, 0.0), (0.0, hf), (wf, 0.0), (wf, hf), (wf / 2.0, hf / 2.0)]
         .iter()
         .map(|&(u, v)| {
-            let d = [u - W as f64 / 2.0, v - H as f64 / 2.0, f];
+            let d = [u - wf / 2.0, v - hf / 2.0, f];
             let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             [d[0] / n, d[1] / n, d[2] / n]
         })
@@ -461,4 +467,48 @@ fn frames_holding_too_many_pixels_together_are_refused_at_once() {
     let e = run(&[big(3), big(7)], &names(2), &Options::default()).unwrap_err().to_string();
     assert!(e.contains("million pixels") && e.contains("give fewer"), "{e}");
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[test]
+fn a_full_circle_refines_a_field_of_view_given_wrong() {
+    // A sweep all the way round as `sweep`, in fewer, smaller and wider frames (12 of 96 × 72, 45° across, 30° apart).
+    let (fov, w) = (45.0, 96usize);
+    let scene = Scene::new(4);
+    let truth: Vec<M> = (0..12)
+        .map(|k| {
+            let k = k as f64;
+            ypr(30.0 * k + 0.7 * (k * 1.3).sin(), 1.5 * (k * 0.9).sin(), 1.2 * (k * 1.7).cos())
+        })
+        .collect();
+    let frames: Vec<Thermogram> = truth.iter().map(|r| scene.frame(w, 72, fov, r)).collect();
+    let names = names(frames.len());
+    for given in [fov * 0.93, fov * 1.07] {
+        let at = |refine_fov: bool| Options { fov_deg: Some(given as f32), refine_fov, ..Options::default() };
+        let p = run(&frames, &names, &at(true)).unwrap();
+        let r = p.report.fov_refined.expect("refined");
+        assert!((r.given_deg - given).abs() < 1e-3);
+        // Far nearer the truth than the one given, and every frame's.
+        assert!((r.found_deg - fov).abs() < (given - fov).abs() / 10.0, "{r:?}");
+        assert!(p.report.frames.iter().all(|f| (f.fov_deg - r.found_deg).abs() < 1e-3));
+        // With the one given, the turns round the circle fell short, or went beyond, as far as it was off.
+        assert!((r.turning_deg / 360.0 - given / fov).abs() < (given / fov - 1.0).abs() / 4.0, "{r:?}");
+        assert!(p.report.full_circle);
+        assert!(p.report.notes.iter().any(|n| n.starts_with("field of view refined from the full circle")));
+        // The frames land where they were shot, as with the right one given (within three pixels any against any).
+        let any = worst_displacement_at(&p, &truth, false, w, 72, fov);
+        assert!(any < 3.0 * fov / w as f64, "frames land up to {any}° from where they should");
+    }
+    // Not all the way round: nothing to refine from, and said so.
+    let some = &frames[..5];
+    let opts = Options { fov_deg: Some(fov as f32), refine_fov: true, ..Options::default() };
+    let p = run(some, &names[..5], &opts).unwrap();
+    assert!(p.report.fov_refined.is_none());
+    assert!(p.report.notes.iter().any(|n| n.contains("not refined")), "{:?}", p.report.notes);
+    // Nothing to start from: refused, naming what to give.
+    let mut bare: Vec<Thermogram> = frames[..3].to_vec();
+    for t in &mut bare {
+        t.metadata.field_of_view_deg = None;
+    }
+    let e = run(&bare, &names[..3], &Options { refine_fov: true, ..Options::default() }).unwrap_err().to_string();
+    assert!(e.contains("fov"), "{e}");
 }
