@@ -710,7 +710,6 @@ fn a_lens_distortion_is_estimated_from_the_overlaps_and_corrected() {
     assert!(fit.score_with > fit.score_without, "{fit:?}");
     assert!((p.report.distortion - fit.corner).abs() < 1e-6);
     assert!(p.report.notes.iter().any(|n| n.starts_with("lens distortion corrected (estimated from the overlaps)")), "{:?}", p.report.notes);
-    // Given as found, the same panorama without estimating.
     // Corrected, the panorama differs from the one stitched as through a pinhole.
     let same = |a: &Thermogram, b: &Thermogram| {
         a.width() == b.width()
