@@ -5771,6 +5771,45 @@ fn this_burst_picks_the_open_file_and_those_shot_with_it() {
     }
     h.run_steps(3);
     assert!(h.query_by_label("0 of 5 picked").is_some(), "no burst picked for the file opened after");
+    // In a browser, other files given under the same names: the file open has the name asked for, but is another.
+    let given = |offset: f32| -> Vec<(String, Vec<u8>)> {
+        frames
+            .iter()
+            .take(3)
+            .map(|p| {
+                let mut t = planck_thermogram::Thermogram::from_bytes(&std::fs::read(p).unwrap()).unwrap();
+                let c: Vec<f32> = t.celsius().iter().map(|v| v + offset).collect();
+                t = planck_thermogram::Thermogram::new(t.width(), t.height(), c, planck_thermogram::SourceFormat::Tiff).unwrap();
+                (planck_engine::file_name(p), planck_thermogram::plain::tiff_bytes(&t).unwrap())
+            })
+            .collect()
+    };
+    let prefs = dir.join("cfg-web").join("prefs.json");
+    let mut h = harness(Start { browser: true, prefs: Some(prefs.clone()), ..Start::default() });
+    h.state_mut().command("ui.strip", &json!({ "on": false })).unwrap();
+    let mut h = harness(Start { browser: true, prefs: Some(prefs), ..Start::default() });
+    h.state_mut().open_files(given(0.0));
+    settle(&mut h);
+    h.state_mut().hold_background(true);
+    h.state_mut().command("ui.stitch", &json!({ "on": true })).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Pick the burst the open file belongs to").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("0 of 3 picked").is_some(), "still waiting");
+    let open = h.state().session().doc().unwrap().path.clone();
+    h.state_mut().open_files(given(1.0));
+    h.run_steps(2);
+    assert_eq!(h.state().session().doc().unwrap().path, open, "the same name open");
+    h.state_mut().hold_background(false);
+    for _ in 0..5000 {
+        h.step();
+        if !h.state().strip_loading() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label("0 of 3 picked").is_some(), "no burst picked among the files given after");
 }
 
 #[test]

@@ -32,9 +32,10 @@ pub(super) struct StitchWindow {
     /// panorama, which is not what was asked for; with how many stitchings had begun then
     /// ([`planck_engine::Session::stitches_begun`]), as one begun since (`stitch.run`) is what the window shows instead.
     refused: Option<(String, u64)>,
-    /// "This burst" was asked for, for the file then open, and waits for the times of files not read yet (another file
+    /// "This burst" was asked for, for the file then open (its path and the session's generation, so files given
+    /// again under the same names don't count as it), and waits for the times of files not read yet (another file
     /// opened meanwhile drops it: the burst asked for was that file's).
-    burst_asked: Option<PathBuf>,
+    burst_asked: Option<(PathBuf, u64)>,
     /// The last frame asked for thumbnails not yet made (the list's, or the times a burst needs).
     waiting: bool,
 }
@@ -112,7 +113,9 @@ impl App {
         let mut waiting = false;
         // The burst asked for, once the times it needs are read (each asked for here, made in the background).
         if w.burst_asked.is_some() {
-            match current.filter(|_| w.burst_asked == open_path) {
+            let generation = self.session.generation();
+            let same = w.burst_asked.as_ref().is_some_and(|(p, g)| Some(p) == open_path.as_ref() && *g == generation);
+            match current.filter(|_| same) {
                 Some(at) => {
                     let session = &mut self.session;
                     let found = planck_engine::stitching::burst(folder.len(), at, |i| match session.thumbnail(folder.get(i)?) {
@@ -162,7 +165,7 @@ impl App {
                         ))
                         .clicked()
                     {
-                        w.burst_asked.clone_from(&open_path);
+                        w.burst_asked = open_path.clone().map(|p| (p, self.session.generation()));
                     }
                     if named(ui.small_button("All"), "Pick every file as a frame").clicked() {
                         w.picked = folder.iter().cloned().collect();
