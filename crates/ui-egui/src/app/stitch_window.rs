@@ -28,6 +28,8 @@ pub(super) struct StitchWindow {
     fov_deg: f32,
     /// The field of view is refined from a full circle the frames close ([`Options::refine_fov`]).
     refine_fov: bool,
+    /// The lenses' distortion is estimated from the overlaps ([`Options::estimate_distortion`]).
+    estimate_distortion: bool,
     /// The least overlap frames must share, percent of the smaller one.
     overlap_pct: f32,
     /// Why the last Stitch was refused before it began (its frames or where it goes): shown in place of the last
@@ -49,6 +51,7 @@ impl Default for StitchWindow {
             give_fov: false,
             fov_deg: 30.0,
             refine_fov: false,
+            estimate_distortion: false,
             overlap_pct: stitch::DEFAULT_MIN_OVERLAP * 100.0,
             refused: None,
             burst_asked: None,
@@ -59,7 +62,13 @@ impl Default for StitchWindow {
 
 impl StitchWindow {
     fn options(&self) -> Options {
-        Options { fov_deg: self.give_fov.then_some(self.fov_deg), min_overlap: self.overlap_pct / 100.0, refine_fov: self.refine_fov }
+        Options {
+            fov_deg: self.give_fov.then_some(self.fov_deg),
+            min_overlap: self.overlap_pct / 100.0,
+            refine_fov: self.refine_fov,
+            distortion: None,
+            estimate_distortion: self.estimate_distortion,
+        }
     }
 }
 
@@ -250,6 +259,10 @@ impl App {
                     .labelled_by(r.id)
                     .on_hover_text("How much of the smaller frame two frames must share to be joined; a quarter to a third is safer");
                 ui.end_row();
+                ui.label("Lens");
+                named(ui.checkbox(&mut w.estimate_distortion, "Correct its distortion"), "Estimate and correct the lens distortion")
+                    .on_hover_text("The distortion at which the frames' edges agree best where they overlap; takes several times longer");
+                ui.end_row();
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -380,6 +393,8 @@ mod tests {
         assert_eq!(w.options().fov_deg, None);
         assert!((w.options().min_overlap - stitch::DEFAULT_MIN_OVERLAP).abs() < 1e-6);
         assert_eq!(w.options().refine_fov, Options::default().refine_fov);
+        assert_eq!(w.options().estimate_distortion, Options::default().estimate_distortion);
+        assert_eq!(w.options().distortion, Options::default().distortion);
     }
 
     #[test]

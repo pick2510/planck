@@ -543,3 +543,26 @@ fn a_thumbnail_tells_when_its_file_was_written_on_disk_only() {
     let given = s.folder()[1].clone();
     assert_eq!(shot_of(&mut s, &given), Shot::default());
 }
+
+#[test]
+fn stitch_run_takes_the_distortion_as_the_core_does() {
+    let dir = temp_dir("stitch-distortion");
+    let _cleanup = crate::Cleanup(dir.clone());
+    let paths = frames(&dir);
+    let mut s = Session::default();
+    for (bad, key) in [(json!({"distortion": "much"}), "distortion"), (json!({"estimateDistortion": 1}), "estimateDistortion")] {
+        let mut p = json!({"paths": texts(&paths), "path": dir.join("a.tif"), "fov": 30.0});
+        p.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        let e = s.run("stitch.run", &p).unwrap_err();
+        assert!(e.contains(key), "{e}");
+    }
+    s.run("stitch.run", &json!({"paths": texts(&paths), "path": dir.join("b.tif"), "fov": 30.0, "distortion": -0.04})).unwrap();
+    settle(&mut s);
+    let given: Vec<(String, Vec<u8>)> = paths.iter().map(|p| (planck_engine::file_name(p), std::fs::read(p).unwrap())).collect();
+    let opts = stitch::Options { fov_deg: Some(30.0), distortion: Some(-0.04), ..Default::default() };
+    let core = s.stitch_bytes(&given, opts).unwrap();
+    let report = s.stitch_report().unwrap();
+    assert_eq!(report.notes, core.report.notes);
+    assert!((report.distortion + 0.04).abs() < 1e-6);
+    assert!(report.notes.iter().any(|n| n.starts_with("lens distortion corrected (as given)")), "{:?}", report.notes);
+}

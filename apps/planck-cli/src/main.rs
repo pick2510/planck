@@ -271,6 +271,13 @@ enum Command {
         /// --fov or the one the files share.
         #[arg(long = "refine-fov")]
         refine_fov: bool,
+        /// The lenses' radial distortion: the share by which a frame's corner lies farther from its centre than a
+        /// pinhole camera's would put it (negative for barrel distortion; -0.15 to 0.15).
+        #[arg(long, allow_hyphen_values = true)]
+        distortion: Option<f32>,
+        /// Estimate the lenses' radial distortion from the frames' overlaps (starting from --distortion or none).
+        #[arg(long = "estimate-distortion")]
+        estimate_distortion: bool,
         /// Print what the stitching found as JSON: the panorama's size and span, each frame's placement, each pair
         /// tried and the frames left out.
         #[arg(long)]
@@ -1940,9 +1947,9 @@ fn run(command: Command) -> Result<String, String> {
                 Ok(csv.trim_end().to_owned())
             }
         }
-        Command::Stitch { files, output, fov, min_overlap, refine_fov, json: as_json } => {
+        Command::Stitch { files, output, fov, min_overlap, refine_fov, distortion, estimate_distortion, json: as_json } => {
             let mut s = Session::default();
-            s.stitch(&files, &output, planck_thermogram::stitch::Options { fov_deg: fov, min_overlap, refine_fov })?;
+            s.stitch(&files, &output, planck_thermogram::stitch::Options { fov_deg: fov, min_overlap, refine_fov, distortion, estimate_distortion })?;
             while s.poll() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }

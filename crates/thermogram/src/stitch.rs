@@ -67,6 +67,10 @@ const MIN_SIDE: usize = 8;
 /// How far a pair's rotation may differ from the solved ones before it counts as a wrong match, degrees (at least two
 /// pixels).
 const MAX_RESIDUAL_DEG: f64 = 1.0;
+/// The largest lens distortion taken or estimated, as the share at a frame's corner ([`Options::distortion`]).
+pub const MAX_DISTORTION: f64 = 0.15;
+/// The finest step between distortions tried when estimating it, as a share at the corner (every other one first).
+const DISTORTION_STEP: f64 = 0.025;
 /// Most stitchings refining the field of view takes after the first ([`Options::refine_fov`]).
 const MAX_FOV_ROUNDS: usize = 4;
 /// How far the field of view refined may lie from the one started from, as a share of it: a circle's turns farther
@@ -105,12 +109,28 @@ pub struct Options {
     /// Refine the field of view from a full circle (`fov_deg`, or the one the files share, to start from): the frames'
     /// turns round it must add up to 360°.
     pub refine_fov: bool,
+    /// The lenses' radial distortion, as the share by which a frame's corner lies farther from its centre than a
+    /// pinhole camera's would put it (negative for barrel distortion, which draws the corners in); `None` for none,
+    /// unless estimated.
+    pub distortion: Option<f32>,
+    /// Estimate the distortion from the frames' overlaps (starting from `distortion` or none).
+    pub estimate_distortion: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { fov_deg: None, min_overlap: DEFAULT_MIN_OVERLAP, refine_fov: false }
+        Options { fov_deg: None, min_overlap: DEFAULT_MIN_OVERLAP, refine_fov: false, distortion: None, estimate_distortion: false }
     }
+}
+
+/// The lens distortion estimated from the frames' overlaps ([`Options::estimate_distortion`]).
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+pub struct DistortionFit {
+    /// The share by which a frame's corner lies farther from its centre than a pinhole's would ([`Options::distortion`]).
+    pub corner: f64,
+    /// How well the frames' edges agree where they overlap (the pairs' mean score) without distortion, and with it.
+    pub score_without: f64,
+    pub score_with: f64,
 }
 
 /// The field of view refined from a full circle ([`Options::refine_fov`]).
@@ -202,6 +222,11 @@ pub struct Report {
     pub uncovered: usize,
     /// The field of view refined from a full circle, when asked to be.
     pub fov_refined: Option<FovRefined>,
+    /// The lens distortion stitched with: the share by which frames' corners lie farther from their centres than a
+    /// pinhole's (0 for none).
+    pub distortion: f64,
+    /// The lens distortion estimated, when asked to be.
+    pub distortion_fit: Option<DistortionFit>,
     /// What the notes say.
     pub notes: Vec<String>,
 }
@@ -478,6 +503,9 @@ struct Camera {
     f: f64,
     hfov: f64,
     vfov: f64,
+    /// Radial distortion (division model): a point `r` from the centre, in units of `f`, shows the direction
+    /// `r / (1 + k1 · r²)` from the axis; 0 for a pinhole.
+    k1: f64,
 }
 
 impl Camera {
@@ -485,18 +513,38 @@ impl Camera {
         let hfov = hfov_deg.to_radians();
         let f = width as f64 / 2.0 / (hfov / 2.0).tan();
         let vfov = 2.0 * (height as f64 / 2.0 / f).atan();
-        Camera { width, height, f, hfov, vfov }
+        Camera { width, height, f, hfov, vfov, k1: 0.0 }
+    }
+    /// The picture's corner from its centre, in units of `f`.
+    fn corner_radius(&self) -> f64 {
+        (self.width as f64 / 2.0).hypot(self.height as f64 / 2.0) / self.f
+    }
+    /// This camera with radial distortion `corner` at its corners: the share by which the corner's distance from the
+    /// centre differs from a pinhole's (negative for barrel distortion, which draws the corners in).
+    fn with_distortion(self, corner: f64) -> Camera {
+        let rc = self.corner_radius();
+        Camera { k1: if rc > 0.0 { corner / (rc * rc) } else { 0.0 }, ..self }
     }
     fn ray(&self, u: f64, v: f64) -> V3 {
-        let d = V3::new(u - self.width as f64 / 2.0, v - self.height as f64 / 2.0, self.f);
-        d.unit().unwrap_or(V3::new(0.0, 0.0, 1.0))
+        let (x, y) = ((u - self.width as f64 / 2.0) / self.f, (v - self.height as f64 / 2.0) / self.f);
+        let k = 1.0 / (1.0 + self.k1 * (x * x + y * y)).max(0.1);
+        V3::new(x * k, y * k, 1.0).unit().unwrap_or(V3::new(0.0, 0.0, 1.0))
     }
-    /// Where a direction in camera coordinates falls, in pixels; `None` behind the camera.
+    /// Where a direction in camera coordinates falls, in pixels; `None` behind the camera, or beyond where the
+    /// distortion reaches.
     fn project(&self, d: V3) -> Option<(f64, f64)> {
         if d.z <= 1e-9 {
             return None;
         }
-        Some((self.width as f64 / 2.0 + self.f * d.x / d.z, self.height as f64 / 2.0 + self.f * d.y / d.z))
+        let (x, y) = (d.x / d.z, d.y / d.z);
+        // The distance `r` in the picture showing a direction `ru` from the axis: `ru = r / (1 + k1 r²)`.
+        let ru2 = x * x + y * y;
+        let disc = 1.0 - 4.0 * self.k1 * ru2;
+        if disc < 0.0 {
+            return None;
+        }
+        let k = 2.0 / (1.0 + disc.sqrt());
+        Some((self.width as f64 / 2.0 + self.f * x * k, self.height as f64 / 2.0 + self.f * y * k))
     }
     /// Whether a point (in pixels) lies in the picture.
     fn holds(&self, u: f64, v: f64) -> bool {
@@ -513,7 +561,7 @@ impl Camera {
     }
     /// The angle from the picture's centre to its corner, radians.
     fn corner_angle(&self) -> f64 {
-        ((self.width as f64 / 2.0).hypot(self.height as f64 / 2.0) / self.f).atan()
+        self.ray(0.0, 0.0).z.clamp(-1.0, 1.0).acos()
     }
     /// The angle one pixel at the centre spans, radians.
     fn pixel_angle(&self) -> f64 {
@@ -1262,6 +1310,93 @@ fn vertical(rot: &[M3]) -> V3 {
 /// in the order given first, so a burst is best given in the order it was shot. Returns `Err` when fewer than two
 /// frames can be joined, a frame's field of view is unknown or out of range, or `cancel` is set.
 pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<Panorama> {
+    let mut opts = *opts;
+    let mut fit = None;
+    if opts.estimate_distortion {
+        let found = estimate_distortion(frames, &opts, cancel)?;
+        opts.distortion = Some(found.corner as f32);
+        fit = Some(found);
+    }
+    let mut p = stitch_refined(frames, &opts, cancel)?;
+    p.report.distortion_fit = fit;
+    Ok(p)
+}
+
+/// The lens distortion that makes the frames' edges agree best where they overlap: the pairs kept stitching with the
+/// one started from (`opts.distortion`, or none) matched again from where they were found at the two finest levels,
+/// with each distortion tried, every [`DISTORTION_STEP`] up to [`MAX_DISTORTION`] either way, then about the best.
+fn estimate_distortion(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<DistortionFit> {
+    let (_, _, kept) = stitch_kept(frames, opts, cancel)?;
+    // Only the finest levels: a distortion of a few hundredths shows in the frames' last pixels, not in coarse cells.
+    let fine = kept.angles.len().saturating_sub(2)..kept.angles.len();
+    let stopped = || Error::Unsupported("stitching stopped".to_owned());
+    let score = |corner: f64| -> Result<f64> {
+        let mut prepared = Vec::with_capacity(frames.len());
+        for (f, c) in frames.iter().zip(&kept.cams) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(stopped());
+            }
+            let cam = c.with_distortion(corner);
+            let levels = kept
+                .angles
+                .iter()
+                .enumerate()
+                .map(|(i, a)| if fine.contains(&i) { level(f.thermogram, &cam, cell_of(*a, &cam)) } else { None })
+                .collect();
+            prepared.push(Prepared { frame: *f, cam, levels });
+        }
+        let mut total = 0.0;
+        for e in &kept.edges {
+            let (Some(pa), Some(pb)) = (prepared.get(e.a), prepared.get(e.b)) else { continue };
+            let found = refine(pa, pb, &kept.angles, fine.clone(), e.found.q, opts.min_overlap, cancel);
+            if cancel.load(Ordering::Relaxed) {
+                return Err(stopped());
+            }
+            total += found.map_or(0.0, |f| f64::from(f.score));
+        }
+        Ok(total / kept.edges.len().max(1) as f64)
+    };
+    // Every other step first, then the steps either side of the best, then the top of the parabola through the best
+    // and its neighbours.
+    let mut tried: Vec<(f64, f64)> = Vec::new();
+    let score_at = |corner: f64, tried: &mut Vec<(f64, f64)>| -> Result<f64> {
+        if let Some(t) = tried.iter().find(|t| (t.0 - corner).abs() < 1e-9) {
+            return Ok(t.1);
+        }
+        let s = score(corner)?;
+        tried.push((corner, s));
+        Ok(s)
+    };
+    #[allow(clippy::cast_possible_truncation)] // a few steps
+    let steps = (MAX_DISTORTION / DISTORTION_STEP).round() as i32;
+    for k in (-steps..=steps).filter(|k| k % 2 == 0) {
+        score_at(f64::from(k) * DISTORTION_STEP, &mut tried)?;
+    }
+    let best = |tried: &[(f64, f64)]| tried.iter().copied().fold((0.0, f64::MIN), |b, t| if t.1 > b.1 { t } else { b });
+    let coarse = best(&tried);
+    for c in [coarse.0 - DISTORTION_STEP, coarse.0 + DISTORTION_STEP] {
+        if c.abs() <= MAX_DISTORTION + 1e-9 {
+            score_at(c, &mut tried)?;
+        }
+    }
+    let mut found = best(&tried);
+    let at = |tried: &[(f64, f64)], c: f64| tried.iter().find(|t| (t.0 - c).abs() < 1e-9).map(|t| t.1);
+    if let (Some(lo), Some(hi)) = (at(&tried, found.0 - DISTORTION_STEP), at(&tried, found.0 + DISTORTION_STEP)) {
+        let curve = lo - 2.0 * found.1 + hi;
+        if curve < 0.0 {
+            let c = (found.0 - DISTORTION_STEP / 2.0 * (hi - lo) / curve).clamp(found.0 - DISTORTION_STEP, found.0 + DISTORTION_STEP);
+            let s = score_at(c, &mut tried)?;
+            if s > found.1 {
+                found = (c, s);
+            }
+        }
+    }
+    let without = at(&tried, 0.0).unwrap_or(f64::NAN);
+    Ok(DistortionFit { corner: found.0, score_without: without, score_with: found.1 })
+}
+
+/// [`stitch`] with the distortion settled: refining the field of view when asked to.
+fn stitch_refined(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<Panorama> {
     if !opts.refine_fov {
         return stitch_once(frames, opts, cancel).map(|(p, _)| p);
     }
@@ -1373,6 +1508,23 @@ fn not_refined(mut p: Panorama, why: &str) -> Panorama {
 /// [`stitch`] at one field of view, with how far the frames' turns go round a full circle they close, radians (about
 /// 2π: off by as much as the field of view is), if they close one.
 fn stitch_once(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<(Panorama, Option<Circle>)> {
+    stitch_kept(frames, opts, cancel).map(|(p, c, _)| (p, c))
+}
+
+/// What the pairs kept need to be scored again with another distortion ([`estimate_distortion`]): the frames'
+/// cameras, the levels' angles and the pairs.
+struct Kept {
+    cams: Vec<Camera>,
+    angles: Vec<f64>,
+    edges: Vec<Edge>,
+}
+
+/// [`stitch_once`], with the pairs kept.
+fn stitch_kept(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<(Panorama, Option<Circle>, Kept)> {
+    let corner = f64::from(opts.distortion.unwrap_or(0.0));
+    if !(corner.is_finite() && corner.abs() <= MAX_DISTORTION) {
+        return Err(Error::Unsupported(format!("a distortion of {corner} is outside ±{MAX_DISTORTION}")));
+    }
     if frames.len() < 2 {
         return Err(Error::Unsupported("a panorama needs at least two frames".to_owned()));
     }
@@ -1403,7 +1555,7 @@ fn stitch_once(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<
         if t.stats().is_none() {
             return Err(Error::Unsupported(format!("{} has no temperatures", f.name)));
         }
-        let cam = Camera::new(t.width(), t.height(), fov_of(f, opts)?);
+        let cam = Camera::new(t.width(), t.height(), fov_of(f, opts)?).with_distortion(corner);
         if cam.vfov.to_degrees() > f64::from(FOV_RANGE.1) {
             return Err(Error::Unsupported(format!(
                 "{} would be {:.0}° tall, over {}°: its field of view is too wide for its shape",
@@ -1755,7 +1907,16 @@ fn stitch_once(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<
     if params.windows(2).any(|w| matches!(w, [a, b] if (a.0 - b.0).abs() > 1e-6 || (a.1 - b.1).abs() > 1e-6)) {
         notes.push("the frames were taken with different emissivities or reflected temperatures".to_owned());
     }
-    notes.push("lens distortion is not corrected: seams may show small steps towards the frames' corners".to_owned());
+    if corner == 0.0 {
+        notes.push("lens distortion is not corrected: seams may show small steps towards the frames' corners".to_owned());
+    } else {
+        notes.push(format!(
+            "lens distortion corrected ({}): the frames' corners lie {:.1} % {} their centres than a pinhole camera would put them",
+            if opts.estimate_distortion { "estimated from the overlaps" } else { "as given" },
+            corner.abs() * 100.0,
+            if corner < 0.0 { "nearer" } else { "farther from" }
+        ));
+    }
 
     let models: Vec<Option<&String>> =
         used.iter().filter_map(|&i| prepared.get(i)).map(|p| p.frame.thermogram.metadata.camera_model.as_ref()).collect();
@@ -1779,9 +1940,12 @@ fn stitch_once(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<
         pairs,
         uncovered,
         fov_refined: None,
+        distortion: corner,
+        distortion_fit: None,
         notes,
     };
-    Ok((Panorama { thermogram: t, source, report }, circle))
+    let kept = Kept { cams, angles, edges };
+    Ok((Panorama { thermogram: t, source, report }, circle, kept))
 }
 
 impl Panorama {

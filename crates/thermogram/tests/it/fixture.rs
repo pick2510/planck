@@ -694,11 +694,22 @@ impl Scene {
 
     /// A frame of `w` × `h` pixels and `fov` degrees across, turned by `r` (camera to world).
     pub fn frame(&self, w: usize, h: usize, fov: f64, r: &M) -> planck_thermogram::Thermogram {
+        self.frame_through(w, h, fov, r, 0.0)
+    }
+
+    /// As [`Scene::frame`], through a lens whose corners lie `corner` (a share) farther from the centre than a pinhole
+    /// camera's would: a point `r` from the centre (in units of the focal length) shows the direction a pinhole shows
+    /// at `r / (1 + k · r²)`, `k` such that this is `corner` at the corners.
+    pub fn frame_through(&self, w: usize, h: usize, fov: f64, r: &M, corner: f64) -> planck_thermogram::Thermogram {
         let f = w as f64 / 2.0 / (fov.to_radians() / 2.0).tan();
+        let rc2 = ((w * w + h * h) as f64 / 4.0) / (f * f);
+        let k = corner / rc2;
         let mut c = Vec::with_capacity(w * h);
         for y in 0..h {
             for x in 0..w {
-                let d = [x as f64 + 0.5 - w as f64 / 2.0, y as f64 + 0.5 - h as f64 / 2.0, f];
+                let (u, v) = ((x as f64 + 0.5 - w as f64 / 2.0) / f, (y as f64 + 0.5 - h as f64 / 2.0) / f);
+                let s = 1.0 / (1.0 + k * (u * u + v * v));
+                let d = [u * s * f, v * s * f, f];
                 let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                 let world = apply(r, [d[0] / n, d[1] / n, d[2] / n]);
                 c.push(self.at(world[0].atan2(world[2]), (-world[1]).atan2(world[0].hypot(world[2]))));

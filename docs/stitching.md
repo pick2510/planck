@@ -20,7 +20,7 @@ at once (the page waits), downloads the panorama as `FIRST-panorama.tif` (the by
 the files given, where it opens as on the desktop (not over changes not saved).
 
 For scripts and agents it is also the command `stitch.run` (`paths`: the frames, `path`: the panorama, `fov`,
-`minOverlap`, `refineFov`), which runs in the background and is stopped by `stitch.stop` (one stitching at a time: a stopped one
+`minOverlap`, `refineFov`, `distortion`, `estimateDistortion`), which runs in the background and is stopped by `stitch.stop` (one stitching at a time: a stopped one
 must finish before another starts, which takes a moment). When done, the panorama opens in place of the open file,
 unless that has changes not saved, a project is open, or another file was opened since stitching started or is
 being opened (the status then says so; a file only closed meanwhile doesn't count). It isn't written over a file that appeared or changed at its path while
@@ -54,6 +54,18 @@ ends during a later call is told as that stitching's, not as the call's.
   one started from isn't taken (more likely a wrong match than a field of view so far off), and frames that don't
   close a circle are stitched as they are, with a note. What is found takes up what lens distortion makes of the
   frames' turns too: it is the field of view that closes the circle, not the lens's as made.
+
+  **Lens distortion** can be corrected: given (`--distortion`, the command's `distortion`), as the share by which a
+  frame's corner lies farther from its centre than a pinhole camera would put it (negative for barrel distortion,
+  which draws the corners in; −0.15 to 0.15), or **estimated from the overlaps** (`--estimate-distortion`,
+  `estimateDistortion`, the window's Lens: Correct its distortion). Estimating stitches once, then matches the pairs
+  kept again at the two finest levels with each distortion tried (every 0.05, then 0.025 either side of the best, then
+  the top of the curve through them), and takes the one at which their edges agree best; it takes several times as
+  long as a stitching. The report says what it stitched with (`distortion`) and, estimated, how well the pairs agreed
+  without and with it (`distortion_fit`: `corner`, `score_without`, `score_with`). One distortion counts for every
+  frame: frames from lenses that differ are better stitched apart. Each pixel is still a frame's measured value, taken
+  from where the lens put it. The model is a single radial term (the division model): a lens with wavy distortion is
+  corrected only in the mean. No file planck reads records a lens's distortion, so it isn't taken from the files.
 - **Overlap.** Each frame overlaps another by more than the least overlap, 15 % of the smaller frame by default
   (`--min-overlap`, `minOverlap`, 0.02–0.9) plus two points (so a pair barely at the limit, likely a match at the
   edge of the search, doesn't count), and more is safer: a quarter to a third, as a sweep by hand gives.
@@ -75,8 +87,9 @@ ends during a later call is told as that stitching's, not as the call's.
 ## How
 
 1. **Each frame as a camera.** A pinhole: its focal length in pixels is half the width over the tangent of half
-   the field of view. Lens distortion is not corrected (a note says so); at the edges of a wide lens, frames then
-   meet a pixel or two apart.
+   the field of view, and with a distortion given or estimated, a point `r` from the centre (in units of the focal
+   length) shows the direction a pinhole shows at `r / (1 + k·r²)`. Without one (a note says so), at the edges of a
+   wide lens, frames meet a pixel or two apart.
 2. **Pairs.** For two frames, planck searches every turn (right–left, up–down) that leaves them overlapping, on the
    coarsest copy both have (a narrow frame has none of the coarsest), in at most 160 steps each way, and refines the
    best few on finer copies, with a roll: as much as turning about the vertical gives a camera pitched up to 45°
@@ -158,7 +171,7 @@ only pixels, which planck can't tell from a camera's: don't measure sizes on tho
 - **Parallax.** A camera that moves between shots (handheld, walking) leaves near and far objects at different
   places in each frame. Frames whose near objects dominate are left out; in a scene with much parallax, a frame can
   still be placed where something similar is. Check the panorama by eye, and the report's left-out frames.
-- **Lens distortion** isn't corrected: lines bend a little at the frames' edges, and frames meet a pixel or two
-  apart there.
+- **Lens distortion** isn't corrected unless given or estimated: lines bend a little at the frames' edges, and
+  frames meet a pixel or two apart there. Estimating needs overlaps with edges towards the frames' corners.
 - **A flat facade walked along** (a mosaic) is not a panorama: the camera moves. Not supported yet.
 - **The field of view** is taken as given; a wrong one shows as frames that fit their neighbours but not the loop.

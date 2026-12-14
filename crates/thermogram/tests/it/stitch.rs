@@ -686,3 +686,41 @@ fn seams_taken_every_few_pixels_are_the_seams_of_those_pixels() {
         }
     }
 }
+
+#[test]
+fn a_lens_distortion_is_estimated_from_the_overlaps_and_corrected() {
+    // Six frames of 128 × 96, 50° across, 32° apart, through a lens with barrel distortion drawing the corners 6 % in.
+    let (fov, w, h, corner) = (50.0, 128usize, 96usize, -0.06);
+    let scene = Scene::new(9);
+    let truth: Vec<M> = (0..6)
+        .map(|k| {
+            let k = k as f64;
+            ypr(32.0 * k + 0.5 * (k * 1.3).sin(), 1.0 * (k * 0.9).sin(), 0.8 * (k * 1.7).cos())
+        })
+        .collect();
+    let frames: Vec<Thermogram> = truth.iter().map(|r| scene.frame_through(w, h, fov, r, corner)).collect();
+    let names = names(6);
+    let plain = run(&frames, &names, &Options::default()).unwrap();
+    assert_eq!(plain.report.distortion, 0.0);
+    assert!(plain.report.notes.iter().any(|n| n.starts_with("lens distortion is not corrected")));
+    let p = run(&frames, &names, &Options { estimate_distortion: true, ..Options::default() }).unwrap();
+    let fit = p.report.distortion_fit.expect("estimated");
+    // Found within a third of it, and the overlaps agree better with it.
+    assert!((fit.corner - corner).abs() < corner.abs() / 3.0, "{fit:?}");
+    assert!(fit.score_with > fit.score_without, "{fit:?}");
+    assert!((p.report.distortion - fit.corner).abs() < 1e-6);
+    assert!(p.report.notes.iter().any(|n| n.starts_with("lens distortion corrected (estimated from the overlaps)")), "{:?}", p.report.notes);
+    // Given as found, the same panorama without estimating.
+    let given = run(&frames, &names, &Options { distortion: Some(fit.corner as f32), ..Options::default() }).unwrap();
+    assert!(given.report.distortion_fit.is_none());
+    assert!((given.report.distortion - fit.corner).abs() < 1e-6);
+    assert!(given.report.notes.iter().any(|n| n.starts_with("lens distortion corrected (as given)")));
+    // Out of range: refused, naming it.
+    let e = run(&frames, &names, &Options { distortion: Some(0.5), ..Options::default() }).unwrap_err().to_string();
+    assert!(e.contains("distortion"), "{e}");
+    // A pinhole's frames: nothing found, near enough.
+    let straight: Vec<Thermogram> = truth.iter().map(|r| scene.frame(w, h, fov, r)).collect();
+    let p = run(&straight, &names, &Options { estimate_distortion: true, ..Options::default() }).unwrap();
+    let fit = p.report.distortion_fit.expect("estimated");
+    assert!(fit.corner.abs() < corner.abs() / 3.0, "{fit:?}");
+}

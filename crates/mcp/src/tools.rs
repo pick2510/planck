@@ -93,7 +93,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "stitch_report",
             "title": "What stitching found",
-            "description": "The last panorama stitched in this session (run_command stitch.run): its size and span in degrees, each frame placed (name, yaw to the right from the first column, pitch up, roll, field of view, degrees), the frames left out, and each pair of frames matched (score, overlap, runner_up and lead, whether accepted, residual_deg after placing, and how much their temperatures disagree where they overlap: median_k, p95_k, max_k), the field of view refined from a full circle (fov_refined: given_deg, found_deg, turning_deg; null unless refineFov), with the notes. docs/stitching.md.",
+            "description": "The last panorama stitched in this session (run_command stitch.run): its size and span in degrees, each frame placed (name, yaw to the right from the first column, pitch up, roll, field of view, degrees), the frames left out, and each pair of frames matched (score, overlap, runner_up and lead, whether accepted, residual_deg after placing, and how much their temperatures disagree where they overlap: median_k, p95_k, max_k), the field of view refined from a full circle (fov_refined: given_deg, found_deg, turning_deg; null unless refineFov), the lens distortion stitched with (distortion, a share at the frames' corners, 0 for none) and, estimated, how well the pairs agreed without and with it (distortion_fit: corner, score_without, score_with; null unless estimateDistortion), with the notes. docs/stitching.md.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         },
