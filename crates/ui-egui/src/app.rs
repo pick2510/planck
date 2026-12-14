@@ -525,7 +525,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         None,
         "card: \"image\" | \"measurements\" | \"histogram\" | \"parameters\" | \"climate\" | \"camera\" | \"notes\", on?: bool (default: toggle; saved)",
     ),
-    ui_cmd("ui.fit", "Fit the picture to the window", Some("F"), ""),
+    ui_cmd("ui.fit", "Fit the picture (or the report's page, while its tab shows) to the window", Some("F"), ""),
     ui_cmd("ui.zoomIn", "Zoom in", Some("Plus"), ""),
     ui_cmd("ui.zoomOut", "Zoom out", Some("Minus"), ""),
     ui_cmd("ui.zoom100", "Actual size (1:1)", Some("1"), ""),
@@ -2231,7 +2231,8 @@ impl App {
             self.run("file.next", &Value::Null);
         }
         if fit {
-            self.fit_view = true;
+            // As the ribbon's Fit: the report's page while its tab shows.
+            self.run_ui("ui.fit", &Value::Null);
         }
         if thermal {
             self.set_mode(Mode::Thermal);

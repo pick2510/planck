@@ -427,10 +427,7 @@ impl App {
             return;
         };
         let t = theme::tokens(ui.ctx());
-        let mut action = None;
-        egui::Frame::new().inner_margin(egui::Margin::same(16)).show(ui, |ui| {
-            action = self.report_preview(ui, &layout, &t);
-        });
+        let mut action = self.report_preview(ui, &layout, &t);
         if action.is_none() {
             action = self.report_keys(ui.ctx(), &layout);
         }
@@ -636,7 +633,9 @@ impl App {
             None => {}
         }
         let over = ui.input(|i| i.pointer.hover_pos()).filter(|p| area.contains(*p) && ui.ctx().layer_id_at(*p) == Some(ui.layer_id()));
-        if let Some(cursor) = over {
+        // Not while a block is moved or drawn: it follows the pointer at the scale it began at.
+        let busy = page.drag.is_some() || page.sketch.is_some();
+        if let Some(cursor) = over.filter(|_| !busy) {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
             let factor = (scroll.y * 0.002).exp() * pinch;
             if (factor - 1.0).abs() > 1e-4 {
@@ -658,8 +657,9 @@ impl App {
         // The tab's room: dragged where the page isn't (or with the middle button anywhere), it moves the page.
         let area = ui.available_rect_before_wrap();
         let back = ui.allocate_rect(area, Sense::drag());
-        let room = area.size() - vec2(4.0, 4.0);
-        // Fitted: as large as the room allows, however large the paper (a small guard only against no room at all).
+        // Fitted: as large as the room allows within a margin, however large the paper (a small guard only against no
+        // room at all); zoomed in, it reaches the tab's edges.
+        let room = area.size() - vec2(36.0, 36.0);
         let fit = (room.x / pw).min(room.y / ph).max(0.01);
         self.report_zoom_input(ui, area, &back, vec2(pw, ph), fit);
         let scale = fit * self.report_page.zoom.max(1.0);
@@ -745,6 +745,10 @@ impl App {
         let mut action = None;
         // A block tool chosen: a drag draws the block, a click places it at its usual size; the blocks under it
         // aren't chosen or moved (the tool does what its cursor says).
+        // The middle button moves the page, over it too, whatever tool is chosen.
+        if response.dragged_by(egui::PointerButton::Middle) {
+            self.report_page.pan += response.drag_delta();
+        }
         if let Some(kind) = self.report_page.tool.filter(|_| self.reason("report.set").is_none()) {
             let to_mm = |p: Pos2| [((p.x - rect.min.x) / scale).clamp(0.0, pw), ((p.y - rect.min.y) / scale).clamp(0.0, ph)];
             if response.hovered() {
@@ -831,11 +835,8 @@ impl App {
                 _ => {}
             }
         }
-        // The middle button moves the page, over it too.
-        if response.dragged_by(egui::PointerButton::Middle) {
-            self.report_page.pan += response.drag_delta();
-        }
         let clicked = response.clicked().then(|| response.interact_pointer_pos().and_then(hit));
+        // (The middle button's drag moves the page: above, before a block tool's.)
         // The block where the button went down (the pointer may be over another by the time a drag is told).
         let started = if response.drag_started_by(egui::PointerButton::Primary) || self.report_page.retake && response.dragged() {
             ui.input(|i| i.pointer.press_origin()).and_then(hit)

@@ -5972,4 +5972,27 @@ fn the_wheel_over_the_report_zooms_its_page_about_the_pointer() {
     h.state_mut().command("ui.zoomIn", &serde_json::Value::Null).unwrap();
     h.run_steps(3);
     assert!((h.state().report_zoom().0 - 1.25).abs() < 1e-3, "{:?}", h.state().report_zoom());
+    // The F key fits the page too (not the picture hidden behind it).
+    h.key_press(Key::F);
+    h.run_steps(3);
+    assert_eq!(h.state().report_zoom(), (1.0, egui::Vec2::ZERO));
+    // Zoomed in, with a block tool chosen: the middle button's drag still moves the page, and draws no block.
+    wheel(&mut h, page.center(), 1500.0);
+    h.get_by_role_and_label(Role::Button, "Title block tool").click();
+    h.run_steps(2);
+    let blocks = h.state().session().report_layout().unwrap().blocks.len();
+    let before = h.state().report_zoom().1;
+    let (from, to) = (page.center(), page.center() + egui::vec2(-60.0, -40.0));
+    h.event(egui::Event::PointerMoved(from));
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Middle, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    for k in 1..=6 {
+        h.event(egui::Event::PointerMoved(from + (to - from) * (k as f32 / 6.0)));
+        h.run_steps(1);
+    }
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Middle, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    let moved = h.state().report_zoom().1 - before;
+    assert!(moved.x < -20.0 && moved.y < -10.0, "{moved:?}");
+    assert_eq!(h.state().session().report_layout().unwrap().blocks.len(), blocks);
 }
