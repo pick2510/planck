@@ -5995,4 +5995,31 @@ fn the_wheel_over_the_report_zooms_its_page_about_the_pointer() {
     let moved = h.state().report_zoom().1 - before;
     assert!(moved.x < -20.0 && moved.y < -10.0, "{moved:?}");
     assert_eq!(h.state().session().report_layout().unwrap().blocks.len(), blocks);
+    // A zoom asked for while a block is dragged waits until it is let go (the block follows the pointer at the scale
+    // it began at).
+    h.key_press(Key::Escape);
+    h.state_mut().command("ui.fit", &serde_json::Value::Null).unwrap();
+    h.run_steps(3);
+    let layout = h.state().session().report_layout().unwrap();
+    let (pw, _) = layout.size_mm();
+    let k = page.width() / pw;
+    let [x, y, w, bh] = layout.blocks[0].at;
+    let from = page.min + egui::vec2(x + w / 2.0, y + bh / 2.0) * k;
+    h.event(egui::Event::PointerMoved(from));
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    for d in 1..=5 {
+        h.event(egui::Event::PointerMoved(from + egui::vec2(4.0 * d as f32, 3.0 * d as f32)));
+        h.run_steps(1);
+    }
+    h.state_mut().command("ui.zoomIn", &serde_json::Value::Null).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().report_zoom().0, 1.0, "waits while the block is dragged");
+    let to = from + egui::vec2(20.0, 15.0);
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(4);
+    assert!((h.state().report_zoom().0 - 1.25).abs() < 1e-3, "then done: {:?}", h.state().report_zoom());
+    // The block moved as far as the pointer went at the scale the drag began at.
+    let moved = h.state().session().report_layout().unwrap().blocks[0].at;
+    assert!(((moved[0] - x) - 20.0 / k).abs() < 1.0 && ((moved[1] - y) - 15.0 / k).abs() < 1.0, "{moved:?} from {x}, {y}");
 }

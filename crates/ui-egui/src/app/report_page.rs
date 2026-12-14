@@ -619,13 +619,16 @@ impl App {
         let fitted = paper * fit;
         let page = &mut self.report_page;
         let (mut zoom, mut pan) = (page.zoom.max(1.0), page.pan);
+        // Not while a block is moved or drawn: it follows the pointer at the scale it began at (a zoom asked for
+        // meanwhile waits).
+        let busy = page.drag.is_some() || page.sketch.is_some();
         let zoom_about = |to: f32, about: Pos2, pan: &mut Vec2, zoom: &mut f32| {
             let to = to.clamp(1.0, MAX_ZOOM);
             let center = area.center() + *pan;
             *pan = about + (center - about) * (to / *zoom) - area.center();
             *zoom = to;
         };
-        match page.zoom_by.take() {
+        match if busy { None } else { page.zoom_by.take() } {
             Some(None) => (zoom, pan) = (1.0, Vec2::ZERO),
             Some(Some(super::ZoomBy::Factor(f))) => zoom_about(zoom * f, area.center(), &mut pan, &mut zoom),
             // The paper as large as it is: 96 points an inch.
@@ -633,8 +636,6 @@ impl App {
             None => {}
         }
         let over = ui.input(|i| i.pointer.hover_pos()).filter(|p| area.contains(*p) && ui.ctx().layer_id_at(*p) == Some(ui.layer_id()));
-        // Not while a block is moved or drawn: it follows the pointer at the scale it began at.
-        let busy = page.drag.is_some() || page.sketch.is_some();
         if let Some(cursor) = over.filter(|_| !busy) {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
             let factor = (scroll.y * 0.002).exp() * pinch;
@@ -656,7 +657,13 @@ impl App {
         let (pw, ph) = layout.size_mm();
         // The tab's room: dragged where the page isn't (or with the middle button anywhere), it moves the page.
         let area = ui.available_rect_before_wrap();
-        let back = ui.allocate_rect(area, Sense::drag());
+        // The inspector's and the folder strip's resize handles reach into the tab: their strips are left to them, or
+        // a press there would move the page instead of resizing the pane (as the picture's canvas does).
+        let grab = ui.style().interaction.resize_grab_radius_side;
+        let handle = if self.inspector { grab } else { 0.0 };
+        let below = if self.strip_shown() && self.strip_room { grab } else { 0.0 };
+        let input = area.with_max_x(area.max.x - handle).with_max_y(area.max.y - below);
+        let back = ui.allocate_rect(input, Sense::drag());
         // Fitted: as large as the room allows within a margin, however large the paper (a small guard only against no
         // room at all); zoomed in, it reaches the tab's edges.
         let room = area.size() - vec2(36.0, 36.0);
@@ -665,8 +672,8 @@ impl App {
         let scale = fit * self.report_page.zoom.max(1.0);
         self.report_page.shown_scale = scale;
         let rect = Rect::from_center_size(area.center() + self.report_page.pan, vec2(pw, ph) * scale);
-        let response = ui.interact(rect.intersect(area), ui.scope_id().with("report page"), Sense::click_and_drag());
-        self.report_page.page_widget = Some((response.id, rect.intersect(area), ui.layer_id()));
+        let response = ui.interact(rect.intersect(input), ui.scope_id().with("report page"), Sense::click_and_drag());
+        self.report_page.page_widget = Some((response.id, rect.intersect(input), ui.layer_id()));
         response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, "Report page"));
         // Drawn at the screen's pixels (at most 600 dpi), again when what it shows changed (however it
         // changed: a command, a file dropped, background work done) or the window grew; not while a block is dragged.
@@ -801,7 +808,7 @@ impl App {
             // A press on the page, where it was pressed (not on a window or menu over it, nor one closing a menu).
             // Let go in the same frame (a quick tap), it is added at once.
             if let Some(p) = began
-                && rect.intersect(area).contains(p)
+                && rect.intersect(input).contains(p)
                 && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
                 && !self.report_page.menu_was_open
                 && !egui::Popup::is_any_open(ui.ctx())
