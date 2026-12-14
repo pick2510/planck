@@ -267,6 +267,10 @@ enum Command {
         /// The overlap two frames must share to be joined, as a share of the smaller one (0.02 to 0.9).
         #[arg(long = "min-overlap", default_value_t = planck_thermogram::stitch::DEFAULT_MIN_OVERLAP)]
         min_overlap: f32,
+        /// Refine the field of view from a full circle (the frames' turns round it must add up to 360°), starting from
+        /// --fov or the one the files share.
+        #[arg(long = "refine-fov")]
+        refine_fov: bool,
         /// Print what the stitching found as JSON: the panorama's size and span, each frame's placement, each pair
         /// tried and the frames left out.
         #[arg(long)]
@@ -1936,9 +1940,9 @@ fn run(command: Command) -> Result<String, String> {
                 Ok(csv.trim_end().to_owned())
             }
         }
-        Command::Stitch { files, output, fov, min_overlap, json: as_json } => {
+        Command::Stitch { files, output, fov, min_overlap, refine_fov, json: as_json } => {
             let mut s = Session::default();
-            s.stitch(&files, &output, planck_thermogram::stitch::Options { fov_deg: fov, min_overlap })?;
+            s.stitch(&files, &output, planck_thermogram::stitch::Options { fov_deg: fov, min_overlap, refine_fov })?;
             while s.poll() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }

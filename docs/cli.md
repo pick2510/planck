@@ -30,6 +30,7 @@ planck-cli inspect IR_0001.jpg --box Door=10,10,20,15 --difference "Door max - S
 planck-cli inspect IR_0001.jpg --box Door=10,10,20,15 --formula "Index=(Sp1 - reflected) / (Door.max - reflected)" --unit k
 planck-cli stitch SR*.BMT -o panorama.tif        # frames from one standpoint as one panorama (docs/stitching.md)
 planck-cli stitch f*.tif -o p.tif --fov 30 --min-overlap 0.2 --json   # field of view given; the report as JSON
+planck-cli stitch SR*.BMT -o p.tif --refine-fov       # a full circle: the field of view refined from it
 planck-cli commands                               # every action of the viewer, by id
 planck-cli run IR_0001.jpg --cmd view.mode='{"mode":"overlay"}' --cmd export.render='{"path":"view.png"}'
 planck-cli mcp                                                # serve planck to an AI agent, in this folder (docs/mcp.md)

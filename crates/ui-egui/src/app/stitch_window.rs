@@ -26,6 +26,8 @@ pub(super) struct StitchWindow {
     /// The field of view is given (for frames whose files don't record it), and what it is, degrees.
     give_fov: bool,
     fov_deg: f32,
+    /// The field of view is refined from a full circle the frames close ([`Options::refine_fov`]).
+    refine_fov: bool,
     /// The least overlap frames must share, percent of the smaller one.
     overlap_pct: f32,
     /// Why the last Stitch was refused before it began (its frames or where it goes): shown in place of the last
@@ -46,6 +48,7 @@ impl Default for StitchWindow {
             picked: HashSet::new(),
             give_fov: false,
             fov_deg: 30.0,
+            refine_fov: false,
             overlap_pct: stitch::DEFAULT_MIN_OVERLAP * 100.0,
             refused: None,
             burst_asked: None,
@@ -56,7 +59,7 @@ impl Default for StitchWindow {
 
 impl StitchWindow {
     fn options(&self) -> Options {
-        Options { fov_deg: self.give_fov.then_some(self.fov_deg), min_overlap: self.overlap_pct / 100.0 }
+        Options { fov_deg: self.give_fov.then_some(self.fov_deg), min_overlap: self.overlap_pct / 100.0, refine_fov: self.refine_fov }
     }
 }
 
@@ -238,6 +241,10 @@ impl App {
                     }
                 });
                 ui.end_row();
+                ui.label("");
+                named(ui.checkbox(&mut w.refine_fov, "Refine it from a full circle"), "Refine the field of view from a full circle")
+                    .on_hover_text("For frames shot all the way round: the field of view at which their turns add up to 360°, starting from the one given or the files'");
+                ui.end_row();
                 let r = ui.label("Least overlap");
                 ui.add(egui::DragValue::new(&mut w.overlap_pct).range(2.0..=90.0).speed(0.5).max_decimals(1).suffix(" %"))
                     .labelled_by(r.id)
@@ -372,6 +379,7 @@ mod tests {
         let w = StitchWindow::default();
         assert_eq!(w.options().fov_deg, None);
         assert!((w.options().min_overlap - stitch::DEFAULT_MIN_OVERLAP).abs() < 1e-6);
+        assert_eq!(w.options().refine_fov, Options::default().refine_fov);
     }
 
     #[test]

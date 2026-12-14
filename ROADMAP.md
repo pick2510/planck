@@ -254,7 +254,7 @@ individual thermograms.
   measured it (`docs/stitching.md`). Follow-ups:
   - [x] the viewer's window for it (pick a burst, field of view, Stitch, Stop)
   - [ ] lens distortion corrected, per camera where it is known
-  - [ ] the field of view refined from a closed loop, for files that don't record it
+  - [x] the field of view refined from a closed loop, for files that don't record it
   - [x] the seams shown, and each pixel's frame (`inspect`, the viewer)
 - [ ] Radiometric image mosaics
 - [ ] Interactive 3D temperature surface visualisation

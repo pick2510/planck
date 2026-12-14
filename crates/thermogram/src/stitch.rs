@@ -67,6 +67,13 @@ const MIN_SIDE: usize = 8;
 /// How far a pair's rotation may differ from the solved ones before it counts as a wrong match, degrees (at least two
 /// pixels).
 const MAX_RESIDUAL_DEG: f64 = 1.0;
+/// Most stitchings refining the field of view takes after the first ([`Options::refine_fov`]).
+const MAX_FOV_ROUNDS: usize = 4;
+/// How far the field of view refined may lie from the one started from, as a share of it: a circle's turns farther
+/// from 360° are more likely a wrong match than a field of view so far off.
+const FOV_REFINE_RANGE: (f64, f64) = (0.8, 1.25);
+/// A change in the field of view refined below which it has settled, degrees (a small share of a pixel's angle).
+const FOV_SETTLED: f64 = 0.02;
 /// How much a loop of pairs may fail to close, as a share of its turning (a slightly wrong field of view or lens
 /// distortion makes each pair's turn a little off, and the errors add up round a full circle).
 const LOOP_DRIFT: f64 = 0.04;
@@ -95,12 +102,26 @@ pub struct Options {
     pub fov_deg: Option<f32>,
     /// The overlap two frames must share to be joined, as a share of the smaller one (0.02..0.9).
     pub min_overlap: f32,
+    /// Refine the field of view from a full circle (`fov_deg`, or the one the files share, to start from): the frames'
+    /// turns round it must add up to 360°.
+    pub refine_fov: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { fov_deg: None, min_overlap: DEFAULT_MIN_OVERLAP }
+        Options { fov_deg: None, min_overlap: DEFAULT_MIN_OVERLAP, refine_fov: false }
     }
+}
+
+/// The field of view refined from a full circle ([`Options::refine_fov`]).
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+pub struct FovRefined {
+    /// The one started from, degrees.
+    pub given_deg: f64,
+    /// The one found, degrees: every frame's.
+    pub found_deg: f64,
+    /// What the frames' turns round the circle added up to with the one started from, degrees.
+    pub turning_deg: f64,
 }
 
 /// Where a frame was placed: the direction of its centre and its roll, in degrees. Yaw is counted to the right from
@@ -179,6 +200,8 @@ pub struct Report {
     pub pairs: Vec<Pair>,
     /// Pixels no frame covers.
     pub uncovered: usize,
+    /// The field of view refined from a full circle, when asked to be.
+    pub fov_refined: Option<FovRefined>,
     /// What the notes say.
     pub notes: Vec<String>,
 }
@@ -965,6 +988,69 @@ fn solve(n: usize, root: usize, edges: &[Edge], cancel: &AtomicBool) -> Vec<M3> 
     r
 }
 
+/// A full circle the frames close: how far their turns round it add up, radians (about 2π: off by as much as the
+/// field of view is), and whether the pair closing it was kept (it agrees with the way round).
+#[derive(Debug, Clone, Copy)]
+struct Circle {
+    turning: f64,
+    kept: bool,
+}
+
+/// How far `w` turns about the unit vector `up`, radians (counter-clockwise looking down `up`, signed).
+fn turn_about(w: &M3, up: V3) -> f64 {
+    let side = up.cross(V3::new(1.0, 0.0, 0.0)).unit().or_else(|| up.cross(V3::new(0.0, 0.0, 1.0)).unit());
+    let Some(h) = side else { return 0.0 };
+    let t = w.apply(h);
+    let t = t.plus(up.scaled(-t.dot(up)));
+    h.cross(t).dot(up).atan2(h.dot(t))
+}
+
+/// The full circle the frames close, if they close one: going along the chain of pairs of frames given one after
+/// the other (`kept` ones, as shot), then back by a pair across the chain's ends (`closing`, kept or not: a field of
+/// view off makes it disagree with the way round), each pair's turn taken about the vertical `up` (with the frames'
+/// rotations `rot`: a camera pitched up or down turns about the vertical, not about its own up). A way round adds up
+/// to about 2π; a loop that doesn't go round to about 0. Only pairs between frames placed (`joined`) count; a kept
+/// closing pair before one dropped, then the best-scored.
+fn circle_turning(n: usize, kept: &[Edge], closing: &[Edge], rot: &[M3], up: V3, joined: &[bool]) -> Option<Circle> {
+    let placed = |e: &&Edge| joined.get(e.a).copied().unwrap_or(false) && joined.get(e.b).copied().unwrap_or(false);
+    // A pair's turn from `a` to `b` about the vertical, as it measured it.
+    let turn = |e: &Edge| -> Option<f64> {
+        let ra = rot.get(e.a)?;
+        Some(turn_about(&ra.mul(&e.found.q).mul(&ra.t()), up))
+    };
+    let chain: Vec<&Edge> = kept.iter().filter(placed).filter(|e| e.a.abs_diff(e.b) == 1).collect();
+    let mut found: Option<(bool, f32, Circle)> = None;
+    for c in closing.iter().filter(placed).filter(|e| e.a.abs_diff(e.b) > 1) {
+        let (lo, hi) = (c.a.min(c.b), c.a.max(c.b));
+        // Along the chain from `lo` to `hi`, every link there.
+        let mut along = 0.0;
+        let mut whole = true;
+        for i in lo..hi {
+            match chain.iter().find(|e| e.a.min(e.b) == i && e.a.max(e.b) == i + 1).and_then(|e| Some((e, turn(e)?))) {
+                Some((e, t)) => along += if e.a == i { t } else { -t },
+                None => {
+                    whole = false;
+                    break;
+                }
+            }
+        }
+        let Some(back) = turn(c).filter(|_| whole && hi < n) else { continue };
+        // Back from `hi` to `lo` by the pair itself.
+        let round = (along - if c.a == lo { back } else { -back }).abs();
+        let kept = kept.iter().any(|e| (e.a, e.b) == (c.a, c.b));
+        // Round once, as far off 360° as a field of view may be refined by (a pair across the chain elsewhere goes round
+        // by as much as lies between its frames, or by none).
+        let share = round / std::f64::consts::TAU;
+        if share >= 1.0 / FOV_REFINE_RANGE.1
+            && share <= 1.0 / FOV_REFINE_RANGE.0
+            && found.is_none_or(|(k, score, _)| (kept, c.found.score) > (k, score))
+        {
+            found = Some((kept, c.found.score, Circle { turning: round, kept }));
+        }
+    }
+    found.map(|(_, _, c)| c)
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The panorama.
 
@@ -1176,6 +1262,117 @@ fn vertical(rot: &[M3]) -> V3 {
 /// in the order given first, so a burst is best given in the order it was shot. Returns `Err` when fewer than two
 /// frames can be joined, a frame's field of view is unknown or out of range, or `cancel` is set.
 pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<Panorama> {
+    if !opts.refine_fov {
+        return stitch_once(frames, opts, cancel).map(|(p, _)| p);
+    }
+    // Started from the field of view given, else the one the files share.
+    let shared = frames
+        .first()
+        .and_then(|f| f.thermogram.metadata.field_of_view_deg)
+        .filter(|first| frames.iter().all(|f| f.thermogram.metadata.field_of_view_deg.is_some_and(|v| (v - first).abs() < 1e-3)));
+    let given = opts.fov_deg.or(shared).ok_or_else(|| {
+        Error::Unsupported("refining the field of view starts from one: give it (fov, in degrees), as the frames' files don't share one".to_owned())
+    })?;
+    let at = |fov: f64| Options { fov_deg: Some(fov as f32), ..*opts };
+    let given = f64::from(given);
+    let (first, circle) = stitch_once(frames, &at(given), cancel)?;
+    let Some(circle) = circle else {
+        return Ok(not_refined(
+            first,
+            "the frames placed don't close a full circle (frames given in the order shot, the last overlapping the first)",
+        ));
+    };
+    refine_rounds(given, first, circle, |fov| stitch_once(frames, &at(fov), cancel), cancel)
+}
+
+/// Refining the field of view from the first stitching (at `given`, closing `circle`), each further one made by
+/// `once` at the field of view proposed.
+fn refine_rounds(
+    given: f64,
+    first: Panorama,
+    circle: Circle,
+    mut once: impl FnMut(f64) -> Result<(Panorama, Option<Circle>)>,
+    cancel: &AtomicBool,
+) -> Result<Panorama> {
+    let started = circle.turning;
+    // The last stitching whose circle closed with its closing pair kept (it agrees with the way round), at its field
+    // of view and which stitching it was; else the first, at the one started from.
+    let (mut good, fallback): (Option<(Panorama, f64, usize)>, Option<Panorama>) =
+        if circle.kept { (Some((first, given, 1)), None) } else { (None, Some(first)) };
+    let (mut fov, mut turned, mut settled, mut done) = (given, started, false, 1usize);
+    let mut why = None;
+    while done <= MAX_FOV_ROUNDS {
+        let next = fov * std::f64::consts::TAU / turned;
+        if (next - fov).abs() < FOV_SETTLED {
+            settled = true;
+            break;
+        }
+        let ratio = next / given;
+        if !(next.is_finite() && (FOV_REFINE_RANGE.0..=FOV_REFINE_RANGE.1).contains(&ratio))
+            || next < f64::from(FOV_RANGE.0)
+            || next > f64::from(FOV_RANGE.1)
+        {
+            why = Some(format!(
+                "the frames' turns round the circle add up to {:.1}° at {fov:.2}°, too far from 360° for a field of view near the {given}° given",
+                turned.to_degrees()
+            ));
+            break;
+        }
+        fov = next;
+        let (p, c) = match once(fov) {
+            Ok(r) => r,
+            // Stopped: an error, as always; refused at this field of view (one too wide up and down for the frames'
+            // shape): the one found so far stays.
+            Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
+            Err(e) => {
+                why = Some(format!("stitching at {fov:.2}° was refused: {e}"));
+                break;
+            }
+        };
+        done += 1;
+        let Some(c) = c else {
+            why = Some(format!("the circle no longer closed at {fov:.2}°"));
+            break;
+        };
+        turned = c.turning;
+        if c.kept {
+            good = Some((p, fov, done));
+        }
+    }
+    let Some((mut best, found, at_round)) = good else {
+        let why = why.unwrap_or_else(|| "the pair closing the circle never agreed with the way round".to_owned());
+        // Without a good one the first wasn't one: it is the fallback.
+        return match fallback {
+            Some(p) => Ok(not_refined(p, &why)),
+            None => Err(Error::Unsupported(why)),
+        };
+    };
+    let mut note = format!(
+        "field of view refined from the full circle: {found:.2}° across, from the {given}° given (with which the frames' turns round it added up to {:.1}°)",
+        started.to_degrees()
+    );
+    if at_round < done {
+        note.push_str(&format!("; as stitching {at_round} of {done} found it, the last whose closing pair agreed with the way round"));
+    }
+    match (&why, settled) {
+        (Some(w), _) => note.push_str(&format!("; refining stopped: {w}")),
+        (None, false) => note.push_str(&format!("; it had not settled after {done} stitchings")),
+        (None, true) => {}
+    }
+    best.report.notes.push(note);
+    best.report.fov_refined = Some(FovRefined { given_deg: given, found_deg: found, turning_deg: started.to_degrees() });
+    Ok(best)
+}
+
+/// `p`, stitched at the field of view started from, with a note saying why it wasn't refined.
+fn not_refined(mut p: Panorama, why: &str) -> Panorama {
+    p.report.notes.push(format!("the field of view was not refined: {why}"));
+    p
+}
+
+/// [`stitch`] at one field of view, with how far the frames' turns go round a full circle they close, radians (about
+/// 2π: off by as much as the field of view is), if they close one.
+fn stitch_once(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<(Panorama, Option<Circle>)> {
     if frames.len() < 2 {
         return Err(Error::Unsupported("a panorama needs at least two frames".to_owned()));
     }
@@ -1327,6 +1524,19 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
             _ => Err(Error::Unsupported("no two frames could be joined: they don't overlap enough, or show too little detail to match".to_owned())),
         }
     };
+    // Refining the field of view: the last frame against the first, from scratch, as a field of view off makes the
+    // chain's ends land too far apart (or too near) to be predicted to overlap.
+    if opts.refine_fov
+        && n > 2
+        && !tried.get(n - 1).copied().unwrap_or(true)
+        && let (Some(pa), Some(pb)) = (prepared.first(), prepared.get(n - 1))
+    {
+        let found = register(pa, pb, &angles, min_overlap, cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return Err(stopped());
+        }
+        record(&prepared, &mut tried, min_overlap, (0, n - 1), found, &mut pairs, &mut edges);
+    }
     let limit = MAX_RESIDUAL_DEG.to_radians().max(2.0 * cams.iter().map(Camera::pixel_angle).fold(0.0, f64::max));
     let (kept, _) = select(n, &edges, limit);
     let (joined, root) = group(&kept)?;
@@ -1367,6 +1577,7 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
         }
     }
     // Pairs that contradict the others (a wrong match) are dropped.
+    let recorded = edges.clone();
     let (edges, dropped) = select(n, &edges, limit);
     for (e, err) in &dropped {
         if let Some(p) = pairs.iter_mut().find(|p| p.a == e.a && p.b == e.b) {
@@ -1387,7 +1598,11 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
     }
     // Level, then frame `root`'s centre turned to longitude 0.
     let placed: Vec<M3> = rot.iter().enumerate().filter(|(i, _)| joined.get(*i).copied().unwrap_or(false)).map(|(_, r)| *r).collect();
-    let level_turn = turning(vertical(&placed), V3::new(0.0, -1.0, 0.0));
+    let up = vertical(&placed);
+    // How far the turns go round a full circle the pairs close (its closing pair dropped counts too: a field of view
+    // off makes it disagree).
+    let circle = circle_turning(n, &edges, &recorded, &rot, up, &joined);
+    let level_turn = turning(up, V3::new(0.0, -1.0, 0.0));
     rot = rot.iter().map(|r| level_turn.mul(r)).collect();
     let (root_lon, _) = lon_lat(rot.get(root).map_or(V3::new(0.0, 0.0, 1.0), |r| r.apply(V3::new(0.0, 0.0, 1.0))));
     let unturn = M3::yaw(-root_lon);
@@ -1563,9 +1778,10 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
         left_out,
         pairs,
         uncovered,
+        fov_refined: None,
         notes,
     };
-    Ok(Panorama { thermogram: t, source, report })
+    Ok((Panorama { thermogram: t, source, report }, circle))
 }
 
 impl Panorama {
@@ -1635,4 +1851,47 @@ pub fn decode_name(name: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn panorama(fov: f64) -> Panorama {
+        let thermogram = Thermogram::new(2, 1, vec![20.0, 21.0], crate::SourceFormat::Tiff).unwrap();
+        let placed = Placement { frame: 0, name: "a".into(), yaw_deg: 0.0, pitch_deg: 0.0, roll_deg: 0.0, fov_deg: fov };
+        let report = Report {
+            width: 2,
+            height: 1,
+            degrees_per_pixel: 1.0,
+            span_deg: [360.0, 1.0],
+            origin_deg: [0.0, 0.0],
+            full_circle: true,
+            frames: vec![placed],
+            left_out: Vec::new(),
+            pairs: Vec::new(),
+            uncovered: 0,
+            fov_refined: None,
+            notes: Vec::new(),
+        };
+        Panorama { thermogram, source: vec![0, 0], report }
+    }
+
+    #[test]
+    fn a_round_refused_keeps_the_panorama_found_and_a_stop_stays_an_error() {
+        // Turns adding up to 350° at 30°: a wider one proposed, which is refused.
+        let circle = Circle { turning: 350f64.to_radians(), kept: true };
+        let refused = |_: f64| -> Result<(Panorama, Option<Circle>)> { Err(Error::Unsupported("too wide up and down".into())) };
+        let keep = AtomicBool::new(false);
+        let p = refine_rounds(30.0, panorama(30.0), circle, refused, &keep).unwrap();
+        assert!(p.report.frames.iter().all(|f| (f.fov_deg - 30.0).abs() < 1e-9));
+        assert!(p.report.notes.iter().any(|n| n.contains("was refused: ") && n.contains("too wide up and down")), "{:?}", p.report.notes);
+        // Its closing pair not kept: the one started from, not refined, saying why.
+        let p = refine_rounds(30.0, panorama(30.0), Circle { kept: false, ..circle }, refused, &keep).unwrap();
+        assert!(p.report.fov_refined.is_none());
+        assert!(p.report.notes.iter().any(|n| n.contains("was refused")), "{:?}", p.report.notes);
+        // Stopped: an error.
+        let stop = AtomicBool::new(true);
+        assert!(refine_rounds(30.0, panorama(30.0), circle, refused, &stop).is_err());
+    }
 }
