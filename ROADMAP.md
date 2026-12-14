@@ -255,7 +255,7 @@ individual thermograms.
   - [x] the viewer's window for it (pick a burst, field of view, Stitch, Stop)
   - [ ] lens distortion corrected, per camera where it is known
   - [x] the field of view refined from a closed loop, for files that don't record it
-  - [ ] the seams shown, and each pixel's frame (`inspect`, the viewer)
+  - [x] the seams shown, and each pixel's frame (`inspect`, the viewer)
 - [ ] Radiometric image mosaics
 - [ ] Interactive 3D temperature surface visualisation
 - [ ] Spatial temperature gradient maps

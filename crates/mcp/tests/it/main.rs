@@ -1463,6 +1463,22 @@ fn stitching_reads_its_frames_from_the_read_root_and_writes_to_the_write_root() 
     let said = run(&mut same, "stitch.run", json!({ "paths": ["a.tif", "b.tif"], "path": "p.tif", "fov": 30.0 })).unwrap();
     assert!(said.contains("Stitched 2 of 2 frames into p.tif"), "{said}");
     assert_eq!(same.session().doc().unwrap().path.file_name().unwrap(), "p.tif");
+    // Its pixels name the frames whose temperatures they hold, as inspect lists them; another image's name none.
+    let listed = tool_json(&mut same, "inspect", json!({}))["panorama_frames"].clone();
+    assert_eq!(listed, json!(["a.tif", "b.tif"]));
+    let t = same.session().doc().unwrap().t.clone();
+    let (w, h) = (t.width(), t.height());
+    let named: std::collections::HashSet<String> = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .step_by(7)
+        // Pixels no frame measured have no temperature to tell.
+        .filter(|&(x, y)| !t.celsius()[y * w + x].is_nan())
+        .filter_map(|(x, y)| tool_json(&mut same, "temperature_at", json!({ "x": x, "y": y }))["panorama_frame"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(named, ["a.tif".to_owned(), "b.tif".to_owned()].into_iter().collect());
+    run(&mut same, "file.open", json!({ "path": "a.tif" })).unwrap();
+    assert_eq!(tool_json(&mut same, "inspect", json!({}))["panorama_frames"], Value::Null);
+    assert_eq!(tool_json(&mut same, "temperature_at", json!({ "x": 0, "y": 0 }))["panorama_frame"], Value::Null);
 }
 
 /// A browse that finds no other file fails even when the panorama stitching from an earlier call opens meanwhile.

@@ -5698,6 +5698,72 @@ fn the_panorama_window_picks_frames_among_the_folder_and_shows_what_stitching_fo
 }
 
 #[test]
+fn a_panorama_shows_its_seams_and_the_frame_under_the_pointer() {
+    let dir = temp_dir("panorama-seams");
+    let frames = panorama_frames(&dir);
+    let mut h = harness(Start { file: Some(frames[0].clone()), ..Start::default() });
+    settle(&mut h);
+    // Not a panorama: no seams to show (turning them off always works).
+    assert!(h.state_mut().command("ui.seams", &json!({ "on": true })).unwrap_err().contains("panorama"));
+    h.state_mut().command("ui.seams", &json!({ "on": false })).unwrap();
+    assert!(h.query_by_label("Show where the panorama's frames meet").is_none());
+    let out = dir.join("pano.tif");
+    let paths: Vec<String> = frames.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    h.state_mut().command("stitch.run", &json!({ "paths": paths, "path": out, "fov": 30.0 })).unwrap();
+    settle(&mut h);
+    assert_eq!(h.state().session().doc().unwrap().path, out);
+    h.run_steps(2);
+    // The Image card's switch is the command's.
+    let on = |h: &Harness<'_, App>| {
+        h.get_by_label("Show where the panorama's frames meet").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(!on(&h));
+    h.get_by_label("Show where the panorama's frames meet").click();
+    h.run_steps(2);
+    assert!(on(&h), "the switch turned them on");
+    h.state_mut().command("ui.seams", &json!({ "on": false })).unwrap();
+    h.run_steps(2);
+    assert!(!on(&h));
+    h.state_mut().command("ui.seams", &json!({ "on": true })).unwrap();
+    h.run_steps(2);
+    // Over the picture, the reading names the frame the pixel came from.
+    let t = h.state().session().doc().unwrap().t.clone();
+    let mut named = Vec::new();
+    for k in 1..12 {
+        h.hover_at(egui::pos2(100.0 + 80.0 * k as f32, 400.0));
+        h.run_steps(2);
+        if let Some(r) = h.state().cursor_reading() {
+            let (x, y) = r
+                .split(" at ")
+                .nth(1)
+                .and_then(|p| {
+                    let mut n = p.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).map(|s| s.parse::<usize>().unwrap());
+                    Some((n.next()?, n.next()?))
+                })
+                .unwrap();
+            match t.panorama_frame_at(x, y) {
+                Some(name) => {
+                    assert!(r.ends_with(&format!(" · frame {name}")), "{r}");
+                    named.push(name.to_owned());
+                }
+                None => assert!(!r.contains(" · frame "), "{r}"),
+            }
+        }
+    }
+    assert!(!named.is_empty(), "the pointer crossed the panorama");
+    // A panorama saved before its frames were kept: the switch shown off, saying why.
+    let old = dir.join("old.tif");
+    let bare = planck_thermogram::Thermogram::new(t.width(), t.height(), t.celsius().to_vec(), planck_thermogram::SourceFormat::Tiff).unwrap();
+    std::fs::write(&old, planck_thermogram::plain::panorama_tiff_bytes(&bare, t.panorama_record().unwrap()).unwrap()).unwrap();
+    h.state_mut().command("file.open", &json!({ "path": old })).unwrap();
+    settle(&mut h);
+    h.run_steps(2);
+    let node = h.get_by_label("Show where the panorama's frames meet");
+    assert!(node.accesskit_node().is_disabled());
+    assert!(h.state_mut().command("ui.seams", &json!({ "on": true })).unwrap_err().contains("stitch it again"));
+}
+
+#[test]
 fn this_burst_picks_the_open_file_and_those_shot_with_it() {
     use std::time::{Duration, SystemTime};
     let dir = temp_dir("panorama-burst");

@@ -1742,6 +1742,9 @@ fn run(command: Command) -> Result<String, String> {
                     /// one.
                     #[serde(skip_serializing_if = "Option::is_none")]
                     frsi: Option<f64>,
+                    /// For a panorama planck stitched, the frame that measured this pixel; absent elsewhere.
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    panorama_frame: Option<String>,
                 }
                 let (local_parameters_of, mask) = (s.local_parameters_at(x, y), s.mask_at(x, y));
                 let emissivity_image = s.emissivity_image_at(x, y);
@@ -1759,6 +1762,7 @@ fn run(command: Command) -> Result<String, String> {
                     emissivity_image,
                     surface_humidity,
                     frsi: s.frsi_at(x, y),
+                    panorama_frame: t.panorama_frame_at(x, y).map(str::to_owned),
                 })
             } else {
                 let text = match budget {
@@ -1778,8 +1782,12 @@ fn run(command: Command) -> Result<String, String> {
                     Some(h) => format!("{text}\nsurface humidity {h:.0} % with the inside climate"),
                     None => text,
                 };
-                Ok(match s.frsi_at(x, y) {
+                let text = match s.frsi_at(x, y) {
                     Some(f) => format!("{text}\nfRsi {f:.2} with the outside temperature"),
+                    None => text,
+                };
+                Ok(match t.panorama_frame_at(x, y) {
+                    Some(f) => format!("{text}\nmeasured by frame {f}"),
                     None => text,
                 })
             }

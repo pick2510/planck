@@ -63,11 +63,15 @@ impl App {
         let Some(doc) = self.session.doc() else { return };
         let t = &doc.t;
         let mut scale_change = None;
+        let mut seams = None;
 
         card(ui, "Image", hidden, false, |ui| {
             egui::Grid::new("image").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                 row(ui, "Format", t.format.label());
                 row(ui, "Size", &format!("{} × {} px", t.width(), t.height()));
+                if let Some(f) = t.panorama_frames() {
+                    row(ui, "Frames", &f.names().len().to_string());
+                }
                 // The picture's: local parameters where measurements have them.
                 if let Some(s) = self.session.picture_stats() {
                     row(ui, "Minimum", &unit.format(Some(s.min)));
@@ -75,6 +79,16 @@ impl App {
                     row(ui, "Mean", &unit.format(Some(s.mean)));
                 }
             });
+            if t.panorama_frames().is_some() {
+                let mut on = self.seams;
+                if named(ui.checkbox(&mut on, "Seams"), "Show where the panorama's frames meet").changed() {
+                    seams = Some(on);
+                }
+            } else if planck_thermogram::stitch::is_panorama(t) {
+                let why = self.reason("ui.seams").unwrap_or_default();
+                named(ui.add_enabled(false, egui::Checkbox::new(&mut false, "Seams")), "Show where the panorama's frames meet")
+                    .on_disabled_hover_text(why);
+            }
             let look = scale::Look {
                 range: view.range,
                 auto: view.auto_range,
@@ -1077,6 +1091,9 @@ impl App {
         ui.label(egui::RichText::new(doc.path.display().to_string()).color(tk.muted).size(11.0));
 
         // Apply changes after drawing (the pane borrowed the document), as commands.
+        if let Some(on) = seams {
+            self.run_ui("ui.seams", &json!({ "on": on }));
+        }
         match scale_change {
             Some(scale::Change::Set(low, high)) => {
                 self.run("range.set", &json!({ "low": low, "high": high }));

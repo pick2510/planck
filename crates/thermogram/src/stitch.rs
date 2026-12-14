@@ -216,6 +216,96 @@ pub struct Panorama {
     pub report: Report,
 }
 
+/// Which frame of a panorama measured each of its pixels: kept with the panorama's temperatures (a second page of
+/// its TIFF), so the seams between frames, and the frame a pixel came from, can be shown when it is opened again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanoramaFrames {
+    pub(crate) names: Vec<String>,
+    pub(crate) at: Vec<u8>,
+    /// The panorama's width, pixels.
+    pub(crate) width: usize,
+}
+
+impl PanoramaFrames {
+    /// What [`PanoramaFrames::index`] holds for a pixel no frame measured.
+    pub const NONE: u8 = u8::MAX;
+
+    /// The frames' names, as the record lists the frames placed.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// For each pixel, row by row, the index of its frame among [`PanoramaFrames::names`]; [`PanoramaFrames::NONE`]
+    /// where none.
+    pub fn index(&self) -> &[u8] {
+        &self.at
+    }
+
+    /// The seams between frames: the edges between two neighbouring pixels that came from two different frames
+    /// (none beside a pixel no frame measured), as straight runs along the pixels' edges, `[(x, y), (x, y)]` in
+    /// pixels from the panorama's top left corner, each run as long as it goes on.
+    pub fn seams(&self) -> Vec<[(usize, usize); 2]> {
+        self.seams_every(1)
+    }
+
+    /// [`PanoramaFrames::seams`] as seen taking every `step`-th pixel each way (at least 1): as many runs as at a
+    /// `step` times smaller size, for drawing a large panorama shown small. Positions are still the panorama's pixels.
+    pub fn seams_every(&self, step: usize) -> Vec<[(usize, usize); 2]> {
+        self.seams_at_most(step, usize::MAX).unwrap_or_default()
+    }
+
+    /// [`PanoramaFrames::seams_every`], unless there are more than `most` runs (`None`: stopped there, so a frames
+    /// page drawn as a checkerboard costs no more than `most`).
+    pub fn seams_at_most(&self, step: usize, most: usize) -> Option<Vec<[(usize, usize); 2]>> {
+        let (w, step) = (self.width, step.max(1));
+        if w == 0 {
+            return Some(Vec::new());
+        }
+        let h = self.at.len() / w;
+        let (sw, sh) = (w.div_ceil(step), h.div_ceil(step));
+        let at = |x: usize, y: usize| self.at.get(y * step * w + x * step).copied().unwrap_or(Self::NONE);
+        let seam = |a: u8, b: u8| a != b && a != Self::NONE && b != Self::NONE;
+        let (px, py) = (|x: usize| (x * step).min(w), |y: usize| (y * step).min(h));
+        let mut out = Vec::new();
+        // Between columns x - 1 and x, run down; between rows y - 1 and y, run across.
+        for x in 1..sw {
+            let mut start = None;
+            for y in 0..=sh {
+                let on = y < sh && seam(at(x - 1, y), at(x, y));
+                match (on, start) {
+                    (true, None) => start = Some(y),
+                    (false, Some(y0)) => {
+                        if out.len() >= most {
+                            return None;
+                        }
+                        out.push([(px(x), py(y0)), (px(x), py(y))]);
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for y in 1..sh {
+            let mut start = None;
+            for x in 0..=sw {
+                let on = x < sw && seam(at(x, y - 1), at(x, y));
+                match (on, start) {
+                    (true, None) => start = Some(x),
+                    (false, Some(x0)) => {
+                        if out.len() >= most {
+                            return None;
+                        }
+                        out.push([(px(x0), py(y)), (px(x), py(y))]);
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
 /// Whether a match stands clear of the best other, distinct match of the same two frames ([`Pair::runner_up`], its
 /// share of the match's score, and [`Pair::lead`], how far behind it is): at most [`MAX_RUNNER_UP`] of it, and behind
 /// it by [`MIN_LEAD`] at least.
@@ -1621,6 +1711,14 @@ fn stitch_once(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<
             })
         })
         .collect();
+    // Each pixel's frame among those placed, as the record lists them (kept with the panorama's TIFF).
+    if frames_placed.len() < usize::from(PanoramaFrames::NONE) {
+        let place: Vec<u8> = (0..n)
+            .map(|i| frames_placed.iter().position(|p| p.frame == i).and_then(|k| u8::try_from(k).ok()).unwrap_or(PanoramaFrames::NONE))
+            .collect();
+        let at = source.iter().map(|&s| place.get(usize::from(s)).copied().unwrap_or(PanoramaFrames::NONE)).collect();
+        t.panorama_frames = Some(std::sync::Arc::new(PanoramaFrames { names: frames_placed.iter().map(|p| p.name.clone()).collect(), at, width }));
+    }
     let left_out: Vec<(usize, String)> =
         (0..n).filter(|i| !joined.get(*i).copied().unwrap_or(false)).filter_map(|i| Some((i, prepared.get(i)?.frame.name.to_owned()))).collect();
     notes.insert(
