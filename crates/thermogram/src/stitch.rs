@@ -1192,6 +1192,18 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
             "the frames placed don't close a full circle (frames given in the order shot, the last overlapping the first)",
         ));
     };
+    refine_rounds(given, first, circle, |fov| stitch_once(frames, &at(fov), cancel), cancel)
+}
+
+/// Refining the field of view from the first stitching (at `given`, closing `circle`), each further one made by
+/// `once` at the field of view proposed.
+fn refine_rounds(
+    given: f64,
+    first: Panorama,
+    circle: Circle,
+    mut once: impl FnMut(f64) -> Result<(Panorama, Option<Circle>)>,
+    cancel: &AtomicBool,
+) -> Result<Panorama> {
     let started = circle.turning;
     // The last stitching whose circle closed with its closing pair kept (it agrees with the way round), at its field
     // of view and which stitching it was; else the first, at the one started from.
@@ -1217,7 +1229,16 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
             break;
         }
         fov = next;
-        let (p, c) = stitch_once(frames, &at(fov), cancel)?;
+        let (p, c) = match once(fov) {
+            Ok(r) => r,
+            // Stopped: an error, as always; refused at this field of view (one too wide up and down for the frames'
+            // shape): the one found so far stays.
+            Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
+            Err(e) => {
+                why = Some(format!("stitching at {fov:.2}° was refused: {e}"));
+                break;
+            }
+        };
         done += 1;
         let Some(c) = c else {
             why = Some(format!("the circle no longer closed at {fov:.2}°"));
@@ -1732,4 +1753,47 @@ pub fn decode_name(name: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn panorama(fov: f64) -> Panorama {
+        let thermogram = Thermogram::new(2, 1, vec![20.0, 21.0], crate::SourceFormat::Tiff).unwrap();
+        let placed = Placement { frame: 0, name: "a".into(), yaw_deg: 0.0, pitch_deg: 0.0, roll_deg: 0.0, fov_deg: fov };
+        let report = Report {
+            width: 2,
+            height: 1,
+            degrees_per_pixel: 1.0,
+            span_deg: [360.0, 1.0],
+            origin_deg: [0.0, 0.0],
+            full_circle: true,
+            frames: vec![placed],
+            left_out: Vec::new(),
+            pairs: Vec::new(),
+            uncovered: 0,
+            fov_refined: None,
+            notes: Vec::new(),
+        };
+        Panorama { thermogram, source: vec![0, 0], report }
+    }
+
+    #[test]
+    fn a_round_refused_keeps_the_panorama_found_and_a_stop_stays_an_error() {
+        // Turns adding up to 350° at 30°: a wider one proposed, which is refused.
+        let circle = Circle { turning: 350f64.to_radians(), kept: true };
+        let refused = |_: f64| -> Result<(Panorama, Option<Circle>)> { Err(Error::Unsupported("too wide up and down".into())) };
+        let keep = AtomicBool::new(false);
+        let p = refine_rounds(30.0, panorama(30.0), circle, refused, &keep).unwrap();
+        assert!(p.report.frames.iter().all(|f| (f.fov_deg - 30.0).abs() < 1e-9));
+        assert!(p.report.notes.iter().any(|n| n.contains("was refused: ") && n.contains("too wide up and down")), "{:?}", p.report.notes);
+        // Its closing pair not kept: the one started from, not refined, saying why.
+        let p = refine_rounds(30.0, panorama(30.0), Circle { kept: false, ..circle }, refused, &keep).unwrap();
+        assert!(p.report.fov_refined.is_none());
+        assert!(p.report.notes.iter().any(|n| n.contains("was refused")), "{:?}", p.report.notes);
+        // Stopped: an error.
+        let stop = AtomicBool::new(true);
+        assert!(refine_rounds(30.0, panorama(30.0), circle, refused, &stop).is_err());
+    }
 }
