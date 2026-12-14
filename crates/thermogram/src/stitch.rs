@@ -1372,7 +1372,11 @@ fn estimate_distortion(frames: &[Frame], opts: &Options, cancel: &AtomicBool) ->
     for k in (-steps..=steps).filter(|k| k % 2 == 0) {
         score_at(f64::from(k) * DISTORTION_STEP, &mut tried)?;
     }
-    let best = |tried: &[(f64, f64)]| tried.iter().copied().fold((0.0, f64::MIN), |b, t| if t.1 > b.1 { t } else { b });
+    // The best agreement; of those agreeing alike, the least distortion (frames that agree as well however their
+    // lens is taken need none).
+    let best = |tried: &[(f64, f64)]| {
+        tried.iter().copied().fold((0.0f64, f64::MIN), |b, t| if t.1 > b.1 || (t.1 == b.1 && t.0.abs() < b.0.abs()) { t } else { b })
+    };
     let coarse = best(&tried);
     for c in [coarse.0 - DISTORTION_STEP, coarse.0 + DISTORTION_STEP] {
         if c.abs() <= MAX_DISTORTION + 1e-9 {

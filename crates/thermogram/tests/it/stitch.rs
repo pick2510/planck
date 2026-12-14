@@ -711,8 +711,17 @@ fn a_lens_distortion_is_estimated_from_the_overlaps_and_corrected() {
     assert!((p.report.distortion - fit.corner).abs() < 1e-6);
     assert!(p.report.notes.iter().any(|n| n.starts_with("lens distortion corrected (estimated from the overlaps)")), "{:?}", p.report.notes);
     // Given as found, the same panorama without estimating.
+    // Corrected, the panorama differs from the one stitched as through a pinhole.
+    let same = |a: &Thermogram, b: &Thermogram| {
+        a.width() == b.width()
+            && a.height() == b.height()
+            && a.celsius().iter().zip(b.celsius()).all(|(x, y)| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()))
+    };
+    assert!(!same(&p.thermogram, &plain.thermogram), "the correction changed the panorama");
     let given = run(&frames, &names, &Options { distortion: Some(fit.corner as f32), ..Options::default() }).unwrap();
     assert!(given.report.distortion_fit.is_none());
+    // Given as found: the same panorama, pixel for pixel.
+    assert!(same(&given.thermogram, &p.thermogram), "the same panorama as estimated");
     assert!((given.report.distortion - fit.corner).abs() < 1e-6);
     assert!(given.report.notes.iter().any(|n| n.starts_with("lens distortion corrected (as given)")));
     // Out of range: refused, naming it.
@@ -728,4 +737,11 @@ fn a_lens_distortion_is_estimated_from_the_overlaps_and_corrected() {
     let p = run(&straight, &names, &Options { estimate_distortion: true, ..Options::default() }).unwrap();
     let fit = p.report.distortion_fit.expect("estimated");
     assert!(fit.corner.abs() < corner.abs() / 3.0, "{fit:?}");
+    // Frames that agree as well whatever the distortion (one frame twice): none taken.
+    let twice = vec![straight[0].clone(), straight[0].clone()];
+    let p = run(&twice, &names[..2], &Options { estimate_distortion: true, ..Options::default() }).unwrap();
+    let fit = p.report.distortion_fit.expect("estimated");
+    if fit.score_with <= fit.score_without {
+        assert_eq!(fit.corner, 0.0, "{fit:?}");
+    }
 }
