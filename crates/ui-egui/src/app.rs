@@ -1406,9 +1406,10 @@ impl App {
     }
 
     /// Background work is running (a folder search, the parallax fit).
-    /// The folder strip is still waiting for thumbnails of files it shows.
+    /// The folder strip, or the panorama window, is still waiting for thumbnails of files it shows (or for the times
+    /// of the files a burst needs).
     pub fn strip_loading(&self) -> bool {
-        self.strip_waiting()
+        self.strip_waiting() || self.stitch_window_waiting()
     }
 
     /// The folder strip shows a picture of the file named `name` (for tests).

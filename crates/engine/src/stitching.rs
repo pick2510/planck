@@ -12,6 +12,91 @@ use planck_thermogram::{Thermogram, plain};
 
 use crate::{Session, background, file_name, folder};
 
+/// The longest pause between two frames shot one after the other in one burst, seconds: a sweep round takes a few
+/// seconds a frame, another burst begins after a walk to another standpoint.
+pub const BURST_GAP_S: i64 = 90;
+
+/// When a file was shot, as far as planck can tell: the capture time its file records, and the time the file was
+/// last written (on disk only), both in seconds since 1970 (UTC).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shot {
+    pub captured: Option<i64>,
+    pub modified: Option<i64>,
+}
+
+impl Shot {
+    /// The file `t` read from `path`; `on_disk` when it was read from disk (a file given in a browser has no time
+    /// of its own).
+    pub(crate) fn of(t: &Thermogram, path: &Path, on_disk: bool) -> Shot {
+        let modified =
+            on_disk.then(|| std::fs::metadata(path).ok()?.modified().ok()).flatten().map(|m| match m.duration_since(std::time::UNIX_EPOCH) {
+                Ok(d) => i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                Err(e) => -i64::try_from(e.duration().as_secs()).unwrap_or(i64::MAX),
+            });
+        Shot { captured: t.metadata.captured.map(|c| c.timestamp()), modified }
+    }
+}
+
+/// Whether two frames shot as `a` and `b` belong to one burst: at most [`BURST_GAP_S`] apart by their capture times
+/// when both record one, else by when their files were written; never when neither time is known for both (a time
+/// of one kind is not compared with one of the other, as a camera's clock and a computer's need not agree).
+pub fn same_burst(a: Shot, b: Shot) -> bool {
+    let near = |x: i64, y: i64| x.abs_diff(y) <= BURST_GAP_S.unsigned_abs();
+    match (a.captured, b.captured, a.modified, b.modified) {
+        (Some(x), Some(y), ..) => near(x, y),
+        (_, _, Some(x), Some(y)) => near(x, y),
+        _ => false,
+    }
+}
+
+/// The burst file `at` belongs to among the folder's `len` files: the run of files around it, each shot within
+/// [`BURST_GAP_S`] of the one before ([`same_burst`]), at most [`stitch::MAX_FRAMES`] in all. `shot(i)` tells when
+/// file `i` was shot: `None` while it is not read yet, `Some(None)` for one that is not a thermogram (which ends the
+/// run). `Err` with the files to read before it can tell, nearest first.
+pub fn burst(len: usize, at: usize, mut shot: impl FnMut(usize) -> Option<Option<Shot>>) -> Result<std::ops::Range<usize>, Vec<usize>> {
+    if at >= len {
+        return Ok(at..at);
+    }
+    let mut wanted = Vec::new();
+    let here = match shot(at) {
+        None => return Err(vec![at]),
+        // Its thumbnail failed: the file alone.
+        Some(None) => return Ok(at..at + 1),
+        Some(Some(s)) => s,
+    };
+    let (mut first, mut last) = (at, at);
+    let mut prev = here;
+    // Earlier files, then later ones, each from the file at the middle; a gap or an unread file stops each way.
+    while first > 0 && last - first + 1 < stitch::MAX_FRAMES {
+        match shot(first - 1) {
+            None => {
+                wanted.push(first - 1);
+                break;
+            }
+            Some(Some(s)) if same_burst(s, prev) => {
+                first -= 1;
+                prev = s;
+            }
+            Some(_) => break,
+        }
+    }
+    prev = here;
+    while last + 1 < len && last - first + 1 < stitch::MAX_FRAMES {
+        match shot(last + 1) {
+            None => {
+                wanted.push(last + 1);
+                break;
+            }
+            Some(Some(s)) if same_burst(prev, s) => {
+                last += 1;
+                prev = s;
+            }
+            Some(_) => break,
+        }
+    }
+    if wanted.is_empty() { Ok(first..last + 1) } else { Err(wanted) }
+}
+
 /// A panorama being stitched.
 pub(crate) struct Job {
     cancel: Arc<AtomicBool>,
