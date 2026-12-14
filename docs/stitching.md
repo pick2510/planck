@@ -39,35 +39,36 @@ ends during a later call is told as that stitching's, not as the call's.
   1° and 170°. A frame without one is refused with the reason.
 
   For frames shot all the way round, the field of view can be **refined from the circle** (`--refine-fov`, the
-  command's `refineFov`, the window's Refine it from a full circle): starting from the one given (or the one the
-  files share), the turns between frames round the circle must add up to 360°; they add up to less when the field of
-  view used is too narrow, to more when it is too wide. planck stitches again at the field of view scaled by 360°
-  over what they added up to, until it changes by less than 0.02° (at most five stitchings), and the report says
-  what it found (`fov_refined`: `given_deg`, `found_deg`, and `turning_deg`, what the turns added up to with the one
-  given) and every frame is placed with it. For that the last frame given is also matched with the first, from
-  scratch, and the turns are added up along the frames given one after the other, each about the vertical (so a
-  camera pitched up or down counts as it turned): give the frames in the order shot. It counts only when, at the
-  field of view found, the pair closing the circle agrees with the way round; else the panorama is stitched at the
-  one started from, with a note saying why. A field of view more than a fifth narrower or a quarter wider than the
+  command's `refineFov`, the window's Refine it from a full circle): starting from the one given (or the one the files
+  share), the turns between frames round the circle must add up to 360°; they add up to less when the field of view
+  used is too narrow, to more when it is too wide. planck stitches again at the field of view scaled by 360° over what
+  they added up to, until it changes by less than 0.02° (at most five stitchings), and the report says what it found
+  (`fov_refined`: `given_deg`, `found_deg`, and `turning_deg`, what the turns added up to with the one given) and
+  every frame is placed with it. For that the last frame given is also matched with the first, from scratch, and the
+  turns are added up along the frames given one after the other, each about the vertical (so a camera pitched up or
+  down counts as it turned): give the frames in the order shot. A field of view counts only when the pair closing the
+  circle agrees with the way round at it: the panorama is the last stitching where it did, else the one at the field
+  of view started from, with a note saying why. A field of view more than a fifth narrower or a quarter wider than the
   one started from isn't taken (more likely a wrong match than a field of view so far off), and frames that don't
   close a circle are stitched as they are, with a note. What is found takes up what lens distortion makes of the
-  frames' turns too: it is the field of view that closes the circle, not the lens's as made. - **Overlap.** Each
-  frame overlaps another by more than the least overlap, 15 % of the smaller frame by default (`--min-overlap`,
-  `minOverlap`, 0.02–0.9) plus two points (so a pair barely at the limit, likely a match at the edge of the search,
-  doesn't count), and more is safer: a quarter to a third, as a sweep by hand gives. - **Something to match.** Edges
-  in the temperatures: windows, frames, trees, people. A plain wall or the sky gives nothing to match, and frames
-  that see only that are left out. - **The order shot.** Frames are first matched each with the next in the order
-  given; a burst given in the order it was shot (by name, for most cameras) is joined fastest. Frames out of order
-  are then searched for among those joined, within a budget of searches (as many as there are frames, and four
-  more): a few frames out of place are found, a burst given in random order loses most of its frames. - Frames at
-  least 8 pixels each way and at most 4 times as wide as tall (or as tall as wide); at most 64 frames, holding at
-  most 32 Mi pixels together (counted as each is read, so a batch too large is refused early), and a panorama of at
-  most 32 Mi pixels (coarser beyond that). Matching keeps at most 8 Mi cells of the frames' coarse copies: beyond
-  that (many very wide frames) the finest copies are left out, and a note says how finely the frames were matched. A
-  panorama planck made is not taken as a frame. - A frame far narrower than the others (one that spans fewer than
-  four cells up or across at the finest detail matching uses, which is set by the widest frame and the coarsest
-  pixels; such as a 3° strip beside a 60° frame) is refused with the reason: so little of it would match by chance.
-  Leave it out, or stitch it with frames nearer its own field of view.
+  frames' turns too: it is the field of view that closes the circle, not the lens's as made.
+- **Overlap.** Each frame overlaps another by more than the least overlap, 15 % of the smaller frame by default
+  (`--min-overlap`, `minOverlap`, 0.02–0.9) plus two points (so a pair barely at the limit, likely a match at the
+  edge of the search, doesn't count), and more is safer: a quarter to a third, as a sweep by hand gives.
+- **Something to match.** Edges in the temperatures: windows, frames, trees, people. A plain wall or the sky gives
+  nothing to match, and frames that see only that are left out.
+- **The order shot.** Frames are first matched each with the next in the order given; a burst given in the order
+  it was shot (by name, for most cameras) is joined fastest. Frames out of order are then searched for among
+  those joined, within a budget of searches (as many as there are frames, and four more): a few frames out of
+  place are found, a burst given in random order loses most of its frames.
+- Frames at least 8 pixels each way and at most 4 times as wide as tall (or as tall as wide); at most 64 frames,
+  holding at most 32 Mi pixels together (counted as each is read, so a batch too large is refused early), and a panorama of at most 32 Mi pixels (coarser beyond that). Matching
+  keeps at most 8 Mi cells of the frames' coarse copies: beyond that (many very wide frames) the finest copies are
+  left out, and a note says how finely the frames were matched. A panorama planck made is not taken as a frame.
+- A frame far narrower than the others (one that spans fewer than four cells up or across at the finest detail
+  matching uses, which is set by the widest frame and the coarsest pixels; such as a 3° strip beside a 60° frame)
+  is refused with the reason: so little of it would match by chance. Leave it out, or stitch it with frames nearer
+  its own field of view.
 
 ## How
 

@@ -509,6 +509,8 @@ fn a_full_circle_refines_a_field_of_view_given_wrong() {
     let p = run(some, &names[..5], &opts).unwrap();
     assert!(p.report.fov_refined.is_none());
     assert!(p.report.notes.iter().any(|n| n.contains("not refined")), "{:?}", p.report.notes);
+    // Stitched at the one started from.
+    assert!(p.report.frames.iter().all(|f| (f.fov_deg - fov).abs() < 1e-3));
     // Nothing to start from: refused, naming what to give.
     let mut bare: Vec<Thermogram> = last[..3].to_vec();
     for t in &mut bare {

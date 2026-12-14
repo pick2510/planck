@@ -919,16 +919,18 @@ fn turn_about(w: &M3, up: V3) -> f64 {
 /// the other (`kept` ones, as shot), then back by a pair across the chain's ends (`closing`, kept or not: a field of
 /// view off makes it disagree with the way round), each pair's turn taken about the vertical `up` (with the frames'
 /// rotations `rot`: a camera pitched up or down turns about the vertical, not about its own up). A way round adds up
-/// to about 2π; a loop that doesn't go round to about 0. The best-scored such pair's.
-fn circle_turning(n: usize, kept: &[Edge], closing: &[Edge], rot: &[M3], up: V3) -> Option<Circle> {
+/// to about 2π; a loop that doesn't go round to about 0. Only pairs between frames placed (`joined`) count; a kept
+/// closing pair before one dropped, then the best-scored.
+fn circle_turning(n: usize, kept: &[Edge], closing: &[Edge], rot: &[M3], up: V3, joined: &[bool]) -> Option<Circle> {
+    let placed = |e: &&Edge| joined.get(e.a).copied().unwrap_or(false) && joined.get(e.b).copied().unwrap_or(false);
     // A pair's turn from `a` to `b` about the vertical, as it measured it.
     let turn = |e: &Edge| -> Option<f64> {
         let ra = rot.get(e.a)?;
         Some(turn_about(&ra.mul(&e.found.q).mul(&ra.t()), up))
     };
-    let chain: Vec<&Edge> = kept.iter().filter(|e| e.a.abs_diff(e.b) == 1).collect();
-    let mut found: Option<(f32, Circle)> = None;
-    for c in closing.iter().filter(|e| e.a.abs_diff(e.b) > 1) {
+    let chain: Vec<&Edge> = kept.iter().filter(placed).filter(|e| e.a.abs_diff(e.b) == 1).collect();
+    let mut found: Option<(bool, f32, Circle)> = None;
+    for c in closing.iter().filter(placed).filter(|e| e.a.abs_diff(e.b) > 1) {
         let (lo, hi) = (c.a.min(c.b), c.a.max(c.b));
         // Along the chain from `lo` to `hi`, every link there.
         let mut along = 0.0;
@@ -946,11 +948,17 @@ fn circle_turning(n: usize, kept: &[Edge], closing: &[Edge], rot: &[M3], up: V3)
         // Back from `hi` to `lo` by the pair itself.
         let round = (along - if c.a == lo { back } else { -back }).abs();
         let kept = kept.iter().any(|e| (e.a, e.b) == (c.a, c.b));
-        if round > std::f64::consts::PI && found.is_none_or(|(score, _)| c.found.score > score) {
-            found = Some((c.found.score, Circle { turning: round, kept }));
+        // Round once, as far off 360° as a field of view may be refined by (a pair across the chain elsewhere goes round
+        // by as much as lies between its frames, or by none).
+        let share = round / std::f64::consts::TAU;
+        if share >= 1.0 / FOV_REFINE_RANGE.1
+            && share <= 1.0 / FOV_REFINE_RANGE.0
+            && found.is_none_or(|(k, score, _)| (kept, c.found.score) > (k, score))
+        {
+            found = Some((kept, c.found.score, Circle { turning: round, kept }));
         }
     }
-    found.map(|(_, c)| c)
+    found.map(|(_, _, c)| c)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1186,15 +1194,12 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
     };
     let started = circle.turning;
     // The last stitching whose circle closed with its closing pair kept (it agrees with the way round), at its field
-    // of view: what is returned.
-    let mut good: Option<(Panorama, f64)> = None;
-    let (mut fov, mut turned, mut settled) = (given, started, false);
+    // of view and which stitching it was; else the first, at the one started from.
+    let (mut good, fallback): (Option<(Panorama, f64, usize)>, Option<Panorama>) =
+        if circle.kept { (Some((first, given, 1)), None) } else { (None, Some(first)) };
+    let (mut fov, mut turned, mut settled, mut done) = (given, started, false, 1usize);
     let mut why = None;
-    let mut last = (first, circle.kept);
-    for _ in 0..MAX_FOV_ROUNDS {
-        if last.1 {
-            good = Some((last.0.clone(), fov));
-        }
+    while done <= MAX_FOV_ROUNDS {
         let next = fov * std::f64::consts::TAU / turned;
         if (next - fov).abs() < FOV_SETTLED {
             settled = true;
@@ -1213,27 +1218,35 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
         }
         fov = next;
         let (p, c) = stitch_once(frames, &at(fov), cancel)?;
+        done += 1;
         let Some(c) = c else {
             why = Some(format!("the circle no longer closed at {fov:.2}°"));
             break;
         };
         turned = c.turning;
-        last = (p, c.kept);
+        if c.kept {
+            good = Some((p, fov, done));
+        }
     }
-    // The rounds used up: the last one counts if its circle closed.
-    if !settled && why.is_none() && last.1 {
-        good = Some((last.0.clone(), fov));
-    }
-    let Some((mut best, found)) = good else {
+    let Some((mut best, found, at_round)) = good else {
         let why = why.unwrap_or_else(|| "the pair closing the circle never agreed with the way round".to_owned());
-        return Ok(not_refined(last.0, &why));
+        // Without a good one the first wasn't one: it is the fallback.
+        return match fallback {
+            Some(p) => Ok(not_refined(p, &why)),
+            None => Err(Error::Unsupported(why)),
+        };
     };
     let mut note = format!(
         "field of view refined from the full circle: {found:.2}° across, from the {given}° given (with which the frames' turns round it added up to {:.1}°)",
         started.to_degrees()
     );
-    if !settled {
-        note.push_str(&format!("; it had not settled after {} stitchings", MAX_FOV_ROUNDS + 1));
+    if at_round < done {
+        note.push_str(&format!("; as stitching {at_round} of {done} found it, the last whose closing pair agreed with the way round"));
+    }
+    match (&why, settled) {
+        (Some(w), _) => note.push_str(&format!("; refining stopped: {w}")),
+        (None, false) => note.push_str(&format!("; it had not settled after {done} stitchings")),
+        (None, true) => {}
     }
     best.report.notes.push(note);
     best.report.fov_refined = Some(FovRefined { given_deg: given, found_deg: found, turning_deg: started.to_degrees() });
@@ -1477,7 +1490,7 @@ fn stitch_once(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<
     let up = vertical(&placed);
     // How far the turns go round a full circle the pairs close (its closing pair dropped counts too: a field of view
     // off makes it disagree).
-    let circle = circle_turning(n, &edges, &recorded, &rot, up);
+    let circle = circle_turning(n, &edges, &recorded, &rot, up, &joined);
     let level_turn = turning(up, V3::new(0.0, -1.0, 0.0));
     rot = rot.iter().map(|r| level_turn.mul(r)).collect();
     let (root_lon, _) = lon_lat(rot.get(root).map_or(V3::new(0.0, 0.0, 1.0), |r| r.apply(V3::new(0.0, 0.0, 1.0))));
