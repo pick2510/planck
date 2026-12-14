@@ -194,7 +194,7 @@ pub struct App {
     picture_format: ExportFormat,
     /// The report's format last chosen.
     report_format: ExportFormat,
-    /// The Report tab (Export › Report, `ui.report`).
+    /// The Report tab (View › Report, `ui.report`).
     report_page: report_page::ReportPage,
     temperature_format: ExportFormat,
     measurements_format: ExportFormat,
@@ -525,7 +525,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         None,
         "card: \"image\" | \"measurements\" | \"histogram\" | \"parameters\" | \"climate\" | \"camera\" | \"notes\", on?: bool (default: toggle; saved)",
     ),
-    ui_cmd("ui.fit", "Fit the picture to the window", Some("F"), ""),
+    ui_cmd("ui.fit", "Fit the picture (or the report's page, while its tab shows) to the window", Some("F"), ""),
     ui_cmd("ui.zoomIn", "Zoom in", Some("Plus"), ""),
     ui_cmd("ui.zoomOut", "Zoom out", Some("Minus"), ""),
     ui_cmd("ui.zoom100", "Actual size (1:1)", Some("1"), ""),
@@ -855,6 +855,11 @@ impl App {
                 let on = on(!self.hidden_cards.contains(&card))?;
                 self.set_card(card, on)
             }
+            // While the Report tab shows, the page's zoom; else the picture's.
+            "ui.fit" if self.report_page.open => {
+                self.report_page.zoom_by = Some(None);
+                Ok(String::new())
+            }
             "ui.fit" => {
                 // The last request wins over a zoom not yet done.
                 self.fit_view = true;
@@ -862,11 +867,16 @@ impl App {
                 Ok(String::new())
             }
             "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" => {
-                self.zoom_by = Some(match id {
+                let by = match id {
                     "ui.zoomIn" => ZoomBy::Factor(ZOOM_STEP),
                     "ui.zoomOut" => ZoomBy::Factor(1.0 / ZOOM_STEP),
                     _ => ZoomBy::Actual,
-                });
+                };
+                if self.report_page.open {
+                    self.report_page.zoom_by = Some(Some(by));
+                } else {
+                    self.zoom_by = Some(by);
+                }
                 Ok(String::new())
             }
             "ui.rename" => {
@@ -1422,6 +1432,13 @@ impl App {
     /// of the files a burst needs).
     pub fn strip_loading(&self) -> bool {
         self.strip_waiting() || self.stitch_window_waiting()
+    }
+
+    /// How far the report's page is enlarged beyond fitting its tab (1: fitted), and its middle moved from the tab's,
+    /// points (for tests).
+    #[doc(hidden)]
+    pub fn report_zoom(&self) -> (f32, egui::Vec2) {
+        (self.report_page.zoom.max(1.0), self.report_page.pan)
     }
 
     /// The folder strip shows a picture of the file named `name` (for tests).
@@ -2214,7 +2231,8 @@ impl App {
             self.run("file.next", &Value::Null);
         }
         if fit {
-            self.fit_view = true;
+            // As the ribbon's Fit: the report's page while its tab shows.
+            self.run_ui("ui.fit", &Value::Null);
         }
         if thermal {
             self.set_mode(Mode::Thermal);
@@ -2335,8 +2353,14 @@ impl App {
                     if self.session.doc().is_some() {
                         ui.separator();
                         let ppp = ui.ctx().pixels_per_point();
-                        ui.label(muted(format!("{:.0} %", self.zoom * ppp * self.detail * 100.0)))
-                            .on_hover_text("Zoom: screen pixels per pixel of the image");
+                        if self.report_page.open {
+                            // The page against the paper's own size (96 points an inch).
+                            ui.label(muted(format!("{:.0} %", self.report_page.shown_scale / (96.0 / 25.4) * 100.0)))
+                                .on_hover_text("Zoom: the page against the paper's own size");
+                        } else {
+                            ui.label(muted(format!("{:.0} %", self.zoom * ppp * self.detail * 100.0)))
+                                .on_hover_text("Zoom: screen pixels per pixel of the image");
+                        }
                         let fit = match self.session.fit_status() {
                             FitStatus::NotNeeded => None,
                             FitStatus::Running => Some("Checking alignment…".to_owned()),

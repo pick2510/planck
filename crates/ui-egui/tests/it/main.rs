@@ -3627,9 +3627,9 @@ fn the_report_window_moves_adds_and_removes_blocks_and_keeps_a_default_page() {
     // Tall enough for the inspector's report cards and the image's below them.
     h.set_size(egui::vec2(1200.0, 2000.0));
     settle(&mut h);
-    h.get_by_role_and_label(Role::Tab, "Export").click();
+    h.get_by_role_and_label(Role::Tab, "View").click();
     h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "Report…").click();
+    h.get_by_role_and_label(Role::Button, "Report").click();
     h.run_steps(4);
     let page = h.get_by_label("Report page").rect();
     let layout = || h.state().session().report_layout().unwrap();
@@ -3735,9 +3735,9 @@ fn the_report_is_a_tab_beside_the_thermal_image_laid_out_in_the_inspector_and_mo
     h.state_mut().command("ui.drawLine", &serde_json::Value::Null).unwrap();
     h.run_steps(2);
     // Opened: its tab, the page, and the report's cards in the inspector, the image's below them.
-    h.get_by_role_and_label(Role::Tab, "Export").click();
+    h.get_by_role_and_label(Role::Tab, "View").click();
     h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "Report…").click();
+    h.get_by_role_and_label(Role::Button, "Report").click();
     h.run_steps(4);
     let measurements = |h: &Harness<'_, App>| h.state().session().doc().unwrap().measurements.len();
     let before = measurements(&h);
@@ -5922,4 +5922,104 @@ fn in_a_browser_the_panorama_is_stitched_from_the_files_given_and_downloaded() {
     assert!(h.state().session().status.starts_with("error: "), "{}", h.state().session().status);
     assert!(h.query_by_label("3 of 3 frames placed").is_none());
     assert!(h.query_by_label("Last panorama").is_none());
+}
+
+#[test]
+fn the_wheel_over_the_report_zooms_its_page_about_the_pointer() {
+    let dir = temp_dir("report-zoom");
+    std::fs::copy(testfile("flir_c2.jpg"), dir.join("a.jpg")).unwrap();
+    let mut h = harness(Start { file: Some(dir.join("a.jpg")), ..Start::default() });
+    settle(&mut h);
+    // Opened from the View tab (no longer from Export).
+    h.get_by_role_and_label(Role::Tab, "Export").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Report").is_none() && h.query_by_role_and_label(Role::Button, "Report…").is_none());
+    h.get_by_role_and_label(Role::Tab, "View").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Report").click();
+    h.run_steps(4);
+    let page = h.get_by_label("Report page").rect();
+    assert_eq!(h.state().report_zoom(), (1.0, egui::Vec2::ZERO), "fitted as opened");
+    let wheel = |h: &mut Harness<'_, App>, at: egui::Pos2, dy: f32| {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        // egui spreads a wheel's turn over a few frames.
+        h.run_steps(40);
+    };
+    // Up over the page's upper left quarter: larger, about the pointer (the point under it stays put, so the page's
+    // middle moves away from it).
+    let at = page.min + page.size() / 4.0;
+    wheel(&mut h, at, 400.0);
+    let (zoom, pan) = h.state().report_zoom();
+    assert!(zoom > 1.5, "{zoom}");
+    assert!(pan.x > 0.0 && pan.y > 0.0, "{pan:?}");
+    // Down, far: back to fitting, not smaller, and the page back in the middle.
+    wheel(&mut h, at, -5000.0);
+    assert_eq!(h.state().report_zoom(), (1.0, egui::Vec2::ZERO));
+    // Up, far: at most eight times.
+    wheel(&mut h, at, 5000.0);
+    assert!((h.state().report_zoom().0 - 8.0).abs() < 1e-3);
+    // The ribbon's Fit, while the report shows: the page fitted again; Zoom in: larger about the middle.
+    h.state_mut().command("ui.fit", &serde_json::Value::Null).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().report_zoom(), (1.0, egui::Vec2::ZERO));
+    h.state_mut().command("ui.zoomIn", &serde_json::Value::Null).unwrap();
+    h.run_steps(3);
+    assert!((h.state().report_zoom().0 - 1.25).abs() < 1e-3, "{:?}", h.state().report_zoom());
+    // The F key fits the page too (not the picture hidden behind it).
+    h.key_press(Key::F);
+    h.run_steps(3);
+    assert_eq!(h.state().report_zoom(), (1.0, egui::Vec2::ZERO));
+    // Zoomed in, with a block tool chosen: the middle button's drag still moves the page, and draws no block.
+    wheel(&mut h, page.center(), 1500.0);
+    h.get_by_role_and_label(Role::Button, "Title block tool").click();
+    h.run_steps(2);
+    let blocks = h.state().session().report_layout().unwrap().blocks.len();
+    let before = h.state().report_zoom().1;
+    let (from, to) = (page.center(), page.center() + egui::vec2(-60.0, -40.0));
+    h.event(egui::Event::PointerMoved(from));
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Middle, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    for k in 1..=6 {
+        h.event(egui::Event::PointerMoved(from + (to - from) * (k as f32 / 6.0)));
+        h.run_steps(1);
+    }
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Middle, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    let moved = h.state().report_zoom().1 - before;
+    assert!(moved.x < -20.0 && moved.y < -10.0, "{moved:?}");
+    assert_eq!(h.state().session().report_layout().unwrap().blocks.len(), blocks);
+    // A zoom asked for while a block is dragged waits until it is let go (the block follows the pointer at the scale
+    // it began at).
+    h.key_press(Key::Escape);
+    h.state_mut().command("ui.fit", &serde_json::Value::Null).unwrap();
+    h.run_steps(3);
+    let layout = h.state().session().report_layout().unwrap();
+    let (pw, _) = layout.size_mm();
+    let k = page.width() / pw;
+    let [x, y, w, bh] = layout.blocks[0].at;
+    let from = page.min + egui::vec2(x + w / 2.0, y + bh / 2.0) * k;
+    h.event(egui::Event::PointerMoved(from));
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    for d in 1..=5 {
+        h.event(egui::Event::PointerMoved(from + egui::vec2(4.0 * d as f32, 3.0 * d as f32)));
+        h.run_steps(1);
+    }
+    h.state_mut().command("ui.zoomIn", &serde_json::Value::Null).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().report_zoom().0, 1.0, "waits while the block is dragged");
+    let to = from + egui::vec2(20.0, 15.0);
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(4);
+    assert!((h.state().report_zoom().0 - 1.25).abs() < 1e-3, "then done: {:?}", h.state().report_zoom());
+    // The block moved as far as the pointer went at the scale the drag began at.
+    let moved = h.state().session().report_layout().unwrap().blocks[0].at;
+    assert!(((moved[0] - x) - 20.0 / k).abs() < 1.0 && ((moved[1] - y) - 15.0 / k).abs() < 1.0, "{moved:?} from {x}, {y}");
 }
