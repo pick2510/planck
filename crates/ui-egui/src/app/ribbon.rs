@@ -87,6 +87,8 @@ impl App {
             "ui.tool" => file,
             "ui.drawLine" | "ui.drawPolyline" | "ui.drawPolygon" => self.session.disabled_reason("measure.addSpot"),
             "ui.wand" => self.session.disabled_reason("measure.wand"),
+            "ui.seams" => file
+                .or_else(|| self.session.doc().is_some_and(|d| d.t.panorama_frames().is_none()).then_some("Open a panorama planck stitched first")),
             "ui.profile" => file.or_else(|| {
                 let path = self.selected.and_then(|i| self.session.doc()?.measurements.get(i)).is_some_and(|m| super::profile::is_path(&m.shape));
                 (!path).then_some("Select a line or polyline first: click it on the image or in the inspector")

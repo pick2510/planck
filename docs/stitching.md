@@ -120,8 +120,15 @@ placed: yaw counted right from the panorama's first column (0–360°), pitch up
 clockwise (as seen from behind it), and its field of view, all in degrees. Fields are separated by a tab; a name's
 `%`, tab and other control characters and anything not ASCII are written as `%XX`, one per UTF-8 byte.
 
+A second page, as large as the first, one byte a pixel, with the ImageDescription `planck panorama frames`, holds
+which frame measured each pixel: its number among the frames placed, in the order of the `frame:` lines, from 0, and
+255 where no frame did. Programs that read one page take the temperatures. A second page that doesn't fit (another
+size, a number past the frames listed) is passed over: the panorama then shows no seams.
+
 planck opens such a TIFF as a thermogram, with a note saying which frames it was stitched from, its span and how its
-pixels were chosen. It has no field of view: its pixels are angles of an equirectangular grid, not a lens's, so sizes
+pixels were chosen. In the viewer, the Image card's Seams draws where the frames meet (`ui.seams`), and the reading
+under the pointer names the frame the pixel came from; over MCP, `inspect` lists the frames (`panorama_frames`) and
+`temperature_at` names a pixel's (`panorama_frame`). It has no field of view: its pixels are angles of an equirectangular grid, not a lens's, so sizes
 (`docs/measurements.md`, Size) aren't measured on it. A record longer than 1 MiB is not read. Other programs read the
 temperatures and ignore the text. Its temperatures exported as a TIFF keep the record, so the export is still a
 panorama to planck; exported as a PNG or CSV they are only pixels, which planck can't tell from a camera's: don't

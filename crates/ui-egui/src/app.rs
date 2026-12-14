@@ -181,6 +181,10 @@ pub struct App {
     log_dialog: Option<sensor_log::LogDialog>,
     /// The panorama window's choices, while it is open (`ui.stitch`).
     stitch_window: Option<stitch_window::StitchWindow>,
+    /// The seams between a panorama's frames are drawn on the picture (`ui.seams`).
+    seams: bool,
+    /// The seams of the panorama shown, with the generation of the file they belong to.
+    seam_lines: Option<(u64, Seams)>,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
     /// The export whose format is being chosen, and the file and analysis it is for ([`App::report_shown`]):
@@ -558,6 +562,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         None,
         "on?: bool (default: toggle)",
     ),
+    ui_cmd("ui.seams", "Seams: show where a panorama's frames meet on the picture (a panorama planck stitched)", None, "on?: bool (default: toggle)"),
     ui_cmd("ui.quit", "Quit", None, ""),
 ];
 
@@ -690,6 +695,8 @@ impl App {
             emissivity_for: None,
             sensor_log_requested: false,
             stitch_window: None,
+            seams: false,
+            seam_lines: None,
             log_dialog: None,
             downloads: Vec::new(),
             export_choice: None,
@@ -789,7 +796,7 @@ impl App {
         }
         let allowed: &[&str] = match id {
             "ui.theme" => &["mode"],
-            "ui.ribbon" | "ui.inspector" | "ui.tools" | "ui.strip" | "ui.uncertainty" | "ui.report" | "ui.stitch" => &["on"],
+            "ui.ribbon" | "ui.inspector" | "ui.tools" | "ui.strip" | "ui.uncertainty" | "ui.report" | "ui.stitch" | "ui.seams" => &["on"],
             "ui.tool" => &["tool"],
             "ui.card" => &["card", "on"],
             "ui.wand" => &["on", "tolerance"],
@@ -807,9 +814,10 @@ impl App {
             Some(Value::Bool(b)) => Ok(*b),
             Some(_) => Err("on: true or false".to_owned()),
         };
-        // Turning the wand off always works (it may be on while the thermal image isn't shown).
-        let stopping_wand = id == "ui.wand" && p.get("on") == Some(&Value::Bool(false));
-        if let Some(why) = self.reason(id).filter(|_| !stopping_wand) {
+        // Turning the wand or the seams off always works (the wand may be on while the thermal image isn't shown, the
+        // seams while another file is).
+        let stopping = matches!(id, "ui.wand" | "ui.seams") && p.get("on") == Some(&Value::Bool(false));
+        if let Some(why) = self.reason(id).filter(|_| !stopping) {
             return Err(why.to_owned());
         }
         match id {
@@ -972,6 +980,10 @@ impl App {
             "ui.stitch" => {
                 let on = on(self.stitch_window_open())?;
                 self.show_stitch_window(on);
+                Ok(String::new())
+            }
+            "ui.seams" => {
+                self.seams = on(self.seams)?;
                 Ok(String::new())
             }
             _ => Err(format!("unknown command {id:?}")),
@@ -2786,6 +2798,26 @@ impl App {
 
         painter.image(tex_id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 
+        // A panorama's seams, where its frames meet: only those in view.
+        if self.seams
+            && let Some(lines) = seam_lines(&mut self.seam_lines, &doc.t, self.session.generation())
+            && let (Some(a), Some(b)) = (to_thermal_free(area.min), to_thermal_free(area.max))
+        {
+            let (x0, x1, y0, y1) = (a.0.min(b.0) - 1.0, a.0.max(b.0) + 1.0, a.1.min(b.1) - 1.0, a.1.max(b.1) + 1.0);
+            #[allow(clippy::cast_precision_loss)] // pixel positions
+            let seen: Vec<[Pos2; 2]> = lines
+                .iter()
+                .map(|[(ax, ay), (bx, by)]| [(*ax as f32, *ay as f32), (*bx as f32, *by as f32)])
+                .filter(|[(ax, ay), (bx, by)]| ax.max(*bx) >= x0 && ax.min(*bx) <= x1 && ay.max(*by) >= y0 && ay.min(*by) <= y1)
+                .filter_map(|[(ax, ay), (bx, by)]| Some([to_screen(ax, ay)?, to_screen(bx, by)?]))
+                .collect();
+            for (width, colour) in [(3.0, Color32::from_black_alpha(150)), (1.2, Color32::from_white_alpha(230))] {
+                for s in &seen {
+                    painter.line_segment(*s, Stroke::new(width, colour));
+                }
+            }
+        }
+
         // The emissivity mask's regions, under the measurements: dashed, with their emissivity.
         for m in &doc.mask {
             draw_mask_region(painter, m, &to_screen, area);
@@ -2890,7 +2922,9 @@ impl App {
                     Some(f) => format!("{humidity} · fRsi {f:.2}"),
                     None => humidity,
                 };
-                self.cursor_reading = Some(format!("{label} at {px}, {py}{local}{humidity}"));
+                // In a panorama, the frame that measured it.
+                let frame = doc.t.panorama_frame_at(px, py).map(|n| format!(" · frame {n}")).unwrap_or_default();
+                self.cursor_reading = Some(format!("{label} at {px}, {py}{local}{humidity}{frame}"));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
             // The tool's cursor: the system's hand to pan; a measurement tool's or the Zoom's drawn by planck, dark over
@@ -3496,6 +3530,23 @@ fn thermogram_extensions() -> Vec<String> {
 /// A size in thermal pixels: whole, as boxes snap to pixels, else to a tenth.
 fn fmt_px(v: f32) -> String {
     if (v - v.round()).abs() < 0.05 { format!("{}", v.round()) } else { format!("{v:.1}") }
+}
+
+/// A panorama's seams ([`planck_thermogram::stitch::PanoramaFrames::seams`]), shared between frames.
+type Seams = Arc<Vec<[(usize, usize); 2]>>;
+
+/// The seams of panorama `t` (`None` for another image), made once for the file shown (`generation`) and kept in
+/// `kept`.
+fn seam_lines(kept: &mut Option<(u64, Seams)>, t: &planck_thermogram::Thermogram, generation: u64) -> Option<Seams> {
+    let frames = t.panorama_frames()?;
+    if let Some((g, lines)) = kept.as_ref()
+        && *g == generation
+    {
+        return Some(Arc::clone(lines));
+    }
+    let lines = Arc::new(frames.seams());
+    *kept = Some((generation, Arc::clone(&lines)));
+    Some(lines)
 }
 
 #[cfg(test)]

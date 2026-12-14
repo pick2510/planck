@@ -205,17 +205,42 @@ fn decode_tiff(data: &[u8], uncertainty: bool) -> Result<Thermogram> {
     }
     let mut t = Thermogram::new(width, height, celsius, SourceFormat::Tiff)?;
     if let Some(record) = panorama
-        && read_panorama_record(&mut t, &record)
+        && let Some(names) = read_panorama_record(&mut t, &record)
     {
         t.panorama_record = Some(record);
+        t.panorama_frames = read_panorama_frames(&mut decoder, (w, h), names).map(std::sync::Arc::new);
     }
     Ok(t)
 }
 
+/// The ImageDescription of a panorama TIFF's second page: which frame measured each pixel
+/// ([`crate::stitch::PanoramaFrames`]), one byte each.
+const FRAMES_DESCRIPTION: &str = "planck panorama frames";
+
+/// The second page of a panorama's TIFF, if it is planck's frames page for the image read (as large, one byte a pixel,
+/// each naming one of the record's `names` or none): otherwise `None`, and the panorama shows no seams.
+fn read_panorama_frames(decoder: &mut Decoder<Cursor<&[u8]>>, size: (u32, u32), names: Vec<String>) -> Option<crate::stitch::PanoramaFrames> {
+    if !decoder.more_images() {
+        return None;
+    }
+    decoder.next_image().ok()?;
+    if decoder.dimensions().ok()? != size || decoder.colortype().ok()? != tiff::ColorType::Gray(8) {
+        return None;
+    }
+    let said = decoder.get_tag_ascii_string(Tag::ImageDescription).ok()?;
+    if said.trim_end_matches('\0') != FRAMES_DESCRIPTION {
+        return None;
+    }
+    let DecodingResult::U8(at) = decoder.read_image().ok()? else { return None };
+    let fits = at.len() == crate::bytes::us(size.0) * crate::bytes::us(size.1)
+        && at.iter().all(|&k| k == crate::stitch::PanoramaFrames::NONE || usize::from(k) < names.len());
+    fits.then_some(crate::stitch::PanoramaFrames { names, at, width: crate::bytes::us(size.0) })
+}
+
 /// What planck's panorama record ([`crate::stitch::Panorama::record`]) says, as a note (no field of view: its pixels
 /// are angles of an equirectangular grid, not a lens's). Text that isn't a whole record (two frames or more, as many
-/// as it says, and its span) is left alone: the TIFF is then an ordinary one. Whether it was a record.
-fn read_panorama_record(t: &mut Thermogram, record: &str) -> bool {
+/// as it says, and its span) is left alone: the TIFF is then an ordinary one. The frames' names if it was a record.
+fn read_panorama_record(t: &mut Thermogram, record: &str) -> Option<Vec<String>> {
     let value = |key: &str| record.lines().find_map(|l| l.strip_prefix(key).map(str::trim));
     let frames: Vec<String> =
         record.lines().filter_map(|l| l.strip_prefix("frame: ")).map(|l| crate::stitch::decode_name(l.split('\t').next().unwrap_or(l))).collect();
@@ -228,7 +253,7 @@ fn read_panorama_record(t: &mut Thermogram, record: &str) -> bool {
         })
         .map(|(a, b)| format!(", spanning {a:.0}° × {b:.0}°"));
     let said = value("frames:").and_then(|v| v.parse::<usize>().ok());
-    let Some(span) = span.filter(|_| frames.len() >= 2 && said == Some(frames.len())) else { return false };
+    let span = span.filter(|_| frames.len() >= 2 && said == Some(frames.len()))?;
     let mut note = format!(
         "{} from {} frames ({}){span}: each pixel holds the temperature its nearest frame (by centre) measured, as that frame's camera computed it",
         crate::stitch::PANORAMA_NOTE,
@@ -239,11 +264,12 @@ fn read_panorama_record(t: &mut Thermogram, record: &str) -> bool {
         note.push_str(&format!("; left out: {}", left_out.join(", ")));
     }
     t.metadata.notes.push(note);
-    true
+    Some(frames)
 }
 
 /// The bytes of a panorama: its temperatures as a 32-bit float TIFF (°C), with planck's panorama record
-/// ([`crate::stitch::Panorama::record`], which starts with [`crate::stitch::DESCRIPTION`]) as its ImageDescription.
+/// ([`crate::stitch::Panorama::record`], which starts with [`crate::stitch::DESCRIPTION`]) as its ImageDescription,
+/// and, where the thermogram knows it, which frame measured each pixel as a second page of one byte a pixel.
 pub fn panorama_tiff_bytes(t: &Thermogram, record: &str) -> Result<Vec<u8>> {
     if !record.starts_with(crate::stitch::DESCRIPTION) {
         return Err(Error::Unsupported("not a panorama record".to_owned()));
@@ -255,6 +281,12 @@ pub fn panorama_tiff_bytes(t: &Thermogram, record: &str) -> Result<Vec<u8>> {
     let mut image = enc.new_image::<colortype::Gray32Float>(w, h).map_err(err)?;
     image.encoder().write_tag(Tag::ImageDescription, record).map_err(err)?;
     image.write_data(t.celsius()).map_err(err)?;
+    // Which frame measured each pixel, as a second page (readers of the temperatures take the first).
+    if let Some(f) = t.panorama_frames().filter(|f| f.index().len() == t.celsius().len()) {
+        let mut page = enc.new_image::<colortype::Gray8>(w, h).map_err(err)?;
+        page.encoder().write_tag(Tag::ImageDescription, FRAMES_DESCRIPTION).map_err(err)?;
+        page.write_data(f.index()).map_err(err)?;
+    }
     Ok(out.into_inner())
 }
 

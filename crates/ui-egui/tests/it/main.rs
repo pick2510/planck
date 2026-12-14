@@ -5698,6 +5698,55 @@ fn the_panorama_window_picks_frames_among_the_folder_and_shows_what_stitching_fo
 }
 
 #[test]
+fn a_panorama_shows_its_seams_and_the_frame_under_the_pointer() {
+    let dir = temp_dir("panorama-seams");
+    let frames = panorama_frames(&dir);
+    let mut h = harness(Start { file: Some(frames[0].clone()), ..Start::default() });
+    settle(&mut h);
+    // Not a panorama: no seams to show (turning them off always works).
+    assert!(h.state_mut().command("ui.seams", &json!({ "on": true })).unwrap_err().contains("panorama"));
+    h.state_mut().command("ui.seams", &json!({ "on": false })).unwrap();
+    assert!(h.query_by_label("Show where the panorama's frames meet").is_none());
+    let out = dir.join("pano.tif");
+    let paths: Vec<String> = frames.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    h.state_mut().command("stitch.run", &json!({ "paths": paths, "path": out, "fov": 30.0 })).unwrap();
+    settle(&mut h);
+    assert_eq!(h.state().session().doc().unwrap().path, out);
+    h.run_steps(2);
+    // The Image card's switch is the command's.
+    h.get_by_label("Show where the panorama's frames meet").click();
+    h.run_steps(2);
+    assert!(h.state_mut().command("ui.seams", &json!({ "on": false })).is_ok());
+    h.state_mut().command("ui.seams", &json!({ "on": true })).unwrap();
+    h.run_steps(2);
+    // Over the picture, the reading names the frame the pixel came from.
+    let t = h.state().session().doc().unwrap().t.clone();
+    let mut named = Vec::new();
+    for k in 1..12 {
+        h.hover_at(egui::pos2(100.0 + 80.0 * k as f32, 400.0));
+        h.run_steps(2);
+        if let Some(r) = h.state().cursor_reading() {
+            let (x, y) = r
+                .split(" at ")
+                .nth(1)
+                .and_then(|p| {
+                    let mut n = p.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).map(|s| s.parse::<usize>().unwrap());
+                    Some((n.next()?, n.next()?))
+                })
+                .unwrap();
+            match t.panorama_frame_at(x, y) {
+                Some(name) => {
+                    assert!(r.ends_with(&format!(" · frame {name}")), "{r}");
+                    named.push(name.to_owned());
+                }
+                None => assert!(!r.contains(" · frame "), "{r}"),
+            }
+        }
+    }
+    assert!(!named.is_empty(), "the pointer crossed the panorama");
+}
+
+#[test]
 fn in_a_browser_the_panorama_is_stitched_from_the_files_given_and_downloaded() {
     let dir = temp_dir("panorama-web");
     let frames = panorama_frames(&dir);

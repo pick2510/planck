@@ -165,6 +165,8 @@ pub struct Thermogram {
     /// planck's panorama record, for a panorama read from its TIFF ([`crate::stitch::is_panorama`]): kept so a TIFF
     /// written of its temperatures keeps it too (its pixels are angles, not a camera's).
     pub(crate) panorama_record: Option<String>,
+    /// For a panorama, which frame measured each pixel (from [`crate::stitch::stitch`], or its TIFF's second page).
+    pub(crate) panorama_frames: Option<std::sync::Arc<crate::stitch::PanoramaFrames>>,
 }
 
 /// Minimum, maximum and mean of the valid temperatures.
@@ -195,6 +197,7 @@ impl Thermogram {
             format,
             source_sha256: None,
             panorama_record: None,
+            panorama_frames: None,
         })
     }
 
@@ -357,6 +360,22 @@ impl Thermogram {
     /// ([`plain::tiff_bytes`]).
     pub fn panorama_record(&self) -> Option<&str> {
         self.panorama_record.as_deref()
+    }
+
+    /// For a panorama, which frame measured each pixel (`None` for any other image, or a panorama whose TIFF doesn't
+    /// keep it).
+    pub fn panorama_frames(&self) -> Option<&crate::stitch::PanoramaFrames> {
+        self.panorama_frames.as_deref()
+    }
+
+    /// The name of the frame that measured pixel (`x`, `y`) of a panorama; `None` where none did, or for another image.
+    pub fn panorama_frame_at(&self, x: usize, y: usize) -> Option<&str> {
+        let f = self.panorama_frames()?;
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let k = *f.at.get(y * self.width + x)?;
+        f.names.get(usize::from(k)).map(String::as_str)
     }
 
     /// Reads a thermogram from the bytes of a file.
