@@ -15,6 +15,7 @@ use std::sync::{Arc, mpsc};
 use planck_thermogram::Palette;
 
 use crate::folder::Files;
+use crate::stitching::Shot;
 
 /// Largest thumbnail, in pixels (an image is shrunk to fit, keeping its shape).
 pub const THUMB_WIDTH: usize = 256;
@@ -27,8 +28,8 @@ const WORKERS: usize = 2;
 /// A file's thumbnail, or why there is none.
 #[derive(Clone, Debug)]
 pub enum Thumb {
-    /// RGBA pixels, `width × height`.
-    Ready { width: usize, height: usize, rgba: Arc<Vec<u8>> },
+    /// RGBA pixels, `width × height`; with when the file was shot (to pick a burst of frames).
+    Ready { width: usize, height: usize, rgba: Arc<Vec<u8>>, shot: Shot },
     /// The file couldn't be opened, or holds no temperatures.
     Failed(String),
 }
@@ -41,7 +42,9 @@ pub fn render(t: &planck_thermogram::Thermogram, palette: Palette) -> Option<(us
 fn make(files: &Files, path: &Path, palette: Palette) -> Thumb {
     match files.open(path) {
         Ok(t) => match render(&t, palette) {
-            Some((width, height, rgba)) => Thumb::Ready { width, height, rgba: Arc::new(rgba) },
+            Some((width, height, rgba)) => {
+                Thumb::Ready { width, height, rgba: Arc::new(rgba), shot: Shot::of(&t, path, matches!(files, Files::Disk(_))) }
+            }
             None => Thumb::Failed("no temperatures in this file".to_owned()),
         },
         Err(e) => Thumb::Failed(e.to_string()),

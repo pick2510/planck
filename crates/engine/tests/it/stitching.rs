@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use planck_engine::stitching::{self, BURST_GAP_S, Shot};
 use planck_thermogram::{plain, stitch};
 use serde_json::json;
 
@@ -435,4 +436,110 @@ fn stitch_run_takes_refine_fov_as_the_core_does() {
     assert_eq!(report.notes, core.report.notes);
     assert!(report.fov_refined.is_none());
     assert!(report.notes.iter().any(|n| n.contains("not refined")), "{:?}", report.notes);
+}
+
+/// Files shot at `times` (seconds), all by capture time.
+fn shots(times: &[i64]) -> Vec<Shot> {
+    times.iter().map(|&t| Shot { captured: Some(t), modified: None }).collect()
+}
+
+fn burst_of(shots: &[Shot], at: usize) -> std::ops::Range<usize> {
+    stitching::burst(shots.len(), at, |i| Some(shots.get(i).copied())).unwrap()
+}
+
+#[test]
+fn a_burst_is_the_run_of_files_each_shot_soon_after_the_one_before() {
+    let gap = BURST_GAP_S;
+    // Two bursts, a pause longer than the gap between them; the second's frames each at the gap from the last, so
+    // it spans far more than the gap in all.
+    let s = shots(&[0, 5, 10, 10 + gap + 1, 10 + 2 * gap + 1, 10 + 3 * gap + 1]);
+    for at in 0..3 {
+        assert_eq!(burst_of(&s, at), 0..3, "from file {at}");
+    }
+    for at in 3..6 {
+        assert_eq!(burst_of(&s, at), 3..6, "from file {at}");
+    }
+    // Files named out of the order shot still join (the gap counts either way).
+    let s = shots(&[10, 0, 5]);
+    assert_eq!(burst_of(&s, 1), 0..3);
+    // A file that is not a thermogram ends the run.
+    let s = shots(&[0, 5, 10]);
+    assert_eq!(stitching::burst(3, 2, |i| Some((i != 1).then(|| s[i]))).unwrap(), 2..3);
+    // At most as many frames as a panorama joins.
+    #[allow(clippy::cast_possible_wrap)]
+    let many: Vec<i64> = (0..stitch::MAX_FRAMES as i64 + 10).collect();
+    assert_eq!(burst_of(&shots(&many), 5).len(), stitch::MAX_FRAMES);
+}
+
+#[test]
+fn a_camera_s_clock_is_never_compared_with_when_a_file_was_written() {
+    let camera = Shot { captured: Some(1_000), modified: None };
+    let written = Shot { captured: None, modified: Some(1_000) };
+    assert!(!stitching::same_burst(camera, written));
+    assert!(!stitching::same_burst(Shot::default(), Shot::default()));
+    // When both record the capture time it decides, whenever they were written.
+    let a = Shot { captured: Some(0), modified: Some(0) };
+    let b = Shot { captured: Some(BURST_GAP_S + 1), modified: Some(0) };
+    assert!(!stitching::same_burst(a, b));
+    let b = Shot { captured: Some(BURST_GAP_S), modified: Some(10 * BURST_GAP_S) };
+    assert!(stitching::same_burst(a, b));
+    // Neither records it: when they were written decides.
+    let a = Shot { captured: None, modified: Some(0) };
+    assert!(stitching::same_burst(a, Shot { captured: None, modified: Some(BURST_GAP_S) }));
+    assert!(!stitching::same_burst(a, Shot { captured: None, modified: Some(BURST_GAP_S + 1) }));
+}
+
+#[test]
+fn a_burst_asks_only_for_the_files_it_needs_nearest_first() {
+    let gap = BURST_GAP_S;
+    let s = shots(&[0, 10 + gap, 20 + gap, 30 + gap, 40 + 3 * gap]);
+    let mut asked = Vec::new();
+    let mut read = std::collections::HashSet::from([2]);
+    // Only the open file read: its neighbours are asked for.
+    let r = stitching::burst(s.len(), 2, |i| {
+        asked.push(i);
+        read.contains(&i).then(|| Some(s[i]))
+    });
+    assert_eq!(r, Err(vec![1, 3]));
+    // Those read: the next ones out; the one past the gap on each side is read and ends it, none further.
+    read.extend([1, 3, 0, 4]);
+    asked.clear();
+    let r = stitching::burst(s.len(), 2, |i| {
+        asked.push(i);
+        read.contains(&i).then(|| Some(s[i]))
+    });
+    assert_eq!(r, Ok(1..4));
+    asked.sort_unstable();
+    assert_eq!(asked, [0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn a_thumbnail_tells_when_its_file_was_written_on_disk_only() {
+    use planck_engine::thumbs::Thumb;
+    use std::time::{Duration, Instant, SystemTime};
+    let dir = temp_dir("stitch-burst-times");
+    let paths = frames(&dir);
+    let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    std::fs::File::options().write(true).open(&paths[1]).unwrap().set_modified(when).unwrap();
+    let shot_of = |s: &mut Session, p: &Path| {
+        let start = Instant::now();
+        loop {
+            s.poll();
+            match s.thumbnail(p) {
+                Some(Thumb::Ready { shot, .. }) => return shot,
+                Some(Thumb::Failed(e)) => panic!("{e}"),
+                None => assert!(start.elapsed() < Duration::from_secs(60), "thumbnail not made"),
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let mut s = Session::default();
+    s.open(&paths[0], true).unwrap();
+    // A TIFF records no capture time.
+    assert_eq!(shot_of(&mut s, &paths[1]), Shot { captured: None, modified: Some(1_700_000_000) });
+    // Given in a browser, a file has no time of its own.
+    let mut s = Session::default();
+    s.open_files(paths.iter().map(|p| (planck_engine::file_name(p), std::fs::read(p).unwrap())).collect()).unwrap();
+    let given = s.folder()[1].clone();
+    assert_eq!(shot_of(&mut s, &given), Shot::default());
 }
