@@ -222,37 +222,45 @@ impl PanoramaFrames {
     /// (none beside a pixel no frame measured), as straight runs along the pixels' edges, `[(x, y), (x, y)]` in
     /// pixels from the panorama's top left corner, each run as long as it goes on.
     pub fn seams(&self) -> Vec<[(usize, usize); 2]> {
-        let w = self.width;
+        self.seams_every(1)
+    }
+
+    /// [`PanoramaFrames::seams`] as seen taking every `step`-th pixel each way (at least 1): as many runs as at a
+    /// `step` times smaller size, for drawing a large panorama shown small. Positions are still the panorama's pixels.
+    pub fn seams_every(&self, step: usize) -> Vec<[(usize, usize); 2]> {
+        let (w, step) = (self.width, step.max(1));
         if w == 0 {
             return Vec::new();
         }
         let h = self.at.len() / w;
-        let at = |x: usize, y: usize| self.at.get(y * w + x).copied().unwrap_or(Self::NONE);
+        let (sw, sh) = (w.div_ceil(step), h.div_ceil(step));
+        let at = |x: usize, y: usize| self.at.get(y * step * w + x * step).copied().unwrap_or(Self::NONE);
         let seam = |a: u8, b: u8| a != b && a != Self::NONE && b != Self::NONE;
+        let (px, py) = (|x: usize| (x * step).min(w), |y: usize| (y * step).min(h));
         let mut out = Vec::new();
         // Between columns x - 1 and x, run down; between rows y - 1 and y, run across.
-        for x in 1..w {
+        for x in 1..sw {
             let mut start = None;
-            for y in 0..=h {
-                let on = y < h && seam(at(x - 1, y), at(x, y));
+            for y in 0..=sh {
+                let on = y < sh && seam(at(x - 1, y), at(x, y));
                 match (on, start) {
                     (true, None) => start = Some(y),
                     (false, Some(y0)) => {
-                        out.push([(x, y0), (x, y)]);
+                        out.push([(px(x), py(y0)), (px(x), py(y))]);
                         start = None;
                     }
                     _ => {}
                 }
             }
         }
-        for y in 1..h {
+        for y in 1..sh {
             let mut start = None;
-            for x in 0..=w {
-                let on = x < w && seam(at(x, y - 1), at(x, y));
+            for x in 0..=sw {
+                let on = x < sw && seam(at(x, y - 1), at(x, y));
                 match (on, start) {
                     (true, None) => start = Some(x),
                     (false, Some(x0)) => {
-                        out.push([(x0, y), (x, y)]);
+                        out.push([(px(x0), py(y)), (px(x), py(y))]);
                         start = None;
                     }
                     _ => {}

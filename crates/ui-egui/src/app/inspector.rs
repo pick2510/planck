@@ -1087,6 +1087,9 @@ impl App {
         ui.label(egui::RichText::new(doc.path.display().to_string()).color(tk.muted).size(11.0));
 
         // Apply changes after drawing (the pane borrowed the document), as commands.
+        if let Some(on) = seams {
+            self.run_ui("ui.seams", &json!({ "on": on }));
+        }
         match scale_change {
             Some(scale::Change::Set(low, high)) => {
                 self.run("range.set", &json!({ "low": low, "high": high }));

@@ -578,3 +578,31 @@ fn the_seams_are_every_edge_between_two_frames_and_no_other() {
     assert!(!between.is_empty(), "frames that overlap meet somewhere");
     assert_eq!(drawn, between);
 }
+
+#[test]
+fn seams_taken_every_few_pixels_are_the_seams_of_those_pixels() {
+    let scene = Scene::new(8);
+    let (_, all) = sweep(&scene);
+    let frames: Vec<Thermogram> = all.into_iter().take(4).collect();
+    let p = run(&frames, &names(4), &Options::default()).unwrap();
+    let f = p.thermogram.panorama_frames().unwrap();
+    let (w, h) = (p.thermogram.width(), p.thermogram.height());
+    assert_eq!(f.seams_every(1), f.seams());
+    assert_eq!(f.seams_every(0), f.seams());
+    for step in [2, 3, 8] {
+        let coarse = f.seams_every(step);
+        assert!(!coarse.is_empty() && coarse.len() < f.seams().len(), "fewer runs at step {step}");
+        for [(x0, y0), (x1, y1)] in coarse {
+            // On the coarse grid's lines, inside the panorama, straight.
+            assert!(x0 <= w && x1 <= w && y0 <= h && y1 <= h);
+            assert!((x0 == x1 && x0 % step == 0 && y0 % step == 0) || (y0 == y1 && y0 % step == 0 && x0 % step == 0));
+            // A run down a column line separates the two coarse pixels beside it at its start: different frames.
+            let at = |x: usize, y: usize| f.index()[y * w + x];
+            if x0 == x1 {
+                assert_ne!(at(x0 - step, y0), at(x0, y0));
+            } else {
+                assert_ne!(at(x0, y0 - step), at(x0, y0));
+            }
+        }
+    }
+}

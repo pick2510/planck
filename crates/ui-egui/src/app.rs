@@ -184,7 +184,7 @@ pub struct App {
     /// The seams between a panorama's frames are drawn on the picture (`ui.seams`).
     seams: bool,
     /// The seams of the panorama shown, with the generation of the file they belong to.
-    seam_lines: Option<(u64, Seams)>,
+    seam_lines: Option<((u64, usize), Seams)>,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
     /// The export whose format is being chosen, and the file and analysis it is for ([`App::report_shown`]):
@@ -2800,7 +2800,7 @@ impl App {
 
         // A panorama's seams, where its frames meet: only those in view.
         if self.seams
-            && let Some(lines) = seam_lines(&mut self.seam_lines, &doc.t, self.session.generation())
+            && let Some(lines) = seam_lines(&mut self.seam_lines, &doc.t, self.session.generation(), seam_step(zoom))
             && let (Some(a), Some(b)) = (to_thermal_free(area.min), to_thermal_free(area.max))
         {
             let (x0, x1, y0, y1) = (a.0.min(b.0) - 1.0, a.0.max(b.0) + 1.0, a.1.min(b.1) - 1.0, a.1.max(b.1) + 1.0);
@@ -3535,17 +3535,28 @@ fn fmt_px(v: f32) -> String {
 /// A panorama's seams ([`planck_thermogram::stitch::PanoramaFrames::seams`]), shared between frames.
 type Seams = Arc<Vec<[(usize, usize); 2]>>;
 
-/// The seams of panorama `t` (`None` for another image), made once for the file shown (`generation`) and kept in
-/// `kept`.
-fn seam_lines(kept: &mut Option<(u64, Seams)>, t: &planck_thermogram::Thermogram, generation: u64) -> Option<Seams> {
+/// Every how many pixels seams are taken at a zoom of `zoom` screen points per pixel: as many runs as the screen
+/// shows, however large the panorama (a power of two, so few sets are made while zooming).
+fn seam_step(zoom: f32) -> usize {
+    let mut step = 1usize;
+    #[allow(clippy::cast_precision_loss)] // small powers of two
+    while (step * 2) as f32 * zoom <= 1.0 && step < 1 << 12 {
+        step *= 2;
+    }
+    step
+}
+
+/// The seams of panorama `t` (`None` for another image) taken every `step` pixels, made once for the file shown
+/// (`generation`) and that step, and kept in `kept`.
+fn seam_lines(kept: &mut Option<((u64, usize), Seams)>, t: &planck_thermogram::Thermogram, generation: u64, step: usize) -> Option<Seams> {
     let frames = t.panorama_frames()?;
-    if let Some((g, lines)) = kept.as_ref()
-        && *g == generation
+    if let Some((key, lines)) = kept.as_ref()
+        && *key == (generation, step)
     {
         return Some(Arc::clone(lines));
     }
-    let lines = Arc::new(frames.seams());
-    *kept = Some((generation, Arc::clone(&lines)));
+    let lines = Arc::new(frames.seams_every(step));
+    *kept = Some(((generation, step), Arc::clone(&lines)));
     Some(lines)
 }
 

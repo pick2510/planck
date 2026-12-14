@@ -5714,9 +5714,16 @@ fn a_panorama_shows_its_seams_and_the_frame_under_the_pointer() {
     assert_eq!(h.state().session().doc().unwrap().path, out);
     h.run_steps(2);
     // The Image card's switch is the command's.
+    let on = |h: &Harness<'_, App>| {
+        h.get_by_label("Show where the panorama's frames meet").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(!on(&h));
     h.get_by_label("Show where the panorama's frames meet").click();
     h.run_steps(2);
-    assert!(h.state_mut().command("ui.seams", &json!({ "on": false })).is_ok());
+    assert!(on(&h), "the switch turned them on");
+    h.state_mut().command("ui.seams", &json!({ "on": false })).unwrap();
+    h.run_steps(2);
+    assert!(!on(&h));
     h.state_mut().command("ui.seams", &json!({ "on": true })).unwrap();
     h.run_steps(2);
     // Over the picture, the reading names the frame the pixel came from.
