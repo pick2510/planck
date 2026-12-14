@@ -52,8 +52,9 @@ ends during a later call is told as that stitching's, not as the call's.
   circle agrees with the way round at it: the panorama is the last stitching where it did, else the one at the field
   of view started from, with a note saying why. A field of view more than a fifth narrower or a quarter wider than the
   one started from isn't taken (more likely a wrong match than a field of view so far off), and frames that don't
-  close a circle are stitched as they are, with a note. What is found takes up what lens distortion makes of the
-  frames' turns too: it is the field of view that closes the circle, not the lens's as made.
+  close a circle are stitched as they are, with a note. Without a distortion corrected, what is found takes up what
+  lens distortion makes of the frames' turns too: it is the field of view that closes the circle, not the lens's as
+  made.
 
   **Lens distortion** can be corrected: given (`--distortion`, the command's `distortion`), as the share by which a
   frame's corner lies farther from its centre than a pinhole camera would put it (negative for barrel distortion,
@@ -65,24 +66,24 @@ ends during a later call is told as that stitching's, not as the call's.
   without and with it (`distortion_fit`: `corner`, `score_without`, `score_with`). One distortion counts for every
   frame: frames from lenses that differ are better stitched apart. Each pixel is still a frame's measured value, taken
   from where the lens put it. The model is a single radial term (the division model): a lens with wavy distortion is
-  corrected only in the mean. No file planck reads records a lens's distortion, so it isn't taken from the files.
-- **Overlap.** Each frame overlaps another by more than the least overlap, 15 % of the smaller frame by default
-  (`--min-overlap`, `minOverlap`, 0.02–0.9) plus two points (so a pair barely at the limit, likely a match at the
-  edge of the search, doesn't count), and more is safer: a quarter to a third, as a sweep by hand gives.
-- **Something to match.** Edges in the temperatures: windows, frames, trees, people. A plain wall or the sky gives
-  nothing to match, and frames that see only that are left out.
-- **The order shot.** Frames are first matched each with the next in the order given; a burst given in the order
-  it was shot (by name, for most cameras) is joined fastest. Frames out of order are then searched for among
-  those joined, within a budget of searches (as many as there are frames, and four more): a few frames out of
-  place are found, a burst given in random order loses most of its frames.
-- Frames at least 8 pixels each way and at most 4 times as wide as tall (or as tall as wide); at most 64 frames,
-  holding at most 32 Mi pixels together (counted as each is read, so a batch too large is refused early), and a panorama of at most 32 Mi pixels (coarser beyond that). Matching
-  keeps at most 8 Mi cells of the frames' coarse copies: beyond that (many very wide frames) the finest copies are
-  left out, and a note says how finely the frames were matched. A panorama planck made is not taken as a frame.
-- A frame far narrower than the others (one that spans fewer than four cells up or across at the finest detail
-  matching uses, which is set by the widest frame and the coarsest pixels; such as a 3° strip beside a 60° frame)
-  is refused with the reason: so little of it would match by chance. Leave it out, or stitch it with frames nearer
-  its own field of view.
+  corrected only in the mean. The field of view stays a pinhole's with the same focal length, as at the frame's
+  centre: with barrel distortion the frame sees a little more towards its corners. No file planck reads records a
+  lens's distortion, so it isn't taken from the files. - **Overlap.** Each frame overlaps another by more than the
+  least overlap, 15 % of the smaller frame by default (`--min-overlap`, `minOverlap`, 0.02–0.9) plus two points (so a
+  pair barely at the limit, likely a match at the edge of the search, doesn't count), and more is safer: a quarter to
+  a third, as a sweep by hand gives. - **Something to match.** Edges in the temperatures: windows, frames, trees,
+  people. A plain wall or the sky gives nothing to match, and frames that see only that are left out. - **The order
+  shot.** Frames are first matched each with the next in the order given; a burst given in the order it was shot (by
+  name, for most cameras) is joined fastest. Frames out of order are then searched for among those joined, within a
+  budget of searches (as many as there are frames, and four more): a few frames out of place are found, a burst given
+  in random order loses most of its frames. - Frames at least 8 pixels each way and at most 4 times as wide as tall
+  (or as tall as wide); at most 64 frames, holding at most 32 Mi pixels together (counted as each is read, so a batch
+  too large is refused early), and a panorama of at most 32 Mi pixels (coarser beyond that). Matching keeps at most 8
+  Mi cells of the frames' coarse copies: beyond that (many very wide frames) the finest copies are left out, and a
+  note says how finely the frames were matched. A panorama planck made is not taken as a frame. - A frame far narrower
+  than the others (one that spans fewer than four cells up or across at the finest detail matching uses, which is set
+  by the widest frame and the coarsest pixels; such as a 3° strip beside a 60° frame) is refused with the reason: so
+  little of it would match by chance. Leave it out, or stitch it with frames nearer its own field of view.
 
 ## How
 

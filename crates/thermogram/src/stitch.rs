@@ -1522,7 +1522,8 @@ struct Kept {
 /// [`stitch_once`], with the pairs kept.
 fn stitch_kept(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<(Panorama, Option<Circle>, Kept)> {
     let corner = f64::from(opts.distortion.unwrap_or(0.0));
-    if !(corner.is_finite() && corner.abs() <= MAX_DISTORTION) {
+    // The limit as an f32 gives it (0.15 widens to a little more).
+    if !(corner.is_finite() && corner.abs() <= MAX_DISTORTION + 1e-6) {
         return Err(Error::Unsupported(format!("a distortion of {corner} is outside ±{MAX_DISTORTION}")));
     }
     if frames.len() < 2 {

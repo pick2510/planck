@@ -718,6 +718,11 @@ fn a_lens_distortion_is_estimated_from_the_overlaps_and_corrected() {
     // Out of range: refused, naming it.
     let e = run(&frames, &names, &Options { distortion: Some(0.5), ..Options::default() }).unwrap_err().to_string();
     assert!(e.contains("distortion"), "{e}");
+    // The limits themselves are taken.
+    for edge in [-0.15f32, 0.15] {
+        let p = run(&frames[..2], &names[..2], &Options { distortion: Some(edge), ..Options::default() }).unwrap();
+        assert!((p.report.distortion - f64::from(edge)).abs() < 1e-6);
+    }
     // A pinhole's frames: nothing found, near enough.
     let straight: Vec<Thermogram> = truth.iter().map(|r| scene.frame(w, h, fov, r)).collect();
     let p = run(&straight, &names, &Options { estimate_distortion: true, ..Options::default() }).unwrap();
