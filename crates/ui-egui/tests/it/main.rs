@@ -5745,6 +5745,32 @@ fn this_burst_picks_the_open_file_and_those_shot_with_it() {
     burst(&mut h);
     assert!(h.query_by_label("1 of 5 picked").is_some());
     assert!(checked(&h, "frame4.tif"));
+    // Asked for while the times are still to be read (nothing made yet: no strip asked for them), then another file
+    // opened: the burst asked for was the first one's, and none is picked for the other.
+    // The strip off from the start (as saved), so none of the thumbnails is asked for before.
+    let prefs = dir.join("cfg").join("prefs.json");
+    let mut h = harness(Start { prefs: Some(prefs.clone()), ..Start::default() });
+    h.state_mut().command("ui.strip", &json!({ "on": false })).unwrap();
+    let mut h = harness(Start { file: Some(frames[1].clone()), prefs: Some(prefs), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().hold_background(true);
+    h.state_mut().command("ui.stitch", &json!({ "on": true })).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Pick the burst the open file belongs to").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("0 of 5 picked").is_some(), "still waiting");
+    h.state_mut().command("file.open", &json!({ "path": frames[0] })).unwrap();
+    assert_eq!(h.state().session().doc().unwrap().path, frames[0]);
+    h.state_mut().hold_background(false);
+    for _ in 0..5000 {
+        h.step();
+        if !h.state().strip_loading() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label("0 of 5 picked").is_some(), "no burst picked for the file opened after");
 }
 
 #[test]

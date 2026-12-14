@@ -32,8 +32,9 @@ pub(super) struct StitchWindow {
     /// panorama, which is not what was asked for; with how many stitchings had begun then
     /// ([`planck_engine::Session::stitches_begun`]), as one begun since (`stitch.run`) is what the window shows instead.
     refused: Option<(String, u64)>,
-    /// "This burst" was asked for and waits for the times of files not read yet.
-    burst_asked: bool,
+    /// "This burst" was asked for, for the file then open, and waits for the times of files not read yet (another file
+    /// opened meanwhile drops it: the burst asked for was that file's).
+    burst_asked: Option<PathBuf>,
     /// The last frame asked for thumbnails not yet made (the list's, or the times a burst needs).
     waiting: bool,
 }
@@ -46,7 +47,7 @@ impl Default for StitchWindow {
             fov_deg: 30.0,
             overlap_pct: stitch::DEFAULT_MIN_OVERLAP * 100.0,
             refused: None,
-            burst_asked: false,
+            burst_asked: None,
             waiting: false,
         }
     }
@@ -110,8 +111,8 @@ impl App {
         self.follow_thumbnails_epoch();
         let mut waiting = false;
         // The burst asked for, once the times it needs are read (each asked for here, made in the background).
-        if w.burst_asked {
-            match current {
+        if w.burst_asked.is_some() {
+            match current.filter(|_| w.burst_asked == open_path) {
                 Some(at) => {
                     let session = &mut self.session;
                     let found = planck_engine::stitching::burst(folder.len(), at, |i| match session.thumbnail(folder.get(i)?) {
@@ -122,12 +123,12 @@ impl App {
                     match found {
                         Ok(run) => {
                             w.picked = folder.get(run).unwrap_or_default().iter().cloned().collect();
-                            w.burst_asked = false;
+                            w.burst_asked = None;
                         }
                         Err(_) => waiting = true,
                     }
                 }
-                None => w.burst_asked = false,
+                None => w.burst_asked = None,
             }
         }
         // Stitching begun since (another way too, `stitch.run`) is what the window follows now, not a refusal before.
@@ -155,24 +156,25 @@ impl App {
                     let r = ui.add_enabled(current.is_some(), egui::Button::new("This burst").small());
                     if named(r, "Pick the burst the open file belongs to")
                         .on_hover_text(format!(
-                            "The open file and the files beside it, each shot within {} s of the one before (by the times the files record, else by when they were written)",
-                            planck_engine::stitching::BURST_GAP_S
+                            "The open file and the files beside it, each shot within {} s of the one before (by the capture times the files record{})",
+                            planck_engine::stitching::BURST_GAP_S,
+                            if self.browser { "" } else { ", else by when they were written" }
                         ))
                         .clicked()
                     {
-                        w.burst_asked = true;
+                        w.burst_asked.clone_from(&open_path);
                     }
                     if named(ui.small_button("All"), "Pick every file as a frame").clicked() {
                         w.picked = folder.iter().cloned().collect();
-                        w.burst_asked = false;
+                        w.burst_asked = None;
                     }
                     if named(ui.small_button("None"), "Pick no frame").clicked() {
                         w.picked.clear();
-                        w.burst_asked = false;
+                        w.burst_asked = None;
                     }
                     ui.label(egui::RichText::new(format!("{} of {} picked", frames.len(), folder.len())).color(t.muted));
                 });
-                if w.burst_asked {
+                if w.burst_asked.is_some() {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(egui::RichText::new("Reading when the files were shot…").color(t.muted));
@@ -205,7 +207,7 @@ impl App {
                                 text = text.strong();
                             }
                             if ui.checkbox(&mut on, text).changed() {
-                                w.burst_asked = false;
+                                w.burst_asked = None;
                                 if on {
                                     w.picked.insert(p.clone());
                                 } else {

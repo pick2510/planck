@@ -52,7 +52,7 @@ pub fn same_burst(a: Shot, b: Shot) -> bool {
 /// The burst file `at` belongs to among the folder's `len` files: the run of files around it, each shot within
 /// [`BURST_GAP_S`] of the one before ([`same_burst`]), at most [`stitch::MAX_FRAMES`] in all. `shot(i)` tells when
 /// file `i` was shot: `None` while it is not read yet, `Some(None)` for one that is not a thermogram (which ends the
-/// run). `Err` with the files to read before it can tell, nearest first; only the files needed are asked for.
+/// run). `Err` with the files to read before it can tell, nearest first.
 pub fn burst(len: usize, at: usize, mut shot: impl FnMut(usize) -> Option<Option<Shot>>) -> Result<std::ops::Range<usize>, Vec<usize>> {
     if at >= len {
         return Ok(at..at);
