@@ -898,51 +898,59 @@ fn solve(n: usize, root: usize, edges: &[Edge], cancel: &AtomicBool) -> Vec<M3> 
     r
 }
 
-/// How far right of frame `a`'s centre frame `b`'s centre lies, for the turn `q` between them (`d_a = q · d_b`),
-/// radians.
-fn yaw_of(q: &M3) -> f64 {
-    let d = q.apply(V3::new(0.0, 0.0, 1.0));
-    d.x.atan2(d.z)
+/// A full circle the frames close: how far their turns round it add up, radians (about 2π: off by as much as the
+/// field of view is), and whether the pair closing it was kept (it agrees with the way round).
+#[derive(Debug, Clone, Copy)]
+struct Circle {
+    turning: f64,
+    kept: bool,
 }
 
-/// How far the frames turn going round a full circle, radians: for a pair among `closing` whose frames `tree` joins
-/// without it too, its turn and the turns along the way, each to the right as the frame before sees it. A loop that
-/// goes round adds up to about 2π (more, or less, as far as the field of view is off); one that doesn't to about 0.
-/// The best-scored such pair's, if any goes round.
-fn circle_turning(n: usize, tree: &[Edge], closing: &[Edge]) -> Option<f64> {
-    let mut found: Option<(f32, f64)> = None;
-    for c in closing {
-        let others: Vec<Edge> = tree.iter().filter(|e| (e.a, e.b) != (c.a, c.b)).copied().collect();
-        // Each frame's turn from `c.a` along the others.
-        let mut at: Vec<Option<f64>> = vec![None; n];
-        let Some(start) = at.get_mut(c.a) else { continue };
-        *start = Some(0.0);
-        let mut grew = true;
-        while grew && at.get(c.b).is_some_and(Option::is_none) {
-            grew = false;
-            for e in &others {
-                let (ya, yb) = (at.get(e.a).copied().flatten(), at.get(e.b).copied().flatten());
-                let next = match (ya, yb) {
-                    (Some(y), None) => Some((e.b, y + yaw_of(&e.found.q))),
-                    (None, Some(y)) => Some((e.a, y - yaw_of(&e.found.q))),
-                    _ => None,
-                };
-                if let Some((i, y)) = next
-                    && let Some(slot) = at.get_mut(i)
-                {
-                    *slot = Some(y);
-                    grew = true;
+/// How far `w` turns about the unit vector `up`, radians (counter-clockwise looking down `up`, signed).
+fn turn_about(w: &M3, up: V3) -> f64 {
+    let side = up.cross(V3::new(1.0, 0.0, 0.0)).unit().or_else(|| up.cross(V3::new(0.0, 0.0, 1.0)).unit());
+    let Some(h) = side else { return 0.0 };
+    let t = w.apply(h);
+    let t = t.plus(up.scaled(-t.dot(up)));
+    h.cross(t).dot(up).atan2(h.dot(t))
+}
+
+/// The full circle the frames close, if they close one: going along the chain of pairs of frames given one after
+/// the other (`kept` ones, as shot), then back by a pair across the chain's ends (`closing`, kept or not: a field of
+/// view off makes it disagree with the way round), each pair's turn taken about the vertical `up` (with the frames'
+/// rotations `rot`: a camera pitched up or down turns about the vertical, not about its own up). A way round adds up
+/// to about 2π; a loop that doesn't go round to about 0. The best-scored such pair's.
+fn circle_turning(n: usize, kept: &[Edge], closing: &[Edge], rot: &[M3], up: V3) -> Option<Circle> {
+    // A pair's turn from `a` to `b` about the vertical, as it measured it.
+    let turn = |e: &Edge| -> Option<f64> {
+        let ra = rot.get(e.a)?;
+        Some(turn_about(&ra.mul(&e.found.q).mul(&ra.t()), up))
+    };
+    let chain: Vec<&Edge> = kept.iter().filter(|e| e.a.abs_diff(e.b) == 1).collect();
+    let mut found: Option<(f32, Circle)> = None;
+    for c in closing.iter().filter(|e| e.a.abs_diff(e.b) > 1) {
+        let (lo, hi) = (c.a.min(c.b), c.a.max(c.b));
+        // Along the chain from `lo` to `hi`, every link there.
+        let mut along = 0.0;
+        let mut whole = true;
+        for i in lo..hi {
+            match chain.iter().find(|e| e.a.min(e.b) == i && e.a.max(e.b) == i + 1).and_then(|e| Some((e, turn(e)?))) {
+                Some((e, t)) => along += if e.a == i { t } else { -t },
+                None => {
+                    whole = false;
+                    break;
                 }
             }
         }
-        // Along the way to `c.b`, then back from it to `c.a` by the pair itself.
-        let Some(along) = at.get(c.b).copied().flatten() else { continue };
-        let round = (along - yaw_of(&c.found.q)).abs();
+        let Some(back) = turn(c).filter(|_| whole && hi < n) else { continue };
+        // Back from `hi` to `lo` by the pair itself.
+        let round = (along - if c.a == lo { back } else { -back }).abs();
+        let kept = kept.iter().any(|e| (e.a, e.b) == (c.a, c.b));
         if round > std::f64::consts::PI && found.is_none_or(|(score, _)| c.found.score > score) {
-            found = Some((c.found.score, round));
+            found = Some((c.found.score, Circle { turning: round, kept }));
         }
     }
-    found.map(|(_, t)| t)
+    found.map(|(_, c)| c)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1167,52 +1175,80 @@ pub fn stitch(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<P
     let given = opts.fov_deg.or(shared).ok_or_else(|| {
         Error::Unsupported("refining the field of view starts from one: give it (fov, in degrees), as the frames' files don't share one".to_owned())
     })?;
-    let mut fov = f64::from(given);
     let at = |fov: f64| Options { fov_deg: Some(fov as f32), ..*opts };
-    let (mut best, first) = stitch_once(frames, &at(fov), cancel)?;
-    let Some(first) = first else {
-        best.report
-            .notes
-            .push("the field of view was not refined: the frames placed don't close a full circle (the last given overlapping the first)".to_owned());
-        return Ok(best);
+    let given = f64::from(given);
+    let (first, circle) = stitch_once(frames, &at(given), cancel)?;
+    let Some(circle) = circle else {
+        return Ok(not_refined(
+            first,
+            "the frames placed don't close a full circle (frames given in the order shot, the last overlapping the first)",
+        ));
     };
-    let mut turned = first;
+    let started = circle.turning;
+    // The last stitching whose circle closed with its closing pair kept (it agrees with the way round), at its field
+    // of view: what is returned.
+    let mut good: Option<(Panorama, f64)> = None;
+    let (mut fov, mut turned, mut settled) = (given, started, false);
+    let mut why = None;
+    let mut last = (first, circle.kept);
     for _ in 0..MAX_FOV_ROUNDS {
+        if last.1 {
+            good = Some((last.0.clone(), fov));
+        }
         let next = fov * std::f64::consts::TAU / turned;
-        let ratio = next / f64::from(given);
+        if (next - fov).abs() < FOV_SETTLED {
+            settled = true;
+            break;
+        }
+        let ratio = next / given;
         if !(next.is_finite() && (FOV_REFINE_RANGE.0..=FOV_REFINE_RANGE.1).contains(&ratio))
             || next < f64::from(FOV_RANGE.0)
             || next > f64::from(FOV_RANGE.1)
         {
-            best.report.notes.push(format!(
-                "the field of view was not refined: the frames' turns round the circle add up to {:.1}°, too far from 360° for a field of view near the {given}° given",
+            why = Some(format!(
+                "the frames' turns round the circle add up to {:.1}° at {fov:.2}°, too far from 360° for a field of view near the {given}° given",
                 turned.to_degrees()
             ));
-            return Ok(best);
-        }
-        if (next - fov).abs() < FOV_SETTLED {
             break;
         }
         fov = next;
-        let (p, t) = stitch_once(frames, &at(fov), cancel)?;
-        best = p;
-        match t {
-            Some(t) => turned = t,
-            // The circle no longer closes (it should, nearer the truth): keep the last one found.
-            None => break,
-        }
+        let (p, c) = stitch_once(frames, &at(fov), cancel)?;
+        let Some(c) = c else {
+            why = Some(format!("the circle no longer closed at {fov:.2}°"));
+            break;
+        };
+        turned = c.turning;
+        last = (p, c.kept);
     }
-    best.report.notes.push(format!(
-        "field of view refined from the full circle: {fov:.2}° across, from the {given}° given (with which the frames' turns round it added up to {:.1}°)",
-        first.to_degrees()
-    ));
-    best.report.fov_refined = Some(FovRefined { given_deg: f64::from(given), found_deg: fov, turning_deg: first.to_degrees() });
+    // The rounds used up: the last one counts if its circle closed.
+    if !settled && why.is_none() && last.1 {
+        good = Some((last.0.clone(), fov));
+    }
+    let Some((mut best, found)) = good else {
+        let why = why.unwrap_or_else(|| "the pair closing the circle never agreed with the way round".to_owned());
+        return Ok(not_refined(last.0, &why));
+    };
+    let mut note = format!(
+        "field of view refined from the full circle: {found:.2}° across, from the {given}° given (with which the frames' turns round it added up to {:.1}°)",
+        started.to_degrees()
+    );
+    if !settled {
+        note.push_str(&format!("; it had not settled after {} stitchings", MAX_FOV_ROUNDS + 1));
+    }
+    best.report.notes.push(note);
+    best.report.fov_refined = Some(FovRefined { given_deg: given, found_deg: found, turning_deg: started.to_degrees() });
     Ok(best)
+}
+
+/// `p`, stitched at the field of view started from, with a note saying why it wasn't refined.
+fn not_refined(mut p: Panorama, why: &str) -> Panorama {
+    p.report.notes.push(format!("the field of view was not refined: {why}"));
+    p
 }
 
 /// [`stitch`] at one field of view, with how far the frames' turns go round a full circle they close, radians (about
 /// 2π: off by as much as the field of view is), if they close one.
-fn stitch_once(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<(Panorama, Option<f64>)> {
+fn stitch_once(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<(Panorama, Option<Circle>)> {
     if frames.len() < 2 {
         return Err(Error::Unsupported("a panorama needs at least two frames".to_owned()));
     }
@@ -1419,9 +1455,6 @@ fn stitch_once(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<
     // Pairs that contradict the others (a wrong match) are dropped.
     let recorded = edges.clone();
     let (edges, dropped) = select(n, &edges, limit);
-    // How far the turns go round a full circle the pairs close (one dropped for not closing it counts: a field of view
-    // off makes it miss).
-    let circle = circle_turning(n, &edges, &recorded);
     for (e, err) in &dropped {
         if let Some(p) = pairs.iter_mut().find(|p| p.a == e.a && p.b == e.b) {
             p.accepted = false;
@@ -1441,7 +1474,11 @@ fn stitch_once(frames: &[Frame], opts: &Options, cancel: &AtomicBool) -> Result<
     }
     // Level, then frame `root`'s centre turned to longitude 0.
     let placed: Vec<M3> = rot.iter().enumerate().filter(|(i, _)| joined.get(*i).copied().unwrap_or(false)).map(|(_, r)| *r).collect();
-    let level_turn = turning(vertical(&placed), V3::new(0.0, -1.0, 0.0));
+    let up = vertical(&placed);
+    // How far the turns go round a full circle the pairs close (its closing pair dropped counts too: a field of view
+    // off makes it disagree).
+    let circle = circle_turning(n, &edges, &recorded, &rot, up);
+    let level_turn = turning(up, V3::new(0.0, -1.0, 0.0));
     rot = rot.iter().map(|r| level_turn.mul(r)).collect();
     let (root_lon, _) = lon_lat(rot.get(root).map_or(V3::new(0.0, 0.0, 1.0), |r| r.apply(V3::new(0.0, 0.0, 1.0))));
     let unturn = M3::yaw(-root_lon);
