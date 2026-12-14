@@ -1,4 +1,4 @@
-//! The Report tab (beside the thermal image; Export › Report): the page as it will be saved, its blocks moved and
+//! The Report tab (beside the thermal image; View › Report): the page as it will be saved, its blocks moved and
 //! resized on it with the pointer or the keys, and in the inspector the paper, the layout, the blocks, the chosen
 //! block, the notes and Save. Every change is a command (`report.set`, `report.paper`, `notes.set`, …), so the page is
 //! the one `planck-cli report` and MCP make.
@@ -23,14 +23,28 @@ const MIN_MM: f32 = 5.0;
 const SNAP_MM: f32 = 0.5;
 /// The preview is drawn again at most this often while the page keeps changing, seconds.
 const REDRAW: f64 = 0.2;
+/// The most the page is enlarged beyond fitting the tab.
+pub(super) const MAX_ZOOM: f32 = 8.0;
+/// The most pixels the preview is drawn with (beyond, it is enlarged as drawn): a page zoomed far in is drawn again
+/// in a moment, not seconds.
+const MAX_PREVIEW_PIXELS: f32 = 16.0e6;
 
 /// The Report tab's state.
 #[derive(Default)]
 pub(super) struct ReportPage {
-    /// The Report tab is there (opened by Export › Report or `ui.report`, closed by its ×).
+    /// The Report tab is there (opened by View › Report or `ui.report`, closed by its ×).
     pub tab: bool,
     /// The Report tab is shown (else the thermal image's).
     pub open: bool,
+    /// How far the page is enlarged beyond fitting the tab, 1 to [`MAX_ZOOM`] (0, as made: fitted), and how far its
+    /// middle is moved from the tab's, points.
+    pub zoom: f32,
+    pub pan: Vec2,
+    /// A zoom asked for from the ribbon or the keys while the tab shows (`None` inside: fit), done when the page is
+    /// drawn (which knows the room).
+    pub zoom_by: Option<Option<super::ZoomBy>>,
+    /// The page as last shown, points a millimetre (for the status bar).
+    pub shown_scale: f32,
     /// The preview, the pixels a millimetre it was drawn at, and the page it shows
     /// ([`planck_engine::Session::report_fingerprint`]).
     texture: Option<(TextureHandle, f32, u64)>,
@@ -415,7 +429,7 @@ impl App {
         let t = theme::tokens(ui.ctx());
         let mut action = None;
         egui::Frame::new().inner_margin(egui::Margin::same(16)).show(ui, |ui| {
-            ui.vertical_centered(|ui| action = self.report_preview(ui, &layout, &t));
+            action = self.report_preview(ui, &layout, &t);
         });
         if action.is_none() {
             action = self.report_keys(ui.ctx(), &layout);
@@ -600,21 +614,66 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// The wheel (or a pinch) over the tab zooms the page about the pointer, from fitting the tab to [`MAX_ZOOM`]
+    /// times that; sideways scrolling, a drag beside the page or one with the middle button moves it; the zoom asked
+    /// for from the ribbon is done (1:1: the paper as large as it is). The page (`paper` millimetres, fitted at `fit`
+    /// points a millimetre) is kept from leaving the tab.
+    fn report_zoom_input(&mut self, ui: &egui::Ui, area: Rect, back: &egui::Response, paper: Vec2, fit: f32) {
+        let fitted = paper * fit;
+        let page = &mut self.report_page;
+        let (mut zoom, mut pan) = (page.zoom.max(1.0), page.pan);
+        let zoom_about = |to: f32, about: Pos2, pan: &mut Vec2, zoom: &mut f32| {
+            let to = to.clamp(1.0, MAX_ZOOM);
+            let center = area.center() + *pan;
+            *pan = about + (center - about) * (to / *zoom) - area.center();
+            *zoom = to;
+        };
+        match page.zoom_by.take() {
+            Some(None) => (zoom, pan) = (1.0, Vec2::ZERO),
+            Some(Some(super::ZoomBy::Factor(f))) => zoom_about(zoom * f, area.center(), &mut pan, &mut zoom),
+            // The paper as large as it is: 96 points an inch.
+            Some(Some(super::ZoomBy::Actual)) => zoom_about(96.0 / 25.4 / fit, area.center(), &mut pan, &mut zoom),
+            None => {}
+        }
+        let over = ui.input(|i| i.pointer.hover_pos()).filter(|p| area.contains(*p) && ui.ctx().layer_id_at(*p) == Some(ui.layer_id()));
+        if let Some(cursor) = over {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
+            let factor = (scroll.y * 0.002).exp() * pinch;
+            if (factor - 1.0).abs() > 1e-4 {
+                zoom_about(zoom * factor, cursor, &mut pan, &mut zoom);
+            }
+            pan.x += scroll.x;
+        }
+        if back.dragged() {
+            pan += back.drag_delta();
+        }
+        let free = ((fitted * zoom - area.size()) / 2.0).max(Vec2::ZERO);
+        page.pan = vec2(pan.x.clamp(-free.x, free.x), pan.y.clamp(-free.y, free.y));
+        page.zoom = zoom;
+    }
+
     /// The page, its blocks outlined; dragging one moves it, its corner's handle resizes it.
     fn report_preview(&mut self, ui: &mut egui::Ui, layout: &Layout, t: &theme::Tokens) -> Option<Action> {
         let (pw, ph) = layout.size_mm();
-        let room = ui.available_size() - vec2(4.0, 4.0);
-        // As large as the room allows, however large the paper (a small guard only against no room at all).
-        let scale = (room.x / pw).min(room.y / ph).max(0.01);
-        let (rect, response) = ui.allocate_exact_size(vec2(pw, ph) * scale, Sense::click_and_drag());
-        self.report_page.page_widget = Some((response.id, rect, ui.layer_id()));
+        // The tab's room: dragged where the page isn't (or with the middle button anywhere), it moves the page.
+        let area = ui.available_rect_before_wrap();
+        let back = ui.allocate_rect(area, Sense::drag());
+        let room = area.size() - vec2(4.0, 4.0);
+        // Fitted: as large as the room allows, however large the paper (a small guard only against no room at all).
+        let fit = (room.x / pw).min(room.y / ph).max(0.01);
+        self.report_zoom_input(ui, area, &back, vec2(pw, ph), fit);
+        let scale = fit * self.report_page.zoom.max(1.0);
+        self.report_page.shown_scale = scale;
+        let rect = Rect::from_center_size(area.center() + self.report_page.pan, vec2(pw, ph) * scale);
+        let response = ui.interact(rect.intersect(area), ui.scope_id().with("report page"), Sense::click_and_drag());
+        self.report_page.page_widget = Some((response.id, rect.intersect(area), ui.layer_id()));
         response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, "Report page"));
         // Drawn at the screen's pixels (at most 600 dpi), again when what it shows changed (however it
         // changed: a command, a file dropped, background work done) or the window grew; not while a block is dragged.
         // (Never more pixels a side than the renderer takes: a long, narrow page.)
         #[allow(clippy::cast_precision_loss)] // a few thousand
         let max_side = ui.ctx().input(|i| i.max_texture_side).max(1) as f32;
-        let k = (scale * ui.ctx().pixels_per_point()).min(max_side / pw.max(ph));
+        let k = (scale * ui.ctx().pixels_per_point()).min(max_side / pw.max(ph)).min((MAX_PREVIEW_PIXELS / (pw * ph)).sqrt());
         let now = ui.input(|i| i.time);
         let page = match self.report_page.page {
             Some((page, at)) if now - at < REDRAW => {
@@ -664,7 +723,7 @@ impl App {
                 }
             }
         }
-        let painter = ui.painter_at(rect.expand(2.0));
+        let painter = ui.painter_at(area);
         painter.rect_filled(rect, 0.0, Color32::WHITE);
         if let Some((tex, _, _)) = &self.report_page.texture {
             painter.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -738,7 +797,7 @@ impl App {
             // A press on the page, where it was pressed (not on a window or menu over it, nor one closing a menu).
             // Let go in the same frame (a quick tap), it is added at once.
             if let Some(p) = began
-                && rect.contains(p)
+                && rect.intersect(area).contains(p)
                 && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
                 && !self.report_page.menu_was_open
                 && !egui::Popup::is_any_open(ui.ctx())
@@ -772,9 +831,13 @@ impl App {
                 _ => {}
             }
         }
+        // The middle button moves the page, over it too.
+        if response.dragged_by(egui::PointerButton::Middle) {
+            self.report_page.pan += response.drag_delta();
+        }
         let clicked = response.clicked().then(|| response.interact_pointer_pos().and_then(hit));
         // The block where the button went down (the pointer may be over another by the time a drag is told).
-        let started = if response.drag_started() || self.report_page.retake && response.dragged() {
+        let started = if response.drag_started_by(egui::PointerButton::Primary) || self.report_page.retake && response.dragged() {
             ui.input(|i| i.pointer.press_origin()).and_then(hit)
         } else {
             None

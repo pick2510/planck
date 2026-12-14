@@ -1153,7 +1153,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "notes.set",
         "Notes",
-        "Export › Report",
+        "View › Report",
         "text: string (notes about the image, for its report; at most 10000 characters; empty removes them)",
         &["text"],
         need_file,
@@ -1162,7 +1162,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "report.set",
         "Report layout",
-        "Export › Report",
+        "View › Report",
         "layout: object or null (docs/report.md: {paper?: \"a4\" | \"letter\" | {width, height} mm, orientation?: \
          \"portrait\" | \"landscape\", dpi?: 72 to 600, textScale?: 0.25 to 4, blocks: [{kind, at: [x, y, width, height] \
          mm, text?, labels?, measurement?, textScale?}]}; kinds title thermal photo overlay \
@@ -1179,7 +1179,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "report.paper",
         "Report paper",
-        "Export › Report",
+        "View › Report",
         "paper: \"a4\" | \"letter\" | \"custom\" (with width and height, millimetres, 10 to 1000), orientation?: \
          \"portrait\" | \"landscape\" (default: as it is): the built-in layout for A4 or Letter, or the blocks laid out \
          so far scaled to it",
@@ -1204,7 +1204,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "report.fitPage",
         "Fit page to blocks",
-        "Export › Report",
+        "View › Report",
         "margin?: millimetres around the blocks (default 5, 0 to 50): the page shrunk or grown to its blocks, on custom \
          paper (a page of only the thermal image and the colour bar becomes a picture of just those)",
         &["margin"],
@@ -1218,7 +1218,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "report.dpi",
         "Report resolution",
-        "Export › Report",
+        "View › Report",
         "dpi: the saved page's dots per inch, 72 to 600 (default 300)",
         &["dpi"],
         need_file,
@@ -1234,7 +1234,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "report.textScale",
         "Report text size",
-        "Export › Report",
+        "View › Report",
         "scale: a factor, 0.25 to 4 (1 as designed); block?: a block's place in the layout (from 0): that block's own \
          (multiplying the page's), else the whole page's",
         &["scale", "block"],
@@ -1254,7 +1254,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "report.loadTemplate",
         "Use report template…",
-        "Export › Report",
+        "View › Report",
         "path: string (a report template, ….planck-report.json)",
         &["path"],
         need_file,
@@ -1263,7 +1263,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "report.saveTemplate",
         "Save report template…",
-        "Export › Report",
+        "View › Report",
         "path: string (ending in .planck-report.json; only over another template)",
         &["path"],
         need_file,
@@ -1272,14 +1272,14 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "report.setDefault",
         "Use as default layout",
-        "Export › Report",
+        "View › Report",
         "on?: bool (default: true): this file's layout for every file without one of its own (the viewer keeps it for \
          the next start), or (false) the built-in one",
         &["on"],
         need_file,
         |s, p| s.use_report_as_default(flag(p, "on")?.unwrap_or(true)),
     ),
-    spec("export.report", "Save report…", "Export › Report", "path: string (.png, .jpg, .jpeg or .pdf)", &["path"], need_file, |s, p| {
+    spec("export.report", "Save report…", "View › Report", "path: string (.png, .jpg, .jpeg or .pdf)", &["path"], need_file, |s, p| {
         s.export_report(&path(p)?)
     }),
     spec(

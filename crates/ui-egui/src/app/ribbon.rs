@@ -791,11 +791,6 @@ map…",
                 this.run_ui("ui.stitch", &Value::Null);
             }
         });
-        self.group(ui, "Report", |this, ui| {
-            if this.toggle(ui, Size::Big, "ui.report", Icon::Report, "Report…", this.report_page.open) {
-                this.run_ui("ui.report", &Value::Null);
-            }
-        });
     }
 
     fn view_tab(&mut self, ui: &mut egui::Ui) {
@@ -831,6 +826,11 @@ map…",
             }
             if this.toggle(ui, Size::Big, "ui.ribbon", Icon::RibbonCollapse, "Minimise ribbon", this.ribbon_minimized) {
                 this.run_ui("ui.ribbon", &Value::Null);
+            }
+        });
+        self.group(ui, "Report", |this, ui| {
+            if this.toggle(ui, Size::Big, "ui.report", Icon::Report, "Report", this.report_page.open) {
+                this.run_ui("ui.report", &Value::Null);
             }
         });
         self.group(ui, "Inspector cards", |this, ui| {
