@@ -2037,6 +2037,8 @@ mod tests {
             pairs: Vec::new(),
             uncovered: 0,
             fov_refined: None,
+            distortion: 0.0,
+            distortion_fit: None,
             notes: Vec::new(),
         };
         Panorama { thermogram, source: vec![0, 0], report }
