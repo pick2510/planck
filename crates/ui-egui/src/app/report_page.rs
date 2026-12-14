@@ -363,6 +363,8 @@ impl App {
         if !self.report_page.open {
             self.report_page.drag = None;
             self.report_page.sketch = None;
+            // A zoom asked for while a block was moved: not for the page shown again later.
+            self.report_page.zoom_by = None;
         }
         self.report_page.text = None;
         if self.report_page.open {
@@ -380,6 +382,7 @@ impl App {
         self.report_page.selected = None;
         self.report_page.drag = None;
         self.report_page.sketch = None;
+        self.report_page.zoom_by = None;
         self.report_page.text = None;
         // (Its page's picture too: drawn again when it opens.)
         self.report_page.texture = None;
@@ -401,6 +404,7 @@ impl App {
         if self.report_page.shown != self.report_shown() {
             self.report_page.selected = None;
             self.report_page.drag = None;
+            self.report_page.zoom_by = None;
             self.report_page.text = None;
             self.report_page.paper_size = None;
             self.report_page.page = None;
