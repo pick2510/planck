@@ -5698,6 +5698,56 @@ fn the_panorama_window_picks_frames_among_the_folder_and_shows_what_stitching_fo
 }
 
 #[test]
+fn this_burst_picks_the_open_file_and_those_shot_with_it() {
+    use std::time::{Duration, SystemTime};
+    let dir = temp_dir("panorama-burst");
+    let mut frames = panorama_frames(&dir);
+    // A fifth file, written long after: another burst.
+    let later = dir.join("frame4.tif");
+    std::fs::copy(&frames[3], &later).unwrap();
+    frames.push(later);
+    let gap = planck_engine::stitching::BURST_GAP_S.unsigned_abs();
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    // The first four each within the gap of the one before (more than it apart in all); the fifth past it.
+    for (k, p) in frames.iter().enumerate() {
+        let k = k as u64;
+        let at = if k < 4 { start + Duration::from_secs(k * (gap - 1)) } else { start + Duration::from_secs(3 * (gap - 1) + gap + 1) };
+        std::fs::File::options().write(true).open(p).unwrap().set_modified(at).unwrap();
+    }
+    let mut h = harness(Start { file: Some(frames[1].clone()), ..Start::default() });
+    settle(&mut h);
+    h.state_mut().command("ui.stitch", &json!({ "on": true })).unwrap();
+    h.run_steps(2);
+    // Until the times it needs are read (the thumbnails, made in the background).
+    let burst = |h: &mut Harness<'_, App>| {
+        h.get_by_label("Pick the burst the open file belongs to").click();
+        h.run_steps(2);
+        for _ in 0..5000 {
+            h.step();
+            if !h.state().strip_loading() {
+                h.run_steps(3);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("thumbnails not made");
+    };
+    burst(&mut h);
+    assert!(h.query_by_label("4 of 5 picked").is_some(), "the first four picked");
+    let checked = |h: &Harness<'_, App>, name: &str| {
+        h.get_by_role_and_label(Role::CheckBox, name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    assert!((0..4).all(|k| checked(&h, &format!("frame{k}.tif"))));
+    assert!(!checked(&h, "frame4.tif"));
+    // From the last file: it alone.
+    h.state_mut().command("file.openAt", &json!({ "index": 4 })).unwrap();
+    settle(&mut h);
+    burst(&mut h);
+    assert!(h.query_by_label("1 of 5 picked").is_some());
+    assert!(checked(&h, "frame4.tif"));
+}
+
+#[test]
 fn in_a_browser_the_panorama_is_stitched_from_the_files_given_and_downloaded() {
     let dir = temp_dir("panorama-web");
     let frames = panorama_frames(&dir);
