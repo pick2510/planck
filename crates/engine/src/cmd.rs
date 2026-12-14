@@ -1530,8 +1530,8 @@ static COMMANDS: &[CommandSpec] = &[
         "stitch.run",
         "Stitch panorama…",
         "Export › Panorama",
-        "paths: [string] (2 to 64 thermograms shot from one standpoint, best in the order shot), path: string (the panorama, .tif or .tiff), fov?: number (the frames' horizontal field of view in degrees, when their files don't hold it), minOverlap?: number (the overlap frames must share to be joined, 0.02 to 0.9 of the smaller one; default 0.15), refineFov?: bool (refine the field of view from a full circle, starting from fov or the one the files share; default false)",
-        &["paths", "path", "fov", "minOverlap", "refineFov"],
+        "paths: [string] (2 to 64 thermograms shot from one standpoint, best in the order shot), path: string (the panorama, .tif or .tiff), fov?: number (the frames' horizontal field of view in degrees, when their files don't hold it), minOverlap?: number (the overlap frames must share to be joined, 0.02 to 0.9 of the smaller one; default 0.15), refineFov?: bool (refine the field of view from a full circle, starting from fov or the one the files share; default false), distortion?: number (the lenses' radial distortion: the share by which a frame's corner lies farther from its centre than a pinhole camera's would put it, negative for barrel distortion, -0.15 to 0.15; default none), estimateDistortion?: bool (estimate it from the frames' overlaps, starting from distortion; default false)",
+        &["paths", "path", "fov", "minOverlap", "refineFov", "distortion", "estimateDistortion"],
         need_no_stitch,
         |s, p| {
             #[allow(clippy::cast_possible_truncation)]
@@ -1539,6 +1539,8 @@ static COMMANDS: &[CommandSpec] = &[
                 fov_deg: number(p, "fov")?.map(|v| v as f32),
                 min_overlap: number(p, "minOverlap")?.map_or(planck_thermogram::stitch::DEFAULT_MIN_OVERLAP, |v| v as f32),
                 refine_fov: flag(p, "refineFov")?.unwrap_or(false),
+                distortion: number32(p, "distortion")?,
+                estimate_distortion: flag(p, "estimateDistortion")?.unwrap_or(false),
             };
             s.stitch(&paths(p, "paths")?, &path(p)?, opts)
         },
