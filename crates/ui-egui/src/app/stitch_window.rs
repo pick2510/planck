@@ -11,8 +11,13 @@ use eframe::egui;
 use planck_thermogram::stitch::{self, Options};
 use serde_json::Value;
 
+use planck_engine::thumbs::Thumb;
+
 use super::{App, Download, named};
 use crate::theme;
+
+/// Height of a row of the list of files, points: a small picture of each beside its name.
+const ROW: f32 = 30.0;
 
 /// The window's choices, kept while it is open.
 pub(super) struct StitchWindow {
@@ -27,11 +32,25 @@ pub(super) struct StitchWindow {
     /// panorama, which is not what was asked for; with how many stitchings had begun then
     /// ([`planck_engine::Session::stitches_begun`]), as one begun since (`stitch.run`) is what the window shows instead.
     refused: Option<(String, u64)>,
+    /// "This burst" was asked for, for the file then open (its path and the session's generation, so files given
+    /// again under the same names don't count as it), and waits for the times of files not read yet (another file
+    /// opened meanwhile drops it: the burst asked for was that file's).
+    burst_asked: Option<(PathBuf, u64)>,
+    /// The last frame asked for thumbnails not yet made (the list's, or the times a burst needs).
+    waiting: bool,
 }
 
 impl Default for StitchWindow {
     fn default() -> Self {
-        StitchWindow { picked: HashSet::new(), give_fov: false, fov_deg: 30.0, overlap_pct: stitch::DEFAULT_MIN_OVERLAP * 100.0, refused: None }
+        StitchWindow {
+            picked: HashSet::new(),
+            give_fov: false,
+            fov_deg: 30.0,
+            overlap_pct: stitch::DEFAULT_MIN_OVERLAP * 100.0,
+            refused: None,
+            burst_asked: None,
+            waiting: false,
+        }
     }
 }
 
@@ -72,6 +91,11 @@ impl App {
         self.stitch_window = on.then(|| self.stitch_window.take().unwrap_or_default());
     }
 
+    /// The panorama window waits for thumbnails (of the files it lists, or for the times a burst needs).
+    pub(super) fn stitch_window_waiting(&self) -> bool {
+        self.stitch_window.as_ref().is_some_and(|w| w.waiting)
+    }
+
     /// Whether the panorama window is open.
     pub(super) fn stitch_window_open(&self) -> bool {
         self.stitch_window.is_some()
@@ -84,6 +108,32 @@ impl App {
         let folder: Vec<PathBuf> = if self.session.doc().is_some() { self.session.folder().to_vec() } else { Vec::new() };
         let open_path = self.session.doc().map(|d| d.path.clone());
         let stitching = self.session.stitching();
+        let current = self.session.position().map(|(i, _)| i).filter(|_| !folder.is_empty());
+        self.follow_thumbnails_epoch();
+        let mut waiting = false;
+        // The burst asked for, once the times it needs are read (each asked for here, made in the background).
+        if w.burst_asked.is_some() {
+            let generation = self.session.generation();
+            let same = w.burst_asked.as_ref().is_some_and(|(p, g)| Some(p) == open_path.as_ref() && *g == generation);
+            match current.filter(|_| same) {
+                Some(at) => {
+                    let session = &mut self.session;
+                    let found = planck_engine::stitching::burst(folder.len(), at, |i| match session.thumbnail(folder.get(i)?) {
+                        None => None,
+                        Some(Thumb::Failed(_)) => Some(None),
+                        Some(Thumb::Ready { shot, .. }) => Some(Some(shot)),
+                    });
+                    match found {
+                        Ok(run) => {
+                            w.picked = folder.get(run).unwrap_or_default().iter().cloned().collect();
+                            w.burst_asked = None;
+                        }
+                        Err(_) => waiting = true,
+                    }
+                }
+                None => w.burst_asked = None,
+            }
+        }
         // Stitching begun since (another way too, `stitch.run`) is what the window follows now, not a refusal before.
         if w.refused.as_ref().is_some_and(|(_, begun)| *begun != self.session.stitches_begun()) {
             w.refused = None;
@@ -106,28 +156,68 @@ impl App {
                     "Frames shot from one standpoint, among the files of the folder:"
                 });
                 ui.horizontal(|ui| {
+                    let r = ui.add_enabled(current.is_some(), egui::Button::new("This burst").small());
+                    if named(r, "Pick the burst the open file belongs to")
+                        .on_hover_text(format!(
+                            "The open file and the files beside it, each shot within {} s of the one before (by the capture times the files record{})",
+                            planck_engine::stitching::BURST_GAP_S,
+                            if self.browser { "" } else { ", else by when they were written" }
+                        ))
+                        .clicked()
+                    {
+                        w.burst_asked = open_path.clone().map(|p| (p, self.session.generation()));
+                    }
                     if named(ui.small_button("All"), "Pick every file as a frame").clicked() {
                         w.picked = folder.iter().cloned().collect();
+                        w.burst_asked = None;
                     }
                     if named(ui.small_button("None"), "Pick no frame").clicked() {
                         w.picked.clear();
+                        w.burst_asked = None;
                     }
                     ui.label(egui::RichText::new(format!("{} of {} picked", frames.len(), folder.len())).color(t.muted));
                 });
-                egui::ScrollArea::vertical().max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
-                    for p in &folder {
-                        let mut on = w.picked.contains(p);
-                        let mut text = egui::RichText::new(planck_engine::file_name(p));
-                        if open_path.as_ref() == Some(p) {
-                            text = text.strong();
-                        }
-                        if ui.checkbox(&mut on, text).changed() {
-                            if on {
-                                w.picked.insert(p.clone());
-                            } else {
-                                w.picked.remove(p);
+                if w.burst_asked.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(egui::RichText::new("Reading when the files were shot…").color(t.muted));
+                    });
+                }
+                egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show_rows(ui, ROW, folder.len(), |ui, rows| {
+                    for p in folder.get(rows).unwrap_or_default() {
+                        ui.horizontal(|ui| {
+                            let (cell, _) = ui.allocate_exact_size(egui::vec2(ROW * 4.0 / 3.0, ROW - 2.0), egui::Sense::hover());
+                            match self.session.thumbnail(p) {
+                                Some(Thumb::Ready { width, height, rgba, .. }) => {
+                                    let tex = self.thumb_texture(ui.ctx(), p, width, height, &rgba);
+                                    #[allow(clippy::cast_precision_loss)] // thumbnail sizes
+                                    let size = egui::vec2(width as f32, height as f32);
+                                    let shown = egui::Rect::from_center_size(cell.center(), size * (cell.width() / size.x).min(cell.height() / size.y));
+                                    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                                    ui.painter().image(tex.id(), shown, uv, egui::Color32::WHITE);
+                                }
+                                Some(Thumb::Failed(_)) => {
+                                    ui.painter().rect_stroke(cell.shrink(1.0), 2.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+                                }
+                                None => {
+                                    ui.painter().rect_filled(cell.shrink(1.0), 2.0, t.field);
+                                    waiting = true;
+                                }
                             }
-                        }
+                            let mut on = w.picked.contains(p);
+                            let mut text = egui::RichText::new(planck_engine::file_name(p));
+                            if open_path.as_ref() == Some(p) {
+                                text = text.strong();
+                            }
+                            if ui.checkbox(&mut on, text).changed() {
+                                w.burst_asked = None;
+                                if on {
+                                    w.picked.insert(p.clone());
+                                } else {
+                                    w.picked.remove(p);
+                                }
+                            }
+                        });
                     }
                 });
                 ui.label(egui::RichText::new("They are joined best in the order shot, which their names give for most cameras.").color(t.muted));
@@ -173,6 +263,12 @@ impl App {
                 self.stitch_outcome(ui, &t);
             }
         });
+        self.trim_thumb_textures();
+        // Thumbnails asked for this frame are started by the next poll: that frame must come.
+        w.waiting = waiting;
+        if waiting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
         // Not open any more (its × or `ui.stitch` while it was drawn): its choices go.
         if !open {
             return;

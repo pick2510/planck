@@ -867,7 +867,7 @@ fn the_folder_strip_gets_thumbnails_in_the_background_and_opens_files_in_place()
         std::thread::sleep(Duration::from_millis(5));
     }
     let size = |t: &Thumb| match t {
-        Thumb::Ready { width, height, rgba } => {
+        Thumb::Ready { width, height, rgba, .. } => {
             assert_eq!(rgba.len(), width * height * 4);
             Some((*width, *height))
         }

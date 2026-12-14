@@ -9,13 +9,15 @@ planck-cli stitch SR002012.BMT SR002013.BMT … -o panorama.tif      # the repor
 planck-cli stitch frame*.tif -o panorama.tif --fov 30                # frames that don't record their field of view
 ```
 
-In the viewer: Export › Panorama… (or File › Panorama…) opens a window listing the open file's folder (in the
-browser, the files given together). Tick the frames (All ticks every file), give the field of view where the files
-don't record it, and the least overlap; Stitch… asks where to save the panorama and stitches it in the background
-(Stop stops it), and the window then shows what stitching found: the panorama's size and span, the frames placed and
-left out, and the notes. In the browser, Stitch and download stitches at once (the page waits), downloads the
-panorama as `FIRST-panorama.tif` (the bytes the desktop writes) and adds it to the files given, where it opens as on
-the desktop (not over changes not saved).
+In the viewer: Export › Panorama… (or File › Panorama…) opens a window listing the open file's folder (in the browser,
+the files given together), each with a small picture. Tick the frames (This burst ticks the open file and the files
+beside it each shot within 90 s of the one before, by the capture times the files record, else, on the desktop, by
+when they were written, which a copy that doesn't keep the files' times makes nearly the same for all; All ticks every
+file), give the field of view where the files don't record it, and the least overlap; Stitch… asks where to save the
+panorama and stitches it in the background (Stop stops it), and the window then shows what stitching found: the
+panorama's size and span, the frames placed and left out, and the notes. In the browser, Stitch and download stitches
+at once (the page waits), downloads the panorama as `FIRST-panorama.tif` (the bytes the desktop writes) and adds it to
+the files given, where it opens as on the desktop (not over changes not saved).
 
 For scripts and agents it is also the command `stitch.run` (`paths`: the frames, `path`: the panorama, `fov`,
 `minOverlap`), which runs in the background and is stopped by `stitch.stop` (one stitching at a time: a stopped one

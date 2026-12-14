@@ -3,7 +3,7 @@
 //! background by the engine (`Session::thumbnail`), only for what the strip shows.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align2, FontId, Rect, Sense, Stroke, TextureHandle, pos2, vec2};
 use planck_engine::thumbs::Thumb;
@@ -77,14 +77,9 @@ impl App {
     fn strip_contents(&mut self, ui: &mut egui::Ui) {
         let t = theme::tokens(ui.ctx());
         let ctx = ui.ctx().clone();
-        let epoch = self.session.thumbnails_epoch();
-        if epoch != self.strip_state.epoch {
-            self.strip_state.textures.clear();
-            self.strip_state.epoch = epoch;
-        }
+        self.follow_thumbnails_epoch();
         let current = self.session.position().map(|(i, _)| i);
         let n = self.session.folder().len();
-        let frame = ctx.cumulative_frame_nr();
         // The mouse wheel scrolls along the strip, without Shift; the scroll bar gets room of its own below the names.
         ui.style_mut().always_scroll_the_only_direction = true;
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
@@ -128,19 +123,8 @@ impl App {
                 }
                 let mut why = None;
                 match thumb {
-                    Some(Thumb::Ready { width, height: h, rgba }) => {
-                        let tex = match self.strip_state.textures.get_mut(path) {
-                            Some((tex, used)) => {
-                                *used = frame;
-                                tex.clone()
-                            }
-                            None => {
-                                let image = egui::ColorImage::from_rgba_unmultiplied([width, h], &rgba);
-                                let tex = ctx.load_texture(format!("strip:{}", path.display()), image, egui::TextureOptions::LINEAR);
-                                self.strip_state.textures.insert(path.clone(), (tex.clone(), frame));
-                                tex
-                            }
-                        };
+                    Some(Thumb::Ready { width, height: h, rgba, .. }) => {
+                        let tex = self.thumb_texture(&ctx, path, width, h, &rgba);
                         #[allow(clippy::cast_precision_loss)] // thumbnail sizes
                         let size = vec2(width as f32, h as f32);
                         let scale = (pic.width() / size.x).min(pic.height() / size.y);
@@ -197,7 +181,37 @@ impl App {
         if !asked.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
-        // Pictures not drawn for longest go first when there are too many.
+        self.trim_thumb_textures();
+        if let Some(i) = open {
+            self.run("file.openAt", &json!({ "index": i }));
+        }
+    }
+
+    /// Drops the pictures made from older thumbnails (another palette, other files).
+    pub(super) fn follow_thumbnails_epoch(&mut self) {
+        let epoch = self.session.thumbnails_epoch();
+        if epoch != self.strip_state.epoch {
+            self.strip_state.textures.clear();
+            self.strip_state.epoch = epoch;
+        }
+    }
+
+    /// The picture of `path`'s thumbnail (`width × height`, `rgba`), made once and kept while it is drawn, for the
+    /// strip and the panorama window alike.
+    pub(super) fn thumb_texture(&mut self, ctx: &egui::Context, path: &Path, width: usize, height: usize, rgba: &[u8]) -> TextureHandle {
+        let frame = ctx.cumulative_frame_nr();
+        if let Some((tex, used)) = self.strip_state.textures.get_mut(path) {
+            *used = frame;
+            return tex.clone();
+        }
+        let image = egui::ColorImage::from_rgba_unmultiplied([width, height], rgba);
+        let tex = ctx.load_texture(format!("strip:{}", path.display()), image, egui::TextureOptions::LINEAR);
+        self.strip_state.textures.insert(path.to_path_buf(), (tex.clone(), frame));
+        tex
+    }
+
+    /// Pictures not drawn for longest go first when there are too many.
+    pub(super) fn trim_thumb_textures(&mut self) {
         if self.strip_state.textures.len() > MAX_TEXTURES {
             let mut by_age: Vec<(u64, PathBuf)> = self.strip_state.textures.iter().map(|(p, (_, used))| (*used, p.clone())).collect();
             by_age.sort();
@@ -205,9 +219,6 @@ impl App {
             for (_, p) in by_age.into_iter().take(extra) {
                 self.strip_state.textures.remove(&p);
             }
-        }
-        if let Some(i) = open {
-            self.run("file.openAt", &json!({ "index": i }));
         }
     }
 }
