@@ -3546,8 +3546,11 @@ fn seam_step(zoom: f32) -> usize {
     step
 }
 
-/// The seams of panorama `t` (`None` for another image) taken every `step` pixels, made once for the file shown
-/// (`generation`) and that step, and kept in `kept`.
+/// Most seam runs drawn: beyond that (a frames page cut up finely) they are taken every few more pixels.
+const MAX_SEAM_RUNS: usize = 1 << 16;
+
+/// The seams of panorama `t` (`None` for another image) taken every `step` pixels (more, up to [`MAX_SEAM_RUNS`]),
+/// made once for the file shown (`generation`) and that step, and kept in `kept`.
 fn seam_lines(kept: &mut Option<((u64, usize), Seams)>, t: &planck_thermogram::Thermogram, generation: u64, step: usize) -> Option<Seams> {
     let frames = t.panorama_frames()?;
     if let Some((key, lines)) = kept.as_ref()
@@ -3555,7 +3558,15 @@ fn seam_lines(kept: &mut Option<((u64, usize), Seams)>, t: &planck_thermogram::T
     {
         return Some(Arc::clone(lines));
     }
-    let lines = Arc::new(frames.seams_every(step));
+    let mut every = step.max(1);
+    let lines = loop {
+        match frames.seams_at_most(every, MAX_SEAM_RUNS) {
+            Some(l) => break l,
+            None if every < 1 << 16 => every *= 2,
+            None => break Vec::new(),
+        }
+    };
+    let lines = Arc::new(lines);
     *kept = Some(((generation, step), Arc::clone(&lines)));
     Some(lines)
 }

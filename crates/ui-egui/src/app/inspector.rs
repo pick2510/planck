@@ -84,6 +84,10 @@ impl App {
                 if named(ui.checkbox(&mut on, "Seams"), "Show where the panorama's frames meet").changed() {
                     seams = Some(on);
                 }
+            } else if planck_thermogram::stitch::is_panorama(t) {
+                let why = self.reason("ui.seams").unwrap_or_default();
+                named(ui.add_enabled(false, egui::Checkbox::new(&mut false, "Seams")), "Show where the panorama's frames meet")
+                    .on_disabled_hover_text(why);
             }
             let look = scale::Look {
                 range: view.range,

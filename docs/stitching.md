@@ -127,12 +127,14 @@ size, a number past the frames listed) is passed over: the panorama then shows n
 
 planck opens such a TIFF as a thermogram, with a note saying which frames it was stitched from, its span and how its
 pixels were chosen. In the viewer, the Image card's Seams draws where the frames meet (`ui.seams`), and the reading
-under the pointer names the frame the pixel came from; over MCP, `inspect` lists the frames (`panorama_frames`) and
-`temperature_at` names a pixel's (`panorama_frame`). It has no field of view: its pixels are angles of an equirectangular grid, not a lens's, so sizes
-(`docs/measurements.md`, Size) aren't measured on it. A record longer than 1 MiB is not read. Other programs read the
-temperatures and ignore the text. Its temperatures exported as a TIFF keep the record, so the export is still a
-panorama to planck; exported as a PNG or CSV they are only pixels, which planck can't tell from a camera's: don't
-measure sizes on those.
+under the pointer names the frame the pixel came from (the switch is off, saying why, for a panorama saved before its
+frames were kept); `planck-cli at` names it too (`panorama_frame` with `--json`), and over MCP, `inspect` lists the
+frames (`panorama_frames`) and `temperature_at` names a pixel's (`panorama_frame`). A frames page cut up so finely
+that its seams would be more than 65 536 runs shows them taken every few more pixels. It has no field of view: its
+pixels are angles of an equirectangular grid, not a lens's, so sizes (`docs/measurements.md`, Size) aren't measured on
+it. A record longer than 1 MiB is not read. Other programs read the temperatures and ignore the text. Its temperatures
+exported as a TIFF keep the record, so the export is still a panorama to planck; exported as a PNG or CSV they are
+only pixels, which planck can't tell from a camera's: don't measure sizes on those.
 
 ## Limits
 

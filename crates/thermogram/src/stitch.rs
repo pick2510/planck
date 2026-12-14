@@ -228,9 +228,15 @@ impl PanoramaFrames {
     /// [`PanoramaFrames::seams`] as seen taking every `step`-th pixel each way (at least 1): as many runs as at a
     /// `step` times smaller size, for drawing a large panorama shown small. Positions are still the panorama's pixels.
     pub fn seams_every(&self, step: usize) -> Vec<[(usize, usize); 2]> {
+        self.seams_at_most(step, usize::MAX).unwrap_or_default()
+    }
+
+    /// [`PanoramaFrames::seams_every`], unless there are more than `most` runs (`None`: stopped there, so a frames
+    /// page drawn as a checkerboard costs no more than `most`).
+    pub fn seams_at_most(&self, step: usize, most: usize) -> Option<Vec<[(usize, usize); 2]>> {
         let (w, step) = (self.width, step.max(1));
         if w == 0 {
-            return Vec::new();
+            return Some(Vec::new());
         }
         let h = self.at.len() / w;
         let (sw, sh) = (w.div_ceil(step), h.div_ceil(step));
@@ -246,6 +252,9 @@ impl PanoramaFrames {
                 match (on, start) {
                     (true, None) => start = Some(y),
                     (false, Some(y0)) => {
+                        if out.len() >= most {
+                            return None;
+                        }
                         out.push([(px(x), py(y0)), (px(x), py(y))]);
                         start = None;
                     }
@@ -260,6 +269,9 @@ impl PanoramaFrames {
                 match (on, start) {
                     (true, None) => start = Some(x),
                     (false, Some(x0)) => {
+                        if out.len() >= most {
+                            return None;
+                        }
                         out.push([(px(x0), py(y)), (px(x), py(y))]);
                         start = None;
                     }
@@ -267,7 +279,7 @@ impl PanoramaFrames {
                 }
             }
         }
-        out
+        Some(out)
     }
 }
 

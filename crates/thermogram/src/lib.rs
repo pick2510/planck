@@ -375,6 +375,9 @@ impl Thermogram {
             return None;
         }
         let k = *f.at.get(y * self.width + x)?;
+        if k == crate::stitch::PanoramaFrames::NONE {
+            return None;
+        }
         f.names.get(usize::from(k)).map(String::as_str)
     }
 

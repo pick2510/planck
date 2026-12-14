@@ -5751,6 +5751,16 @@ fn a_panorama_shows_its_seams_and_the_frame_under_the_pointer() {
         }
     }
     assert!(!named.is_empty(), "the pointer crossed the panorama");
+    // A panorama saved before its frames were kept: the switch shown off, saying why.
+    let old = dir.join("old.tif");
+    let bare = planck_thermogram::Thermogram::new(t.width(), t.height(), t.celsius().to_vec(), planck_thermogram::SourceFormat::Tiff).unwrap();
+    std::fs::write(&old, planck_thermogram::plain::panorama_tiff_bytes(&bare, t.panorama_record().unwrap()).unwrap()).unwrap();
+    h.state_mut().command("file.open", &json!({ "path": old })).unwrap();
+    settle(&mut h);
+    h.run_steps(2);
+    let node = h.get_by_label("Show where the panorama's frames meet");
+    assert!(node.accesskit_node().is_disabled());
+    assert!(h.state_mut().command("ui.seams", &json!({ "on": true })).unwrap_err().contains("stitch it again"));
 }
 
 #[test]

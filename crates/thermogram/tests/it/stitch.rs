@@ -534,6 +534,25 @@ fn a_frames_page_that_does_not_fit_its_panorama_is_passed_over() {
         assert!(t.panorama_frames().is_none());
         assert!(t.panorama_frame_at(0, 0).is_none());
     }
+    // A record listing 256 frames: the 256th is never a pixel's, 255 being none.
+    let mut many: Vec<String> = record.lines().map(|l| if l.starts_with("frames: ") { "frames: 256".to_owned() } else { l.to_owned() }).collect();
+    many.extend((placed as usize..256).map(|k| format!("frame: extra{k}")));
+    let many = many.join("\n");
+    let t = {
+        use tiff::encoder::{TiffEncoder, colortype};
+        use tiff::tags::Tag;
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut enc = TiffEncoder::new(&mut out).unwrap();
+        let mut image = enc.new_image::<colortype::Gray32Float>(w, h).unwrap();
+        image.encoder().write_tag(Tag::ImageDescription, many.as_str()).unwrap();
+        image.write_data(t.celsius()).unwrap();
+        let mut page = enc.new_image::<colortype::Gray8>(w, h).unwrap();
+        page.encoder().write_tag(Tag::ImageDescription, "planck panorama frames").unwrap();
+        page.write_data(&vec![stitch::PanoramaFrames::NONE; n]).unwrap();
+        Thermogram::from_bytes(&out.into_inner()).unwrap()
+    };
+    assert_eq!(t.panorama_frames().map(|f| f.names().len()), Some(256));
+    assert_eq!(t.panorama_frame_at(0, 0), None);
 }
 
 #[test]
@@ -589,6 +608,10 @@ fn seams_taken_every_few_pixels_are_the_seams_of_those_pixels() {
     let (w, h) = (p.thermogram.width(), p.thermogram.height());
     assert_eq!(f.seams_every(1), f.seams());
     assert_eq!(f.seams_every(0), f.seams());
+    // At most so many: all of them when they fit, else none.
+    let all = f.seams().len();
+    assert_eq!(f.seams_at_most(1, all), Some(f.seams()));
+    assert_eq!(f.seams_at_most(1, all - 1), None);
     for step in [2, 3, 8] {
         let coarse = f.seams_every(step);
         assert!(!coarse.is_empty() && coarse.len() < f.seams().len(), "fewer runs at step {step}");
