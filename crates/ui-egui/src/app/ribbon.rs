@@ -782,6 +782,14 @@ map…",
                 }
             });
         }
+        // While a file is compared: its difference from the file shown.
+        if self.session.compared().is_some() {
+            self.group(ui, "Difference", |this, ui| {
+                if this.button(ui, Size::Big, "export.difference", Icon::DifferenceMap, "Difference\nmap…") {
+                    this.export_dialog(Export::Difference);
+                }
+            });
+        }
         self.group(ui, "Measurements", |this, ui| {
             if this.button(ui, Size::Big, "export.measurements", Icon::ExportMeasurements, "Measure-\nments…") {
                 this.export_dialog(Export::Measurements);
@@ -846,6 +854,10 @@ map…",
             };
             let r = widgets::big(ui, look);
             egui::Popup::menu(&r).show(|ui| this.compare_menu(ui));
+            // While a file is compared: lining it up, and their difference.
+            if this.session.compared().is_none() {
+                return;
+            }
             widgets::stack(ui, |ui| {
                 if this.button(ui, Size::Small, "compare.register", Icon::Register, "Register") {
                     this.run("compare.register", &Value::Null);
@@ -861,15 +873,10 @@ map…",
                 };
                 let r = widgets::small(ui, look);
                 egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| this.registration_menu(ui));
-            });
-            widgets::stack(ui, |ui| {
                 let on = this.session.showing_difference();
                 if this.toggle(ui, Size::Small, "compare.difference", Icon::DifferenceMap, "Difference", on) {
                     this.run("compare.difference", &json!({ "on": !on }));
                     this.show_compare(true);
-                }
-                if this.button(ui, Size::Small, "export.difference", Icon::ExportTemperatures, "Save difference…") {
-                    this.export_dialog(Export::Difference);
                 }
             });
         });

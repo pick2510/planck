@@ -65,7 +65,7 @@ of the middle 90 %, and the caption gives the difference under the pointer. Pixe
 or where the file compared doesn't reach, have none.
 
 Both files' temperatures are as each reads them (their own parameters, local ones included), so a difference also
-holds any difference in their parameters. **Save difference…** (`export.difference`) writes it as a 32-bit float
+holds any difference in their parameters. **Export › Difference map…** (`export.difference`) writes it as a 32-bit float
 TIFF in kelvin, marked as planck's temperature difference map (never opened as temperatures), or as CSV text, one
 image row per line.
 
