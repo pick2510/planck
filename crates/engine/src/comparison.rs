@@ -219,7 +219,7 @@ impl Session {
         };
         if !found.accepted {
             return Err(format!(
-                "no registration found: the images' edges agree at most {:.2} (at least {:.2} wanted) over {:.0} % of the file shown;                  give one (compare.registration) or compare them as they are",
+                "no registration found: the images' edges agree at most {:.2} (at least {:.2} wanted) over {:.0} % of the file shown; give one (compare.registration) or compare them as they are",
                 found.score,
                 register::MIN_SCORE,
                 found.overlap * 100.0
@@ -282,13 +282,14 @@ impl Session {
     /// The Compare tab shows the difference in place of the file compared (`compare.difference`).
     pub fn show_difference(&mut self, on: bool) -> Result<String, String> {
         self.compared().ok_or("no file is compared")?;
-        self.show_difference = on;
+        // For this comparison: another one compared, or this one closed, shows the file compared again.
+        self.show_difference = on.then_some(self.compared_generation);
         Ok(if on { "Showing the difference: the file compared less the file shown" } else { "Showing the file compared" }.to_owned())
     }
 
     /// Whether the Compare tab shows the difference.
     pub fn showing_difference(&self) -> bool {
-        self.show_difference && self.compared().is_some()
+        self.show_difference == Some(self.compared_generation) && self.compared().is_some()
     }
 
     /// Saves the difference (`export.difference`): a 32-bit float TIFF marked as planck's temperature difference map

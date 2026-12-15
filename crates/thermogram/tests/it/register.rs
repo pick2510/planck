@@ -53,9 +53,17 @@ fn places_map_there_and_back() {
     let (x, y) = m.forward(31.0, 77.0);
     let (bx, by) = m.inverse(x, y);
     assert!((bx - 31.0).abs() < 1e-3 && (by - 77.0).abs() < 1e-3);
-    // None: the same fraction across, whatever the sizes.
+    // None: the same fraction of each width and height, whatever the sizes and shapes.
     let n = Mapping { transform: Transform::default(), ..m };
     assert_eq!(n.forward(40.0, 30.0), (80.0, 60.0));
+    let tall = Mapping { first: (160, 120), second: (100, 300), transform: Transform::default() };
+    assert_eq!(tall.forward(40.0, 30.0), (25.0, 75.0));
+    // The object moved right and turned clockwise on the screen: a place right of the middle is lower in the second.
+    let turned = Mapping { first: (100, 100), second: (100, 100), transform: Transform { dx: 5.0, dy: 0.0, angle_deg: 10.0, scale: 1.0 } };
+    let (x, y) = turned.forward(80.0, 50.0);
+    assert!(x > 70.0 && y > 50.0, "{x}, {y}");
+    let (bx, by) = turned.inverse(x, y);
+    assert!((bx - 80.0).abs() < 1e-3 && (by - 50.0).abs() < 1e-3);
 }
 
 #[test]
@@ -90,6 +98,17 @@ fn images_of_other_sizes_register_and_the_difference_is_the_change() {
     // Unregistered, the patches' edges disagree.
     let none = difference(&a, &b, Transform::default()).stats.unwrap();
     assert!(none.sd > 4.0 * s.sd.max(0.05), "{none:?} vs {s:?}");
+}
+
+#[test]
+fn images_of_other_shapes_register() {
+    // The second taller for its width (another camera's sensor): moved and slightly turned.
+    let a = first(160, 120);
+    let t = Transform { dx: 6.0, dy: -8.0, angle_deg: 2.0, scale: 1.0 };
+    let b = second((160, 120), (160, 150), t, 0.0);
+    let r = register(&a, &b, &go()).unwrap();
+    assert!(r.accepted, "{r:?}");
+    assert!((r.transform.dx - t.dx).abs() < 1.0 && (r.transform.dy - t.dy).abs() < 1.5 && (r.transform.angle_deg - 2.0).abs() < 0.6, "{r:?}");
 }
 
 #[test]
@@ -135,6 +154,14 @@ fn hostile_images_are_refused_or_registered_without_panics() {
     let thin = Thermogram::new(400, 8, c, SourceFormat::Tiff).unwrap();
     let _ = register(&a, &thin, &go());
     let _ = register(&thin, &a, &go());
+    // A second of an extreme shape, or far larger: bounded work, an answer or a refusal, never a panic.
+    let needle = Thermogram::new(8, 200_000, (0..8 * 200_000).map(|i| (i % 97) as f32).collect(), SourceFormat::Tiff).unwrap();
+    let started = std::time::Instant::now();
+    let _ = register(&a, &needle, &go());
+    let _ = register(&needle, &a, &go());
+    let big = Thermogram::new(4000, 3000, vec![20.0; 12_000_000], SourceFormat::Tiff).unwrap();
+    assert!(!register(&a, &big, &go()).unwrap().accepted);
+    assert!(started.elapsed().as_secs() < 120, "{:?}", started.elapsed());
     // Cancelled: stops.
     assert!(register(&a, &a, &AtomicBool::new(true)).is_err());
     // A registration that can't be used says why.

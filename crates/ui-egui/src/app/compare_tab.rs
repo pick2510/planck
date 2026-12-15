@@ -373,20 +373,20 @@ impl App {
         };
         ui.label(egui::RichText::new(said).color(theme::tokens(ui.ctx()).muted));
         egui::Grid::new("registration").num_columns(2).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
-            ui.label("Right, px");
+            ui.label("Moved right, px");
             ui.add(egui::DragValue::new(&mut r.dx).speed(0.1).max_decimals(2));
             ui.end_row();
-            ui.label("Down, px");
+            ui.label("Moved down, px");
             ui.add(egui::DragValue::new(&mut r.dy).speed(0.1).max_decimals(2));
             ui.end_row();
-            ui.label("Turn, °");
+            ui.label("Turned, ° clockwise");
             ui.add(egui::DragValue::new(&mut r.angle_deg).speed(0.05).range(-180.0..=180.0).max_decimals(2));
             ui.end_row();
             ui.label("Scale");
             ui.add(egui::DragValue::new(&mut r.scale).speed(0.001).range(0.1..=10.0).max_decimals(4));
             ui.end_row();
         });
-        ui.label(egui::RichText::new("In pixels of the file compared; turned clockwise").color(theme::tokens(ui.ctx()).muted).size(11.0));
+        ui.label(egui::RichText::new("How the object lies in the file compared, in its pixels").color(theme::tokens(ui.ctx()).muted).size(11.0));
         if r != before {
             self.run("compare.registration", &json!({ "dx": r.dx, "dy": r.dy, "angle": r.angle_deg, "scale": r.scale }));
         }

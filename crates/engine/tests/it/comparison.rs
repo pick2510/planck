@@ -269,6 +269,12 @@ fn a_file_compared_is_registered_and_its_difference_read_and_saved() {
     assert_eq!(csv.lines().count(), 72);
     assert!(s.run("export.difference", &json!({ "path": dir.join("a.tif") })).is_err(), "never over a thermogram");
     assert!(s.run("export.difference", &json!({ "path": dir.join("d.png") })).is_err());
+    // The difference shown belongs to this comparison: another compared shows that file.
+    assert!(s.showing_difference());
+    s.run("compare.close", &Value::Null).unwrap();
+    s.run("compare.open", &json!({ "path": dir.join("b.tif") })).unwrap();
+    assert!(!s.showing_difference());
+    s.run("compare.registration", &json!({ "dx": r.transform.dx })).unwrap();
     // Cleared: as they are again.
     s.run("compare.registration", &json!({})).unwrap();
     assert!(s.registration().is_none());

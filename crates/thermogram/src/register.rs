@@ -1,13 +1,15 @@
 //! Registration of two thermograms of the same object (one taken before, one after, say) and the difference of their
 //! temperatures pixel by pixel.
 //!
-//! A place `a` in the first image (pixels, centres at `i + 0.5`) maps to the place in the second
-//! `b = c₂ + k·s·R(θ)·(a − c₁) + t`: `c` are the images' middles, `k` the ratio of their widths (so with nothing
-//! found, the same fraction across), and the registration is the shift `t` (pixels of the second), the turn `θ` and
-//! the scale `s`. [`register`] searches for the one where the images' edges agree best: as the photo alignment does
-//! ([`crate::align`]), on the direction of the temperature's gradient without its sign, so a surface warmer before and
-//! colder after still lines up. Coarse to fine: first every shift, turn and scale on a small copy, then the best few
-//! refined on larger ones, each bounded.
+//! A place `a` in the first image (pixels, centres at `i + 0.5`) is the place in the second
+//! `b = c₂ + K·s·R(θ)·(a − c₁) + t`: `c` are the images' middles and `K` scales each axis by the ratio of the
+//! images' widths and of their heights, so with nothing found (`t = 0`, `θ = 0`, `s = 1`) a place is at the same
+//! fraction of each image's width and height. The registration says how the object lies in the second image against
+//! the first: moved by `t` (pixels of the second; right and down), turned by `θ` (clockwise on the screen) and scaled
+//! by `s` (larger above 1), about the images' middles. [`register`] searches for the one where the images' edges agree
+//! best: as the photo alignment does ([`crate::align`]), on the direction of the temperature's gradient without its
+//! sign, so a surface warmer before and colder after still lines up. Coarse to fine: first every shift, turn and scale
+//! on a small copy, then the best few refined on larger ones, each bounded.
 //!
 //! [`difference`] reads the second image at each pixel of the first through a registration (bilinear between its
 //! four nearest pixels, none where one of them has no temperature) and subtracts: second minus first, kelvin.
@@ -16,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 
-use crate::align::{Integral, Plane, field};
+use crate::align::{Integral, MAX_WORKING_PIXELS, Plane, field};
 use crate::{Error, Result, Thermogram};
 
 /// Least overlap, as a share of the first image, a registration may leave.
@@ -34,8 +36,8 @@ const LEVELS: [usize; 4] = [32, 64, 128, 256];
 /// Candidates kept from the coarse search for refining.
 const KEPT: usize = 4;
 
-/// How the second image lies over the first: shift (pixels of the second), turn (degrees, clockwise on the screen)
-/// and scale, about the images' middles.
+/// How the object lies in the second image against the first: moved right and down (pixels of the second), turned
+/// (degrees, clockwise on the screen) and scaled, about the images' middles (see the module's notes).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Transform {
     pub dx: f32,
@@ -79,28 +81,29 @@ pub struct Mapping {
 }
 
 impl Mapping {
-    fn parts(&self) -> ((f32, f32), (f32, f32), f32, f32, f32) {
+    /// The middles, each axis's ratio, and the turn's sine and cosine.
+    fn parts(&self) -> ((f32, f32), (f32, f32), (f32, f32), f32, f32) {
         #[allow(clippy::cast_precision_loss)] // image sizes
         let ((w1, h1), (w2, h2)) = ((self.first.0 as f32, self.first.1 as f32), (self.second.0 as f32, self.second.1 as f32));
-        let k = if w1 > 0.0 { w2 / w1 } else { 1.0 };
+        let ratio = |a: f32, b: f32| if a > 0.0 && b > 0.0 { b / a } else { 1.0 };
         let (sin, cos) = self.transform.angle_deg.to_radians().sin_cos();
-        let m = k * self.transform.scale;
-        ((w1 / 2.0, h1 / 2.0), (w2 / 2.0, h2 / 2.0), m, sin, cos)
+        ((w1 / 2.0, h1 / 2.0), (w2 / 2.0, h2 / 2.0), (ratio(w1, w2), ratio(h1, h2)), sin, cos)
     }
 
     /// The place in the second image of a place in the first.
     pub fn forward(&self, x: f32, y: f32) -> (f32, f32) {
-        let (c1, c2, m, sin, cos) = self.parts();
+        let (c1, c2, k, sin, cos) = self.parts();
+        let s = self.transform.scale;
         let (u, v) = (x - c1.0, y - c1.1);
-        (c2.0 + m * (cos * u - sin * v) + self.transform.dx, c2.1 + m * (sin * u + cos * v) + self.transform.dy)
+        (c2.0 + k.0 * s * (cos * u - sin * v) + self.transform.dx, c2.1 + k.1 * s * (sin * u + cos * v) + self.transform.dy)
     }
 
     /// The place in the first image of a place in the second.
     pub fn inverse(&self, x: f32, y: f32) -> (f32, f32) {
-        let (c1, c2, m, sin, cos) = self.parts();
-        let (u, v) = (x - c2.0 - self.transform.dx, y - c2.1 - self.transform.dy);
-        let m = if m.abs() > f32::EPSILON { m } else { f32::EPSILON };
-        (c1.0 + (cos * u + sin * v) / m, c1.1 + (-sin * u + cos * v) / m)
+        let (c1, c2, k, sin, cos) = self.parts();
+        let s = if self.transform.scale.abs() > f32::EPSILON { self.transform.scale } else { f32::EPSILON };
+        let (u, v) = ((x - c2.0 - self.transform.dx) / k.0 / s, (y - c2.1 - self.transform.dy) / k.1 / s);
+        (c1.0 + cos * u + sin * v, c1.1 - sin * u + cos * v)
     }
 }
 
@@ -119,63 +122,90 @@ pub struct Registration {
     pub accepted: bool,
 }
 
-/// One copy searched: the edge direction field of each image, at cells of `cell` pixels of the first (and
-/// `cell · k` of the second, so both have the same scale).
+/// An image's temperatures ready to be averaged over cells of any size: as summed-area table, of a copy reduced by
+/// `f` pixels a side when the image is larger than [`MAX_WORKING_PIXELS`] (so its memory stays bounded).
+struct Source {
+    sums: Integral,
+    f: f32,
+}
+
+impl Source {
+    /// Where there is no temperature, the image's mean (so no edge is made there).
+    fn new(t: &Thermogram) -> Option<Source> {
+        let mean = t.stats()?.mean;
+        let (w, h) = (t.width(), t.height());
+        let mut f = 1usize;
+        while (w as u64 * h as u64) / (f as u64 * f as u64) > MAX_WORKING_PIXELS {
+            f += 1;
+        }
+        let (rw, rh) = (w.div_ceil(f), h.div_ceil(f));
+        let mut sums = vec![0.0f64; rw * rh];
+        let mut counts = vec![0u32; rw * rh];
+        for (n, &c) in t.celsius().iter().enumerate() {
+            let at = (n / w / f) * rw + (n % w) / f;
+            if let (Some(s), Some(k)) = (sums.get_mut(at), counts.get_mut(at)) {
+                *s += f64::from(if c.is_finite() { c } else { mean });
+                *k += 1;
+            }
+        }
+        #[allow(clippy::cast_possible_truncation)] // means of temperatures
+        let data = sums.iter().zip(&counts).map(|(&s, &k)| if k > 0 { (s / f64::from(k)) as f32 } else { mean }).collect();
+        #[allow(clippy::cast_precision_loss)] // a small factor
+        Some(Source { sums: Integral::new(&Plane { width: rw, height: rh, data }), f: f as f32 })
+    }
+
+    /// The edge direction field over cells `cx` × `cy` pixels of the image, `w` × `h` of them.
+    fn edges(&self, cx: f32, cy: f32, w: usize, h: usize) -> (Plane, Plane) {
+        let f = field(&self.sums.resample_xy(cx / self.f, cy / self.f, w, h));
+        (Plane { width: w, height: h, data: f.re }, Plane { width: w, height: h, data: f.im })
+    }
+}
+
+/// One copy searched: the edge direction field of each image, on cells as many as the first's at this level (`cell`
+/// pixels of the first; the second's scaled by each axis's ratio, so a place is at the same cell in both).
 struct Level {
-    /// Pixels of the second per cell.
-    cell2: f32,
+    /// Pixels of the second per cell, across and down.
+    cell2: (f32, f32),
+    /// The images' middles, in cells.
+    middle: (f32, f32),
     a: (Plane, Plane),
     b: (Plane, Plane),
 }
 
-/// Temperatures as a plane: where there is none, the image's mean (so no edge is made there).
-fn plane(t: &Thermogram) -> Option<Plane> {
-    let mean = t.stats()?.mean;
-    Some(Plane { width: t.width(), height: t.height(), data: t.celsius().iter().map(|&c| if c.is_finite() { c } else { mean }).collect() })
-}
-
-fn edges(src: &Integral, cell: f32, w: usize, h: usize) -> (Plane, Plane) {
-    let p = src.resample(cell, w, h);
-    let f = field(&p);
-    (Plane { width: w, height: h, data: f.re }, Plane { width: w, height: h, data: f.im })
-}
-
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)] // sizes, positive
-fn level(a: &Integral, b: &Integral, first: (usize, usize), second: (usize, usize), side: usize) -> Option<Level> {
-    let k = second.0 as f32 / first.0 as f32;
-    let cell = (first.0.max(first.1) as f32 / side as f32).max(1.0);
-    let cell2 = cell * k;
-    let size = |(w, h): (usize, usize), c: f32| (((w as f32 / c) as usize).max(1), ((h as f32 / c) as usize).max(1));
-    let (aw, ah) = size(first, cell);
-    let (bw, bh) = size(second, cell2);
-    if aw < 4 || ah < 4 || bw < 4 || bh < 4 {
+fn level(a: &Source, b: &Source, first: (usize, usize), second: (usize, usize), side: usize) -> Option<Level> {
+    let (w1, h1, w2, h2) = (first.0 as f32, first.1 as f32, second.0 as f32, second.1 as f32);
+    let cell = (w1.max(h1) / side as f32).max(1.0);
+    let cell2 = (cell * w2 / w1, cell * h2 / h1);
+    let (w, h) = (((w1 / cell) as usize).max(1), ((h1 / cell) as usize).max(1));
+    if w < 4 || h < 4 {
         return None;
     }
-    Some(Level { cell2, a: edges(a, cell, aw, ah), b: edges(b, cell2, bw, bh) })
+    Some(Level { cell2, middle: (w1 / cell / 2.0, h1 / cell / 2.0), a: a.edges(cell, cell, w, h), b: b.edges(cell2.0, cell2.1, w, h) })
 }
 
 /// How well the edges agree under `t` at this level, and the share of the first's cells the second covers.
 #[allow(clippy::cast_precision_loss)] // cell counts
 fn score(l: &Level, t: Transform) -> (f32, f32) {
-    let (aw, ah) = (l.a.0.width, l.a.0.height);
-    let (c1, c2) = ((aw as f32 / 2.0, ah as f32 / 2.0), (l.b.0.width as f32 / 2.0, l.b.0.height as f32 / 2.0));
+    let (w, h) = (l.a.0.width, l.a.0.height);
+    let c = l.middle;
     let (sin, cos) = t.angle_deg.to_radians().sin_cos();
-    let (s, tx, ty) = (t.scale, t.dx / l.cell2, t.dy / l.cell2);
+    let (s, tx, ty) = (t.scale, t.dx / l.cell2.0, t.dy / l.cell2.1);
     let (mut num, mut na, mut nb, mut covered) = (0.0f64, 0.0f64, 0.0f64, 0usize);
-    for j in 0..ah {
-        for i in 0..aw {
-            let (u, v) = (i as f32 + 0.5 - c1.0, j as f32 + 0.5 - c1.1);
-            let (x, y) = (c2.0 + s * (cos * u - sin * v) + tx, c2.1 + s * (sin * u + cos * v) + ty);
+    for j in 0..h {
+        for i in 0..w {
+            let (u, v) = (i as f32 + 0.5 - c.0, j as f32 + 0.5 - c.1);
+            let (x, y) = (c.0 + s * (cos * u - sin * v) + tx, c.1 + s * (sin * u + cos * v) + ty);
             let (Some(rb), Some(ib)) = (l.b.0.sample(x, y), l.b.1.sample(x, y)) else { continue };
             covered += 1;
-            let at = j * aw + i;
+            let at = j * w + i;
             let (ra, ia) = (l.a.0.data.get(at).copied().unwrap_or(0.0), l.a.1.data.get(at).copied().unwrap_or(0.0));
             num += f64::from(ra * rb + ia * ib);
             na += f64::from(ra * ra + ia * ia);
             nb += f64::from(rb * rb + ib * ib);
         }
     }
-    let overlap = covered as f32 / (aw * ah).max(1) as f32;
+    let overlap = covered as f32 / (w * h).max(1) as f32;
     let agreement = if na > 1e-12 && nb > 1e-12 { (num / (na * nb).sqrt()) as f32 } else { 0.0 };
     (agreement, overlap)
 }
@@ -186,18 +216,18 @@ fn ranked(l: &Level, t: Transform) -> f32 {
     if overlap < MIN_OVERLAP { -2.0 } else { s }
 }
 
-/// Every shift (a cell apart), turn and scale in range on the coarse copy: the best few, far enough apart.
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // small counts
+/// Every shift (a cell or a few apart), turn and scale in range on the coarse copy: the best few, far enough apart.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)] // small counts
 fn coarse(l: &Level, cancel: &AtomicBool) -> Result<Vec<(f32, Transform)>> {
-    let (bw, bh) = (l.b.0.width as f32, l.b.0.height as f32);
-    let (rx, ry) = ((bw * MAX_SHIFT).round() as i32, (bh * MAX_SHIFT).round() as i32);
+    let (w, h) = (l.a.0.width, l.a.0.height);
+    let (rx, ry) = ((w as f32 * MAX_SHIFT).round() as i32, (h as f32 * MAX_SHIFT).round() as i32);
     // At most about 25 shifts each way, whatever the copy's shape (refining finds the cells between).
     let step = (rx.max(ry) / 12).max(1);
     let turns = [-12.0, -8.0, -4.0, 0.0, 4.0, 8.0, 12.0];
     let scales = [0.8, 0.89, 1.0, 1.12, 1.25];
-    let (aw, ah) = (l.a.0.width, l.a.0.height);
-    let (bw_cells, bh_cells) = (l.b.0.width as isize, l.b.0.height as isize);
-    let total = (aw * ah).max(1) as f32;
+    let (wi, hi) = (w as isize, h as isize);
+    let total = (w * h).max(1) as f32;
+    let c = l.middle;
     let mut found: Vec<(f32, Transform)> = Vec::new();
     for &angle_deg in &turns {
         if cancel.load(Ordering::Relaxed) {
@@ -205,12 +235,12 @@ fn coarse(l: &Level, cancel: &AtomicBool) -> Result<Vec<(f32, Transform)>> {
         }
         let (sin, cos) = f32::to_radians(angle_deg).sin_cos();
         for &scale in &scales {
-            // Each cell's place in the second unshifted (its nearest cell), once for every shift.
-            let base: Vec<(isize, isize)> = (0..aw * ah)
+            // Each cell's place in the second unshifted (the cell it falls in), once for every shift.
+            let base: Vec<(isize, isize)> = (0..w * h)
                 .map(|n| {
-                    let (u, v) = ((n % aw) as f32 + 0.5 - aw as f32 / 2.0, (n / aw) as f32 + 0.5 - ah as f32 / 2.0);
-                    let x = bw / 2.0 + scale * (cos * u - sin * v);
-                    let y = bh / 2.0 + scale * (sin * u + cos * v);
+                    let (u, v) = ((n % w) as f32 + 0.5 - c.0, (n / w) as f32 + 0.5 - c.1);
+                    let x = c.0 + scale * (cos * u - sin * v);
+                    let y = c.1 + scale * (sin * u + cos * v);
                     (x.floor() as isize, y.floor() as isize)
                 })
                 .collect();
@@ -219,10 +249,10 @@ fn coarse(l: &Level, cancel: &AtomicBool) -> Result<Vec<(f32, Transform)>> {
                     let (mut num, mut na, mut nb, mut covered) = (0.0f32, 0.0f32, 0.0f32, 0usize);
                     for (n, &(x, y)) in base.iter().enumerate() {
                         let (x, y) = (x + i as isize, y + j as isize);
-                        if x < 0 || y < 0 || x >= bw_cells || y >= bh_cells {
+                        if x < 0 || y < 0 || x >= wi || y >= hi {
                             continue;
                         }
-                        let at = (y * bw_cells + x) as usize;
+                        let at = (y * wi + x) as usize;
                         let (rb, ib) = (l.b.0.data.get(at).copied().unwrap_or(0.0), l.b.1.data.get(at).copied().unwrap_or(0.0));
                         let (ra, ia) = (l.a.0.data.get(n).copied().unwrap_or(0.0), l.a.1.data.get(n).copied().unwrap_or(0.0));
                         num += ra * rb + ia * ib;
@@ -232,18 +262,19 @@ fn coarse(l: &Level, cancel: &AtomicBool) -> Result<Vec<(f32, Transform)>> {
                     }
                     let agreement = if na > 1e-12 && nb > 1e-12 { num / (na * nb).sqrt() } else { 0.0 };
                     let s = if (covered as f32) / total < MIN_OVERLAP { -2.0 } else { agreement };
-                    found.push((s, Transform { dx: i as f32 * l.cell2, dy: j as f32 * l.cell2, angle_deg, scale }));
+                    found.push((s, Transform { dx: i as f32 * l.cell2.0, dy: j as f32 * l.cell2.1, angle_deg, scale }));
                 }
             }
         }
     }
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
-    // The best, then each next one not within two cells, two steps of turn or scale of one kept.
+    // The best, then each next one not within two steps of shift, two of turn or scale, of one kept.
+    let reach = 2.0 * step as f32;
     let mut kept: Vec<(f32, Transform)> = Vec::new();
     for (s, t) in found {
         let near = |k: &Transform| {
-            (k.dx - t.dx).abs() <= 2.0 * step as f32 * l.cell2
-                && (k.dy - t.dy).abs() <= 2.0 * step as f32 * l.cell2
+            (k.dx - t.dx).abs() <= reach * l.cell2.0
+                && (k.dy - t.dy).abs() <= reach * l.cell2.1
                 && (k.angle_deg - t.angle_deg).abs() <= 8.0
                 && (k.scale / t.scale).ln().abs() <= 0.25
         };
@@ -268,17 +299,19 @@ fn refine(l: &Level, mut t: Transform, cancel: &AtomicBool) -> Result<(f32, Tran
     // Turns and scales first tried about a cell's worth at the copy's edge: finer on finer copies.
     #[allow(clippy::cast_precision_loss)]
     let reach = (l.a.0.width.max(l.a.0.height) as f32 / 2.0).max(1.0);
-    let (mut shift, mut turn, mut scale) = (l.cell2, (1.0 / reach).to_degrees().clamp(0.1, 2.0), (1.0 / reach).clamp(0.002, 0.03));
+    // The shift in cells.
+    let (mut shift, mut turn, mut scale) = (1.0f32, (1.0 / reach).to_degrees().clamp(0.1, 2.0), (1.0 / reach).clamp(0.002, 0.03));
     for _ in 0..200 {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Unsupported("registration cancelled".to_owned()));
         }
         let mut moved = false;
+        let (sx, sy) = (shift * l.cell2.0, shift * l.cell2.1);
         let tries = [
-            Transform { dx: t.dx + shift, ..t },
-            Transform { dx: t.dx - shift, ..t },
-            Transform { dy: t.dy + shift, ..t },
-            Transform { dy: t.dy - shift, ..t },
+            Transform { dx: t.dx + sx, ..t },
+            Transform { dx: t.dx - sx, ..t },
+            Transform { dy: t.dy + sy, ..t },
+            Transform { dy: t.dy - sy, ..t },
             Transform { angle_deg: t.angle_deg + turn, ..t },
             Transform { angle_deg: t.angle_deg - turn, ..t },
             Transform { scale: t.scale * (1.0 + scale), ..t },
@@ -291,32 +324,32 @@ fn refine(l: &Level, mut t: Transform, cancel: &AtomicBool) -> Result<(f32, Tran
             }
         }
         if !moved {
-            if shift <= l.cell2 / 4.0 && turn <= 0.1 && scale <= 0.002 {
+            if shift <= 0.25 && turn <= 0.1 && scale <= 0.002 {
                 break;
             }
-            (shift, turn, scale) = ((shift / 2.0).max(l.cell2 / 4.0), (turn / 2.0).max(0.1), (scale / 2.0).max(0.002));
+            (shift, turn, scale) = ((shift / 2.0).max(0.25), (turn / 2.0).max(0.1), (scale / 2.0).max(0.002));
         }
     }
     Ok((best, t))
 }
 
 /// Searches for the registration of `second` over `first` (see the module's notes). Refused for images without
-/// temperatures or too small to have edges (under 8 pixels a side).
+/// temperatures or too small to have edges (under 8 pixels a side). The work is bounded whatever the images' sizes:
+/// at most 256 cells a side are searched, and an image larger than [`MAX_WORKING_PIXELS`] is reduced first.
 pub fn register(first: &Thermogram, second: &Thermogram, cancel: &AtomicBool) -> Result<Registration> {
     let small = |t: &Thermogram| t.width() < 8 || t.height() < 8;
     if small(first) || small(second) {
         return Err(Error::Unsupported("images under 8 pixels a side have too little to register by".to_owned()));
     }
-    let (Some(pa), Some(pb)) = (plane(first), plane(second)) else {
+    let (Some(a), Some(b)) = (Source::new(first), Source::new(second)) else {
         return Err(Error::Unsupported("an image without temperatures can't be registered".to_owned()));
     };
-    let (ia, ib) = (Integral::new(&pa), Integral::new(&pb));
     let sizes = ((first.width(), first.height()), (second.width(), second.height()));
     // Each at most the image's own, each once.
     let longest = first.width().max(first.height());
     let mut sides: Vec<usize> = LEVELS.iter().map(|&w| w.min(longest)).collect();
     sides.dedup();
-    let levels: Vec<Level> = sides.into_iter().filter_map(|w| level(&ia, &ib, sizes.0, sizes.1, w)).collect();
+    let levels: Vec<Level> = sides.into_iter().filter_map(|w| level(&a, &b, sizes.0, sizes.1, w)).collect();
     let (Some(first_level), Some(finest)) = (levels.first(), levels.last()) else {
         return Err(Error::Unsupported("the images are too small to register".to_owned()));
     };
@@ -438,8 +471,8 @@ pub fn difference_lut() -> crate::palette::Lut {
 }
 
 impl Difference {
-    /// A span symmetric about no change that holds most of the difference: the larger of its 1st and 99th
-    /// percentiles' sizes, at least 0.1 K (kelvin, `-span..=span`).
+    /// A span symmetric about no change that holds most of the difference: the 99th percentile of its size, at least
+    /// 0.1 K (kelvin, `-span..=span`).
     pub fn span(&self) -> f32 {
         let mut v: Vec<f32> = self.kelvin.iter().map(|d| d.abs()).filter(|d| d.is_finite()).collect();
         if v.is_empty() {

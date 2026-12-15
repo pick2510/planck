@@ -583,8 +583,9 @@ static COMMANDS: &[CommandSpec] = &[
         "compare.registration",
         "Registration",
         "View › Compare",
-        "dx?, dy?: number (pixels of the file compared), angle?: number (degrees, clockwise), scale?: number; none of \
-         them: none (the same fraction of each image across). Those not given are as now",
+        "how the object lies in the file compared against the file shown: dx?, dy?: number (moved right and down, \
+         pixels of the file compared), angle?: number (turned, degrees clockwise), scale?: number (larger above 1); \
+         none of them: none (the same fraction of each image across). Those not given are as now",
         &["dx", "dy", "angle", "scale"],
         need_compared,
         |s, p| {

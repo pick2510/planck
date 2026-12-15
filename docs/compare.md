@@ -46,8 +46,9 @@ object, the pointer and its measurements follow it, and the status bar says what
 - **Taken** when the edges agree at least 0.15 (1: everywhere they overlap) over at least 30 % of the file shown;
   otherwise refused, with how well the best agreed, and the files stay as they are. A move is kept only if it agrees
   better than none by 0.02; else the images already line up and none is taken.
-- **By hand:** **Adjust…** shows the registration (found, given, or none) and moves it: right and down in pixels of
-  the file compared, the turn in degrees clockwise, the scale; **Find** searches again, **None** goes back to the
+- **By hand:** **Adjust…** shows the registration (found, given, or none) and changes it. It says how the object
+  lies in the file compared against the file shown: moved right and down (pixels of the file compared), turned
+  (degrees clockwise) and scaled (larger above 1); **Find** searches again, **None** goes back to the
   images as they are (`compare.registration` with `dx`, `dy`, `angle`, `scale`, those not given as they were; with
   none of them, none).
 - A registration belongs to the pair: another file shown or compared drops it. It is not saved.
@@ -58,7 +59,7 @@ object, the pointer and its measurements follow it, and the status bar says what
 
 **Difference** (`compare.difference`) shows, in place of the file compared, the file compared less the file shown
 at each pixel of the file shown, in kelvin: through the registration where there is one (else the same fraction of
-each image), the file compared read between its four nearest pixels. Blue is colder in the file compared, white no
+each image's width and height), the file compared read between its four nearest pixels. Blue is colder in the file compared, white no
 change, red warmer, over a span about no change that holds 99 % of the pixels; under it, the median and the range
 of the middle 90 %, and the caption gives the difference under the pointer. Pixels without a temperature in either,
 or where the file compared doesn't reach, have none.
