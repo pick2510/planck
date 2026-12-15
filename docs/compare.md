@@ -19,7 +19,8 @@ with their readings, and nothing of it is changed or saved. To work on it, open 
 ## What the tab shows
 
 - **Left, the file shown; right, the file compared.** Each fits its half, both in the Thermal view whatever the thermal
-  image's tab shows (the file compared's photo isn't aligned, and places are matched on the thermal images).
+  image's tab shows (the file compared's photo isn't aligned, and places are matched on the thermal images). The uncertainty map, edges and
+  photo stay on the thermal image's tab: here both show temperatures.
 - **One colour scale.** The palette (with the Camera palette, the file shown's camera's colours on both), the colours
   and their breaks, the transparency and the isotherm are the file shown's, set in the inspector as usual. While the range follows the image, it runs from the colder of the two
   coldest temperatures to the hotter of the two hottest, so a colour is the same temperature on either side (the
