@@ -1092,6 +1092,7 @@ impl Session {
             self.compared_generation = self.compared_generation.wrapping_add(1);
             self.compared_pictures = None;
         }
+        self.difference.take();
         self.folder.clear();
         // Nothing of it kept: the files given in a browser, and what was worked out from it.
         self.files = folder::Files::Disk(self.read_guard.clone());
@@ -2693,6 +2694,12 @@ impl Session {
             && planck_thermogram::same_file(path, &doc.path)
         {
             return Err("refusing to overwrite the open thermogram; choose another name".to_owned());
+        }
+        // Nor the file compared with it (an export, the difference above all, would replace what it was made from).
+        if let Some(compared) = self.compared_path()
+            && (path == compared.as_path() || planck_thermogram::same_file(path, compared))
+        {
+            return Err("refusing to overwrite the file compared; choose another name".to_owned());
         }
         // Any saved analysis, by its name: a .json file (this file's or another's, saved beside it or elsewhere by
         // Save Analysis As), before it exists, however the path is spelled (relative, in other case), and also when

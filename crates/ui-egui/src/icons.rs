@@ -1097,9 +1097,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
         Icon::DifferenceMap => {
             // The difference map: blue where colder, white where no change, red where warmer, framed; a minus
             // badge, one image less the other.
-            let blue = Color32::from_rgb(0x43, 0x93, 0xc3);
-            let red = Color32::from_rgb(0xd6, 0x60, 0x4d);
-            g.solid(1.5, 3.0, 18.5, 15.0, 0.8, Color32::from_rgb(0xf7, 0xf7, 0xf7));
+            // Disabled: in shades of line, as the thermal pictures are.
+            let shade = |rgb: Color32, t: f32| if c.heat { rgb } else { c.line.gamma_multiply(t) };
+            let blue = shade(Color32::from_rgb(0x43, 0x93, 0xc3), 0.5);
+            let red = shade(Color32::from_rgb(0xd6, 0x60, 0x4d), 0.35);
+            g.solid(1.5, 3.0, 18.5, 15.0, 0.8, shade(Color32::from_rgb(0xf7, 0xf7, 0xf7), 0.1));
             g.disc(6.0, 8.5, 3.2, blue, false);
             g.disc(12.5, 7.5, 3.0, red, false);
             g.frame(1.5, 3.0, 18.5, 15.0, 0.8, OUTLINE, c.ink);

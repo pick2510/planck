@@ -190,9 +190,9 @@ pub struct App {
     seam_lines: Option<((u64, usize), Seams)>,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
-    /// The export whose format is being chosen, and the file and analysis it is for ([`App::report_shown`]):
-    /// dropped when either changes.
-    export_choice: Option<(Export, (u64, u64))>,
+    /// The export whose format is being chosen, and what it is for: the file and analysis shown
+    /// ([`App::report_shown`]), and for the difference the comparison too. Dropped when any of them changes.
+    export_choice: Option<(Export, ExportOwner)>,
     /// The formats last picked for the picture and the temperatures, and the separator of a CSV, in this window.
     picture_format: ExportFormat,
     /// The report's format last chosen.
@@ -443,6 +443,9 @@ const CSV_SEPARATORS: [(CsvSeparator, &str); 3] = [
     (CsvSeparator::Semicolon, "Semicolon, decimal comma (Excel in German, French)"),
     (CsvSeparator::Tab, "Tab, decimal point"),
 ];
+
+/// What an export chosen was for: the file and analysis shown, and the comparison (the difference's only).
+type ExportOwner = ((u64, u64), Option<u64>);
 
 /// The formats offered for an export (the CSV's separator is chosen beside it).
 fn export_formats(what: Export) -> &'static [ExportFormat] {
@@ -2332,6 +2335,11 @@ impl App {
         }
     }
 
+    /// What an export of `what` chosen now is for.
+    fn export_owner(&self, what: Export) -> ExportOwner {
+        (self.report_shown(), matches!(what, Export::Difference).then(|| self.session.compared_generation()))
+    }
+
     /// Asks in which format to save the picture or the temperatures (and, for CSV, with which separator); then
     /// [`App::save_export`] asks where.
     fn export_dialog(&mut self, what: Export) {
@@ -2344,7 +2352,7 @@ impl App {
         {
             self.save_export(*only);
         } else {
-            self.export_choice = Some((what, self.report_shown()));
+            self.export_choice = Some((what, self.export_owner(what)));
         }
     }
 

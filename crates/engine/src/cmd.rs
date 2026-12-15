@@ -1518,7 +1518,7 @@ static COMMANDS: &[CommandSpec] = &[
     spec(
         "export.difference",
         "Save the difference…",
-        "View › Compare",
+        "Export › Difference",
         "path: string (.tif or .tiff: 32-bit float, kelvin, marked as planck's temperature difference map; .csv: text, \
          kelvin), separator?: \"comma\" (decimal point, default) | \"semicolon\" (decimal comma) | \"tab\" (CSV only)",
         &["path", "separator"],

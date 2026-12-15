@@ -3,7 +3,7 @@
 
 use std::sync::atomic::AtomicBool;
 
-use planck_thermogram::register::{Mapping, Transform, difference, register};
+use planck_thermogram::register::{Mapping, Transform, difference, register, sample};
 use planck_thermogram::{SourceFormat, Thermogram};
 
 /// Temperature of the scene at a place of the first image (pixels): a gentle slope, warm and cold patches with sharp
@@ -182,4 +182,36 @@ fn the_difference_leaves_out_what_either_doesnt_measure() {
     let d = difference(&a, &b, Transform::default());
     let s = d.stats.unwrap();
     assert!(d.kelvin[0].is_nan() && s.pixels == 40 * 30 - 1 && (s.mean - 1.0).abs() < 1e-4 && (s.max - s.min).abs() < 1e-4, "{s:?}");
+}
+
+#[test]
+fn a_neighbour_without_weight_needs_no_value() {
+    // On a pixel's centre only that pixel counts: a neighbour with none leaves it read.
+    let t = Thermogram::new(2, 1, vec![20.0, f32::NAN], SourceFormat::Tiff).unwrap();
+    assert_eq!(sample(&t, 0.5, 0.5), Some(20.0));
+    assert_eq!(sample(&t, 1.0, 0.5), None, "between them both count");
+    let a = Thermogram::new(2, 1, vec![20.0, 20.0], SourceFormat::Tiff).unwrap();
+    let d = difference(&a, &t, Transform::default());
+    assert_eq!(d.kelvin[0], 0.0);
+    assert!(d.kelvin[1].is_nan());
+}
+
+#[test]
+fn the_median_of_an_even_count_lies_between_the_middle_two() {
+    let a = Thermogram::new(2, 1, vec![10.0, 10.0], SourceFormat::Tiff).unwrap();
+    let b = Thermogram::new(2, 1, vec![10.0, 20.0], SourceFormat::Tiff).unwrap();
+    let s = difference(&a, &b, Transform::default()).stats.unwrap();
+    assert!((s.median - 5.0).abs() < 1e-5, "{s:?}");
+}
+
+#[test]
+fn places_stay_on_their_pixel_on_the_widest_images() {
+    // 2^24 pixels across: in f32 a centre past 2^23 would round onto its neighbour's edge.
+    let w = 1usize << 24;
+    let m = Mapping { first: (w, 1), second: (w, 1), transform: Transform::default() };
+    for x in [8_388_608usize, 8_388_609, w - 1] {
+        #[allow(clippy::cast_precision_loss)]
+        let c = x as f64 + 0.5;
+        assert_eq!(m.forward_f64(c, 0.5), (c, 0.5));
+    }
 }

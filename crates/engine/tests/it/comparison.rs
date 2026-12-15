@@ -268,6 +268,9 @@ fn a_file_compared_is_registered_and_its_difference_read_and_saved() {
     let csv = std::fs::read_to_string(dir.join("d.csv")).unwrap();
     assert_eq!(csv.lines().count(), 72);
     assert!(s.run("export.difference", &json!({ "path": dir.join("a.tif") })).is_err(), "never over a thermogram");
+    let e = s.run("export.difference", &json!({ "path": dir.join("b.tif") })).unwrap_err();
+    assert!(e.contains("file compared"), "never over the file compared: {e}");
+    assert!(Thermogram::open(&dir.join("b.tif")).is_ok());
     assert!(s.run("export.difference", &json!({ "path": dir.join("d.png") })).is_err());
     // The difference shown belongs to this comparison: another compared shows that file.
     assert!(s.showing_difference());

@@ -75,6 +75,8 @@ impl Session {
     pub fn close_comparison(&mut self) -> Result<String, String> {
         let side = self.compared.take().ok_or("no file is compared")?;
         self.compared_pictures = None;
+        // Its difference too (only its key made it stale; this frees it).
+        self.difference.take();
         self.compared_generation = self.compared_generation.wrapping_add(1);
         if self.view.auto_range {
             self.fit_range();
@@ -228,7 +230,7 @@ impl Session {
         self.registered = Some(((self.generation, self.compared_generation), Registered { transform: found.transform, found: Some(found) }));
         let t = found.transform;
         Ok(if t.is_identity() {
-            format!("The images already line up (agreement {:.2})", found.score)
+            format!("No better registration found: the images are compared as they are (agreement {:.2})", found.score)
         } else {
             format!(
                 "Registered: moved {:.1}, {:.1} px, turned {:.1}°, scaled {:.3} (agreement {:.2}, {:.2} as they were)",

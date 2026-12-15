@@ -1065,8 +1065,9 @@ map…",
         let t = theme::tokens(ctx);
         self.leave_window(ctx);
         // The format is chosen here; then a browser downloads it, and the desktop asks where to save it.
-        // Another file, or another analysis applied to it (a saved one dropped): not what was chosen for.
-        if self.export_choice.is_some_and(|(_, shown)| shown != self.report_shown()) {
+        // Another file, or another analysis applied to it (a saved one dropped), or for the difference another file
+        // compared: not what was chosen for.
+        if self.export_choice.is_some_and(|(what, owner)| owner != self.export_owner(what)) {
             self.export_choice = None;
         }
         if let Some((what, _)) = self.export_choice {

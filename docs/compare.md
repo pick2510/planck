@@ -45,7 +45,7 @@ object, the pointer and its measurements follow it, and the status bar says what
   scale from 0.8 to 1.25 on a small copy, then the best few refined on larger ones. Under a second on any image.
 - **Taken** when the edges agree at least 0.15 (1: everywhere they overlap) over at least 30 % of the file shown;
   otherwise refused, with how well the best agreed, and the files stay as they are. A move is kept only if it agrees
-  better than none by 0.02; else the images already line up and none is taken.
+  better than none by 0.02; else no better one was found and none is taken.
 - **By hand:** **Adjust…** shows the registration (found, given, or none) and changes it. It says how the object
   lies in the file compared against the file shown: moved right and down (pixels of the file compared), turned
   (degrees clockwise) and scaled (larger above 1); **Find** searches again, **None** goes back to the

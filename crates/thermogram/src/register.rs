@@ -81,32 +81,43 @@ pub struct Mapping {
 }
 
 /// The first's middle, the second's, each axis's ratio, and the turn's sine and cosine.
-type Parts = ((f32, f32), (f32, f32), (f32, f32), f32, f32);
+type Parts = ((f64, f64), (f64, f64), (f64, f64), f64, f64);
 
 impl Mapping {
-    /// The middles, each axis's ratio, and the turn's sine and cosine.
+    /// The middles, each axis's ratio, and the turn's sine and cosine (in `f64`: pixel centres stay exact on any
+    /// side planck reads).
     fn parts(&self) -> Parts {
         #[allow(clippy::cast_precision_loss)] // image sizes
-        let ((w1, h1), (w2, h2)) = ((self.first.0 as f32, self.first.1 as f32), (self.second.0 as f32, self.second.1 as f32));
-        let ratio = |a: f32, b: f32| if a > 0.0 && b > 0.0 { b / a } else { 1.0 };
-        let (sin, cos) = self.transform.angle_deg.to_radians().sin_cos();
+        let ((w1, h1), (w2, h2)) = ((self.first.0 as f64, self.first.1 as f64), (self.second.0 as f64, self.second.1 as f64));
+        let ratio = |a: f64, b: f64| if a > 0.0 && b > 0.0 { b / a } else { 1.0 };
+        let (sin, cos) = f64::from(self.transform.angle_deg).to_radians().sin_cos();
         ((w1 / 2.0, h1 / 2.0), (w2 / 2.0, h2 / 2.0), (ratio(w1, w2), ratio(h1, h2)), sin, cos)
     }
 
     /// The place in the second image of a place in the first.
+    #[allow(clippy::cast_possible_truncation)]
     pub fn forward(&self, x: f32, y: f32) -> (f32, f32) {
+        let (x, y) = self.forward_f64(f64::from(x), f64::from(y));
+        (x as f32, y as f32)
+    }
+
+    /// [`Mapping::forward`] in `f64`.
+    pub fn forward_f64(&self, x: f64, y: f64) -> (f64, f64) {
         let (c1, c2, k, sin, cos) = self.parts();
-        let s = self.transform.scale;
+        let t = &self.transform;
+        let s = f64::from(t.scale);
         let (u, v) = (x - c1.0, y - c1.1);
-        (c2.0 + k.0 * s * (cos * u - sin * v) + self.transform.dx, c2.1 + k.1 * s * (sin * u + cos * v) + self.transform.dy)
+        (c2.0 + k.0 * s * (cos * u - sin * v) + f64::from(t.dx), c2.1 + k.1 * s * (sin * u + cos * v) + f64::from(t.dy))
     }
 
     /// The place in the first image of a place in the second.
+    #[allow(clippy::cast_possible_truncation)]
     pub fn inverse(&self, x: f32, y: f32) -> (f32, f32) {
         let (c1, c2, k, sin, cos) = self.parts();
-        let s = if self.transform.scale.abs() > f32::EPSILON { self.transform.scale } else { f32::EPSILON };
-        let (u, v) = ((x - c2.0 - self.transform.dx) / k.0 / s, (y - c2.1 - self.transform.dy) / k.1 / s);
-        (c1.0 + cos * u + sin * v, c1.1 - sin * u + cos * v)
+        let t = &self.transform;
+        let s = if t.scale.abs() > f32::EPSILON { f64::from(t.scale) } else { f64::from(f32::EPSILON) };
+        let (u, v) = ((f64::from(x) - c2.0 - f64::from(t.dx)) / k.0 / s, (f64::from(y) - c2.1 - f64::from(t.dy)) / k.1 / s);
+        ((c1.0 + cos * u + sin * v) as f32, (c1.1 - sin * u + cos * v) as f32)
     }
 }
 
@@ -368,7 +379,7 @@ pub fn register(first: &Thermogram, second: &Thermogram, cancel: &AtomicBool) ->
     let (_, found) = candidates.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((0.0, Transform::default()));
     let (found_score, found_overlap) = self::score(finest, found);
     let (identity_score, identity_overlap) = self::score(finest, Transform::default());
-    // Not clearly better than none: none (the images already line up, or nothing better was found).
+    // Not clearly better than none: none (nothing clearly better was found).
     let (transform, score, overlap) = if found_score >= identity_score + MIN_GAIN {
         (found, found_score, found_overlap)
     } else {
@@ -404,21 +415,29 @@ pub struct DifferenceStats {
 }
 
 /// The second image's temperature at a place (pixels, centres at `i + 0.5`): bilinear between its four nearest
-/// pixels, `None` outside or where one of them has none.
+/// pixels, `None` outside or where one of them that counts (a weight above zero) has none.
 pub fn sample(t: &Thermogram, x: f32, y: f32) -> Option<f32> {
+    sample_f64(t, f64::from(x), f64::from(y))
+}
+
+/// [`sample`] at a place given in `f64`.
+#[allow(clippy::cast_possible_truncation)]
+pub fn sample_f64(t: &Thermogram, x: f64, y: f64) -> Option<f32> {
     let (fx, fy) = (x - 0.5, y - 0.5);
     #[allow(clippy::cast_precision_loss)]
-    let (w, h) = (t.width() as f32, t.height() as f32);
+    let (w, h) = (t.width() as f64, t.height() as f64);
     if !(fx >= 0.0 && fy >= 0.0 && fx <= w - 1.0 && fy <= h - 1.0) {
         return None;
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked non-negative, inside
+    #[allow(clippy::cast_sign_loss)] // checked non-negative, inside
     let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
     let (x1, y1) = ((x0 + 1).min(t.width() - 1), (y0 + 1).min(t.height() - 1));
     #[allow(clippy::cast_precision_loss)]
-    let (ax, ay) = (fx - x0 as f32, fy - y0 as f32);
-    let (a, b, c, d) = (t.at(x0, y0)?, t.at(x1, y0)?, t.at(x0, y1)?, t.at(x1, y1)?);
-    let v = (a * (1.0 - ax) + b * ax) * (1.0 - ay) + (c * (1.0 - ax) + d * ax) * ay;
+    let (ax, ay) = (fx - x0 as f64, fy - y0 as f64);
+    // A neighbour with no weight needs no value.
+    let at = |x: usize, y: usize, weight: f64| if weight > 0.0 { t.at(x, y).map(|v| f64::from(v) * weight) } else { Some(0.0) };
+    let v = at(x0, y0, (1.0 - ax) * (1.0 - ay))? + at(x1, y0, ax * (1.0 - ay))? + at(x0, y1, (1.0 - ax) * ay)? + at(x1, y1, ax * ay)?;
+    let v = v as f32;
     v.is_finite().then_some(v)
 }
 
@@ -430,8 +449,8 @@ pub fn difference(first: &Thermogram, second: &Thermogram, transform: Transform)
     for y in 0..h {
         for x in 0..w {
             #[allow(clippy::cast_precision_loss)]
-            let (bx, by) = m.forward(x as f32 + 0.5, y as f32 + 0.5);
-            let d = first.at(x, y).zip(sample(second, bx, by)).map_or(f32::NAN, |(a, b)| b - a);
+            let (bx, by) = m.forward_f64(x as f64 + 0.5, y as f64 + 0.5);
+            let d = first.at(x, y).zip(sample_f64(second, bx, by)).map_or(f32::NAN, |(a, b)| b - a);
             kelvin.push(d);
         }
     }
@@ -449,7 +468,14 @@ fn stats(values: &[f32]) -> Option<DifferenceStats> {
     let n = v.len();
     let mean = (v.iter().map(|&d| f64::from(d)).sum::<f64>() / n as f64) as f32;
     let var = v.iter().map(|&d| (f64::from(d) - f64::from(mean)).powi(2)).sum::<f64>() / n as f64;
-    let at = |q: f64| v.get(((q * (n - 1) as f64).round() as usize).min(n - 1)).copied().unwrap_or(f32::NAN);
+    // Interpolated between the two values around rank (n − 1)·q, as the measurements' statistics are.
+    let at = |q: f64| {
+        let rank = q * (n - 1) as f64;
+        let lo = (rank.floor() as usize).min(n - 1);
+        let hi = (lo + 1).min(n - 1);
+        let (Some(&a), Some(&b)) = (v.get(lo), v.get(hi)) else { return f32::NAN };
+        (f64::from(a) + (rank - rank.floor()) * (f64::from(b) - f64::from(a))) as f32
+    };
     Some(DifferenceStats {
         pixels: n,
         mean,
