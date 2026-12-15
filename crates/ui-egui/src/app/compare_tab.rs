@@ -1,0 +1,412 @@
+//! The Compare tab: the file shown beside another (`compare.open`, View › Compare…, or a thumbnail's menu). Both
+//! show the same place: zooming or moving one moves the other, matched by where it lies in each thermal image (a
+//! fraction of its width and height), and the pointer over one is marked on the other, with both temperatures there.
+//! The colours are the shown file's; the range covers both images while it follows them. The file compared is read
+//! only, with its own measurements; the file shown is changed on its own tab.
+
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
+use planck_thermogram::compose::{Composite, ThermalMap};
+use serde_json::json;
+
+use super::{App, ZoomBy};
+use crate::theme;
+
+/// Most a picture is enlarged beyond fitting its half, and least (low enough for 1:1 of a small image in a large
+/// window).
+const MAX_ZOOM: f32 = 64.0;
+const MIN_ZOOM: f32 = 0.02;
+/// The band over each half naming its file and the temperature under the pointer.
+const CAPTION: f32 = 24.0;
+/// Between the halves.
+const GAP: f32 = 6.0;
+/// Around each picture within its half.
+const MARGIN: f32 = 8.0;
+
+/// What the Compare tab keeps.
+pub(super) struct CompareTab {
+    /// The tab is shown (it is there while a file is compared).
+    pub open: bool,
+    /// How far both pictures are enlarged beyond fitting their halves (1: fitted).
+    zoom: f32,
+    /// The place at both halves' middles, as a fraction of each thermal image's width and height.
+    center: Vec2,
+    /// The two pictures, the file shown's and the file compared's (both in the Thermal view).
+    textures: Option<[TextureHandle; 2]>,
+    /// From the ribbon or the keys while the tab shows (`None` inside: fit).
+    pub zoom_by: Option<Option<ZoomBy>>,
+    /// [`planck_engine::Session::compared_generation`] last followed.
+    generation: u64,
+    /// The file shown's picture as last drawn, points per picture pixel (for the status bar).
+    pub shown_scale: f32,
+    /// A file asked for in a browser's picker, for the file shown then ([`App::compare_picked`]).
+    pub requested: bool,
+    /// The file shown and the comparison when it was asked for: either changed since, the pick is dropped.
+    pub requested_for: Option<(u64, u64)>,
+}
+
+impl Default for CompareTab {
+    fn default() -> Self {
+        Self {
+            open: false,
+            zoom: 1.0,
+            center: vec2(0.5, 0.5),
+            textures: None,
+            zoom_by: None,
+            generation: 0,
+            shown_scale: 1.0,
+            requested: false,
+            requested_for: None,
+        }
+    }
+}
+
+/// One half as drawn: its picture's place on the screen, and how a place in the thermal image maps to it.
+#[derive(Clone, Copy)]
+struct Side {
+    /// Where the picture may show.
+    room: Rect,
+    /// The whole picture on the screen.
+    rect: Rect,
+    /// Points per picture pixel.
+    scale: f32,
+    /// Thermal pixels to picture pixels (none: the picture is the thermal image).
+    map: Option<ThermalMap>,
+    /// The thermal image's size, pixels.
+    thermal: Vec2,
+}
+
+impl Side {
+    fn place(room: Rect, picture: Vec2, map: Option<ThermalMap>, thermal: Vec2, zoom: f32, center: Vec2) -> Side {
+        let fit = (room.width() / picture.x).min(room.height() / picture.y).max(f32::MIN_POSITIVE);
+        let scale = fit * zoom;
+        let mut side = Side { room, rect: Rect::from_min_size(Pos2::ZERO, picture * scale), scale, map, thermal };
+        let middle = side.picture_at(center);
+        side.rect = Rect::from_min_size(room.center() - middle * scale, picture * scale);
+        side
+    }
+
+    /// The picture's pixel at a place given as a fraction of the thermal image.
+    fn picture_at(&self, f: Vec2) -> Vec2 {
+        let (x, y) = (f.x * self.thermal.x, f.y * self.thermal.y);
+        match self.map {
+            Some(m) => {
+                let (px, py) = m.to_picture(x, y);
+                vec2(px, py)
+            }
+            None => vec2(x, y),
+        }
+    }
+
+    /// A place in the thermal image (pixels) on the screen.
+    fn screen(&self, x: f32, y: f32) -> Pos2 {
+        self.rect.min + self.picture_at(vec2(x / self.thermal.x, y / self.thermal.y)) * self.scale
+    }
+
+    /// The place under a screen point, as a fraction of the thermal image.
+    fn fraction(&self, p: Pos2) -> Vec2 {
+        let q = (p - self.rect.min) / self.scale;
+        let (x, y) = match self.map {
+            Some(m) => ((q.x - m.origin.0) / m.scale, (q.y - m.origin.1) / m.scale),
+            None => (q.x, q.y),
+        };
+        vec2(x / self.thermal.x, y / self.thermal.y)
+    }
+
+    /// Points on the screen per whole width and height of the thermal image.
+    fn per_fraction(&self) -> Vec2 {
+        self.thermal * self.map.map_or(1.0, |m| m.scale) * self.scale
+    }
+
+    /// The thermal pixel at a fraction, if it lies within the image.
+    fn pixel(&self, f: Vec2) -> Option<(usize, usize)> {
+        let (x, y) = (f.x * self.thermal.x, f.y * self.thermal.y);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked within the image
+        ((0.0..self.thermal.x).contains(&x) && (0.0..self.thermal.y).contains(&y)).then_some((x as usize, y as usize))
+    }
+}
+
+/// The zoom `factor` times `zoom`, within the steps' range; one already beyond it (1:1 of a tiny image) only moves
+/// back toward it, never jumps.
+fn stepped(zoom: f32, factor: f32) -> f32 {
+    (zoom * factor).clamp(MIN_ZOOM.min(zoom), MAX_ZOOM.max(zoom))
+}
+
+/// A picture's size, thermal map and thermal image size.
+fn shape(c: &Composite, t: &planck_thermogram::Thermogram) -> (Vec2, Option<ThermalMap>, Vec2) {
+    #[allow(clippy::cast_precision_loss)] // image sizes
+    (vec2(c.width as f32, c.height as f32), c.thermal, vec2(t.width() as f32, t.height() as f32))
+}
+
+impl App {
+    /// Whether the Compare tab shows, how far its pictures are enlarged beyond fitting (1: fitted), and the place at
+    /// their middles as a fraction of each thermal image (for tests).
+    #[doc(hidden)]
+    pub fn compare_view(&self) -> (bool, f32, Vec2) {
+        (self.compare.open, self.compare.zoom, self.compare.center)
+    }
+
+    /// Follows the file compared: one opened shows the tab, fitted; none closes it.
+    pub(super) fn follow_comparison(&mut self) {
+        let generation = self.session.compared_generation();
+        if generation == self.compare.generation {
+            return;
+        }
+        self.compare.generation = generation;
+        self.compare.textures = None;
+        self.compare.zoom_by = None;
+        if self.session.compared().is_some() {
+            self.compare.zoom = 1.0;
+            self.compare.center = vec2(0.5, 0.5);
+            self.show_compare(true);
+        } else {
+            self.compare.open = false;
+        }
+    }
+
+    /// Shows the Compare tab (or the thermal image's), the report's hidden.
+    pub(super) fn show_compare(&mut self, on: bool) {
+        self.compare.open = on && self.session.compared().is_some();
+        if self.compare.open {
+            self.toggle_report(Some(false));
+            self.cancel_drawing();
+        }
+    }
+
+    /// Composes the tab's two pictures as it shows them, and hands them to the graphics card.
+    pub(super) fn ensure_compared_picture(&mut self, ctx: &egui::Context) {
+        if self.session.compared().is_none() {
+            self.compare.textures = None;
+            return;
+        }
+        if !self.compare.open {
+            return;
+        }
+        let fresh = match self.session.update_compared_pictures() {
+            Ok(fresh) => fresh,
+            Err(e) => {
+                self.session.status = format!("error: {e}");
+                return;
+            }
+        };
+        if !fresh && self.compare.textures.is_some() {
+            return;
+        }
+        let Some((left, right)) = self.session.compared_pictures() else { return };
+        let side = ctx.input(|i| i.max_texture_side).max(1);
+        let images = [super::texture_image(left, side), super::texture_image(right, side)];
+        let filter = if self.view().interpolate { egui::TextureOptions::LINEAR } else { egui::TextureOptions::NEAREST };
+        match self.compare.textures.as_mut() {
+            Some(textures) => {
+                for (tex, image) in textures.iter_mut().zip(images) {
+                    tex.set(image, filter);
+                }
+            }
+            None => {
+                let [l, r] = images;
+                self.compare.textures = Some([ctx.load_texture("compare shown", l, filter), ctx.load_texture("compared", r, filter)]);
+            }
+        }
+    }
+
+    /// The menu of View › Compare…: the folder's other files, another file, and closing the comparison.
+    pub(super) fn compare_menu(&mut self, ui: &mut egui::Ui) {
+        let shown = self.session.doc().map(|d| d.path.clone());
+        let compared = self.session.compared_path().cloned();
+        let files: Vec<(usize, String, bool)> = self
+            .session
+            .folder()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| Some(*p) != shown.as_ref())
+            .map(|(i, p)| (i, planck_engine::file_name(p), Some(p) == compared.as_ref()))
+            .collect();
+        let (mut chosen, mut other, mut close) = (None, false, false);
+        if files.is_empty() {
+            ui.label(egui::RichText::new("The folder holds no other thermogram").color(theme::tokens(ui.ctx()).muted));
+        } else {
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for (i, name, on) in &files {
+                    if ui.selectable_label(*on, name).clicked() {
+                        chosen = Some(*i);
+                    }
+                }
+            });
+        }
+        ui.separator();
+        if ui.button("Other file…").clicked() {
+            other = true;
+        }
+        if compared.is_some() && ui.button("Close the comparison").clicked() {
+            close = true;
+        }
+        if let Some(i) = chosen {
+            self.run("compare.open", &json!({ "index": i }));
+        } else if other {
+            self.compare_dialog();
+        } else if close {
+            self.run("compare.close", &serde_json::Value::Null);
+        }
+    }
+
+    /// Asks for a thermogram to compare with the file shown: a file dialog, or in a browser the page's picker
+    /// ([`App::take_compare_request`], then [`App::compare_picked`]).
+    fn compare_dialog(&mut self) {
+        if self.browser {
+            self.compare.requested = true;
+            self.compare.requested_for = Some((self.session.generation(), self.session.compared_generation()));
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let ext = super::thermogram_extensions();
+                let ext: Vec<&str> = ext.iter().map(String::as_str).collect();
+                let mut dialog = rfd::FileDialog::new().add_filter("Thermogram", &ext);
+                if let Some(dir) = self.session.doc().and_then(|d| d.path.parent()) {
+                    dialog = dialog.set_directory(dir);
+                }
+                if let Some(path) = dialog.pick_file() {
+                    self.run_on_path("compare.open", &path, json!({}));
+                }
+            }
+        }
+    }
+
+    /// In a browser: a file to compare with was asked for since the last call (the page then shows its picker).
+    pub fn take_compare_request(&mut self) -> bool {
+        std::mem::take(&mut self.compare.requested)
+    }
+
+    /// In a browser: compares the thermogram the page's picker read with the file shown.
+    pub fn compare_picked(&mut self, name: &str, bytes: Vec<u8>) {
+        // Asked for another file shown, or before another comparison was chosen or closed: not for this one.
+        if self.compare.requested_for.take() != Some((self.session.generation(), self.session.compared_generation())) {
+            self.session.status = format!("error: {name} was picked before another file or comparison was chosen; pick it again");
+            return;
+        }
+        self.session.status = match self.session.compare_with_bytes(name, bytes) {
+            Ok(msg) => msg,
+            Err(e) => format!("error: {e}"),
+        };
+        self.follow_session();
+    }
+
+    /// The Compare tab: the file shown on the left, the file compared on the right.
+    pub(super) fn compare_tab(&mut self, ui: &mut egui::Ui) {
+        let t = theme::tokens(ui.ctx());
+        let area = ui.max_rect();
+        // The panes' resize strips are left to them, as on the thermal image.
+        let grab = ui.style().interaction.resize_grab_radius_side;
+        let handle = if self.inspector { grab } else { 0.0 };
+        let below = if self.strip_shown() && self.strip_room { grab } else { 0.0 };
+        let response = ui.allocate_rect(area.with_max_x(area.max.x - handle).with_max_y(area.max.y - below), Sense::click_and_drag());
+        let width = ((area.width() - GAP) / 2.0).max(1.0);
+        let halves = [area.with_max_x(area.min.x + width), area.with_min_x(area.max.x - width)];
+        let rooms = halves.map(|h| h.with_min_y(h.min.y + CAPTION).shrink(MARGIN));
+        let (Some(doc), Some(other), Some((lc, rc))) =
+            (self.session.doc(), self.session.compared().and_then(|s| s.doc()), self.session.compared_pictures())
+        else {
+            ui.ctx().request_repaint();
+            return;
+        };
+        let (left, right) = (shape(lc, &doc.t), shape(rc, &other.t));
+        let Some([left_tex, right_tex]) = self.compare.textures.as_ref().map(|[l, r]| [l.id(), r.id()]) else {
+            ui.ctx().request_repaint();
+            return;
+        };
+        let place = |zoom: f32, center: Vec2| {
+            [Side::place(rooms[0], left.0, left.1, left.2, zoom, center), Side::place(rooms[1], right.0, right.1, right.2, zoom, center)]
+        };
+        // From the ribbon or the keys: about the middles.
+        if let Some(by) = self.compare.zoom_by.take() {
+            match by {
+                None => (self.compare.zoom, self.compare.center) = (1.0, vec2(0.5, 0.5)),
+                Some(ZoomBy::Factor(f)) => self.compare.zoom = stepped(self.compare.zoom, f),
+                // The file shown's picture pixel for pixel on the screen.
+                Some(ZoomBy::Actual) => {
+                    let fitted = place(1.0, self.compare.center)[0].scale;
+                    let detail = left.1.map_or(1.0, |m| m.scale.max(1.0));
+                    let ppp = ui.ctx().pixels_per_point();
+                    // Not held to the steps' range: 1:1 is 1:1 (only kept finite and above nothing).
+                    let actual = 1.0 / (fitted * ppp * detail);
+                    if actual.is_finite() && actual > 0.0 {
+                        self.compare.zoom = actual;
+                    }
+                }
+            }
+        }
+        // The wheel or a pinch over a picture: about the pointer, both alike.
+        let hover = response.hover_pos();
+        // The side whose picture's room holds a point.
+        let under = |sides: [Side; 2], p: Pos2| sides.into_iter().find(|s| s.room.contains(p));
+        if let Some((p, side)) = hover.and_then(|p| under(place(self.compare.zoom, self.compare.center), p).map(|s| (p, s))) {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let factor = (scroll * 0.002).exp() * pinch;
+            if (factor - 1.0).abs() > 1e-4 {
+                let new = stepped(self.compare.zoom, factor);
+                let at = side.fraction(p);
+                let per = side.per_fraction() * (new / self.compare.zoom);
+                self.compare.center = at - (p - side.room.center()) / per;
+                self.compare.zoom = new;
+            }
+        }
+        // A drag (any button) moves both.
+        let now = place(self.compare.zoom, self.compare.center);
+        if response.dragged()
+            && let Some(side) = response.interact_pointer_pos().and_then(|p| under(now, p - response.drag_delta()).or_else(|| under(now, p)))
+        {
+            self.compare.center -= response.drag_delta() / side.per_fraction();
+        }
+        self.compare.center = self.compare.center.clamp(Vec2::ZERO, Vec2::splat(1.0));
+        let sides = place(self.compare.zoom, self.compare.center);
+        self.compare.shown_scale = sides[0].scale * left.1.map_or(1.0, |m| m.scale.max(1.0));
+        // Where the pointer is, on both.
+        let pointed = hover.and_then(|p| under(sides, p).map(|s| s.fraction(p)));
+        let unit = self.view().unit;
+        let Some(compared) = self.session.compared() else { return };
+        let sessions = [&self.session, compared];
+        let painter = ui.painter_at(area);
+        painter.line_segment([pos2(area.center().x, area.min.y + 4.0), pos2(area.center().x, area.max.y - 4.0)], Stroke::new(1.0, t.border));
+        for (((side, s), tex), half) in sides.iter().zip(sessions).zip([left_tex, right_tex]).zip(halves) {
+            let Some(d) = s.doc() else { continue };
+            let clip = ui.painter_at(side.room);
+            clip.image(tex, side.rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            let to_screen = |x: f32, y: f32| Some(side.screen(x, y));
+            let map = side.map;
+            let shown = |x: f32, y: f32| map.is_none_or(|m| m.contains_thermal(x, y));
+            let readings = s.readings();
+            for (i, m) in d.measurements.iter().enumerate() {
+                let reading = readings.get(i).and_then(|r| r.0);
+                super::draw_measurement(&clip, m, &m.display_label(), reading, unit, &to_screen, &shown, side.room, false);
+            }
+            // The caption: the file, and the temperature under the pointer (here or on the other side).
+            let name = planck_engine::file_name(&d.path);
+            // With uncertainties: the temperature ± its uncertainty, as on the thermal image.
+            let reading = pointed.and_then(|f| side.pixel(f)).map(|(x, y)| {
+                let c = s.temperature_at(x, y);
+                let temperature = unit.format(c);
+                let value = match (c.and_then(|_| s.uncertainty_at(x, y)), d.propagation.is_some() && c.is_some()) {
+                    (Some(b), _) => format!("{temperature} {}", super::plus_minus(b.combined_k, unit)),
+                    (None, true) => format!("{temperature} ± unknown"),
+                    (None, false) => temperature,
+                };
+                format!("{value} at {x}, {y}")
+            });
+            let band = half.with_max_y(half.min.y + CAPTION);
+            painter.text(band.left_center() + vec2(MARGIN, 0.0), Align2::LEFT_CENTER, &name, FontId::proportional(13.0), t.text);
+            if let Some(r) = reading {
+                painter.text(band.right_center() - vec2(MARGIN, 0.0), Align2::RIGHT_CENTER, r, FontId::proportional(13.0), t.muted);
+            }
+            if let Some(f) = pointed {
+                let c = side.rect.min + side.picture_at(f) * side.scale;
+                if side.room.contains(c) {
+                    for (stroke, len) in [(Stroke::new(3.0, Color32::from_black_alpha(140)), 9.0), (Stroke::new(1.5, Color32::WHITE), 8.0)] {
+                        clip.line_segment([c - vec2(len, 0.0), c + vec2(len, 0.0)], stroke);
+                        clip.line_segment([c - vec2(0.0, len), c + vec2(0.0, len)], stroke);
+                    }
+                }
+            }
+        }
+        if hover.is_some() {
+            ui.ctx().request_repaint();
+        }
+    }
+}

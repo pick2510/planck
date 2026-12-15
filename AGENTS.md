@@ -96,12 +96,13 @@ file dialog. `cargo xtask layers` checks both (from `cargo metadata`).
     file over the size limit is refused before it is read, and a batch reads at most 512 MiB (all of it stays in the
     page's memory while browsing). A newer pick or drop stops an older one still reading. Opening the batch passes
     over ordinary images and stops after as many files that fail to open as a search does.
-  - *Commands with a path* (`file.open`, `export.*`, `measure.saveProfile`, `measure.compare`, `analysis.apply`,
+  - *Commands with a path* (`file.open`, `compare.open` with a path, `export.*`, `measure.saveProfile`, `measure.compare`, `analysis.apply`,
     `mask.importEmissivity`, `analysis.save` with a path, `report.loadTemplate`, `report.saveTemplate`,
     `climate.loadLog`, `stitch.run`, as `planck-cli run` uses them) refuse in a browser, saying where files come from and go
-    instead; the ribbon's Open and Export don't use a path there, and Import emissivity image… and Load sensor log…
+    instead; the ribbon's Open and Export don't use a path there, and Import emissivity image…, Load sensor log… and View › Compare… › Other file…
     show the page's picker for one file (`App::take_emissivity_request`, `App::import_emissivity`;
-    `App::take_sensor_log_request`, `App::sensor_log_picked`, then the same window choosing its columns).
+    `App::take_sensor_log_request`, `App::sensor_log_picked`, then the same window choosing its columns;
+    `App::take_compare_request`, `App::compare_picked`).
   - *Panoramas:* the window's frames are the files given together; Stitch and download stitches them at once
     (`Session::stitch_given`: the page waits, having no threads), downloads the panorama and adds it to the files
     given, where it opens (each panorama added stays in the page's memory beside the batch's 512 MiB); the desktop

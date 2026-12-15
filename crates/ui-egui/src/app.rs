@@ -2,6 +2,7 @@
 //! its commands by id. This file holds what is about the screen: zoom, pan, gestures, the texture, the status bar;
 //! the ribbon and the inspector pane are in their own files.
 
+mod compare_tab;
 mod inspector;
 mod profile;
 mod report_page;
@@ -196,6 +197,8 @@ pub struct App {
     report_format: ExportFormat,
     /// The Report tab (View › Report, `ui.report`).
     report_page: report_page::ReportPage,
+    /// The Compare tab (View › Compare…, `compare.open`, `ui.compare`).
+    compare: compare_tab::CompareTab,
     temperature_format: ExportFormat,
     measurements_format: ExportFormat,
     humidity_format: ExportFormat,
@@ -557,6 +560,12 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ),
     ui_cmd("ui.closeReport", "Close the report tab", None, ""),
     ui_cmd(
+        "ui.compare",
+        "Compare: show the Compare tab, the file shown beside the file compared (compare.open); off: the thermal image's",
+        None,
+        "on?: bool (default: toggle)",
+    ),
+    ui_cmd(
         "ui.stitch",
         "Panorama: show the window stitching frames shot from one standpoint into one picture of temperatures",
         None,
@@ -703,6 +712,7 @@ impl App {
             picture_format: ExportFormat::Render(RenderFormat::Png),
             report_format: ExportFormat::ReportPdf,
             report_page: report_page::ReportPage::default(),
+            compare: compare_tab::CompareTab::default(),
             temperature_format: ExportFormat::Temperatures(TemperatureFormat::Tiff),
             measurements_format: ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)),
             humidity_format: ExportFormat::Humidity(None),
@@ -796,7 +806,9 @@ impl App {
         }
         let allowed: &[&str] = match id {
             "ui.theme" => &["mode"],
-            "ui.ribbon" | "ui.inspector" | "ui.tools" | "ui.strip" | "ui.uncertainty" | "ui.report" | "ui.stitch" | "ui.seams" => &["on"],
+            "ui.ribbon" | "ui.inspector" | "ui.tools" | "ui.strip" | "ui.uncertainty" | "ui.report" | "ui.compare" | "ui.stitch" | "ui.seams" => {
+                &["on"]
+            }
             "ui.tool" => &["tool"],
             "ui.card" => &["card", "on"],
             "ui.wand" => &["on", "tolerance"],
@@ -860,6 +872,10 @@ impl App {
                 self.report_page.zoom_by = Some(None);
                 Ok(String::new())
             }
+            "ui.fit" if self.compare.open => {
+                self.compare.zoom_by = Some(None);
+                Ok(String::new())
+            }
             "ui.fit" => {
                 // The last request wins over a zoom not yet done.
                 self.fit_view = true;
@@ -874,6 +890,8 @@ impl App {
                 };
                 if self.report_page.open {
                     self.report_page.zoom_by = Some(Some(by));
+                } else if self.compare.open {
+                    self.compare.zoom_by = Some(Some(by));
                 } else {
                     self.zoom_by = Some(by);
                 }
@@ -895,6 +913,7 @@ impl App {
                 }
                 // Used on the thermal image: its tab shows.
                 self.toggle_report(Some(false));
+                self.show_compare(false);
                 self.set_tool(tool);
                 Ok(String::new())
             }
@@ -935,6 +954,7 @@ impl App {
                 };
                 if on {
                     self.toggle_report(Some(false));
+                    self.show_compare(false);
                     self.set_tool(tools::Tool::Wand);
                 } else if is {
                     self.set_tool(tools::Tool::Select);
@@ -985,6 +1005,11 @@ impl App {
             "ui.report" => {
                 let on = on(self.report_page.open)?;
                 self.toggle_report(Some(on));
+                Ok(String::new())
+            }
+            "ui.compare" => {
+                let on = on(self.compare.open)?;
+                self.show_compare(on);
                 Ok(String::new())
             }
             "ui.stitch" => {
@@ -1831,6 +1856,7 @@ impl App {
     /// Screen state that belonged to the previous file is dropped when another one opens.
     fn follow_session(&mut self) {
         self.follow_formulas();
+        self.follow_comparison();
         // A name being typed for an alarm follows it to its place now, by the name it had; gone with it, it goes.
         if let Some((i, of, _)) = &mut self.alarm_edit {
             let of = of.to_lowercase();
@@ -1984,6 +2010,7 @@ impl App {
         let count = self.session.doc().map_or(0, |d| d.measurements.len());
         self.selected = self.selected.filter(|&i| i < count);
         self.ensure_picture(&ctx);
+        self.ensure_compared_picture(&ctx);
         // Found once a frame (it compares the whole analysis, which may be large).
         self.unsaved_shown = self.session.unsaved();
         self.top(root);
@@ -2035,9 +2062,15 @@ impl App {
                 .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin { left: 6, right: 8, top: 4, bottom: 0 }))
                 .show(root, |ui| self.view_tabs(ui));
         }
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(t.canvas))
-            .show(root, |ui| if self.report_page.open && self.session.doc().is_some() { self.report_tab(ui) } else { self.canvas(ui) });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas)).show(root, |ui| {
+            if self.report_page.open && self.session.doc().is_some() {
+                self.report_tab(ui);
+            } else if self.compare.open && self.session.compared().is_some() {
+                self.compare_tab(ui);
+            } else {
+                self.canvas(ui);
+            }
+        });
         self.report_sketch_end(&ctx);
         // egui drops focus when Esc is pressed before the next frame's input handling sees it; remember whether a
         // field or popup had the keyboard, so that Esc only leaves the field and does not also stop a search.
@@ -2050,11 +2083,15 @@ impl App {
         let t = theme::tokens(ui.ctx());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
-            let (r, closed) = crate::widgets::closable_tab(ui, "Thermal image", !self.report_page.open, t.canvas, "Close the file");
+            let thermal = !self.report_page.open && !self.compare.open;
+            let (r, closed) = crate::widgets::closable_tab(ui, "Thermal image", thermal, t.canvas, "Close the file");
             if closed {
                 self.run("file.close", &Value::Null);
-            } else if r.on_hover_text("The thermogram").clicked() && self.report_page.open {
-                self.run_ui("ui.report", &json!({ "on": false }));
+            } else if r.on_hover_text("The thermogram").clicked() && !thermal {
+                if self.report_page.open {
+                    self.run_ui("ui.report", &json!({ "on": false }));
+                }
+                self.show_compare(false);
             }
             if self.report_page.tab {
                 let (r, closed) = crate::widgets::closable_tab(ui, "Report", self.report_page.open, t.canvas, "Close the report");
@@ -2062,6 +2099,14 @@ impl App {
                     self.run_ui("ui.closeReport", &Value::Null);
                 } else if r.clicked() && !self.report_page.open {
                     self.run_ui("ui.report", &json!({ "on": true }));
+                }
+            }
+            if self.session.compared().is_some() {
+                let (r, closed) = crate::widgets::closable_tab(ui, "Compare", self.compare.open, t.canvas, "Close the comparison");
+                if closed {
+                    self.run("compare.close", &Value::Null);
+                } else if r.on_hover_text("The file shown beside the file compared").clicked() && !self.compare.open {
+                    self.run_ui("ui.compare", &json!({ "on": true }));
                 }
             }
         });
@@ -2165,7 +2210,7 @@ impl App {
         // (Asked to save the analysis before leaving a file, the question has the keys too.)
         let window_open = self.show_shortcuts || self.show_about || self.export_choice.is_some() || self.leave.is_some();
         // The tools' keys act on the thermal image (not under the Report tab).
-        let free = !self.keyboard_busy && !window_open && !self.report_page.open && self.session.doc().is_some();
+        let free = !self.keyboard_busy && !window_open && !self.report_page.open && !self.compare.open && self.session.doc().is_some();
         // A tool's letter works on the Report tab too: it shows the thermal image, to use the tool on.
         // (Not while a block is moved on the page or drawn on it.)
         let letters = !self.keyboard_busy && !window_open && self.session.doc().is_some() && !self.report_pointer_busy();
@@ -2353,7 +2398,10 @@ impl App {
                     if self.session.doc().is_some() {
                         ui.separator();
                         let ppp = ui.ctx().pixels_per_point();
-                        if self.report_page.open {
+                        if self.compare.open {
+                            ui.label(muted(format!("{:.0} %", self.compare.shown_scale * ppp * 100.0)))
+                                .on_hover_text("Zoom: screen pixels per pixel of the image shown");
+                        } else if self.report_page.open {
                             // The page against the paper's own size (96 points an inch).
                             ui.label(muted(format!("{:.0} %", self.report_page.shown_scale / (96.0 / 25.4) * 100.0)))
                                 .on_hover_text("Zoom: the page against the paper's own size");

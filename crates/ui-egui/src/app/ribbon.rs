@@ -74,6 +74,7 @@ impl App {
             "file.close" if self.show_shortcuts || self.show_about || self.export_choice.is_some() => Some("Close the window over it first"),
             "ui.quit" if self.browser => Some("In a browser, close the tab to leave planck"),
             "ui.zoomIn" | "ui.zoomOut" | "ui.zoom100" | "ui.report" => file,
+            "ui.compare" => file.or_else(|| self.session.compared().is_none().then_some("Compare a file first: View › Compare…")),
             "ui.rename" => file.or_else(|| self.session.disabled_reason("measure.remove")).or_else(|| self.selected.is_none().then_some(SELECT)),
             "ui.parameters" | "ui.uncertainties" => self.session.disabled_reason("params.set"),
             "ui.uncertainty" => {
@@ -832,6 +833,19 @@ map…",
             if this.toggle(ui, Size::Big, "ui.report", Icon::Report, "Report", this.report_page.open) {
                 this.run_ui("ui.report", &Value::Null);
             }
+        });
+        self.group(ui, "Compare", |this, ui| {
+            // A menu: the folder's other files, another file, and closing the comparison.
+            this.record("compare.open");
+            let look = Look {
+                icon: Icon::Compare,
+                label: "Compare…",
+                hint: Self::hint("compare.open", "Compare…"),
+                disabled: this.reason("compare.open"),
+                selected: this.compare.open,
+            };
+            let r = widgets::big(ui, look);
+            egui::Popup::menu(&r).show(|ui| this.compare_menu(ui));
         });
         self.group(ui, "Inspector cards", |this, ui| {
             this.record("ui.card");

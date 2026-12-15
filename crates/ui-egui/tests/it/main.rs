@@ -6023,3 +6023,125 @@ fn the_wheel_over_the_report_zooms_its_page_about_the_pointer() {
     let moved = h.state().session().report_layout().unwrap().blocks[0].at;
     assert!(((moved[0] - x) - 20.0 / k).abs() < 1.0 && ((moved[1] - y) - 15.0 / k).abs() < 1.0, "{moved:?} from {x}, {y}");
 }
+
+#[test]
+fn a_file_compared_shows_beside_the_file_shown_and_moves_with_it() {
+    let dir = temp_dir("compare-tab");
+    for (name, base) in [("a.tif", 10.0), ("b.tif", 40.0)] {
+        let celsius = (0..80 * 60).map(|i| base + (i % 80) as f32 / 4.0).collect();
+        planck_thermogram::plain::write_tiff(
+            &planck_thermogram::Thermogram::new(80, 60, celsius, planck_thermogram::SourceFormat::Tiff).unwrap(),
+            &dir.join(name),
+        )
+        .unwrap();
+    }
+    let mut h = harness(Start { file: Some(dir.join("a.tif")), ..Start::default() });
+    settle(&mut h);
+    // No comparison yet: no tab, and showing it is refused with the way to get one.
+    assert!(h.query_by_role_and_label(Role::Tab, "Compare").is_none());
+    let why = h.state_mut().command("ui.compare", &json!({ "on": true })).unwrap_err();
+    assert!(why.contains("View › Compare"), "{why}");
+    // View › Compare… lists the folder's other file (not the file shown); choosing it shows the Compare tab.
+    h.state_mut().command("ui.strip", &json!({ "on": false })).unwrap();
+    h.get_by_role_and_label(Role::Tab, "View").click();
+    h.run_steps(2);
+    let named = |h: &Harness<'_, App>, name: &str| h.query_all_by_label(name).count();
+    let (a, b) = (named(&h, "a.tif"), named(&h, "b.tif"));
+    h.get_by_role_and_label(Role::Button, "Compare…").click();
+    h.run_steps(2);
+    assert_eq!(named(&h, "a.tif"), a, "not the file shown");
+    assert_eq!(named(&h, "b.tif"), b + 1);
+    h.query_all_by_label("b.tif").last().unwrap().click();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::Tab, "Compare").is_some());
+    assert_eq!(h.state().compare_view(), (true, 1.0, egui::vec2(0.5, 0.5)));
+    assert_eq!(h.state().session().compared_path().unwrap().file_name().unwrap(), "b.tif");
+    // The range covers both files (10..29.75 and 40..59.75 °C).
+    assert_eq!(h.state().session().view().range, (10.0, 59.75));
+    // The wheel over either side zooms both, about the pointer.
+    // Over the left picture's upper left part.
+    let at = h.get_by_role_and_label(Role::Tab, "Thermal image").rect().left_bottom() + egui::vec2(60.0, 80.0);
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 400.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(40);
+    let (_, zoom, center) = h.state().compare_view();
+    assert!(zoom > 1.5, "{zoom}");
+    assert!(center.x < 0.5 && center.y < 0.5, "toward the pointer, up and left: {center:?}");
+    // The ribbon's Fit while the tab shows: both fitted again (not the thermal image's zoom).
+    h.state_mut().command("ui.fit", &serde_json::Value::Null).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().compare_view(), (true, 1.0, egui::vec2(0.5, 0.5)));
+    // A measuring tool chosen: the thermal image shows, to use it on; the comparison stays.
+    h.state_mut().command("ui.tool", &json!({ "tool": "spot" })).unwrap();
+    h.run_steps(2);
+    assert!(!h.state().compare_view().0);
+    assert!(h.query_by_role_and_label(Role::Tab, "Compare").is_some());
+    h.get_by_role_and_label(Role::Tab, "Compare").click();
+    h.run_steps(2);
+    assert!(h.state().compare_view().0);
+    // The report shown hides it, and the other way round.
+    h.state_mut().command("ui.report", &json!({ "on": true })).unwrap();
+    h.run_steps(2);
+    assert!(!h.state().compare_view().0);
+    h.state_mut().command("ui.compare", &json!({ "on": true })).unwrap();
+    h.run_steps(2);
+    assert!(h.state().compare_view().0);
+    assert!(h.query_by_label("Report page").is_none());
+    // Closed: the tab goes, the thermal image shows, the range is the file shown's again.
+    h.state_mut().command("compare.close", &serde_json::Value::Null).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Tab, "Compare").is_none());
+    assert!(!h.state().compare_view().0);
+    assert_eq!(h.state().session().view().range, (10.0, 29.75));
+    // A thumbnail's menu compares its file too.
+    h.state_mut().command("ui.strip", &json!({ "on": true })).unwrap();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "b.tif").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Compare with the shown file").click();
+    h.run_steps(4);
+    assert!(h.state().compare_view().0);
+    assert_eq!(h.state().session().compared_path().unwrap().file_name().unwrap(), "b.tif");
+}
+
+#[test]
+fn in_a_browser_a_file_picked_to_compare_is_dropped_when_the_comparison_changed_meanwhile() {
+    let tif = |base: f32| {
+        let celsius = (0..16 * 12).map(|i| base + (i % 16) as f32).collect();
+        planck_thermogram::plain::tiff_bytes(&planck_thermogram::Thermogram::new(16, 12, celsius, planck_thermogram::SourceFormat::Tiff).unwrap())
+            .unwrap()
+    };
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.state_mut().open_files(vec![("a.tif".to_owned(), tif(0.0)), ("b.tif".to_owned(), tif(10.0)), ("c.tif".to_owned(), tif(20.0))]);
+    settle(&mut h);
+    // Other file… asks the page for its picker.
+    h.get_by_role_and_label(Role::Tab, "View").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Compare…").click();
+    h.run_steps(2);
+    h.get_by_label("Other file…").click();
+    h.run_steps(2);
+    assert!(h.state_mut().take_compare_request());
+    // Meanwhile another comparison is chosen: the pick read afterwards doesn't replace it.
+    h.state_mut().command("compare.open", &json!({ "index": 2 })).unwrap();
+    h.run_steps(2);
+    h.state_mut().compare_picked("d.tif", tif(30.0));
+    h.run_steps(2);
+    assert_eq!(h.state().session().compared_path().unwrap().file_name().unwrap(), "c.tif");
+    assert!(h.state().session().status.contains("pick it again"), "{}", h.state().session().status);
+    // Asked for and picked with nothing changed in between: compared.
+    h.get_by_role_and_label(Role::Button, "Compare…").click();
+    h.run_steps(2);
+    h.get_by_label("Other file…").click();
+    h.run_steps(2);
+    assert!(h.state_mut().take_compare_request());
+    h.state_mut().compare_picked("d.tif", tif(30.0));
+    h.run_steps(2);
+    assert_eq!(h.state().session().compared_path().unwrap().file_name().unwrap(), "d.tif");
+}

@@ -368,6 +368,7 @@ impl App {
         }
         self.report_page.text = None;
         if self.report_page.open {
+            self.compare.open = false;
             self.cancel_drawing();
             if !self.inspector {
                 self.run_ui("ui.inspector", &json!({ "on": true }));

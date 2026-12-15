@@ -241,9 +241,10 @@ individual thermograms.
 
 ### Comparative image analysis
 
-- [ ] Synchronised side-by-side comparison
-- [ ] Synchronised zooming and panning
-- [ ] Common temperature scaling across images
+- [x] Synchronised side-by-side comparison: the Compare tab, the file shown beside another, the pointer marked and
+  read on both (`docs/compare.md`)
+- [x] Synchronised zooming and panning (places matched by their fraction of each image until registration)
+- [x] Common temperature scaling across images: one range over both while it follows the images
 - [ ] Before and after comparison
 - [ ] Thermal image registration
 - [ ] Pixel-wise temperature difference maps
