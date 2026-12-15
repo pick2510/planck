@@ -125,6 +125,12 @@ impl Side {
     }
 }
 
+/// The zoom `factor` times `zoom`, within the steps' range; one already beyond it (1:1 of a tiny image) only moves
+/// back toward it, never jumps.
+fn stepped(zoom: f32, factor: f32) -> f32 {
+    (zoom * factor).clamp(MIN_ZOOM.min(zoom), MAX_ZOOM.max(zoom))
+}
+
 /// A picture's size, thermal map and thermal image size.
 fn shape(c: &Composite, t: &planck_thermogram::Thermogram) -> (Vec2, Option<ThermalMap>, Vec2) {
     #[allow(clippy::cast_precision_loss)] // image sizes
@@ -313,7 +319,7 @@ impl App {
         if let Some(by) = self.compare.zoom_by.take() {
             match by {
                 None => (self.compare.zoom, self.compare.center) = (1.0, vec2(0.5, 0.5)),
-                Some(ZoomBy::Factor(f)) => self.compare.zoom = (self.compare.zoom * f).clamp(MIN_ZOOM, MAX_ZOOM),
+                Some(ZoomBy::Factor(f)) => self.compare.zoom = stepped(self.compare.zoom, f),
                 // The file shown's picture pixel for pixel on the screen.
                 Some(ZoomBy::Actual) => {
                     let fitted = place(1.0, self.compare.center)[0].scale;
@@ -335,7 +341,7 @@ impl App {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let factor = (scroll * 0.002).exp() * pinch;
             if (factor - 1.0).abs() > 1e-4 {
-                let new = (self.compare.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+                let new = stepped(self.compare.zoom, factor);
                 let at = side.fraction(p);
                 let per = side.per_fraction() * (new / self.compare.zoom);
                 self.compare.center = at - (p - side.room.center()) / per;

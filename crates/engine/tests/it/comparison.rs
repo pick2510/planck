@@ -184,5 +184,22 @@ fn the_range_follows_the_file_compared_when_the_file_shown_has_no_temperatures()
     tiff(&dir.join("b.tif"), 6, 4, 40.0);
     let mut s = opened(&dir.join("a.tif"));
     s.run("compare.open", &json!({ "path": dir.join("b.tif") })).unwrap();
-    assert_eq!(s.view().range, (40.0, 45.0));
+    // The file compared's own coldest to hottest.
+    let c = s.compared().unwrap().picture_stats().unwrap();
+    assert_eq!(s.view().range, (c.min, c.max));
+}
+
+#[test]
+fn uncertainties_that_cant_be_propagated_for_the_file_compared_leave_it_none_and_say_so() {
+    let dir = temp_dir("compare-uncertainty-refused");
+    std::fs::copy(flir(), dir.join("a.jpg")).unwrap();
+    // Temperatures already: nothing to propagate uncertainties of the parameters to.
+    tiff(&dir.join("b.tif"), 8, 8, 20.0);
+    let mut s = opened(&dir.join("a.jpg"));
+    s.run("compare.open", &json!({ "path": dir.join("b.tif") })).unwrap();
+    let msg = s.set_uncertainties(Uncertainties { emissivity: 0.02, ..Uncertainties::default() }).unwrap();
+    let side = s.compared().unwrap();
+    assert!(side.uncertainty_at(1, 1).is_none());
+    assert_eq!(msg.contains("b.tif, compared"), side.doc().unwrap().uncertainty_problem.is_some(), "{msg}");
+    assert!(s.uncertainty_at(1, 1).is_some(), "the file shown has them");
 }

@@ -1590,6 +1590,12 @@ impl Session {
             if acting.len() < given.len() {
                 msg += " (the others change nothing in this file)";
             }
+            // The file compared, when they can't be propagated for it.
+            if let Some((name, problem)) =
+                self.compared().and_then(Session::doc).and_then(|d| Some((file_name(&d.path), d.uncertainty_problem.clone()?)))
+            {
+                msg += &format!("; none for {name}, compared: {problem}");
+            }
             msg
         })
     }
