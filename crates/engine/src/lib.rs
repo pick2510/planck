@@ -761,10 +761,11 @@ impl Session {
     /// The range that follows the image: its coldest to its hottest temperature (with a file compared, over both,
     /// so a colour is the same temperature on either side). Half a degree each way when they are equal.
     fn fitted_range(&self) -> Option<(f32, f32)> {
-        let s = self.picture_stats()?;
-        let (lo, hi) = match self.compared().and_then(Session::picture_stats) {
-            Some(c) => (s.min.min(c.min), s.max.max(c.max)),
-            None => (s.min, s.max),
+        // Either side's alone when the other has no temperatures.
+        let (lo, hi) = match (self.picture_stats(), self.compared().and_then(Session::picture_stats)) {
+            (Some(s), Some(c)) => (s.min.min(c.min), s.max.max(c.max)),
+            (Some(s), None) | (None, Some(s)) => (s.min, s.max),
+            (None, None) => return None,
         };
         Some(if hi > lo { (lo, hi) } else { (lo - 0.5, hi + 0.5) })
     }
@@ -1566,9 +1567,11 @@ impl Session {
             None => None,
         };
         self.uncertainties = u;
-        // The file compared reads with them too (refused there, it keeps its own: its readings say so).
+        // The file compared reads with them too; where they can't be propagated for it, it has none (and the
+        // reason), as when it opens with them.
         if let Some(side) = self.compared.as_deref_mut() {
-            let _ = side.set_uncertainties(u);
+            side.uncertainties = u;
+            side.repropagate();
         }
         if let Some(doc) = self.doc.as_mut() {
             (doc.propagation, doc.uncertainty_problem) = (propagation, None);

@@ -6109,3 +6109,39 @@ fn a_file_compared_shows_beside_the_file_shown_and_moves_with_it() {
     assert!(h.state().compare_view().0);
     assert_eq!(h.state().session().compared_path().unwrap().file_name().unwrap(), "b.tif");
 }
+
+#[test]
+fn in_a_browser_a_file_picked_to_compare_is_dropped_when_the_comparison_changed_meanwhile() {
+    let tif = |base: f32| {
+        let celsius = (0..16 * 12).map(|i| base + (i % 16) as f32).collect();
+        planck_thermogram::plain::tiff_bytes(&planck_thermogram::Thermogram::new(16, 12, celsius, planck_thermogram::SourceFormat::Tiff).unwrap())
+            .unwrap()
+    };
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.state_mut().open_files(vec![("a.tif".to_owned(), tif(0.0)), ("b.tif".to_owned(), tif(10.0)), ("c.tif".to_owned(), tif(20.0))]);
+    settle(&mut h);
+    // Other file… asks the page for its picker.
+    h.get_by_role_and_label(Role::Tab, "View").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Compare…").click();
+    h.run_steps(2);
+    h.get_by_label("Other file…").click();
+    h.run_steps(2);
+    assert!(h.state_mut().take_compare_request());
+    // Meanwhile another comparison is chosen: the pick read afterwards doesn't replace it.
+    h.state_mut().command("compare.open", &json!({ "index": 2 })).unwrap();
+    h.run_steps(2);
+    h.state_mut().compare_picked("d.tif", tif(30.0));
+    h.run_steps(2);
+    assert_eq!(h.state().session().compared_path().unwrap().file_name().unwrap(), "c.tif");
+    assert!(h.state().session().status.contains("pick it again"), "{}", h.state().session().status);
+    // Asked for and picked with nothing changed in between: compared.
+    h.get_by_role_and_label(Role::Button, "Compare…").click();
+    h.run_steps(2);
+    h.get_by_label("Other file…").click();
+    h.run_steps(2);
+    assert!(h.state_mut().take_compare_request());
+    h.state_mut().compare_picked("d.tif", tif(30.0));
+    h.run_steps(2);
+    assert_eq!(h.state().session().compared_path().unwrap().file_name().unwrap(), "d.tif");
+}

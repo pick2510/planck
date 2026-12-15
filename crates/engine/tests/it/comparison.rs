@@ -148,3 +148,41 @@ fn the_tab_shows_both_thermal_images_whatever_the_file_shown_shows() {
     let (l, r) = s.compared_pictures().unwrap();
     assert_eq!(l.rgba, r.rgba);
 }
+
+#[test]
+fn a_file_given_compared_by_its_place_takes_its_sidecar_and_says_what_became_of_it() {
+    let dir = temp_dir("compare-sidecar");
+    tiff(&dir.join("b.tif"), 12, 6, 20.0);
+    let mut b = opened(&dir.join("b.tif"));
+    b.run("measure.add", &json!({ "items": [{ "shape": "1,1", "name": "Mine" }] })).unwrap();
+    b.run("analysis.save", &Value::Null).unwrap();
+    let sidecar = std::fs::read(dir.join("b.tif.planck.json")).unwrap();
+    // Given together, as a browser gives them: its sidecar by its name.
+    let mut s = Session::default();
+    s.open_files(vec![
+        ("a.tif".to_owned(), tiff_bytes(12, 6, 0.0)),
+        ("b.tif".to_owned(), tiff_bytes(12, 6, 20.0)),
+        ("b.tif.planck.json".to_owned(), sidecar),
+    ])
+    .unwrap();
+    s.run("compare.open", &json!({ "index": 1 })).unwrap();
+    assert_eq!(labels(s.compared().unwrap()), ["Mine"]);
+    // A sidecar that doesn't apply (another image's): compared without it, and said.
+    std::fs::write(dir.join("c.tif.planck.json"), std::fs::read(dir.join("b.tif.planck.json")).unwrap()).unwrap();
+    tiff(&dir.join("c.tif"), 7, 7, 30.0);
+    tiff(&dir.join("a.tif"), 12, 6, 0.0);
+    let mut s = opened(&dir.join("a.tif"));
+    let msg = s.run("compare.open", &json!({ "path": dir.join("c.tif") })).unwrap();
+    assert!(msg.starts_with("Comparing with c.tif") && msg.len() > "Comparing with c.tif".len(), "{msg}");
+    assert!(labels(s.compared().unwrap()).is_empty());
+}
+
+#[test]
+fn the_range_follows_the_file_compared_when_the_file_shown_has_no_temperatures() {
+    let dir = temp_dir("compare-nan");
+    plain::write_tiff(&Thermogram::new(6, 4, vec![f32::NAN; 24], SourceFormat::Tiff).unwrap(), &dir.join("a.tif")).unwrap();
+    tiff(&dir.join("b.tif"), 6, 4, 40.0);
+    let mut s = opened(&dir.join("a.tif"));
+    s.run("compare.open", &json!({ "path": dir.join("b.tif") })).unwrap();
+    assert_eq!(s.view().range, (40.0, 45.0));
+}

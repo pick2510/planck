@@ -28,8 +28,10 @@ impl Session {
         }
         let t = self.files.open(&path).map_err(|e| format!("{}: {e}", file_name(&path)))?;
         let mut side = self.side_session();
-        side.show_read(&path, t, self.files.clone(), false);
-        self.install_compared(side)
+        // Named as above (a browser's files as given, so their sidecars are found by those names).
+        side.files = self.files.clone();
+        let opened = side.install(path.clone(), t, vec![path]);
+        self.install_compared(side, &opened)
     }
 
     /// Opens the folder's file at `index` (as the strip counts) beside the file shown (`compare.open` with an
@@ -43,13 +45,13 @@ impl Session {
     pub fn compare_with_bytes(&mut self, name: &str, bytes: Vec<u8>) -> Result<String, String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         let mut side = self.side_session();
-        side.open_files(vec![(name.to_owned(), bytes)])?;
+        let opened = side.open_files(vec![(name.to_owned(), bytes)])?;
         let Some(other) = side.doc.as_ref() else { return Err(format!("{name}: not a thermogram planck opens")) };
         // The same name and the same image: the file shown again (bytes have no metadata to tell them apart by).
         if other.path.file_name() == doc.path.file_name() && other.fingerprint == doc.fingerprint {
             return Err(format!("{name} is the file shown: pick another to compare it with"));
         }
-        self.install_compared(side)
+        self.install_compared(side, &opened)
     }
 
     /// Closes the file compared (`compare.close`); the range covers the file shown alone again.
@@ -164,7 +166,9 @@ impl Session {
         side
     }
 
-    fn install_compared(&mut self, mut side: Session) -> Result<String, String> {
+    /// Puts `side` beside the file shown; `opened` is what opening it said (its sidecar applied or not, and why),
+    /// kept in the result after its first part.
+    fn install_compared(&mut self, mut side: Session, opened: &str) -> Result<String, String> {
         let name = side.doc.as_ref().map(|d| file_name(&d.path)).ok_or("nothing to compare")?;
         // Its own sidecar may have set a range of its own: the shown file's governs.
         side.view = self.compared_view();
@@ -179,7 +183,8 @@ impl Session {
         if self.view.auto_range {
             self.fit_range();
         }
-        let none = self.compared().and_then(Session::picture_stats).is_none();
-        Ok(if none { format!("Comparing with {name}: no temperatures in this file") } else { format!("Comparing with {name}") })
+        // "Opened NAME" (with "no temperatures …", the sidecar's outcome) said as a comparison.
+        let rest = opened.strip_prefix(&format!("Opened {name}")).unwrap_or("");
+        Ok(format!("Comparing with {name}{rest}"))
     }
 }

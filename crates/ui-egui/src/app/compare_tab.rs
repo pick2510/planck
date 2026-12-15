@@ -40,7 +40,8 @@ pub(super) struct CompareTab {
     pub shown_scale: f32,
     /// A file asked for in a browser's picker, for the file shown then ([`App::compare_picked`]).
     pub requested: bool,
-    pub requested_for: Option<u64>,
+    /// The file shown and the comparison when it was asked for: either changed since, the pick is dropped.
+    pub requested_for: Option<(u64, u64)>,
 }
 
 impl Default for CompareTab {
@@ -246,7 +247,7 @@ impl App {
     fn compare_dialog(&mut self) {
         if self.browser {
             self.compare.requested = true;
-            self.compare.requested_for = Some(self.session.generation());
+            self.compare.requested_for = Some((self.session.generation(), self.session.compared_generation()));
         } else {
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -270,9 +271,9 @@ impl App {
 
     /// In a browser: compares the thermogram the page's picker read with the file shown.
     pub fn compare_picked(&mut self, name: &str, bytes: Vec<u8>) {
-        // Asked for another file shown: not for this one.
-        if self.compare.requested_for.take() != Some(self.session.generation()) {
-            self.session.status = format!("error: {name} was picked before another file opened; pick it again");
+        // Asked for another file shown, or before another comparison was chosen or closed: not for this one.
+        if self.compare.requested_for.take() != Some((self.session.generation(), self.session.compared_generation())) {
+            self.session.status = format!("error: {name} was picked before another file or comparison was chosen; pick it again");
             return;
         }
         self.session.status = match self.session.compare_with_bytes(name, bytes) {
@@ -318,7 +319,11 @@ impl App {
                     let fitted = place(1.0, self.compare.center)[0].scale;
                     let detail = left.1.map_or(1.0, |m| m.scale.max(1.0));
                     let ppp = ui.ctx().pixels_per_point();
-                    self.compare.zoom = (1.0 / (fitted * ppp * detail)).clamp(MIN_ZOOM, MAX_ZOOM);
+                    // Not held to the steps' range: 1:1 is 1:1 (only kept finite and above nothing).
+                    let actual = 1.0 / (fitted * ppp * detail);
+                    if actual.is_finite() && actual > 0.0 {
+                        self.compare.zoom = actual;
+                    }
                 }
             }
         }
@@ -368,7 +373,17 @@ impl App {
             }
             // The caption: the file, and the temperature under the pointer (here or on the other side).
             let name = planck_engine::file_name(&d.path);
-            let reading = pointed.and_then(|f| side.pixel(f)).map(|(x, y)| format!("{} at {x}, {y}", unit.format(s.temperature_at(x, y))));
+            // With uncertainties: the temperature ± its uncertainty, as on the thermal image.
+            let reading = pointed.and_then(|f| side.pixel(f)).map(|(x, y)| {
+                let c = s.temperature_at(x, y);
+                let temperature = unit.format(c);
+                let value = match (c.and_then(|_| s.uncertainty_at(x, y)), d.propagation.is_some() && c.is_some()) {
+                    (Some(b), _) => format!("{temperature} {}", super::plus_minus(b.combined_k, unit)),
+                    (None, true) => format!("{temperature} ± unknown"),
+                    (None, false) => temperature,
+                };
+                format!("{value} at {x}, {y}")
+            });
             let band = half.with_max_y(half.min.y + CAPTION);
             painter.text(band.left_center() + vec2(MARGIN, 0.0), Align2::LEFT_CENTER, &name, FontId::proportional(13.0), t.text);
             if let Some(r) = reading {
