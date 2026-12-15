@@ -33,6 +33,7 @@ pub mod palette;
 pub mod plain;
 pub mod radiometry;
 pub mod region;
+pub mod register;
 pub mod sensors;
 pub mod size;
 pub mod stitch;

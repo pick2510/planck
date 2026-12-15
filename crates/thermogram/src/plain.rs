@@ -33,6 +33,9 @@ pub const HUMIDITY_DESCRIPTION: &str =
 /// The ImageDescription of planck's temperature factor map.
 pub const FRSI_DESCRIPTION: &str =
     "planck fRsi map: each surface's temperature factor (0 at the outside air's temperature, 1 at the inside's), not temperatures";
+/// The ImageDescription of planck's temperature difference map.
+pub const DIFFERENCE_DESCRIPTION: &str =
+    "planck temperature difference map: the second image's temperature less the first's at each pixel of the first, in kelvin, not temperatures";
 
 /// One of planck's maps of a quantity other than temperature, as a TIFF of 32-bit floats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,10 +46,12 @@ pub enum Map {
     SurfaceHumidity,
     /// Each pixel's temperature factor fRsi, a ratio.
     Frsi,
+    /// One image's temperature less another's, kelvin.
+    Difference,
 }
 
 impl Map {
-    pub const ALL: [Map; 3] = [Map::Uncertainty, Map::SurfaceHumidity, Map::Frsi];
+    pub const ALL: [Map; 4] = [Map::Uncertainty, Map::SurfaceHumidity, Map::Frsi, Map::Difference];
 
     /// The ImageDescription marking it.
     pub fn description(self) -> &'static str {
@@ -54,6 +59,7 @@ impl Map {
             Map::Uncertainty => UNCERTAINTY_DESCRIPTION,
             Map::SurfaceHumidity => HUMIDITY_DESCRIPTION,
             Map::Frsi => FRSI_DESCRIPTION,
+            Map::Difference => DIFFERENCE_DESCRIPTION,
         }
     }
 
@@ -63,6 +69,7 @@ impl Map {
             Map::Uncertainty => "planck's uncertainty map (standard uncertainties in kelvin)",
             Map::SurfaceHumidity => "planck's surface humidity map (relative humidities in per cent)",
             Map::Frsi => "planck's fRsi map (temperature factors)",
+            Map::Difference => "planck's temperature difference map (kelvin)",
         }
     }
 }

@@ -485,6 +485,14 @@ pub struct Session {
     compared_generation: u64,
     /// The Compare tab's two pictures, and what they were composed from.
     compared_pictures: Option<(comparison::PicturesKey, Composite, Composite)>,
+    /// How the file compared lies over the file shown, for the pair it was found or given for.
+    registered: Option<((u64, u64), comparison::Registered)>,
+    /// The file compared less the file shown, and what it was worked out from.
+    difference: std::cell::RefCell<Option<(comparison::DifferenceKey, Arc<planck_thermogram::register::Difference>)>>,
+    /// The Compare tab shows the difference in place of the file compared.
+    show_difference: bool,
+    /// The difference's colour span as last composed (kelvin either way).
+    difference_span: Option<f32>,
     /// Which opening the last panorama stitched opened as ([`Session::stitch_opened`]).
     stitch_opened: Option<u64>,
     /// How many stitchings have begun ([`Session::stitches_begun`]).
@@ -550,6 +558,10 @@ impl Session {
             compared: None,
             compared_generation: 0,
             compared_pictures: None,
+            registered: None,
+            difference: std::cell::RefCell::default(),
+            show_difference: false,
+            difference_span: None,
             stitch_opened: None,
             stitches_begun: 0,
             stitch_worker: None,

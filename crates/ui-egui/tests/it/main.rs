@@ -6145,3 +6145,52 @@ fn in_a_browser_a_file_picked_to_compare_is_dropped_when_the_comparison_changed_
     h.run_steps(2);
     assert_eq!(h.state().session().compared_path().unwrap().file_name().unwrap(), "d.tif");
 }
+
+#[test]
+fn a_file_compared_is_registered_and_its_difference_shown_from_the_ribbon() {
+    // A scene of sharp patches, the second moved 5 px right and 1.5 K warmer.
+    let scene = |shift: f32, warmer: f32| {
+        let (w, h) = (96usize, 72usize);
+        #[allow(clippy::cast_precision_loss)]
+        let celsius = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32 + 0.5 - shift, (i / w) as f32 + 0.5);
+                let mut c = 15.0 + 0.02 * x + warmer;
+                for (cx, cy, r, d) in [(25.0, 20.0, 9.0, 8.0), (65.0, 30.0, 7.0, -6.0), (45.0, 55.0, 11.0, 5.0)] {
+                    if (x - cx).hypot(y - cy) < r {
+                        c += d;
+                    }
+                }
+                c
+            })
+            .collect();
+        planck_thermogram::plain::tiff_bytes(&planck_thermogram::Thermogram::new(w, h, celsius, planck_thermogram::SourceFormat::Tiff).unwrap())
+            .unwrap()
+    };
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.state_mut().open_files(vec![("a.tif".to_owned(), scene(0.0, 0.0)), ("b.tif".to_owned(), scene(5.0, 1.5))]);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "View").click();
+    h.run_steps(2);
+    h.state_mut().command("compare.open", &json!({ "index": 1 })).unwrap();
+    h.run_steps(4);
+    h.get_by_label("Register").click();
+    h.run_steps(4);
+    let r = h.state().session().registration().copied().unwrap();
+    assert!((r.transform.dx - 5.0).abs() < 0.75, "{r:?}");
+    h.get_by_label("Difference").click();
+    h.run_steps(4);
+    assert!(h.state().session().showing_difference());
+    assert!(h.state().compare_view().0, "the Compare tab shows it");
+    let d = h.state().session().compared_difference().unwrap().stats.unwrap();
+    assert!((d.median - 1.5).abs() < 0.05, "{d:?}");
+    // Its colours' span is drawn under it; none from the Adjust menu goes back to the images as they are.
+    assert!(h.state().session().difference_span().is_some());
+    h.get_by_label("Adjust…").click();
+    h.run_steps(2);
+    h.get_by_label("None").click();
+    h.run_steps(2);
+    assert!(h.state().session().registration().is_none());
+    // Shown as they are again: the patches' edges disagree.
+    assert!(h.state().session().compared_difference().unwrap().stats.unwrap().sd > d.sd);
+}

@@ -708,6 +708,10 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
                     "name": m.display_label(),
                     "reading": readings.get(i).and_then(|r| r.0),
                 })).collect::<Vec<_>>(),
+                // How it lies over the file shown (compare.register or compare.registration; null: as it is), and
+                // it less the file shown there, kelvin.
+                "registration": s.registration(),
+                "difference": s.compared_difference().and_then(|d| d.stats),
             })
         }),
     }))

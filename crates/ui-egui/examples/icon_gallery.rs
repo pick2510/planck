@@ -118,6 +118,8 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::RibbonExpand, "Expand ribbon"),
             (Icon::Report, "Report"),
             (Icon::Compare, "Compare…"),
+            (Icon::Register, "Register"),
+            (Icon::DifferenceMap, "Difference map"),
         ],
     ),
     ("File menu", &[(Icon::Quit, "Quit")]),

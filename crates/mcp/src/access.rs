@@ -216,6 +216,7 @@ pub fn files(id: &str) -> Option<Files> {
         | "export.uncertainty"
         | "export.surfaceHumidity"
         | "export.frsi"
+        | "export.difference"
         | "export.measurements"
         | "measure.saveProfile"
         | "export.report"

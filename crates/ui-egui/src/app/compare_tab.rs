@@ -6,6 +6,8 @@
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use planck_thermogram::compose::{Composite, ThermalMap};
+use planck_thermogram::measure::{Measurement, Shape};
+use planck_thermogram::register::{Mapping, Transform};
 use serde_json::json;
 
 use super::{App, ZoomBy};
@@ -129,6 +131,27 @@ impl Side {
 /// back toward it, never jumps.
 fn stepped(zoom: f32, factor: f32) -> f32 {
     (zoom * factor).clamp(MIN_ZOOM.min(zoom), MAX_ZOOM.max(zoom))
+}
+
+/// A measurement of the file compared as drawn turned with it: its box or ellipse as the outline through its corners
+/// or round it (both pass through the registration as points; a box drawn by two corners would stay upright).
+fn turned(m: &Measurement) -> Measurement {
+    let outline = |points: Vec<(f32, f32)>| Shape::Polygon { points };
+    let shape = match m.shape {
+        Shape::Area { x, y, w, h } => outline(vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]),
+        Shape::Ellipse { x1, y1, x2, y2 } => {
+            let (cx, cy, rx, ry) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0, (x2 - x1) / 2.0, (y2 - y1) / 2.0);
+            #[allow(clippy::cast_precision_loss)]
+            outline((0..48).map(|i| (i as f32 / 48.0 * std::f32::consts::TAU).sin_cos()).map(|(s, c)| (cx + rx * c, cy + ry * s)).collect())
+        }
+        ref other => other.clone(),
+    };
+    Measurement { shape, ..m.clone() }
+}
+
+/// A temperature difference in the unit's degrees, signed: "+1.25 K".
+fn signed(kelvin: f32, unit: planck_thermogram::Unit) -> String {
+    format!("{:+.2} {}", unit.span_from_celsius(kelvin), super::span_symbol(unit))
 }
 
 /// A picture's size, thermal map and thermal image size.
@@ -289,6 +312,94 @@ impl App {
         self.follow_session();
     }
 
+    /// The pointer's place marked on a half, if it shows there.
+    fn pointer_mark(&self, clip: &egui::Painter, side: &Side, pointed: Option<Vec2>) {
+        let Some(f) = pointed else { return };
+        let c = side.rect.min + side.picture_at(f) * side.scale;
+        if side.room.contains(c) {
+            for (stroke, len) in [(Stroke::new(3.0, Color32::from_black_alpha(140)), 9.0), (Stroke::new(1.5, Color32::WHITE), 8.0)] {
+                clip.line_segment([c - vec2(len, 0.0), c + vec2(len, 0.0)], stroke);
+                clip.line_segment([c - vec2(0.0, len), c + vec2(0.0, len)], stroke);
+            }
+        }
+    }
+
+    /// Under the difference: its colours from colder to warmer, and what it reads over the pixels both measure.
+    fn difference_legend(
+        &self,
+        clip: &egui::Painter,
+        room: Rect,
+        stats: Option<planck_thermogram::register::DifferenceStats>,
+        unit: planck_thermogram::Unit,
+        t: &theme::Tokens,
+    ) {
+        let Some(span) = self.session.difference_span() else { return };
+        let bar = Rect::from_min_size(pos2(room.min.x + 8.0, room.max.y - 36.0), vec2((room.width() - 16.0).clamp(40.0, 300.0), 10.0));
+        // Room for the line read above the bar, and the labels under it.
+        let back = bar.expand2(vec2(8.0, 6.0)).with_min_y(bar.min.y - 20.0).with_max_y(room.max.y - 4.0);
+        clip.rect_filled(back, 4.0, t.panel.gamma_multiply(0.92));
+        let lut = planck_thermogram::register::difference_lut();
+        let mut mesh = egui::Mesh::default();
+        for (i, c) in lut.iter().enumerate().step_by(4) {
+            #[allow(clippy::cast_precision_loss)]
+            let (a, b) = (i as f32 / 256.0, (i + 4) as f32 / 256.0);
+            let r = Rect::from_min_max(pos2(bar.min.x + a * bar.width(), bar.min.y), pos2(bar.min.x + b * bar.width(), bar.max.y));
+            mesh.add_colored_rect(r, Color32::from_rgb(c[0], c[1], c[2]));
+        }
+        clip.add(egui::Shape::mesh(mesh));
+        let font = FontId::proportional(11.0);
+        let y = bar.max.y + 8.0;
+        clip.text(pos2(bar.min.x, y), Align2::LEFT_CENTER, signed(-span, unit), font.clone(), t.muted);
+        clip.text(pos2(bar.center().x, y), Align2::CENTER_CENTER, "0", font.clone(), t.muted);
+        clip.text(pos2(bar.max.x, y), Align2::RIGHT_CENTER, signed(span, unit), font.clone(), t.muted);
+        let line = match stats {
+            Some(d) => format!("median {}, 90 % within {} … {}", signed(d.median, unit), signed(d.p5, unit), signed(d.p95, unit)),
+            None => "the images don't overlap".to_owned(),
+        };
+        clip.text(pos2(bar.min.x, bar.min.y - 9.0), Align2::LEFT_CENTER, line, font, t.text);
+    }
+
+    /// The registration by hand: how the file compared lies over the file shown, found again, or none.
+    pub(super) fn registration_menu(&mut self, ui: &mut egui::Ui) {
+        let now = self.session.registration().copied();
+        let mut r = now.map_or_else(Transform::default, |r| r.transform);
+        let before = r;
+        let said = match now {
+            Some(n) => match n.found {
+                Some(f) => format!("Found: edges agree {:.2} ({:.2} as they were)", f.score, f.identity_score),
+                None => "Given by hand".to_owned(),
+            },
+            None => "None: the same place across".to_owned(),
+        };
+        ui.label(egui::RichText::new(said).color(theme::tokens(ui.ctx()).muted));
+        egui::Grid::new("registration").num_columns(2).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
+            ui.label("Right, px");
+            ui.add(egui::DragValue::new(&mut r.dx).speed(0.1).max_decimals(2));
+            ui.end_row();
+            ui.label("Down, px");
+            ui.add(egui::DragValue::new(&mut r.dy).speed(0.1).max_decimals(2));
+            ui.end_row();
+            ui.label("Turn, °");
+            ui.add(egui::DragValue::new(&mut r.angle_deg).speed(0.05).range(-180.0..=180.0).max_decimals(2));
+            ui.end_row();
+            ui.label("Scale");
+            ui.add(egui::DragValue::new(&mut r.scale).speed(0.001).range(0.1..=10.0).max_decimals(4));
+            ui.end_row();
+        });
+        ui.label(egui::RichText::new("In pixels of the file compared; turned clockwise").color(theme::tokens(ui.ctx()).muted).size(11.0));
+        if r != before {
+            self.run("compare.registration", &json!({ "dx": r.dx, "dy": r.dy, "angle": r.angle_deg, "scale": r.scale }));
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Find").clicked() {
+                self.run("compare.register", &serde_json::Value::Null);
+            }
+            if ui.add_enabled(now.is_some(), egui::Button::new("None")).clicked() {
+                self.run("compare.registration", &json!({}));
+            }
+        });
+    }
+
     /// The Compare tab: the file shown on the left, the file compared on the right.
     pub(super) fn compare_tab(&mut self, ui: &mut egui::Ui) {
         let t = theme::tokens(ui.ctx());
@@ -312,8 +423,17 @@ impl App {
             ui.ctx().request_repaint();
             return;
         };
+        // Registered, or the difference shown: the right half is laid out as the left, the file compared drawn over
+        // it through the registration (the difference is on the file shown's pixels already).
+        let difference = self.session.showing_difference();
+        let mapping: Option<Mapping> = self.session.compared_mapping().filter(|_| difference || self.session.registration().is_some());
         let place = |zoom: f32, center: Vec2| {
-            [Side::place(rooms[0], left.0, left.1, left.2, zoom, center), Side::place(rooms[1], right.0, right.1, right.2, zoom, center)]
+            let shown = Side::place(rooms[0], left.0, left.1, left.2, zoom, center);
+            let other = match mapping {
+                Some(_) => Side::place(rooms[1], left.0, left.1, left.2, zoom, center),
+                None => Side::place(rooms[1], right.0, right.1, right.2, zoom, center),
+            };
+            [shown, other]
         };
         // From the ribbon or the keys: about the middles.
         if let Some(by) = self.compare.zoom_by.take() {
@@ -365,22 +485,82 @@ impl App {
         let sessions = [&self.session, compared];
         let painter = ui.painter_at(area);
         painter.line_segment([pos2(area.center().x, area.min.y + 4.0), pos2(area.center().x, area.max.y - 4.0)], Stroke::new(1.0, t.border));
-        for (((side, s), tex), half) in sides.iter().zip(sessions).zip([left_tex, right_tex]).zip(halves) {
+        let diff = if difference { self.session.compared_difference() } else { None };
+        let shown_name = planck_engine::file_name(&doc.path);
+        for (n, (((side, s), tex), half)) in sides.iter().zip(sessions).zip([left_tex, right_tex]).zip(halves).enumerate() {
             let Some(d) = s.doc() else { continue };
             let clip = ui.painter_at(side.room);
-            clip.image(tex, side.rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            let to_screen = |x: f32, y: f32| Some(side.screen(x, y));
-            let map = side.map;
+            let band = half.with_max_y(half.min.y + CAPTION);
+            // Through the registration: the file compared's places on the file shown's layout.
+            let through = mapping.filter(|_| n == 1);
+            match (through, diff.as_ref()) {
+                // The difference: over the file shown's thermal image.
+                (Some(_), Some(dm)) => {
+                    #[allow(clippy::cast_precision_loss)]
+                    let r = Rect::from_min_max(side.screen(0.0, 0.0), side.screen(dm.width as f32, dm.height as f32));
+                    clip.image(tex, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    let reading = pointed.and_then(|f| side.pixel(f)).map(|(x, y)| {
+                        let k = dm.kelvin.get(y * dm.width + x).copied().filter(|k| k.is_finite());
+                        format!("{} at {x}, {y}", k.map_or_else(|| "–".to_owned(), |k| signed(k, unit)))
+                    });
+                    let name = format!("{} − {shown_name}", planck_engine::file_name(&d.path));
+                    painter.text(band.left_center() + vec2(MARGIN, 0.0), Align2::LEFT_CENTER, &name, FontId::proportional(13.0), t.text);
+                    if let Some(r) = reading {
+                        painter.text(band.right_center() - vec2(MARGIN, 0.0), Align2::RIGHT_CENTER, r, FontId::proportional(13.0), t.muted);
+                    }
+                    self.difference_legend(&clip, side.room, dm.stats, unit, &t);
+                    self.pointer_mark(&clip, side, pointed);
+                    continue;
+                }
+                // The file compared turned and moved onto the file shown: its picture's corners through the registration.
+                (Some(m), _) => {
+                    let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(u, v): (f32, f32)| {
+                        let (px, py) = (u * right.0.x, v * right.0.y);
+                        let (tx, ty) = right.1.map_or((px, py), |pm| ((px - pm.origin.0) / pm.scale, (py - pm.origin.1) / pm.scale));
+                        let (x, y) = m.inverse(tx, ty);
+                        (side.screen(x, y), pos2(u, v))
+                    });
+                    let mut mesh = egui::Mesh::with_texture(tex);
+                    for (p, uv) in corners {
+                        mesh.vertices.push(egui::epaint::Vertex { pos: p, uv, color: Color32::WHITE });
+                    }
+                    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+                    clip.add(egui::Shape::mesh(mesh));
+                }
+                (None, _) => {
+                    clip.image(tex, side.rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+            }
+            let to_screen = |x: f32, y: f32| {
+                Some(match through {
+                    Some(m) => {
+                        let (fx, fy) = m.inverse(x, y);
+                        side.screen(fx, fy)
+                    }
+                    None => side.screen(x, y),
+                })
+            };
+            let map = if through.is_some() { right.1 } else { side.map };
             let shown = |x: f32, y: f32| map.is_none_or(|m| m.contains_thermal(x, y));
             let readings = s.readings();
             for (i, m) in d.measurements.iter().enumerate() {
                 let reading = readings.get(i).and_then(|r| r.0);
-                super::draw_measurement(&clip, m, &m.display_label(), reading, unit, &to_screen, &shown, side.room, false);
+                let m = if through.is_some() { turned(m) } else { m.clone() };
+                super::draw_measurement(&clip, &m, &m.display_label(), reading, unit, &to_screen, &shown, side.room, false);
             }
             // The caption: the file, and the temperature under the pointer (here or on the other side).
             let name = planck_engine::file_name(&d.path);
+            // The file compared's pixel under the pointer: through the registration, from the file shown's place.
+            let pixel = |f: Vec2| match through {
+                Some(m) => {
+                    let (x, y) = m.forward(f.x * left.2.x, f.y * left.2.y);
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)] // checked within
+                    ((0.0..right.2.x).contains(&x) && (0.0..right.2.y).contains(&y)).then_some((x as usize, y as usize))
+                }
+                None => side.pixel(f),
+            };
             // With uncertainties: the temperature ± its uncertainty, as on the thermal image.
-            let reading = pointed.and_then(|f| side.pixel(f)).map(|(x, y)| {
+            let reading = pointed.and_then(pixel).map(|(x, y)| {
                 let c = s.temperature_at(x, y);
                 let temperature = unit.format(c);
                 let value = match (c.and_then(|_| s.uncertainty_at(x, y)), d.propagation.is_some() && c.is_some()) {
@@ -390,20 +570,11 @@ impl App {
                 };
                 format!("{value} at {x}, {y}")
             });
-            let band = half.with_max_y(half.min.y + CAPTION);
             painter.text(band.left_center() + vec2(MARGIN, 0.0), Align2::LEFT_CENTER, &name, FontId::proportional(13.0), t.text);
             if let Some(r) = reading {
                 painter.text(band.right_center() - vec2(MARGIN, 0.0), Align2::RIGHT_CENTER, r, FontId::proportional(13.0), t.muted);
             }
-            if let Some(f) = pointed {
-                let c = side.rect.min + side.picture_at(f) * side.scale;
-                if side.room.contains(c) {
-                    for (stroke, len) in [(Stroke::new(3.0, Color32::from_black_alpha(140)), 9.0), (Stroke::new(1.5, Color32::WHITE), 8.0)] {
-                        clip.line_segment([c - vec2(len, 0.0), c + vec2(len, 0.0)], stroke);
-                        clip.line_segment([c - vec2(0.0, len), c + vec2(0.0, len)], stroke);
-                    }
-                }
-            }
+            self.pointer_mark(&clip, side, pointed);
         }
         if hover.is_some() {
             ui.ctx().request_repaint();

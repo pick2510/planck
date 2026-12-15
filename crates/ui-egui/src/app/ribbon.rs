@@ -846,6 +846,32 @@ map…",
             };
             let r = widgets::big(ui, look);
             egui::Popup::menu(&r).show(|ui| this.compare_menu(ui));
+            widgets::stack(ui, |ui| {
+                if this.button(ui, Size::Small, "compare.register", Icon::Register, "Register") {
+                    this.run("compare.register", &Value::Null);
+                }
+                // A menu: the registration by hand, or none.
+                this.record("compare.registration");
+                let look = Look {
+                    icon: Icon::Shift,
+                    label: "Adjust…",
+                    hint: Self::hint("compare.registration", "Adjust the registration"),
+                    disabled: this.reason("compare.registration"),
+                    selected: this.session.registration().is_some(),
+                };
+                let r = widgets::small(ui, look);
+                egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| this.registration_menu(ui));
+            });
+            widgets::stack(ui, |ui| {
+                let on = this.session.showing_difference();
+                if this.toggle(ui, Size::Small, "compare.difference", Icon::DifferenceMap, "Difference", on) {
+                    this.run("compare.difference", &json!({ "on": !on }));
+                    this.show_compare(true);
+                }
+                if this.button(ui, Size::Small, "export.difference", Icon::ExportTemperatures, "Save difference…") {
+                    this.export_dialog(Export::Difference);
+                }
+            });
         });
         self.group(ui, "Inspector cards", |this, ui| {
             this.record("ui.card");
@@ -893,6 +919,7 @@ map…",
             Export::Uncertainty => ("Save the uncertainty map", ExportFormat::Uncertainty),
             Export::Humidity => ("Save the surface humidity map", self.humidity_format),
             Export::Frsi => ("Save the fRsi map", self.frsi_format),
+            Export::Difference => ("Save the difference", self.difference_format),
             Export::Measurements => ("Save the measurements' statistics", self.measurements_format),
             Export::Report => ("Save the report", self.report_format),
         };
@@ -948,6 +975,7 @@ map…",
             Export::Report => self.report_format = picked,
             Export::Humidity => self.humidity_format = picked,
             Export::Frsi => self.frsi_format = picked,
+            Export::Difference => self.difference_format = picked,
             Export::Uncertainty => {}
         }
         if save {

@@ -1,0 +1,158 @@
+//! Registration of two thermograms of one object, and their difference through it: on scenes drawn here, the second
+//! drawn from the first's places through a known registration.
+
+use std::sync::atomic::AtomicBool;
+
+use planck_thermogram::register::{Mapping, Transform, difference, register};
+use planck_thermogram::{SourceFormat, Thermogram};
+
+/// Temperature of the scene at a place of the first image (pixels): a gentle slope, warm and cold patches with sharp
+/// edges, a line.
+fn scene(x: f32, y: f32) -> f32 {
+    let mut c = 15.0 + 0.02 * x - 0.01 * y;
+    for (cx, cy, r, d) in [(40.0, 30.0, 12.0, 8.0), (110.0, 50.0, 9.0, -6.0), (75.0, 90.0, 15.0, 5.0), (130.0, 100.0, 7.0, 10.0)] {
+        if (x - cx).hypot(y - cy) < r {
+            c += d;
+        }
+    }
+    if (60.0..64.0).contains(&x) && (10.0..70.0).contains(&y) {
+        c += 4.0;
+    }
+    if (20.0..60.0).contains(&x) && (100.0..106.0).contains(&y) {
+        c -= 3.0;
+    }
+    c
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn first(w: usize, h: usize) -> Thermogram {
+    let c = (0..w * h).map(|i| scene((i % w) as f32 + 0.5, (i / w) as f32 + 0.5)).collect();
+    Thermogram::new(w, h, c, SourceFormat::Tiff).unwrap()
+}
+
+/// The second image, `size`, lying over a first of `first` through `t`, `offset` kelvin warmer.
+#[allow(clippy::cast_precision_loss)]
+fn second(first: (usize, usize), size: (usize, usize), t: Transform, offset: f32) -> Thermogram {
+    let m = Mapping { first, second: size, transform: t };
+    let c = (0..size.0 * size.1)
+        .map(|i| {
+            let (x, y) = m.inverse((i % size.0) as f32 + 0.5, (i / size.0) as f32 + 0.5);
+            scene(x, y) + offset
+        })
+        .collect();
+    Thermogram::new(size.0, size.1, c, SourceFormat::Tiff).unwrap()
+}
+
+fn go() -> AtomicBool {
+    AtomicBool::new(false)
+}
+
+#[test]
+fn places_map_there_and_back() {
+    let m = Mapping { first: (160, 120), second: (320, 240), transform: Transform { dx: 7.0, dy: -4.0, angle_deg: 9.0, scale: 1.1 } };
+    let (x, y) = m.forward(31.0, 77.0);
+    let (bx, by) = m.inverse(x, y);
+    assert!((bx - 31.0).abs() < 1e-3 && (by - 77.0).abs() < 1e-3);
+    // None: the same fraction across, whatever the sizes.
+    let n = Mapping { transform: Transform::default(), ..m };
+    assert_eq!(n.forward(40.0, 30.0), (80.0, 60.0));
+}
+
+#[test]
+fn a_shift_a_turn_and_a_scale_are_found() {
+    let a = first(160, 120);
+    for t in [
+        Transform { dx: 9.0, dy: -6.0, ..Transform::default() },
+        Transform { dx: -5.0, dy: 4.0, angle_deg: 5.0, scale: 1.0 },
+        Transform { dx: 3.0, dy: 2.0, angle_deg: -3.0, scale: 1.08 },
+    ] {
+        let b = second((160, 120), (160, 120), t, 0.0);
+        let r = register(&a, &b, &go()).unwrap();
+        assert!(r.accepted, "{r:?} for {t:?}");
+        let f = r.transform;
+        assert!((f.dx - t.dx).abs() < 1.0 && (f.dy - t.dy).abs() < 1.0, "{f:?} for {t:?}");
+        assert!((f.angle_deg - t.angle_deg).abs() < 0.5 && (f.scale / t.scale - 1.0).abs() < 0.01, "{f:?} for {t:?}");
+        assert!(r.score > r.identity_score);
+    }
+}
+
+#[test]
+fn images_of_other_sizes_register_and_the_difference_is_the_change() {
+    let a = first(160, 120);
+    // Twice as many pixels, a little turned and moved, 2.5 K warmer.
+    let t = Transform { dx: 8.0, dy: -5.0, angle_deg: 2.0, scale: 1.0 };
+    let b = second((160, 120), (320, 240), t, 2.5);
+    let r = register(&a, &b, &go()).unwrap();
+    assert!(r.accepted, "{r:?}");
+    let d = difference(&a, &b, r.transform);
+    let s = d.stats.unwrap();
+    assert!((s.median - 2.5).abs() < 0.05, "{s:?}");
+    // Unregistered, the patches' edges disagree.
+    let none = difference(&a, &b, Transform::default()).stats.unwrap();
+    assert!(none.sd > 4.0 * s.sd.max(0.05), "{none:?} vs {s:?}");
+}
+
+#[test]
+fn a_warmer_surface_still_lines_up() {
+    // The same edges, the patches' temperatures turned over: the direction of the edges without their sign agrees.
+    let a = first(160, 120);
+    let t = Transform { dx: 6.0, dy: 3.0, ..Transform::default() };
+    let b = second((160, 120), (160, 120), t, 0.0);
+    let flipped = Thermogram::new(160, 120, b.celsius().iter().map(|c| 40.0 - c).collect(), SourceFormat::Tiff).unwrap();
+    let r = register(&a, &flipped, &go()).unwrap();
+    assert!(r.accepted && (r.transform.dx - 6.0).abs() < 1.0 && (r.transform.dy - 3.0).abs() < 1.0, "{r:?}");
+}
+
+#[test]
+fn unrelated_or_featureless_images_are_not_taken() {
+    let a = first(160, 120);
+    let flat = Thermogram::new(160, 120, vec![20.0; 160 * 120], SourceFormat::Tiff).unwrap();
+    let r = register(&a, &flat, &go()).unwrap();
+    assert!(!r.accepted, "{r:?}");
+    // Stripes have nothing in common with the scene.
+    #[allow(clippy::cast_precision_loss)]
+    let stripes = Thermogram::new(
+        160,
+        120,
+        (0..160 * 120).map(|i| if (i / 160 / 7 + i % 160 / 11) % 2 == 0 { 10.0 } else { 30.0 }).collect(),
+        SourceFormat::Tiff,
+    )
+    .unwrap();
+    let r = register(&a, &stripes, &go()).unwrap();
+    assert!(!r.accepted, "{r:?}");
+}
+
+#[test]
+fn hostile_images_are_refused_or_registered_without_panics() {
+    let a = first(160, 120);
+    let tiny = Thermogram::new(4, 4, vec![1.0; 16], SourceFormat::Tiff).unwrap();
+    assert!(register(&a, &tiny, &go()).is_err());
+    let nan = Thermogram::new(32, 32, vec![f32::NAN; 1024], SourceFormat::Tiff).unwrap();
+    assert!(register(&a, &nan, &go()).is_err());
+    // Long and thin, and partly without temperatures: refused or answered, never a panic.
+    let mut c: Vec<f32> = (0..400 * 8).map(|i| (i % 400) as f32).collect();
+    c[5] = f32::NAN;
+    let thin = Thermogram::new(400, 8, c, SourceFormat::Tiff).unwrap();
+    let _ = register(&a, &thin, &go());
+    let _ = register(&thin, &a, &go());
+    // Cancelled: stops.
+    assert!(register(&a, &a, &AtomicBool::new(true)).is_err());
+    // A registration that can't be used says why.
+    assert!(Transform { scale: 0.0, ..Transform::default() }.problem().is_some());
+    assert!(Transform { dx: f32::NAN, ..Transform::default() }.problem().is_some());
+    assert!(Transform::default().problem().is_none());
+}
+
+#[test]
+fn the_difference_leaves_out_what_either_doesnt_measure() {
+    let a = first(40, 30);
+    let mut c = a.celsius().to_vec();
+    c[0] = f32::NAN;
+    let b = Thermogram::new(40, 30, c.iter().map(|v| v + 1.0).collect(), SourceFormat::Tiff).unwrap();
+    // Moved a whole image away: nothing overlaps.
+    let gone = difference(&a, &b, Transform { dx: 100.0, ..Transform::default() });
+    assert!(gone.stats.is_none() && gone.kelvin.iter().all(|d| d.is_nan()));
+    let d = difference(&a, &b, Transform::default());
+    let s = d.stats.unwrap();
+    assert!(d.kelvin[0].is_nan() && s.pixels == 40 * 30 - 1 && (s.mean - 1.0).abs() < 1e-4 && (s.max - s.min).abs() < 1e-4, "{s:?}");
+}

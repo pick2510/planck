@@ -576,6 +576,34 @@ static COMMANDS: &[CommandSpec] = &[
         },
     ),
     spec("compare.close", "Close the comparison", "View › Compare", "", &[], need_compared, |s, _| s.close_comparison()),
+    spec("compare.register", "Register", "View › Compare", "", &[], need_compared, |s, _| {
+        s.register_compared(&std::sync::atomic::AtomicBool::new(false))
+    }),
+    spec(
+        "compare.registration",
+        "Registration",
+        "View › Compare",
+        "dx?, dy?: number (pixels of the file compared), angle?: number (degrees, clockwise), scale?: number; none of \
+         them: none (the same fraction of each image across). Those not given are as now",
+        &["dx", "dy", "angle", "scale"],
+        need_compared,
+        |s, p| {
+            let given = ["dx", "dy", "angle", "scale"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()));
+            if !given {
+                return s.set_registration(None);
+            }
+            let now = s.registration().map_or_else(planck_thermogram::register::Transform::default, |r| r.transform);
+            s.set_registration(Some(planck_thermogram::register::Transform {
+                dx: number32(p, "dx")?.unwrap_or(now.dx),
+                dy: number32(p, "dy")?.unwrap_or(now.dy),
+                angle_deg: number32(p, "angle")?.unwrap_or(now.angle_deg),
+                scale: number32(p, "scale")?.unwrap_or(now.scale),
+            }))
+        },
+    ),
+    spec("compare.difference", "Show the difference", "View › Compare", "on: boolean", &["on"], need_compared, |s, p| {
+        s.show_difference(flag(p, "on")?.ok_or("on is required")?)
+    }),
     key(spec("file.stopSearch", "Stop searching", "Home › File", "", &[], need_search, |s, _| Ok(s.stop_search().unwrap_or_default())), "Escape"),
     spec("view.mode", "Show", "Home › View", "mode: \"thermal\" | \"overlay\" | \"visible\"", &["mode"], always, |s, p| {
         let m = text(p, "mode")?.ok_or("mode is required")?;
@@ -1484,6 +1512,19 @@ static COMMANDS: &[CommandSpec] = &[
         |s, p| {
             let separator = csv_separator(p)?;
             s.export_surface_humidity(&path(p)?, separator)
+        },
+    ),
+    spec(
+        "export.difference",
+        "Save the difference…",
+        "View › Compare",
+        "path: string (.tif or .tiff: 32-bit float, kelvin, marked as planck's temperature difference map; .csv: text, \
+         kelvin), separator?: \"comma\" (decimal point, default) | \"semicolon\" (decimal comma) | \"tab\" (CSV only)",
+        &["path", "separator"],
+        need_compared,
+        |s, p| {
+            let separator = csv_separator(p)?;
+            s.export_difference(&path(p)?, separator)
         },
     ),
     spec(

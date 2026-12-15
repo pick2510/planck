@@ -66,6 +66,8 @@ pub enum Icon {
     ExportMeasurements,
     Report,
     Compare,
+    Register,
+    DifferenceMap,
     BlockTitle,
     BlockText,
     BlockNotes,
@@ -97,7 +99,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 78] = [
+    pub const ALL: [Icon; 80] = [
         Icon::Open,
         Icon::CloseFile,
         Icon::Previous,
@@ -149,6 +151,8 @@ impl Icon {
         Icon::ExportMeasurements,
         Icon::Report,
         Icon::Compare,
+        Icon::Register,
+        Icon::DifferenceMap,
         Icon::BlockTitle,
         Icon::BlockText,
         Icon::BlockNotes,
@@ -1078,6 +1082,29 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.action(&[(5.2, 16.5), (14.8, 16.5)]);
             g.head((3.0, 16.5), -1.0, 0.0, 2.6, c.active[2]);
             g.head((17.0, 16.5), 1.0, 0.0, 2.6, c.active[2]);
+        }
+        Icon::Register => {
+            // A thermal picture, the outline of another lying turned and moved over it, and the action arrow turning
+            // it onto the first: one laid over the other.
+            g.thermal_picture(1.5, 7.5, 12.5, 17.5);
+            let (sin, cos) = 0.3f32.sin_cos();
+            let corner = |u: f32, v: f32| (11.5 + cos * u - sin * v, 7.5 + sin * u + cos * v);
+            g.outline(&[corner(-4.8, -4.2), corner(4.8, -4.2), corner(4.8, 4.2), corner(-4.8, 4.2)], ACTION, c.active[2]);
+            let (a0, a1) = (0.15f32, 1.35f32);
+            g.action(&Grid::arc_points(12.5, 12.0, 5.5, a0, a1 - 0.3));
+            g.head((12.5 + 5.5 * a1.cos(), 12.0 + 5.5 * a1.sin()), -a1.sin(), a1.cos(), 2.4, c.active[2]);
+        }
+        Icon::DifferenceMap => {
+            // The difference map: blue where colder, white where no change, red where warmer, framed; a minus
+            // badge, one image less the other.
+            let blue = Color32::from_rgb(0x43, 0x93, 0xc3);
+            let red = Color32::from_rgb(0xd6, 0x60, 0x4d);
+            g.solid(1.5, 3.0, 18.5, 15.0, 0.8, Color32::from_rgb(0xf7, 0xf7, 0xf7));
+            g.disc(6.0, 8.5, 3.2, blue, false);
+            g.disc(12.5, 7.5, 3.0, red, false);
+            g.frame(1.5, 3.0, 18.5, 15.0, 0.8, OUTLINE, c.ink);
+            let (x, y) = g.badge();
+            g.line(&[(x - 2.2, y), (x + 2.2, y)], ACTION, c.passive[0]);
         }
         Icon::BlockTitle => {
             // A page with its title: a dark heading band at the top, underlined, the rest of the page left blank.
