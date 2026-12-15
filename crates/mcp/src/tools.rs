@@ -709,9 +709,11 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
                     "reading": readings.get(i).and_then(|r| r.0),
                 })).collect::<Vec<_>>(),
                 // How it lies over the file shown (compare.register or compare.registration; null: as it is), and
-                // it less the file shown there, kelvin.
+                // it less the file shown there, kelvin: while shown (compare.difference) or once worked out (saved);
+                // inspecting alone doesn't work out a whole image's.
                 "registration": s.registration(),
-                "difference": s.compared_difference().and_then(|d| d.stats),
+                "difference": if s.showing_difference() { s.compared_difference() } else { s.worked_out_difference() }
+                    .and_then(|d| d.stats),
             })
         }),
     }))

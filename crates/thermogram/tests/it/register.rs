@@ -215,3 +215,14 @@ fn places_stay_on_their_pixel_on_the_widest_images() {
         assert_eq!(m.forward_f64(c, 0.5), (c, 0.5));
     }
 }
+
+#[test]
+fn a_centre_mapped_a_hair_off_is_still_that_pixel() {
+    // 14 across onto 58: pixel 3's centre maps to 14.5 less roundoff; pixel 13 beside it has no value.
+    let a = Thermogram::new(14, 1, vec![20.0; 14], SourceFormat::Tiff).unwrap();
+    let mut c = vec![20.0; 58];
+    c[13] = f32::NAN;
+    let b = Thermogram::new(58, 1, c, SourceFormat::Tiff).unwrap();
+    let d = difference(&a, &b, Transform::default());
+    assert_eq!(d.kelvin[3], 0.0, "{:?}", &d.kelvin[..6]);
+}

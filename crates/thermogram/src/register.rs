@@ -423,7 +423,10 @@ pub fn sample(t: &Thermogram, x: f32, y: f32) -> Option<f32> {
 /// [`sample`] at a place given in `f64`.
 #[allow(clippy::cast_possible_truncation)]
 pub fn sample_f64(t: &Thermogram, x: f64, y: f64) -> Option<f32> {
-    let (fx, fy) = (x - 0.5, y - 0.5);
+    // A place within roundoff of a pixel's centre is on it (mapped centres land a hair off): its neighbours have no
+    // weight then, and need no value.
+    let snap = |f: f64| if (f - f.round()).abs() < 1e-9 { f.round() } else { f };
+    let (fx, fy) = (snap(x - 0.5), snap(y - 0.5));
     #[allow(clippy::cast_precision_loss)]
     let (w, h) = (t.width() as f64, t.height() as f64);
     if !(fx >= 0.0 && fy >= 0.0 && fx <= w - 1.0 && fy <= h - 1.0) {

@@ -1590,6 +1590,12 @@ fn a_file_compared_is_read_within_the_root_and_inspected() {
     let report = tool_json(&mut s, "inspect", json!({}));
     assert_eq!(report["compared"]["file"], "b.tif");
     assert_eq!(report["compared"]["stats"]["max"], 37.0);
+    // The difference is reported while shown, or once saved; inspecting alone doesn't work it out.
+    assert_eq!(report["compared"]["difference"], Value::Null);
+    run(&mut s, "compare.difference", json!({ "on": true })).unwrap();
+    assert_eq!(tool_json(&mut s, "inspect", json!({}))["compared"]["difference"]["median"], 20.0);
+    run(&mut s, "compare.difference", json!({ "on": false })).unwrap();
+    assert_eq!(tool_json(&mut s, "inspect", json!({}))["compared"]["difference"]["median"], 20.0, "kept while nothing changed");
     run(&mut s, "compare.close", json!({})).unwrap();
     assert_eq!(tool_json(&mut s, "inspect", json!({}))["compared"], Value::Null);
 }

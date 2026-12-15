@@ -260,25 +260,37 @@ impl Session {
     /// The file compared less the file shown at each pixel of the file shown, kelvin, through the registration
     /// (none: the same fraction across), from the temperatures as each reads them (local parameters included).
     pub fn compared_difference(&self) -> Option<Arc<Difference>> {
+        if let Some(d) = self.worked_out_difference() {
+            return Some(d);
+        }
+        let side = self.compared()?;
+        let (key, t) = self.difference_key()?;
+        let (a, b) = (self.picture()?, side.picture()?);
+        let d = Arc::new(register::difference(&a, &b, t));
+        *self.difference.borrow_mut() = Some((key, d.clone()));
+        Some(d)
+    }
+
+    /// [`Session::compared_difference`] when it has been worked out already (shown or saved, and nothing it is
+    /// worked out from changed since); `None` otherwise, without working it out.
+    pub fn worked_out_difference(&self) -> Option<Arc<Difference>> {
+        let (key, _) = self.difference_key()?;
+        self.difference.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, d)| d.clone())
+    }
+
+    /// What the difference is worked out from now, and the registration.
+    fn difference_key(&self) -> Option<(DifferenceKey, Transform)> {
         let (doc, side) = (self.doc.as_ref()?, self.compared()?);
         let other = side.doc.as_ref()?;
         let t = self.compared_mapping()?.transform;
-        let key: DifferenceKey = (
+        let key = (
             self.generation,
             self.compared_generation,
             self.picture_key(doc),
             side.picture_key(other),
             [t.dx, t.dy, t.angle_deg, t.scale].map(f32::to_bits),
         );
-        if let Some((k, d)) = self.difference.borrow().as_ref()
-            && *k == key
-        {
-            return Some(d.clone());
-        }
-        let (a, b) = (self.picture()?, side.picture()?);
-        let d = Arc::new(register::difference(&a, &b, t));
-        *self.difference.borrow_mut() = Some((key, d.clone()));
-        Some(d)
+        Some((key, t))
     }
 
     /// The Compare tab shows the difference in place of the file compared (`compare.difference`).
