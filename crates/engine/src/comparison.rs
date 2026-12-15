@@ -5,16 +5,25 @@
 
 use std::path::{Path, PathBuf};
 
-use planck_thermogram::compose::Mode;
+use planck_thermogram::compose::{self, Composite, Mode};
 
-use crate::{Session, View, file_name, folder};
+use crate::{PictureKey, ReadBy, Session, View, file_name, folder};
+
+/// What the Compare tab's pictures are composed from: the files (shown and compared), their temperatures as read,
+/// the colours, and each side's surfaces at risk.
+pub(crate) type PicturesKey = (u64, u64, PictureKey, PictureKey, View, Vec<f32>, Option<u32>, Option<u32>);
 
 impl Session {
     /// Opens `path` beside the file shown, in place of any compared before (`compare.open`).
     pub fn compare_with(&mut self, path: &Path) -> Result<String, String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
-        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        if planck_thermogram::same_file(&path, &doc.path) {
+        // Files given as bytes (a browser's) are named as given; files on disk absolute, as the folder lists them.
+        let path = match self.files {
+            folder::Files::Memory(..) => path.to_path_buf(),
+            folder::Files::Disk(_) => std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+        };
+        // (By name too: in a browser the files given have no metadata to tell them apart by.)
+        if path == doc.path || planck_thermogram::same_file(&path, &doc.path) {
             return Err(format!("{} is the file shown: pick another to compare it with", file_name(&path)));
         }
         let t = self.files.open(&path).map_err(|e| format!("{}: {e}", file_name(&path)))?;
@@ -32,11 +41,13 @@ impl Session {
 
     /// Opens a thermogram given as bytes (a browser's picker) beside the file shown.
     pub fn compare_with_bytes(&mut self, name: &str, bytes: Vec<u8>) -> Result<String, String> {
-        self.doc.as_ref().ok_or("no file is open")?;
+        let doc = self.doc.as_ref().ok_or("no file is open")?;
         let mut side = self.side_session();
         side.open_files(vec![(name.to_owned(), bytes)])?;
-        if side.doc.is_none() {
-            return Err(format!("{name}: not a thermogram planck opens"));
+        let Some(other) = side.doc.as_ref() else { return Err(format!("{name}: not a thermogram planck opens")) };
+        // The same name and the same image: the file shown again (bytes have no metadata to tell them apart by).
+        if other.path.file_name() == doc.path.file_name() && other.fingerprint == doc.fingerprint {
+            return Err(format!("{name} is the file shown: pick another to compare it with"));
         }
         self.install_compared(side)
     }
@@ -44,6 +55,7 @@ impl Session {
     /// Closes the file compared (`compare.close`); the range covers the file shown alone again.
     pub fn close_comparison(&mut self) -> Result<String, String> {
         let side = self.compared.take().ok_or("no file is compared")?;
+        self.compared_pictures = None;
         self.compared_generation = self.compared_generation.wrapping_add(1);
         if self.view.auto_range {
             self.fit_range();
@@ -66,18 +78,66 @@ impl Session {
         self.compared_generation
     }
 
-    /// Composes the file compared's picture with the shown file's colours, in the Thermal view (its photo isn't
-    /// aligned); `true` when it was composed again.
-    pub fn update_compared_picture(&mut self) -> Result<bool, String> {
+    /// Composes the Compare tab's two pictures, the file shown's and the file compared's, both in the Thermal view
+    /// (the photo of the file compared isn't aligned) and with one colour table, the file shown's (its camera
+    /// palette, where that is chosen); `true` when they were composed again.
+    pub fn update_compared_pictures(&mut self) -> Result<bool, String> {
+        let (Some(doc), Some(side)) = (self.doc.as_ref(), self.compared.as_deref()) else {
+            self.compared_pictures = None;
+            return Ok(false);
+        };
+        let Some(other) = side.doc.as_ref() else { return Ok(false) };
         let view = self.compared_view();
-        let breaks = self.breaks.clone();
-        let Some(side) = self.compared.as_deref_mut() else { return Ok(false) };
-        if side.view != view || side.breaks != breaks {
-            side.view = view;
-            side.breaks = breaks;
-            side.invalidate();
+        let breaks = self.breaks();
+        let (risk, other_risk) = (self.shown_risk(), side.shown_risk());
+        let key: PicturesKey = (
+            self.compared_generation,
+            self.generation,
+            self.picture_key(doc),
+            side.picture_key(other),
+            view,
+            breaks.clone(),
+            risk.map(f32::to_bits),
+            other_risk.map(f32::to_bits),
+        );
+        if self.compared_pictures.as_ref().is_some_and(|(k, ..)| *k == key) {
+            return Ok(false);
         }
-        side.update_picture()
+        let lut = view.palette.lut_for(&doc.t);
+        let opts = |risk| compose::Options {
+            mode: Mode::Thermal,
+            lut: &lut,
+            lo: view.range.0,
+            hi: view.range.1,
+            breaks: &breaks,
+            below: view.below,
+            above: view.above,
+            isotherm: view.isotherm,
+            risk,
+            edges: 0.0,
+            geometry: None,
+            edge_plane: None,
+            interpolate: view.interpolate,
+        };
+        // The temperatures as each side reads them: with local parameters where measurements, the mask or an
+        // emissivity image give them.
+        let compose_side = |s: &Session, t: &planck_thermogram::Thermogram, risk| {
+            let picture = match s.picture() {
+                Some(ReadBy::Picture(p)) => Some(p),
+                _ => None,
+            };
+            compose::compose(picture.as_ref().map_or(t, |p| &p.t), &opts(risk)).map_err(|e| e.to_string())
+        };
+        let left = compose_side(self, &doc.t, risk)?;
+        let right = compose_side(side, &other.t, other_risk)?;
+        self.compared_pictures = Some((key, left, right));
+        Ok(true)
+    }
+
+    /// The Compare tab's pictures as last composed ([`Session::update_compared_pictures`]): the file shown's, then
+    /// the file compared's.
+    pub fn compared_pictures(&self) -> Option<(&Composite, &Composite)> {
+        self.compared_pictures.as_ref().filter(|_| self.compared().is_some()).map(|(_, l, r)| (l, r))
     }
 
     /// The shown file's view as the file compared takes it: its colours and range, in the Thermal view, with nothing

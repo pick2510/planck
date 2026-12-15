@@ -483,6 +483,8 @@ pub struct Session {
     compared: Option<Box<Session>>,
     /// Counts the files compared, opened or closed.
     compared_generation: u64,
+    /// The Compare tab's two pictures, and what they were composed from.
+    compared_pictures: Option<(comparison::PicturesKey, Composite, Composite)>,
     /// Which opening the last panorama stitched opened as ([`Session::stitch_opened`]).
     stitch_opened: Option<u64>,
     /// How many stitchings have begun ([`Session::stitches_begun`]).
@@ -547,6 +549,7 @@ impl Session {
             stitch_news: None,
             compared: None,
             compared_generation: 0,
+            compared_pictures: None,
             stitch_opened: None,
             stitches_begun: 0,
             stitch_worker: None,
@@ -1074,6 +1077,7 @@ impl Session {
         // The file compared with it goes too.
         if self.compared.take().is_some() {
             self.compared_generation = self.compared_generation.wrapping_add(1);
+            self.compared_pictures = None;
         }
         self.folder.clear();
         // Nothing of it kept: the files given in a browser, and what was worked out from it.
@@ -1562,6 +1566,10 @@ impl Session {
             None => None,
         };
         self.uncertainties = u;
+        // The file compared reads with them too (refused there, it keeps its own: its readings say so).
+        if let Some(side) = self.compared.as_deref_mut() {
+            let _ = side.set_uncertainties(u);
+        }
         if let Some(doc) = self.doc.as_mut() {
             (doc.propagation, doc.uncertainty_problem) = (propagation, None);
             if doc.propagation.is_none() {

@@ -31,20 +31,20 @@ fn a_file_compared_shares_the_range_and_keeps_its_own_measurements() {
     assert!((r.min - 42.0).abs() < 1e-3 && (r.max - 46.0).abs() < 1e-3, "{r:?}");
     // Its picture uses the shared colours: the same temperature, the same colour, on either side.
     s.run("view.palette", &json!({ "palette": "white hot" })).unwrap();
-    s.update_picture().unwrap();
-    assert!(s.update_compared_picture().unwrap());
-    let left = s.doc().unwrap().composite().unwrap().rgba.clone();
-    let right = s.compared().unwrap().doc().unwrap().composite().unwrap().rgba.clone();
+    // In the Thermal view on the tab, whatever the thermal image's tab shows.
+    assert!(s.update_compared_pictures().unwrap());
+    let (left, right) = s.compared_pictures().map(|(l, r)| (l.rgba.clone(), r.rgba.clone())).unwrap();
     // Left's hottest column (29 °C) is darker than right's coldest (40 °C); right's hottest is the top colour.
     let px = |v: &[u8], x: usize| v[4 * x];
     assert!(px(&left, 19) < px(&right, 0));
     assert_eq!(px(&right, 19), 255);
     assert_eq!(px(&left, 0), 0);
     // Nothing changed: composed once.
-    assert!(!s.update_compared_picture().unwrap());
+    assert!(!s.update_compared_pictures().unwrap());
     // A range set by hand is both sides'.
     s.run("range.set", &json!({ "low": 0.0, "high": 100.0 })).unwrap();
-    assert!(s.update_compared_picture().unwrap());
+    assert!(s.update_compared_pictures().unwrap());
+    // Uncertainties given reach the file compared too.
     s.run("range.fit", &Value::Null).unwrap();
     assert_eq!(s.view().range, (10.0, 59.0));
     // Another file shown: the comparison stays, and the range covers it and the file compared.
@@ -98,9 +98,53 @@ fn a_file_given_as_bytes_is_compared_as_a_file_on_disk_is() {
     given.compare_with_bytes("b.tif", tiff_bytes(12, 6, 20.0)).unwrap();
     assert_eq!(given.view().range, disk.view().range);
     for s in [&mut disk, &mut given] {
-        s.update_compared_picture().unwrap();
+        s.update_compared_pictures().unwrap();
     }
-    let rgba = |s: &Session| s.compared().unwrap().doc().unwrap().composite().unwrap().rgba.clone();
+    let rgba = |s: &Session| s.compared_pictures().unwrap().1.rgba.clone();
     assert_eq!(rgba(&given), rgba(&disk));
     assert!(given.compare_with_bytes("x.txt", b"hello".to_vec()).is_err());
+    // The file shown given again (no metadata tells bytes apart): refused, by name or by place.
+    let e = given.compare_with_bytes("a.tif", tiff_bytes(12, 6, 0.0)).unwrap_err();
+    assert!(e.contains("is the file shown"), "{e}");
+    let e = given.run("compare.open", &json!({ "index": 0 })).unwrap_err();
+    assert!(e.contains("is the file shown"), "{e}");
+}
+
+#[test]
+fn uncertainties_given_reach_the_file_compared() {
+    let dir = temp_dir("compare-uncertainty");
+    std::fs::copy(flir(), dir.join("a.jpg")).unwrap();
+    std::fs::copy(flir(), dir.join("b.jpg")).unwrap();
+    let mut s = opened(&dir.join("a.jpg"));
+    s.run("compare.open", &json!({ "path": dir.join("b.jpg") })).unwrap();
+    let u = Uncertainties { emissivity: 0.02, ..Uncertainties::default() };
+    s.set_uncertainties(u).unwrap();
+    assert_eq!(*s.compared().unwrap().uncertainties(), u);
+    // The same image under another name: each pixel's uncertainty alike on both sides.
+    let (a, b) = (s.uncertainty_at(10, 10), s.compared().unwrap().uncertainty_at(10, 10));
+    assert!(b.is_some(), "the premise: an uncertainty there");
+    assert_eq!(a, b);
+}
+
+#[test]
+fn the_tab_shows_both_thermal_images_whatever_the_file_shown_shows() {
+    let dir = temp_dir("compare-visible");
+    std::fs::copy(flir(), dir.join("a.jpg")).unwrap();
+    std::fs::copy(flir(), dir.join("b.jpg")).unwrap();
+    let mut s = opened(&dir.join("a.jpg"));
+    s.run("compare.open", &json!({ "path": dir.join("b.jpg") })).unwrap();
+    for mode in ["visible", "overlay", "thermal"] {
+        s.run("view.mode", &json!({ "mode": mode })).unwrap();
+        s.update_compared_pictures().unwrap();
+        let (l, r) = s.compared_pictures().unwrap();
+        // Both thermal images, mapped alike: the same file twice gives the same picture.
+        let map = l.thermal.unwrap();
+        assert_eq!(map.origin, (0.0, 0.0), "{mode}");
+        assert_eq!((l.width, l.height, &l.rgba), (r.width, r.height, &r.rgba), "{mode}");
+    }
+    // The palette's colours are the file shown's, the camera's too (one table for both).
+    s.run("view.palette", &json!({ "palette": "camera" })).unwrap();
+    s.update_compared_pictures().unwrap();
+    let (l, r) = s.compared_pictures().unwrap();
+    assert_eq!(l.rgba, r.rgba);
 }

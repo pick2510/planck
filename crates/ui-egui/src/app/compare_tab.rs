@@ -11,9 +11,10 @@ use serde_json::json;
 use super::{App, ZoomBy};
 use crate::theme;
 
-/// Most a picture is enlarged beyond fitting its half, and least.
+/// Most a picture is enlarged beyond fitting its half, and least (low enough for 1:1 of a small image in a large
+/// window).
 const MAX_ZOOM: f32 = 64.0;
-const MIN_ZOOM: f32 = 0.5;
+const MIN_ZOOM: f32 = 0.02;
 /// The band over each half naming its file and the temperature under the pointer.
 const CAPTION: f32 = 24.0;
 /// Between the halves.
@@ -29,8 +30,8 @@ pub(super) struct CompareTab {
     zoom: f32,
     /// The place at both halves' middles, as a fraction of each thermal image's width and height.
     center: Vec2,
-    /// The file compared's picture.
-    texture: Option<TextureHandle>,
+    /// The two pictures, the file shown's and the file compared's (both in the Thermal view).
+    textures: Option<[TextureHandle; 2]>,
     /// From the ribbon or the keys while the tab shows (`None` inside: fit).
     pub zoom_by: Option<Option<ZoomBy>>,
     /// [`planck_engine::Session::compared_generation`] last followed.
@@ -48,7 +49,7 @@ impl Default for CompareTab {
             open: false,
             zoom: 1.0,
             center: vec2(0.5, 0.5),
-            texture: None,
+            textures: None,
             zoom_by: None,
             generation: 0,
             shown_scale: 1.0,
@@ -144,7 +145,7 @@ impl App {
             return;
         }
         self.compare.generation = generation;
-        self.compare.texture = None;
+        self.compare.textures = None;
         self.compare.zoom_by = None;
         if self.session.compared().is_some() {
             self.compare.zoom = 1.0;
@@ -164,31 +165,39 @@ impl App {
         }
     }
 
-    /// Composes the file compared's picture as its tab shows it, and hands it to the graphics card.
+    /// Composes the tab's two pictures as it shows them, and hands them to the graphics card.
     pub(super) fn ensure_compared_picture(&mut self, ctx: &egui::Context) {
         if self.session.compared().is_none() {
-            self.compare.texture = None;
+            self.compare.textures = None;
             return;
         }
         if !self.compare.open {
             return;
         }
-        let fresh = match self.session.update_compared_picture() {
+        let fresh = match self.session.update_compared_pictures() {
             Ok(fresh) => fresh,
             Err(e) => {
                 self.session.status = format!("error: {e}");
                 return;
             }
         };
-        if !fresh && self.compare.texture.is_some() {
+        if !fresh && self.compare.textures.is_some() {
             return;
         }
-        let Some(c) = self.session.compared().and_then(|s| s.doc()).and_then(|d| d.composite()) else { return };
-        let image = super::texture_image(c, ctx.input(|i| i.max_texture_side).max(1));
+        let Some((left, right)) = self.session.compared_pictures() else { return };
+        let side = ctx.input(|i| i.max_texture_side).max(1);
+        let images = [super::texture_image(left, side), super::texture_image(right, side)];
         let filter = if self.view().interpolate { egui::TextureOptions::LINEAR } else { egui::TextureOptions::NEAREST };
-        match self.compare.texture.as_mut() {
-            Some(tex) => tex.set(image, filter),
-            None => self.compare.texture = Some(ctx.load_texture("compared", image, filter)),
+        match self.compare.textures.as_mut() {
+            Some(textures) => {
+                for (tex, image) in textures.iter_mut().zip(images) {
+                    tex.set(image, filter);
+                }
+            }
+            None => {
+                let [l, r] = images;
+                self.compare.textures = Some([ctx.load_texture("compare shown", l, filter), ctx.load_texture("compared", r, filter)]);
+            }
         }
     }
 
@@ -285,12 +294,14 @@ impl App {
         let width = ((area.width() - GAP) / 2.0).max(1.0);
         let halves = [area.with_max_x(area.min.x + width), area.with_min_x(area.max.x - width)];
         let rooms = halves.map(|h| h.with_min_y(h.min.y + CAPTION).shrink(MARGIN));
-        let (Some(doc), Some(other)) = (self.session.doc(), self.session.compared().and_then(|s| s.doc())) else { return };
-        let (Some(left), Some(right)) = (doc.composite().map(|c| shape(c, &doc.t)), other.composite().map(|c| shape(c, &other.t))) else {
+        let (Some(doc), Some(other), Some((lc, rc))) =
+            (self.session.doc(), self.session.compared().and_then(|s| s.doc()), self.session.compared_pictures())
+        else {
+            ui.ctx().request_repaint();
             return;
         };
-        let (Some(left_tex), Some(right_tex)) = (self.texture.as_ref().map(TextureHandle::id), self.compare.texture.as_ref().map(TextureHandle::id))
-        else {
+        let (left, right) = (shape(lc, &doc.t), shape(rc, &other.t));
+        let Some([left_tex, right_tex]) = self.compare.textures.as_ref().map(|[l, r]| [l.id(), r.id()]) else {
             ui.ctx().request_repaint();
             return;
         };

@@ -18,10 +18,10 @@ with their readings, and nothing of it is changed or saved. To work on it, open 
 
 ## What the tab shows
 
-- **Left, the file shown; right, the file compared.** Each fits its half. The file shown is drawn as its thermal image
-  tab draws it (Thermal, Overlay or photo); the file compared always in the Thermal view, as its photo isn't aligned.
-- **One colour scale.** The palette, the colours and their breaks, the transparency and the isotherm are the file
-  shown's, set in the inspector as usual. While the range follows the image, it runs from the colder of the two
+- **Left, the file shown; right, the file compared.** Each fits its half, both in the Thermal view whatever the thermal
+  image's tab shows (the file compared's photo isn't aligned, and places are matched on the thermal images).
+- **One colour scale.** The palette (with the Camera palette, the file shown's camera's colours on both), the colours
+  and their breaks, the transparency and the isotherm are the file shown's, set in the inspector as usual. While the range follows the image, it runs from the colder of the two
   coldest temperatures to the hotter of the two hottest, so a colour is the same temperature on either side (the
   thermal image's tab and its exports use it too while the comparison is open). A range set by hand is both sides'.
 - **The same place on both.** The wheel or a pinch over either picture zooms both about the pointer; a drag moves
@@ -32,5 +32,6 @@ with their readings, and nothing of it is changed or saved. To work on it, open 
 - **The pointer on both.** Over one picture, the same place is marked on the other, and each half's caption gives the
   temperature of its pixel there.
 
-Another file opened (Previous, Next, the strip) replaces the left side; the comparison stays. Closing the file shown
+Another file opened (Previous, Next, the strip) replaces the left side; the comparison stays (browsing onto the file
+compared shows it on both sides). Uncertainties given apply to both. Closing the file shown
 closes it too. A measuring tool chosen shows the thermal image's tab, to measure on.
