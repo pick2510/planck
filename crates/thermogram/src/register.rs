@@ -80,9 +80,12 @@ pub struct Mapping {
     pub transform: Transform,
 }
 
+/// The first's middle, the second's, each axis's ratio, and the turn's sine and cosine.
+type Parts = ((f32, f32), (f32, f32), (f32, f32), f32, f32);
+
 impl Mapping {
     /// The middles, each axis's ratio, and the turn's sine and cosine.
-    fn parts(&self) -> ((f32, f32), (f32, f32), (f32, f32), f32, f32) {
+    fn parts(&self) -> Parts {
         #[allow(clippy::cast_precision_loss)] // image sizes
         let ((w1, h1), (w2, h2)) = ((self.first.0 as f32, self.first.1 as f32), (self.second.0 as f32, self.second.1 as f32));
         let ratio = |a: f32, b: f32| if a > 0.0 && b > 0.0 { b / a } else { 1.0 };
