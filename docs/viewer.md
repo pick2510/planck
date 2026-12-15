@@ -134,6 +134,8 @@ command line is in [cli.md](cli.md).
   the notes are kept with the analysis, and layouts in template files (`planck-cli report`, commands `export.report`,
   `report.set`, `notes.set`; [report.md](report.md)). In the viewer, the Report tab beside the thermal image shows the page, laid out in the inspector:
   blocks are moved and resized on it with the pointer, added and removed, and a layout can be made the default
+- **Compare tab:** the file shown beside another (View › Compare…, or a thumbnail's menu), in one colour scale over
+  both, zoomed and moved together, the temperature under the pointer on both ([compare.md](compare.md))
 - **Command line** (`planck-cli`) for scripts: inspect, read a pixel, render, export, a report page, check alignment,
   profiles along lines, and run any of the viewer's actions by id
 - **AI agents** (`planck-cli mcp`): a Model Context Protocol server, so an agent such as Claude Code can open

@@ -1,0 +1,106 @@
+//! A second thermogram compared with the one shown (`compare.open`, `compare.close`).
+
+use super::*;
+
+#[test]
+fn a_file_compared_shares_the_range_and_keeps_its_own_measurements() {
+    let dir = temp_dir("compare");
+    // 10..29 °C, and 40..59 °C.
+    tiff(&dir.join("a.tif"), 20, 10, 10.0);
+    tiff(&dir.join("b.tif"), 20, 10, 40.0);
+    // b's own measurement, in its sidecar.
+    let mut b = opened(&dir.join("b.tif"));
+    b.run("measure.add", &json!({ "items": [{ "shape": "2,2,5,5", "name": "Hot" }] })).unwrap();
+    b.run("analysis.save", &Value::Null).unwrap();
+    let mut s = opened(&dir.join("a.tif"));
+    assert_eq!(s.view().range, (10.0, 29.0));
+    // Commands about it refuse until there is one.
+    assert!(s.run("compare.close", &Value::Null).unwrap_err().contains("No file is compared"));
+    // By its place in the folder (a.tif, b.tif).
+    let msg = s.run("compare.open", &json!({ "index": 1 })).unwrap();
+    assert!(msg.contains("b.tif"), "{msg}");
+    // The range covers both; the file shown and its measurements are as they were.
+    assert_eq!(s.view().range, (10.0, 59.0));
+    assert!(s.view().auto_range);
+    assert!(s.doc().unwrap().measurements.is_empty());
+    let side = s.compared().unwrap();
+    assert_eq!(side.doc().unwrap().path.file_name().unwrap(), "b.tif");
+    assert_eq!(labels(side), ["Hot"], "its own sidecar's measurements");
+    // Its reading is its own temperatures (columns 2..7 of 40 + x).
+    let r = side.readings()[0].0.unwrap();
+    assert!((r.min - 42.0).abs() < 1e-3 && (r.max - 46.0).abs() < 1e-3, "{r:?}");
+    // Its picture uses the shared colours: the same temperature, the same colour, on either side.
+    s.run("view.palette", &json!({ "palette": "white hot" })).unwrap();
+    s.update_picture().unwrap();
+    assert!(s.update_compared_picture().unwrap());
+    let left = s.doc().unwrap().composite().unwrap().rgba.clone();
+    let right = s.compared().unwrap().doc().unwrap().composite().unwrap().rgba.clone();
+    // Left's hottest column (29 °C) is darker than right's coldest (40 °C); right's hottest is the top colour.
+    let px = |v: &[u8], x: usize| v[4 * x];
+    assert!(px(&left, 19) < px(&right, 0));
+    assert_eq!(px(&right, 19), 255);
+    assert_eq!(px(&left, 0), 0);
+    // Nothing changed: composed once.
+    assert!(!s.update_compared_picture().unwrap());
+    // A range set by hand is both sides'.
+    s.run("range.set", &json!({ "low": 0.0, "high": 100.0 })).unwrap();
+    assert!(s.update_compared_picture().unwrap());
+    s.run("range.fit", &Value::Null).unwrap();
+    assert_eq!(s.view().range, (10.0, 59.0));
+    // Another file shown: the comparison stays, and the range covers it and the file compared.
+    tiff(&dir.join("c.tif"), 20, 10, -5.0);
+    s.run("file.open", &json!({ "path": dir.join("c.tif") })).unwrap();
+    assert!(s.compared().is_some());
+    assert_eq!(s.view().range, (-5.0, 59.0));
+    // Closed: the range is the file shown's alone again.
+    let generation = s.compared_generation();
+    assert!(s.run("compare.close", &Value::Null).unwrap().contains("b.tif"));
+    assert!(s.compared().is_none());
+    assert_ne!(s.compared_generation(), generation);
+    assert_eq!(s.view().range, (-5.0, 14.0));
+}
+
+#[test]
+fn a_comparison_refuses_the_file_shown_and_what_does_not_open() {
+    let dir = temp_dir("compare-refused");
+    tiff(&dir.join("a.tif"), 8, 8, 10.0);
+    std::fs::write(dir.join("not.tif"), b"not a TIFF").unwrap();
+    let mut s = Session::default();
+    // No file shown: nothing to compare with.
+    assert!(s.run("compare.open", &json!({ "path": dir.join("a.tif") })).unwrap_err().contains("Open a thermogram"));
+    s.open(&dir.join("a.tif"), true).unwrap();
+    let e = s.run("compare.open", &json!({ "path": dir.join("a.tif") })).unwrap_err();
+    assert!(e.contains("is the file shown"), "{e}");
+    let e = s.run("compare.open", &json!({ "path": dir.join("not.tif") })).unwrap_err();
+    assert!(e.contains("not.tif"), "{e}");
+    let e = s.run("compare.open", &json!({ "index": 5 })).unwrap_err();
+    assert!(e.contains("folder holds"), "{e}");
+    for p in [json!({}), json!({ "index": 0, "path": "x.tif" }), json!({ "index": -1 }), json!({ "index": 0.5 })] {
+        assert!(s.run("compare.open", &p).is_err(), "{p}");
+    }
+    assert!(s.compared().is_none());
+    // Closing the file shown closes the comparison too.
+    tiff(&dir.join("b.tif"), 8, 8, 30.0);
+    s.run("compare.open", &json!({ "path": dir.join("b.tif") })).unwrap();
+    s.run("file.close", &Value::Null).unwrap();
+    assert!(s.compared().is_none());
+}
+
+#[test]
+fn a_file_given_as_bytes_is_compared_as_a_file_on_disk_is() {
+    let dir = temp_dir("compare-bytes");
+    tiff(&dir.join("a.tif"), 12, 6, 0.0);
+    tiff(&dir.join("b.tif"), 12, 6, 20.0);
+    let mut disk = opened(&dir.join("a.tif"));
+    disk.run("compare.open", &json!({ "path": dir.join("b.tif") })).unwrap();
+    let mut given = Session::default();
+    given.open_files(vec![("a.tif".to_owned(), tiff_bytes(12, 6, 0.0))]).unwrap();
+    given.compare_with_bytes("b.tif", tiff_bytes(12, 6, 20.0)).unwrap();
+    assert_eq!(given.view().range, disk.view().range);
+    for s in [&mut disk, &mut given] {
+        s.update_compared_picture().unwrap();
+    }
+    let rgba = |s: &Session| s.compared().unwrap().doc().unwrap().composite().unwrap().rgba.clone();
+    assert_eq!(rgba(&given), rgba(&disk));
+    assert!(given.compare_with_bytes("x.txt", b"hello".to_vec()).is_err());
+}

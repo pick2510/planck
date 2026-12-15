@@ -131,6 +131,10 @@ fn need_log_or_named(s: &Session) -> Option<&'static str> {
     need_log(s).filter(|_| s.project_log_name().is_none())
 }
 
+fn need_compared(s: &Session) -> Option<&'static str> {
+    need_file(s).or_else(|| s.compared().is_none().then_some("No file is compared"))
+}
+
 fn need_file_and_log(s: &Session) -> Option<&'static str> {
     need_file(s).or_else(|| need_log(s))
 }
@@ -551,6 +555,27 @@ static COMMANDS: &[CommandSpec] = &[
         },
     ),
     key(spec("file.close", "Close the file", "File › Close", "", &[], need_file, |s, _| s.close_file()), "Mod+W"),
+    spec(
+        "compare.open",
+        "Compare with…",
+        "View › Compare",
+        "path?: string, or index?: number (the folder's file at this place, from 0, as the strip counts); one of them",
+        &["path", "index"],
+        need_file,
+        |s, p| match (p.get("path").filter(|v| !v.is_null()), p.get("index").filter(|v| !v.is_null())) {
+            (Some(_), None) => s.compare_with(&path(p)?),
+            (None, Some(_)) => {
+                let i = required(p, "index")?;
+                if i.fract() != 0.0 || i < 0.0 {
+                    return Err(format!("index: a whole number from 0, not {i}"));
+                }
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // whole and not negative; too large is refused
+                s.compare_with_at(i.min(usize::MAX as f64) as usize)
+            }
+            _ => Err("path or index is required (one of them)".to_owned()),
+        },
+    ),
+    spec("compare.close", "Close the comparison", "View › Compare", "", &[], need_compared, |s, _| s.close_comparison()),
     key(spec("file.stopSearch", "Stop searching", "Home › File", "", &[], need_search, |s, _| Ok(s.stop_search().unwrap_or_default())), "Escape"),
     spec("view.mode", "Show", "Home › View", "mode: \"thermal\" | \"overlay\" | \"visible\"", &["mode"], always, |s, p| {
         let m = text(p, "mode")?.ok_or("mode is required")?;

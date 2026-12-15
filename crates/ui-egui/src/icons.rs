@@ -65,6 +65,7 @@ pub enum Icon {
     ExportFrsi,
     ExportMeasurements,
     Report,
+    Compare,
     BlockTitle,
     BlockText,
     BlockNotes,
@@ -96,7 +97,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, for the gallery and the tests.
-    pub const ALL: [Icon; 77] = [
+    pub const ALL: [Icon; 78] = [
         Icon::Open,
         Icon::CloseFile,
         Icon::Previous,
@@ -147,6 +148,7 @@ impl Icon {
         Icon::ExportFrsi,
         Icon::ExportMeasurements,
         Icon::Report,
+        Icon::Compare,
         Icon::BlockTitle,
         Icon::BlockText,
         Icon::BlockNotes,
@@ -1067,6 +1069,15 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, c: IconColors) {
             g.bands(6.0, 13.0, 11.8, 14.3, false);
             g.line(&[(6.0, 16.0), (11.0, 16.0)], OUTLINE, c.ink);
             g.arrow((12.5, 7.0), (18.8, 0.8));
+        }
+        Icon::Compare => {
+            // Two thermal pictures side by side, and under them the action arrow pointing both ways: one compared
+            // with the other.
+            g.thermal_picture(1.0, 3.0, 9.3, 12.5);
+            g.thermal_picture(10.7, 3.0, 19.0, 12.5);
+            g.action(&[(5.2, 16.5), (14.8, 16.5)]);
+            g.head((3.0, 16.5), -1.0, 0.0, 2.6, c.active[2]);
+            g.head((17.0, 16.5), 1.0, 0.0, 2.6, c.active[2]);
         }
         Icon::BlockTitle => {
             // A page with its title: a dark heading band at the top, underlined, the rest of the page left blank.

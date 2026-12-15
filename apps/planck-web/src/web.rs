@@ -118,6 +118,8 @@ enum One {
     Emissivity,
     Template,
     SensorLog,
+    /// A thermogram to compare with the file shown.
+    Compare,
 }
 
 /// The viewer, with the files the browser has read for it.
@@ -189,6 +191,7 @@ impl eframe::App for WebApp {
         match one {
             Some((One::Emissivity, name, bytes)) => self.app.import_emissivity(&name, &bytes),
             Some((One::Template, name, bytes)) => self.app.load_report_template(&name, &bytes),
+            Some((One::Compare, name, bytes)) => self.app.compare_picked(&name, bytes),
             Some((One::SensorLog, name, bytes)) => {
                 self.app.sensor_log_picked(&name, bytes);
             }
@@ -211,6 +214,8 @@ impl eframe::App for WebApp {
             Some(One::Template)
         } else if self.app.take_sensor_log_request() {
             Some(One::SensorLog)
+        } else if self.app.take_compare_request() {
+            Some(One::Compare)
         } else {
             None
         };
@@ -398,10 +403,12 @@ impl WebApp {
         }
         let input: web_sys::HtmlInputElement = document.create_element("input").map_err(js)?.dyn_into().map_err(|_| "not an input".to_owned())?;
         input.set_type("file");
+        let thermograms = EXTENSIONS.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",");
         input.set_accept(match what {
             One::Emissivity => ".tif,.tiff,.png,.csv,.txt",
             One::Template => ".json",
             One::SensorLog => ".csv,.txt,.tsv",
+            One::Compare => &thermograms,
         });
         // This pick is the newest: what an older one still reads, or read and left, is not imported.
         let ticket = {

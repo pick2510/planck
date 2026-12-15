@@ -697,6 +697,19 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
             }
             v
         }),
+        // The file compared with it (compare.open), named from the read root: its statistics and its measurements'
+        // readings, read with its own sidecar. `null` without one.
+        "compared": s.compared().and_then(|c| c.doc().map(|cd| (c, cd))).map_or(Value::Null, |(c, cd)| {
+            let readings = c.readings();
+            json!({
+                "file": from_root(&cd.path),
+                "stats": c.picture_stats(),
+                "measurements": cd.measurements.iter().enumerate().map(|(i, m)| json!({
+                    "name": m.display_label(),
+                    "reading": readings.get(i).and_then(|r| r.0),
+                })).collect::<Vec<_>>(),
+            })
+        }),
     }))
 }
 

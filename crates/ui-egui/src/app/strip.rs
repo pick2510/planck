@@ -96,6 +96,8 @@ impl App {
         let key = (self.generation, pic_w as u32, ui.available_width().max(0.0) as u32);
         let follow = current.filter(|_| self.strip_state.followed != Some(key));
         let mut open = None;
+        let mut compare = None;
+        let compared = self.session.compared_path().cloned();
         let mut asked = Vec::new();
         egui::ScrollArea::horizontal().id_salt("strip").auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
             let (content, _) = ui.allocate_exact_size(vec2(total.max(viewport.width()), height), Sense::hover());
@@ -143,6 +145,10 @@ impl App {
                 if is_current {
                     painter.rect_stroke(pic, 3.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
                 }
+                // The file compared with it: outlined thinner, in the text's colour.
+                if !is_current && compared.as_ref() == Some(path) {
+                    painter.rect_stroke(pic, 3.0, Stroke::new(1.5, t.text), egui::StrokeKind::Inside);
+                }
                 // The name, cut off to the picture's width.
                 let mut job =
                     egui::text::LayoutJob::simple_singleline(name.clone(), FontId::proportional(11.0), if is_current { t.accent } else { t.muted });
@@ -157,8 +163,17 @@ impl App {
                     Some(e) => format!("{name}\n{e}"),
                     None => name,
                 };
-                if response.on_hover_text(tip).clicked() && !is_current {
+                let response = response.on_hover_text(tip);
+                if response.clicked() && !is_current {
                     open = Some(i);
+                }
+                // Beside the file shown, on the Compare tab.
+                if !is_current {
+                    response.context_menu(|ui| {
+                        if ui.button("Compare with the shown file").clicked() {
+                            compare = Some(i);
+                        }
+                    });
                 }
             }
             // Out of view: the current file is scrolled to directly.
@@ -184,6 +199,8 @@ impl App {
         self.trim_thumb_textures();
         if let Some(i) = open {
             self.run("file.openAt", &json!({ "index": i }));
+        } else if let Some(i) = compare {
+            self.run("compare.open", &json!({ "index": i }));
         }
     }
 

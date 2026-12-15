@@ -33,6 +33,8 @@ the folder strip](docs/images/main.png)
   automatically, and the photo's edges blended in.
 - **Reports:** a page laid out on the Report tab from the image, photo, tables, plots, parameters and notes, saved
   as PDF, PNG or JPEG ([report](docs/report.md)).
+- **Comparison:** two thermograms side by side in one colour scale, zoomed and moved together, the temperature
+  under the pointer read on both ([comparing](docs/compare.md)).
 - **Saved analyses and projects:** measurements, parameters and colour scale kept in a sidecar beside the thermogram,
   or several thermograms' in one project ([analysis](docs/analysis.md)).
 - **Panoramas:** frames shot from one standpoint joined into one image of temperatures, each pixel as the nearest

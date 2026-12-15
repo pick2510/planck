@@ -10,6 +10,7 @@ pub mod analysis;
 pub mod climate;
 pub mod clip;
 pub mod cmd;
+mod comparison;
 pub mod differences;
 pub mod emissivity;
 pub mod folder;
@@ -478,6 +479,10 @@ pub struct Session {
     stitch_report: Option<planck_thermogram::stitch::Report>,
     /// What the stitching that ended last said, until taken ([`Session::take_stitch_news`]).
     stitch_news: Option<String>,
+    /// The file compared with the one shown ([`comparison`]), in a session of its own.
+    compared: Option<Box<Session>>,
+    /// Counts the files compared, opened or closed.
+    compared_generation: u64,
     /// Which opening the last panorama stitched opened as ([`Session::stitch_opened`]).
     stitch_opened: Option<u64>,
     /// How many stitchings have begun ([`Session::stitches_begun`]).
@@ -540,6 +545,8 @@ impl Session {
             stitch: None,
             stitch_report: None,
             stitch_news: None,
+            compared: None,
+            compared_generation: 0,
             stitch_opened: None,
             stitches_begun: 0,
             stitch_worker: None,
@@ -741,11 +748,22 @@ impl Session {
         }
         self.drawn = key;
         if self.view.auto_range
-            && let Some(s) = self.picture_stats()
+            && let Some(r) = self.fitted_range()
         {
-            self.view.range = if s.max > s.min { (s.min, s.max) } else { (s.min - 0.5, s.max + 0.5) };
+            self.view.range = r;
         }
         self.invalidate();
+    }
+
+    /// The range that follows the image: its coldest to its hottest temperature (with a file compared, over both,
+    /// so a colour is the same temperature on either side). Half a degree each way when they are equal.
+    fn fitted_range(&self) -> Option<(f32, f32)> {
+        let s = self.picture_stats()?;
+        let (lo, hi) = match self.compared().and_then(Session::picture_stats) {
+            Some(c) => (s.min.min(c.min), s.max.max(c.max)),
+            None => (s.min, s.max),
+        };
+        Some(if hi > lo { (lo, hi) } else { (lo - 0.5, hi + 0.5) })
     }
 
     /// Why the command `id` can't run now (`None`: it can, or there is no such command).
@@ -1053,6 +1071,10 @@ impl Session {
         }
         self.next_open = None;
         self.doc = None;
+        // The file compared with it goes too.
+        if self.compared.take().is_some() {
+            self.compared_generation = self.compared_generation.wrapping_add(1);
+        }
         self.folder.clear();
         // Nothing of it kept: the files given in a browser, and what was worked out from it.
         self.files = folder::Files::Disk(self.read_guard.clone());
@@ -1214,8 +1236,8 @@ impl Session {
     pub fn fit_range(&mut self) {
         self.view.auto_range = true;
         self.view.climate_range = false;
-        if let Some(s) = self.picture_stats() {
-            self.view.range = if s.max > s.min { (s.min, s.max) } else { (s.min - 0.5, s.max + 0.5) };
+        if let Some(r) = self.fitted_range() {
+            self.view.range = r;
         }
         self.invalidate();
     }

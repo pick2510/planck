@@ -86,7 +86,6 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::ExportHumidity, "Surface humidity…"),
             (Icon::ExportFrsi, "fRsi map…"),
             (Icon::ExportMeasurements, "Measurements…"),
-            (Icon::Report, "Report…"),
         ],
     ),
     (
@@ -117,6 +116,8 @@ const SECTIONS: &[(&str, &[(Icon, &str)])] = &[
             (Icon::Strip, "Folder strip"),
             (Icon::RibbonCollapse, "Minimise ribbon"),
             (Icon::RibbonExpand, "Expand ribbon"),
+            (Icon::Report, "Report"),
+            (Icon::Compare, "Compare…"),
         ],
     ),
     ("File menu", &[(Icon::Quit, "Quit")]),

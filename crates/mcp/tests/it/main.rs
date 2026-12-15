@@ -1562,3 +1562,34 @@ fn an_open_failing_while_stitching_runs_fails() {
     assert!(e.contains("from stitching started earlier") && e.contains("Stitched 2 of 2 frames into q.tif"), "{e}");
     assert!(!s.session().stitching());
 }
+
+/// A file compared with the one shown: opened within the read root alone, and seen in `inspect`.
+#[test]
+fn a_file_compared_is_read_within_the_root_and_inspected() {
+    let d = dir("compare");
+    std::fs::create_dir_all(d.0.join("in")).unwrap();
+    std::fs::create_dir_all(d.0.join("out")).unwrap();
+    let tif = |path: &Path, base: f32| {
+        let celsius = (0..8 * 8).map(|i| base + (i % 8) as f32).collect();
+        planck_thermogram::plain::write_tiff(
+            &planck_thermogram::Thermogram::new(8, 8, celsius, planck_thermogram::SourceFormat::Tiff).unwrap(),
+            path,
+        )
+        .unwrap();
+    };
+    tif(&d.0.join("in/a.tif"), 10.0);
+    tif(&d.0.join("in/b.tif"), 30.0);
+    tif(&d.0.join("out/c.tif"), 50.0);
+    let mut s = Server::new(Access::new(&d.0.join("in"), &d.0.join("out")).unwrap());
+    run(&mut s, "file.open", json!({ "path": d.0.join("in/a.tif") })).unwrap();
+    assert_eq!(tool_json(&mut s, "inspect", json!({}))["compared"], Value::Null);
+    // Outside the read root: refused, nothing compared.
+    assert!(run(&mut s, "compare.open", json!({ "path": d.0.join("out/c.tif") })).is_err());
+    assert!(s.session().compared().is_none());
+    run(&mut s, "compare.open", json!({ "path": "b.tif" })).unwrap();
+    let report = tool_json(&mut s, "inspect", json!({}));
+    assert_eq!(report["compared"]["file"], "b.tif");
+    assert_eq!(report["compared"]["stats"]["max"], 37.0);
+    run(&mut s, "compare.close", json!({})).unwrap();
+    assert_eq!(tool_json(&mut s, "inspect", json!({}))["compared"], Value::Null);
+}
