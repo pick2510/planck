@@ -8,6 +8,7 @@ mod histogram;
 mod humidity;
 mod radiometry;
 mod region;
+mod register;
 mod sensors;
 mod shapes;
 mod size;

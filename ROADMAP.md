@@ -243,11 +243,14 @@ individual thermograms.
 
 - [x] Synchronised side-by-side comparison: the Compare tab, the file shown beside another, the pointer marked and
   read on both (`docs/compare.md`)
-- [x] Synchronised zooming and panning (places matched by their fraction of each image until registration)
+- [x] Synchronised zooming and panning (places matched by content once registered, else by their fraction of each image)
 - [x] Common temperature scaling across images: one range over both while it follows the images
 - [ ] Before and after comparison
-- [ ] Thermal image registration
-- [ ] Pixel-wise temperature difference maps
+- [x] Thermal image registration: shift, turn and scale found on the images' edges, or given by hand (`docs/compare.md`).
+  Follow-ups:
+  - [ ] perspective and lens distortion
+  - [ ] the difference's uncertainty, with how far the two files' parameters are correlated
+- [x] Pixel-wise temperature difference maps: shown on the Compare tab, read under the pointer, saved as TIFF or CSV
 
 ### Advanced spatial analysis
 

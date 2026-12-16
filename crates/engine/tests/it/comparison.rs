@@ -203,3 +203,101 @@ fn uncertainties_that_cant_be_propagated_for_the_file_compared_leave_it_none_and
     assert_eq!(msg.contains("b.tif, compared"), side.doc().unwrap().uncertainty_problem.is_some(), "{msg}");
     assert!(s.uncertainty_at(1, 1).is_some(), "the file shown has them");
 }
+
+/// A scene of patches with sharp edges on a slope, `shift` pixels to the right and `warmer` kelvin warmer.
+fn scene(path: &std::path::Path, shift: f32, warmer: f32) {
+    let (w, h) = (96, 72);
+    #[allow(clippy::cast_precision_loss)]
+    let celsius = (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32 + 0.5 - shift, (i / w) as f32 + 0.5);
+            let mut c = 15.0 + 0.02 * x + warmer;
+            for (cx, cy, r, d) in [(25.0, 20.0, 9.0, 8.0), (65.0, 30.0, 7.0, -6.0), (45.0, 55.0, 11.0, 5.0)] {
+                if (x - cx).hypot(y - cy) < r {
+                    c += d;
+                }
+            }
+            if (70.0..74.0).contains(&x) && (40.0..68.0).contains(&y) {
+                c += 4.0;
+            }
+            c
+        })
+        .collect();
+    plain::write_tiff(&Thermogram::new(w, h, celsius, SourceFormat::Tiff).unwrap(), path).unwrap();
+}
+
+#[test]
+fn a_file_compared_is_registered_and_its_difference_read_and_saved() {
+    let dir = temp_dir("compare-register");
+    scene(&dir.join("a.tif"), 0.0, 0.0);
+    scene(&dir.join("b.tif"), 6.0, 2.0);
+    let mut s = opened(&dir.join("a.tif"));
+    // Nothing compared: refused.
+    assert!(s.run("compare.register", &Value::Null).is_err());
+    s.run("compare.open", &json!({ "path": dir.join("b.tif") })).unwrap();
+    assert!(s.registration().is_none());
+    // As they are, the patches' edges disagree; registered, only the 2 K warmer is left.
+    let unregistered = s.compared_difference().unwrap().stats.unwrap();
+    let msg = s.run("compare.register", &Value::Null).unwrap();
+    assert!(msg.starts_with("Registered"), "{msg}");
+    let r = *s.registration().unwrap();
+    assert!((r.transform.dx - 6.0).abs() < 0.75 && r.transform.dy.abs() < 0.75 && r.found.is_some(), "{r:?}");
+    let d = s.compared_difference().unwrap().stats.unwrap();
+    assert!((d.median - 2.0).abs() < 0.05 && d.sd < unregistered.sd / 3.0, "{d:?} vs {unregistered:?}");
+    // Shown in place of the file compared: on the file shown's pixels, in colours about no change.
+    s.run("compare.difference", &json!({ "on": true })).unwrap();
+    assert!(s.update_compared_pictures().unwrap());
+    let (left, right) = s.compared_pictures().unwrap();
+    assert_eq!((right.width, right.height), (96, 72));
+    assert_eq!(left.width % 96, 0);
+    assert!(s.difference_span().unwrap() >= d.p95.abs());
+    // A registration moved by hand: the difference follows.
+    s.run("compare.registration", &json!({ "dx": 0.0 })).unwrap();
+    assert!(s.registration().unwrap().found.is_none());
+    assert_eq!(s.registration().unwrap().transform.dy, r.transform.dy, "the others as they were");
+    assert!(s.update_compared_pictures().unwrap());
+    assert!(s.compared_difference().unwrap().stats.unwrap().sd > d.sd);
+    assert!(s.run("compare.registration", &json!({ "scale": 0.0 })).is_err());
+    // Saved: a marked map (never read as temperatures), or CSV.
+    s.run("compare.registration", &json!({ "dx": r.transform.dx })).unwrap();
+    s.run("export.difference", &json!({ "path": dir.join("d.tif") })).unwrap();
+    let data = std::fs::read(dir.join("d.tif")).unwrap();
+    assert_eq!(plain::map_of(std::io::Cursor::new(&data)), Some(plain::Map::Difference));
+    assert!(Thermogram::open(&dir.join("d.tif")).is_err());
+    s.run("export.difference", &json!({ "path": dir.join("d.csv"), "separator": "semicolon" })).unwrap();
+    let csv = std::fs::read_to_string(dir.join("d.csv")).unwrap();
+    assert_eq!(csv.lines().count(), 72);
+    assert!(s.run("export.difference", &json!({ "path": dir.join("a.tif") })).is_err(), "never over a thermogram");
+    let e = s.run("export.difference", &json!({ "path": dir.join("b.tif") })).unwrap_err();
+    assert!(e.contains("file compared"), "never over the file compared: {e}");
+    assert!(Thermogram::open(&dir.join("b.tif")).is_ok());
+    assert!(s.run("export.difference", &json!({ "path": dir.join("d.png") })).is_err());
+    // The difference shown belongs to this comparison: another compared shows that file.
+    assert!(s.showing_difference());
+    s.run("compare.close", &Value::Null).unwrap();
+    s.run("compare.open", &json!({ "path": dir.join("b.tif") })).unwrap();
+    assert!(!s.showing_difference());
+    s.run("compare.registration", &json!({ "dx": r.transform.dx })).unwrap();
+    // Cleared: as they are again.
+    s.run("compare.registration", &json!({})).unwrap();
+    assert!(s.registration().is_none());
+    // Another file shown, or compared: the registration was for the pair before.
+    s.run("compare.register", &Value::Null).unwrap();
+    scene(&dir.join("c.tif"), 0.0, 1.0);
+    s.run("compare.open", &json!({ "path": dir.join("c.tif") })).unwrap();
+    assert!(s.registration().is_none());
+}
+
+#[test]
+fn images_with_nothing_to_register_by_are_said_so_and_compared_as_they_are() {
+    let dir = temp_dir("compare-register-flat");
+    scene(&dir.join("a.tif"), 0.0, 0.0);
+    plain::write_tiff(&Thermogram::new(96, 72, vec![20.0; 96 * 72], SourceFormat::Tiff).unwrap(), &dir.join("flat.tif")).unwrap();
+    let mut s = opened(&dir.join("a.tif"));
+    s.run("compare.open", &json!({ "path": dir.join("flat.tif") })).unwrap();
+    let e = s.run("compare.register", &Value::Null).unwrap_err();
+    assert!(e.contains("no registration found"), "{e}");
+    assert!(s.registration().is_none());
+    // The difference still reads, as they are.
+    assert!(s.compared_difference().unwrap().stats.is_some());
+}

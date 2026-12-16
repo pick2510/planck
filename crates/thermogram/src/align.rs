@@ -249,15 +249,20 @@ impl Integral {
 
     /// Averages over cells of `cell` pixels (non-integer allowed) starting at the origin.
     pub(crate) fn resample(&self, cell: f32, width: usize, height: usize) -> Plane {
+        self.resample_xy(cell, cell, width, height)
+    }
+
+    /// Averages over cells `cx` pixels wide and `cy` high (non-integer allowed) starting at the origin.
+    pub(crate) fn resample_xy(&self, cx: f32, cy: f32, width: usize, height: usize) -> Plane {
         let mut data = Vec::with_capacity(width * height);
         for j in 0..height {
             for i in 0..width {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // non-negative, clamped by `at`
                 let (x0, x1, y0, y1) = (
-                    (i as f32 * cell) as usize,
-                    (((i + 1) as f32 * cell) as usize).max((i as f32 * cell) as usize + 1),
-                    (j as f32 * cell) as usize,
-                    (((j + 1) as f32 * cell) as usize).max((j as f32 * cell) as usize + 1),
+                    (i as f32 * cx) as usize,
+                    (((i + 1) as f32 * cx) as usize).max((i as f32 * cx) as usize + 1),
+                    (j as f32 * cy) as usize,
+                    (((j + 1) as f32 * cy) as usize).max((j as f32 * cy) as usize + 1),
                 );
                 let (x1, y1) = (x1.min(self.width), y1.min(self.height));
                 let area = (x1.saturating_sub(x0) * y1.saturating_sub(y0)) as f64;

@@ -100,6 +100,8 @@ enum Export {
     Frsi,
     /// The measurements' statistics (CSV or JSON).
     Measurements,
+    /// The file compared less the file shown (TIFF or CSV, kelvin).
+    Difference,
     /// The report page (PDF, PNG or JPEG).
     Report,
 }
@@ -188,9 +190,9 @@ pub struct App {
     seam_lines: Option<((u64, usize), Seams)>,
     /// In a browser: files saved, waiting for the page to hand them to the browser as downloads.
     downloads: Vec<Download>,
-    /// The export whose format is being chosen, and the file and analysis it is for ([`App::report_shown`]):
-    /// dropped when either changes.
-    export_choice: Option<(Export, (u64, u64))>,
+    /// The export whose format is being chosen, and what it is for: the file and analysis shown
+    /// ([`App::report_shown`]), and for the difference the comparison too. Dropped when any of them changes.
+    export_choice: Option<(Export, ExportOwner)>,
     /// The formats last picked for the picture and the temperatures, and the separator of a CSV, in this window.
     picture_format: ExportFormat,
     /// The report's format last chosen.
@@ -203,6 +205,7 @@ pub struct App {
     measurements_format: ExportFormat,
     humidity_format: ExportFormat,
     frsi_format: ExportFormat,
+    difference_format: ExportFormat,
     csv_separator: CsvSeparator,
     /// Leaving a file whose analysis has changes not saved: what was asked, held while the window asks what to do.
     leave: Option<Leave>,
@@ -318,6 +321,8 @@ enum ExportFormat {
     Humidity(Option<CsvSeparator>),
     /// The fRsi map: TIFF, or CSV with its separator.
     Frsi(Option<CsvSeparator>),
+    /// The difference of the files compared: TIFF, or CSV with its separator.
+    Difference(Option<CsvSeparator>),
     Measurements(StatsFormat),
     Report(RenderFormat),
     /// The report page as a PDF.
@@ -338,6 +343,8 @@ impl ExportFormat {
             ExportFormat::Humidity(Some(_)) => (format!("{stem}-surface-humidity.csv"), &["csv"]),
             ExportFormat::Frsi(None) => (format!("{stem}-frsi.tiff"), &["tiff", "tif"]),
             ExportFormat::Frsi(Some(_)) => (format!("{stem}-frsi.csv"), &["csv"]),
+            ExportFormat::Difference(None) => (format!("{stem}-difference.tiff"), &["tiff", "tif"]),
+            ExportFormat::Difference(Some(_)) => (format!("{stem}-difference.csv"), &["csv"]),
             ExportFormat::Measurements(StatsFormat::Csv(_)) => (format!("{stem}-measurements.csv"), &["csv"]),
             ExportFormat::Measurements(StatsFormat::Json) => (format!("{stem}-measurements.json"), &["json"]),
             ExportFormat::Report(RenderFormat::Png) => (format!("{stem}-report.png"), &["png"]),
@@ -355,8 +362,10 @@ impl ExportFormat {
             ExportFormat::Temperatures(TemperatureFormat::Png16) => "0.01 K steps, up to 382 °C; small files",
             ExportFormat::Temperatures(TemperatureFormat::Csv(_)) => "Exact; one image row per line, no header",
             ExportFormat::Uncertainty => "Each pixel's standard uncertainty (k = 1); never opened as temperatures",
-            ExportFormat::Humidity(None) | ExportFormat::Frsi(None) => "Exact; never opened as temperatures",
-            ExportFormat::Humidity(Some(_)) | ExportFormat::Frsi(Some(_)) => "Exact; one image row per line, no header",
+            ExportFormat::Humidity(None) | ExportFormat::Frsi(None) | ExportFormat::Difference(None) => "Exact; never opened as temperatures",
+            ExportFormat::Humidity(Some(_)) | ExportFormat::Frsi(Some(_)) | ExportFormat::Difference(Some(_)) => {
+                "Exact; one image row per line, no header"
+            }
             ExportFormat::Measurements(StatsFormat::Csv(_)) => "One row per measurement: pixels, min, max, mean",
             ExportFormat::Measurements(StatsFormat::Json) => "The same, with shapes and parameters; for programs",
             ExportFormat::Report(RenderFormat::Png) => "Lossless, at the page's dpi; sharp text",
@@ -393,6 +402,8 @@ impl ExportFormat {
             ExportFormat::Humidity(Some(_)) => "CSV, per cent (text, for spreadsheets)",
             ExportFormat::Frsi(None) => "TIFF, fRsi (32-bit float)",
             ExportFormat::Frsi(Some(_)) => "CSV, fRsi (text, for spreadsheets)",
+            ExportFormat::Difference(None) => "TIFF, kelvin (32-bit float)",
+            ExportFormat::Difference(Some(_)) => "CSV, kelvin (text, for spreadsheets)",
             ExportFormat::Measurements(StatsFormat::Csv(_)) => "CSV, °C (text, for spreadsheets)",
             ExportFormat::Measurements(StatsFormat::Json) => "JSON, °C",
             ExportFormat::Report(RenderFormat::Png) => "PNG image",
@@ -409,6 +420,7 @@ impl ExportFormat {
                 | ExportFormat::Measurements(StatsFormat::Csv(_))
                 | ExportFormat::Humidity(Some(_))
                 | ExportFormat::Frsi(Some(_))
+                | ExportFormat::Difference(Some(_))
         )
     }
 
@@ -419,6 +431,7 @@ impl ExportFormat {
             ExportFormat::Measurements(StatsFormat::Csv(_)) => ExportFormat::Measurements(StatsFormat::Csv(sep)),
             ExportFormat::Humidity(Some(_)) => ExportFormat::Humidity(Some(sep)),
             ExportFormat::Frsi(Some(_)) => ExportFormat::Frsi(Some(sep)),
+            ExportFormat::Difference(Some(_)) => ExportFormat::Difference(Some(sep)),
             f => f,
         }
     }
@@ -430,6 +443,9 @@ const CSV_SEPARATORS: [(CsvSeparator, &str); 3] = [
     (CsvSeparator::Semicolon, "Semicolon, decimal comma (Excel in German, French)"),
     (CsvSeparator::Tab, "Tab, decimal point"),
 ];
+
+/// What an export chosen was for: the file and analysis shown, and the comparison (the difference's only).
+type ExportOwner = ((u64, u64), Option<u64>);
 
 /// The formats offered for an export (the CSV's separator is chosen beside it).
 fn export_formats(what: Export) -> &'static [ExportFormat] {
@@ -443,6 +459,7 @@ fn export_formats(what: Export) -> &'static [ExportFormat] {
         Export::Uncertainty => &[ExportFormat::Uncertainty],
         Export::Humidity => &[ExportFormat::Humidity(None), ExportFormat::Humidity(Some(CsvSeparator::Comma))],
         Export::Frsi => &[ExportFormat::Frsi(None), ExportFormat::Frsi(Some(CsvSeparator::Comma))],
+        Export::Difference => &[ExportFormat::Difference(None), ExportFormat::Difference(Some(CsvSeparator::Comma))],
         Export::Measurements => &[ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)), ExportFormat::Measurements(StatsFormat::Json)],
         // The PDF first and preselected: text and plots stay sharp in print.
         Export::Report => &[ExportFormat::ReportPdf, ExportFormat::Report(RenderFormat::Png), ExportFormat::Report(RenderFormat::Jpeg)],
@@ -717,6 +734,7 @@ impl App {
             measurements_format: ExportFormat::Measurements(StatsFormat::Csv(CsvSeparator::Comma)),
             humidity_format: ExportFormat::Humidity(None),
             frsi_format: ExportFormat::Frsi(None),
+            difference_format: ExportFormat::Difference(None),
             csv_separator: CsvSeparator::default(),
             leave: None,
             leaving: false,
@@ -1847,6 +1865,7 @@ impl App {
             ExportFormat::Uncertainty => self.session.export_uncertainty(path),
             ExportFormat::Humidity(sep) => self.session.export_surface_humidity(path, sep),
             ExportFormat::Frsi(sep) => self.session.export_frsi(path, sep),
+            ExportFormat::Difference(sep) => self.session.export_difference(path, sep),
             ExportFormat::Measurements(f) => self.session.export_measurements(path, Some(f)),
             ExportFormat::Report(_) | ExportFormat::ReportPdf => self.session.export_report(path),
         };
@@ -2316,6 +2335,11 @@ impl App {
         }
     }
 
+    /// What an export of `what` chosen now is for.
+    fn export_owner(&self, what: Export) -> ExportOwner {
+        (self.report_shown(), matches!(what, Export::Difference).then(|| self.session.compared_generation()))
+    }
+
     /// Asks in which format to save the picture or the temperatures (and, for CSV, with which separator); then
     /// [`App::save_export`] asks where.
     fn export_dialog(&mut self, what: Export) {
@@ -2328,7 +2352,7 @@ impl App {
         {
             self.save_export(*only);
         } else {
-            self.export_choice = Some((what, self.report_shown()));
+            self.export_choice = Some((what, self.export_owner(what)));
         }
     }
 
@@ -2353,6 +2377,7 @@ impl App {
             ExportFormat::Uncertainty => self.session.uncertainty_bytes(),
             ExportFormat::Humidity(sep) => self.session.surface_humidity_bytes(sep),
             ExportFormat::Frsi(sep) => self.session.frsi_bytes(sep),
+            ExportFormat::Difference(sep) => self.session.difference_bytes(sep),
             ExportFormat::Measurements(f) => self.session.measurements_bytes(f),
             ExportFormat::Report(f) => self.session.report_bytes(f),
             ExportFormat::ReportPdf => self.session.report_pdf(),
