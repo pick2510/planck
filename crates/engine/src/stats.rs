@@ -58,6 +58,8 @@ struct Row<'a> {
     reading: Option<planck_thermogram::measure::Reading>,
     /// The minimum's, maximum's and mean's standard uncertainties, kelvin.
     uncertainty: Option<[f64; 3]>,
+    /// While a file is compared: its reading on it, through the registration (`None` where it reads no pixel there).
+    compared: Option<Option<planck_thermogram::measure::Reading>>,
 }
 
 impl Session {
@@ -68,6 +70,7 @@ impl Session {
         }
         let t = &doc.t;
         let readings = self.readings();
+        let compared = self.compared_readings();
         Ok(doc
             .measurements
             .iter()
@@ -79,6 +82,7 @@ impl Session {
                 camera: t.measurements.iter().any(|f| f.shape == m.shape && f.display_label() == m.display_label()),
                 reading: *reading,
                 uncertainty: reading.and(budget.as_ref()).map(|b| [b.min.combined_k, b.max.combined_k, b.mean.combined_k]),
+                compared: compared.as_ref().map(|c| c.get(index).copied().flatten()),
             })
             .collect())
     }
@@ -155,6 +159,21 @@ impl Session {
                     }
                     o.insert("readWith".to_owned(), Value::Object(w));
                 }
+                // While a file is compared: read on it, and the change (it less this file, kelvin).
+                if let Some(c) = r.compared {
+                    let v = c.map_or(Value::Null, |c| {
+                        let mut v = Map::new();
+                        v.insert("pixels".to_owned(), json!(c.pixels));
+                        for (k, x) in [("min", c.min), ("max", c.max), ("mean", c.mean), ("median", c.median), ("p5", c.p5), ("p95", c.p95)] {
+                            v.insert(k.to_owned(), num(x));
+                        }
+                        v.insert("stdDev".to_owned(), num(c.std_dev));
+                        let change = r.reading.map_or(Value::Null, |b| Value::Object(crate::pair::change(&b, &c)));
+                        v.insert("change".to_owned(), change);
+                        Value::Object(v)
+                    });
+                    o.insert("compared".to_owned(), v);
+                }
                 if uncertain {
                     o.insert(
                         "uncertainty".to_owned(),
@@ -178,6 +197,16 @@ impl Session {
             t.metadata.radiometry.filter(|_| t.is_radiometric()).map_or(Value::Null, |r| Value::Object(params_json(&r))),
         );
         o.insert("measurements".to_owned(), Value::Array(measurements));
+        // The file compared, which each measurement was also read on, and how it lay over this one.
+        if let Some(c) = self.compared().and_then(Session::doc) {
+            o.insert(
+                "compared".to_owned(),
+                json!({ "file": file_name(&c.path), "registration": self.registration().map_or(Value::Null, |r| json!(r.transform)) }),
+            );
+            if let Some(Value::Object(unit)) = o.get_mut("unit") {
+                unit.insert("change".to_owned(), Value::String("kelvin".to_owned()));
+            }
+        }
         // The scale the sizes were worked out with (a measurement with its own distance has its own), when any has one.
         if sized {
             o.insert("size".to_owned(), self.scale().map_or(Value::Null, |s| crate::size::scale_json(&s, &doc.size)));
@@ -336,6 +365,21 @@ fn csv(
     if sized {
         header.extend(["pixel_m", "length_m", "area_m2"]);
     }
+    // While a file is compared: each read on it, and the change (it less this file, kelvin).
+    let compared = rows.iter().any(|r| r.compared.is_some());
+    if compared {
+        header.extend([
+            "compared_pixels",
+            "compared_min_celsius",
+            "compared_max_celsius",
+            "compared_mean_celsius",
+            "compared_median_celsius",
+            "change_min_k",
+            "change_max_k",
+            "change_mean_k",
+            "change_median_k",
+        ]);
+    }
     let f64_exact = |v: Option<f64>| v.map(|v| decimal(format!("{v}"))).unwrap_or_default();
     let mut out = header.join(&s.to_string());
     out.push_str("\r\n");
@@ -369,6 +413,13 @@ fn csv(
             let m = sizes.get(r.index).and_then(|m| m.as_ref().ok());
             let of = |want: &str| m.filter(|m| m.size.id() == want).map(|m| m.metres);
             cells.extend([m.map(|m| m.scale.pixel_m), of("length"), of("area")].map(f64_exact));
+        }
+        if compared {
+            let c = r.compared.flatten();
+            cells.push(c.map_or(0, |c| c.pixels).to_string());
+            cells.extend([c.map(|c| c.min), c.map(|c| c.max), c.map(|c| c.mean), c.map(|c| c.median)].map(f32_cell));
+            let d = |f: fn(&planck_thermogram::measure::Reading) -> f32| r.reading.zip(c).map(|(b, a)| f(&a) - f(&b));
+            cells.extend([d(|x| x.min), d(|x| x.max), d(|x| x.mean), d(|x| x.median)].map(f32_cell));
         }
         out.push_str(&cells.join(&s.to_string()));
         out.push_str("\r\n");

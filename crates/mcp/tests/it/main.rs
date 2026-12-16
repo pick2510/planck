@@ -919,6 +919,11 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     run(&mut s, "scale.isotherm", json!({ "from": 20, "to": 30 })).unwrap();
     run(&mut s, "scale.transparent", json!({ "below": 10, "above": 40 })).unwrap();
     run(&mut s, "scale.breaks", json!({ "breaks": [15, 25] })).unwrap();
+    // A comparison kept, registered by hand.
+    std::fs::copy(&file, d.0.join("in/flir-after.jpg")).unwrap();
+    run(&mut s, "compare.open", json!({ "path": "flir-after.jpg" })).unwrap();
+    run(&mut s, "compare.registration", json!({ "dx": 1, "dy": 0, "angle": 0, "scale": 1 })).unwrap();
+    run(&mut s, "compare.keep", json!({ "on": true })).unwrap();
     let report = tool_json(&mut s, "inspect", json!({}));
     assert!(report["metadata"]["radiometry"].is_object(), "the premise: a file with parameters: {}", report["metadata"]);
     assert_eq!(report["alignment_stored"], true, "the premise: a photo whose alignment is saved");
@@ -960,6 +965,27 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("notes", Ok("/notes")),
                 ("report", Ok("/report")),
                 ("emissivityImage", Ok("/emissivity_image")),
+                ("compare", Ok("/kept_comparison")),
+            ],
+        ),
+        (
+            "compare",
+            keys::COMPARE,
+            &[
+                ("file", Ok("/kept_comparison/file")),
+                ("fingerprint", Err("ties the pair to the file compared's data, for the reader only")),
+                ("registration", Ok("/kept_comparison/registration")),
+                ("difference", Ok("/kept_comparison/difference")),
+            ],
+        ),
+        (
+            "compare registration",
+            keys::COMPARE_REGISTRATION,
+            &[
+                ("dx", Ok("/kept_comparison/registration/dx")),
+                ("dy", Ok("/kept_comparison/registration/dy")),
+                ("angle", Ok("/kept_comparison/registration/angle")),
+                ("scale", Ok("/kept_comparison/registration/scale")),
             ],
         ),
         (

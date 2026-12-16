@@ -62,7 +62,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "inspect",
             "title": "Inspect the open thermogram",
-            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation), its share at risk of mould or condensation (at_risk, %, with the inside climate) and where the parameters it is read with come from (read_with: the file's, changed or local, and the measurements whose local parameters, the mask regions, and the emissivity image, part of it is read with), the differences between them, the formulas with their values (temperatures in formula_unit, the unit shown), the alarm thresholds (limits in °C, or with on: fRsi, or K for insideDifference) with each measurement's verdict (crossed, clear, undecided, no reading, no climate), each measurement's size on the object (length in m, area in m², a spot's pixel width) and the scale it comes from (field of view, object distance; set with size.set), the emissivity mask (mask: regions with their shape and parameters), the emissivity image (emissivity_image: the file it came from, its size, how many pixels it gives an emissivity and their range; null without one), the notes, a panorama's frames (panorama_frames, null for another image) and the report page's layout (report: null for the built-in one; docs/report.md), the inside climate (climate: air °C, humidity % and outside °C given with climate.set, its dewPoint °C, frsiMin (the minimum fRsi worked out as EN ISO 13788 does, with outside) and risk: the limits risk.set gave, the critical surface temperature °C and whether those at risk are shown; null without one), the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i (give its name too, as `name`, to have the index checked against the folder now); folder_index is the open one's index, folder_count all of them. Paths are from the read root.",
+            "description": "The open file's format, size, temperature statistics (°C), camera information, the view's settings, each measurement with its shape and reading (min, max, mean, median, percentiles, standard deviation), its share at risk of mould or condensation (at_risk, %, with the inside climate) and where the parameters it is read with come from (read_with: the file's, changed or local, and the measurements whose local parameters, the mask regions, and the emissivity image, part of it is read with), the differences between them, the formulas with their values (temperatures in formula_unit, the unit shown), the alarm thresholds (limits in °C, or with on: fRsi, or K for insideDifference) with each measurement's verdict (crossed, clear, undecided, no reading, no climate), each measurement's size on the object (length in m, area in m², a spot's pixel width) and the scale it comes from (field of view, object distance; set with size.set), the emissivity mask (mask: regions with their shape and parameters), the emissivity image (emissivity_image: the file it came from, its size, how many pixels it gives an emissivity and their range; null without one), the notes, a panorama's frames (panorama_frames, null for another image) and the report page's layout (report: null for the built-in one; docs/report.md), the inside climate (climate: air °C, humidity % and outside °C given with climate.set, its dewPoint °C, frsiMin (the minimum fRsi worked out as EN ISO 13788 does, with outside) and risk: the limits risk.set gave, the critical surface temperature °C and whether those at risk are shown; null without one), the parallax fit's state, and the folder: `folder` lists at most 1000 thermograms around the open one; the one at position i is file.openAt index folder_from + i (give its name too, as `name`, to have the index checked against the folder now); folder_index is the open one's index, folder_count all of them; the file compared (compared: its readings, registration, difference, the file shown's measurements read on it with their change as shown_measurements, and whether it is kept with the analysis), and the comparison the analysis keeps (kept_comparison, open or not). Paths are from the read root.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         },
@@ -697,6 +697,14 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
             }
             v
         }),
+        // The comparison its analysis keeps (compare.keep), open or not: the file it names (from the read root, as
+        // the others), how it lies over the file shown and whether the difference shows; `null` without one.
+        "kept_comparison": s.kept_pair().map_or(Value::Null, |p| json!({
+            "file": s.kept_pair_path().map_or_else(|| json!(p.file), |path| json!(from_root(&path))),
+            "registration": p.registration.map_or(Value::Null, |t| json!({ "dx": t.dx, "dy": t.dy, "angle": t.angle_deg, "scale": t.scale })),
+            "difference": p.difference,
+            "open": s.comparison_kept(),
+        })),
         // The file compared with it (compare.open), named from the read root: its statistics and its measurements'
         // readings, read with its own sidecar. `null` without one.
         "compared": s.compared().and_then(|c| c.doc().map(|cd| (c, cd))).map_or(Value::Null, |(c, cd)| {
@@ -714,9 +722,32 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
                 "registration": s.registration(),
                 "difference": if s.showing_difference() { s.compared_difference() } else { s.worked_out_difference() }
                     .and_then(|d| d.stats),
+                // The file shown's measurements read on it through the registration, and their change (it less the
+                // file shown, kelvin); and whether the pair is kept with the analysis (compare.keep).
+                "shown_measurements": shown_on_compared(s),
+                "kept": s.comparison_kept(),
             })
         }),
     }))
+}
+
+/// The file shown's measurements as read on the file compared: each name, its reading there and the change from its
+/// reading on the file shown.
+fn shown_on_compared(s: &Session) -> Vec<Value> {
+    let (Some(doc), Some(on)) = (s.doc(), s.compared_readings()) else { return Vec::new() };
+    let readings = s.readings();
+    doc.measurements
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let (before, after) = (readings.get(i).and_then(|r| r.0), on.get(i).copied().flatten());
+            json!({
+                "name": m.display_label(),
+                "reading": after,
+                "change": before.zip(after).map_or(Value::Null, |(b, a)| Value::Object(planck_engine::pair::change(&b, &a))),
+            })
+        })
+        .collect()
 }
 
 fn temperature_at(s: &Session, args: &Map<String, Value>) -> Result<Vec<Value>, String> {

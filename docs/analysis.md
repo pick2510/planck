@@ -205,7 +205,9 @@ image.
   "emissivityImage": { "name": "walls.tif", "width": 320, "height": 240, "values": "eJzt…" },
   "notes": "Seen from the street after the repair.",
   "report": { "paper": "a4", "orientation": "portrait",
-              "blocks": [{ "kind": "thermal", "at": [15, 15, 120, 90] }, { "kind": "notes", "at": [15, 110, 180, 30] }] }
+              "blocks": [{ "kind": "thermal", "at": [15, 15, 120, 90] }, { "kind": "notes", "at": [15, 110, 180, 30] }] },
+  "compare": { "file": "after/IR_0042.jpg", "fingerprint": "fnv1a64:5d1f0c3b8e2a9f47",
+               "registration": { "dx": 6.5, "dy": -1.0, "angle": 0.8, "scale": 1.02 }, "difference": true }
 }
 ```
 
@@ -306,6 +308,15 @@ pixel.
 - **`report`**: the report page's layout (`paper`, `orientation`, `blocks`), written only when it is not the
   built-in one, as `docs/report.md` describes. Read back, a block that is not on the page, of an unknown kind, or
   with an option its kind does not take is refused.
+- **`compare`**: the comparison kept with the analysis (`compare.keep`, `docs/compare.md`, "Keeping a pair"),
+  written only when one is kept: `file`, the file compared, relative to the file shown's folder with `/` where it can
+  be, else absolute (in a browser, its name); `fingerprint`, its image's, as `file.fingerprint` is the file shown's;
+  `registration`, how the object lies in it (`dx` and `dy` moved right and down in its pixels, `angle` turned
+  clockwise in degrees, `scale`), or `null` for none; and `difference`, whether the difference shows. Opening the
+  file compares it again as kept. A file that is gone, or holds another image, is not compared, which the status
+  says; the analysis is applied all the same and keeps the pair. Read back, a registration `compare.registration`
+  refuses (a scale not above 0, a value not finite) is refused. Older versions of planck refuse an analysis with
+  `compare` as an unknown key.
 
 Refused: any other key; a value of the wrong type (`savedBy` and `file.name` are text, `camera` is `true`); a
 coordinate or shift that is not finite or reaches 10⁹; a temperature (`low`, `high`, `breaks`, `below`, `above`, the isotherm's `from` and `to`) that

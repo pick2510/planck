@@ -226,3 +226,24 @@ fn a_centre_mapped_a_hair_off_is_still_that_pixel() {
     let d = difference(&a, &b, Transform::default());
     assert_eq!(d.kelvin[3], 0.0, "{:?}", &d.kelvin[..6]);
 }
+
+#[test]
+fn shapes_are_carried_onto_the_second_image() {
+    use planck_thermogram::measure::Shape;
+    let moved = Mapping { first: (100, 80), second: (200, 160), transform: Transform { dx: 4.0, dy: -2.0, ..Transform::default() } };
+    // Unturned: a box stays a box, an ellipse an ellipse, each point carried (twice the size, then moved).
+    assert_eq!(moved.carry(&Shape::Area { x: 10.0, y: 20.0, w: 5.0, h: 6.0 }), Shape::Area { x: 24.0, y: 38.0, w: 10.0, h: 12.0 });
+    assert_eq!(moved.carry(&Shape::Spot { x: 50.0, y: 40.0 }), Shape::Spot { x: 104.0, y: 78.0 });
+    assert!(matches!(moved.carry(&Shape::Ellipse { x1: 0.0, y1: 0.0, x2: 4.0, y2: 4.0 }), Shape::Ellipse { .. }));
+    // Turned: a box becomes its four corners, an ellipse 72 points around; each comes back where it was.
+    let turned = Mapping { first: (100, 80), second: (100, 80), transform: Transform { angle_deg: 10.0, ..Transform::default() } };
+    let corners = [(10.0, 20.0), (15.0, 20.0), (15.0, 26.0), (10.0, 26.0)];
+    let Shape::Polygon { points } = turned.carry(&Shape::Area { x: 10.0, y: 20.0, w: 5.0, h: 6.0 }) else { panic!("a polygon") };
+    assert_eq!(points.len(), 4);
+    for (&(x, y), &(cx, cy)) in points.iter().zip(&corners) {
+        let back = turned.inverse(x, y);
+        assert!((back.0 - cx).abs() < 1e-3 && (back.1 - cy).abs() < 1e-3, "{back:?} vs {cx}, {cy}");
+    }
+    let Shape::Polygon { points } = turned.carry(&Shape::Ellipse { x1: 0.0, y1: 0.0, x2: 4.0, y2: 4.0 }) else { panic!("a polygon") };
+    assert_eq!(points.len(), planck_thermogram::register::ELLIPSE_CORNERS);
+}

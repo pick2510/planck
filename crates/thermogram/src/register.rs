@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::Serialize;
 
 use crate::align::{Integral, MAX_WORKING_PIXELS, Plane, field};
+use crate::measure::Shape;
 use crate::{Error, Result, Thermogram};
 
 /// Least overlap, as a share of the first image, a registration may leave.
@@ -80,6 +81,9 @@ pub struct Mapping {
     pub transform: Transform,
 }
 
+/// Points around an ellipse carried turned ([`Mapping::carry`]).
+pub const ELLIPSE_CORNERS: usize = 72;
+
 /// The first's middle, the second's, each axis's ratio, and the turn's sine and cosine.
 type Parts = ((f64, f64), (f64, f64), (f64, f64), f64, f64);
 
@@ -108,6 +112,44 @@ impl Mapping {
         let s = f64::from(t.scale);
         let (u, v) = (x - c1.0, y - c1.1);
         (c2.0 + k.0 * s * (cos * u - sin * v) + f64::from(t.dx), c2.1 + k.1 * s * (sin * u + cos * v) + f64::from(t.dy))
+    }
+
+    /// A measurement's shape in the first image laid onto the second: each point carried forward. Unturned, a box
+    /// and an ellipse stay a box and an ellipse; turned, they become a polygon of their corners, or of
+    /// [`ELLIPSE_CORNERS`] points around.
+    pub fn carry(&self, shape: &Shape) -> Shape {
+        let f = |(x, y): (f32, f32)| self.forward(x, y);
+        let turned = self.transform.angle_deg != 0.0;
+        match *shape {
+            Shape::Spot { x, y } => {
+                let (x, y) = f((x, y));
+                Shape::Spot { x, y }
+            }
+            Shape::Line { x1, y1, x2, y2 } => {
+                let ((x1, y1), (x2, y2)) = (f((x1, y1)), f((x2, y2)));
+                Shape::Line { x1, y1, x2, y2 }
+            }
+            Shape::Area { x, y, w, h } if !turned => {
+                let ((x1, y1), (x2, y2)) = (f((x, y)), f((x + w, y + h)));
+                Shape::Area { x: x1, y: y1, w: x2 - x1, h: y2 - y1 }
+            }
+            Shape::Area { x, y, w, h } => Shape::Polygon { points: [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(f).to_vec() },
+            Shape::Ellipse { x1, y1, x2, y2 } if !turned => {
+                let ((x1, y1), (x2, y2)) = (f((x1, y1)), f((x2, y2)));
+                Shape::Ellipse { x1, y1, x2, y2 }
+            }
+            Shape::Ellipse { x1, y1, x2, y2 } => {
+                let (cx, cy, rx, ry) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0, (x2 - x1) / 2.0, (y2 - y1) / 2.0);
+                #[allow(clippy::cast_precision_loss)]
+                let points = (0..ELLIPSE_CORNERS)
+                    .map(|i| (i as f32 / ELLIPSE_CORNERS as f32 * std::f32::consts::TAU).sin_cos())
+                    .map(|(s, c)| f((cx + rx * c, cy + ry * s)))
+                    .collect();
+                Shape::Polygon { points }
+            }
+            Shape::Polyline { ref points } => Shape::Polyline { points: points.iter().copied().map(f).collect() },
+            Shape::Polygon { ref points } => Shape::Polygon { points: points.iter().copied().map(f).collect() },
+        }
     }
 
     /// The place in the first image of a place in the second.

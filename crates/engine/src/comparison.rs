@@ -33,6 +33,13 @@ pub(crate) type PicturesKey = (u64, u64, PictureKey, PictureKey, View, Vec<f32>,
 impl Session {
     /// Opens `path` beside the file shown, in place of any compared before (`compare.open`).
     pub fn compare_with(&mut self, path: &Path) -> Result<String, String> {
+        let (side, opened) = self.open_side(path)?;
+        self.install_compared(side, &opened)
+    }
+
+    /// Opens `path` in a session of its own, to be compared (not yet beside the file shown): it, and what opening it
+    /// said.
+    pub(crate) fn open_side(&self, path: &Path) -> Result<(Session, String), String> {
         let doc = self.doc.as_ref().ok_or("no file is open")?;
         // Files given as bytes (a browser's) are named as given; files on disk absolute, as the folder lists them.
         let path = match self.files {
@@ -48,7 +55,7 @@ impl Session {
         // Named as above (a browser's files as given, so their sidecars are found by those names).
         side.files = self.files.clone();
         let opened = side.install(path.clone(), t, vec![path]);
-        self.install_compared(side, &opened)
+        Ok((side, opened))
     }
 
     /// Opens the folder's file at `index` (as the strip counts) beside the file shown (`compare.open` with an
@@ -73,6 +80,8 @@ impl Session {
 
     /// Closes the file compared (`compare.close`); the range covers the file shown alone again.
     pub fn close_comparison(&mut self) -> Result<String, String> {
+        // A pair kept, as it is now, before it closes.
+        self.hold_pair();
         let side = self.compared.take().ok_or("no file is compared")?;
         self.compared_pictures = None;
         // Its difference too (only its key made it stale; this frees it).
@@ -339,12 +348,13 @@ impl Session {
         side.read_guard = self.read_guard.clone();
         side.read_sidecars = self.read_sidecars;
         side.uncertainties = self.uncertainties;
+        side.is_compared = true;
         side
     }
 
     /// Puts `side` beside the file shown; `opened` is what opening it said (its sidecar applied or not, and why),
     /// kept in the result after its first part.
-    fn install_compared(&mut self, mut side: Session, opened: &str) -> Result<String, String> {
+    pub(crate) fn install_compared(&mut self, mut side: Session, opened: &str) -> Result<String, String> {
         let name = side.doc.as_ref().map(|d| file_name(&d.path)).ok_or("nothing to compare")?;
         // Its own sidecar may have set a range of its own: the shown file's governs.
         side.view = self.compared_view();
@@ -354,8 +364,12 @@ impl Session {
         side.folder.clear();
         side.files = folder::Files::Disk(self.read_guard.clone());
         side.thumbs.set_files(&side.files, &side.folder);
+        // A pair kept, as it is now, before another is compared.
+        self.hold_pair();
         self.compared = Some(Box::new(side));
         self.compared_generation = self.compared_generation.wrapping_add(1);
+        // The pair kept with the analysis, however it was opened: as kept.
+        self.take_up_kept_pair();
         if self.view.auto_range {
             self.fit_range();
         }

@@ -1,0 +1,5 @@
+- Before and after comparison (`docs/compare.md`):
+  - While a file is compared, each of the file shown's measurements is laid onto it through the registration and read there, with its change. The Compare tab labels it, the measurements export adds `compared_…` and `change_…` columns in CSV and a `compared` reading in JSON, and MCP's `inspect` gives it under `compared.shown_measurements`.
+  - **Keep with the analysis** (Compare… menu, `compare.keep`) saves the pair in the file shown's analysis, with its registration and whether the difference shows. Opening the file compares it again (new analysis key `compare`; MCP `inspect` gives `kept_comparison`).
+  - A kept file that is gone, or that holds another image, is not compared, and the status says so.
+- Changes a default: while a file is compared, the Compare tab's right half draws the file shown's measurements, read there with their change, in place of the file compared's own. The measurements export gains the comparison's columns and fields. An analysis that keeps a pair is refused by older versions of planck, which don't know its `compare` key.
