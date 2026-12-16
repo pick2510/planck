@@ -1,0 +1,2 @@
+- macOS: releases come as a disk image (`planck-<version>-macos-arm64.dmg`) whose app is signed with a Developer ID, notarized by Apple and stapled, so it opens without the "unidentified developer" warning, offline too. Builds that are not releases (pull requests, pushes to main) still make the unsigned zip; a run started by hand signs as a release does.
+- Changes a default: a release's macOS download is a signed disk image in place of the unsigned zip.
