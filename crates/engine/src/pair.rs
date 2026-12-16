@@ -61,7 +61,7 @@ pub(crate) fn from_json(v: Option<&Value>) -> Result<Option<Pair>, String> {
     let Some(v) = v.filter(|v| !v.is_null()) else { return Ok(None) };
     let o = v.as_object().ok_or("compare: an object is required")?;
     if let Some(k) = o.keys().find(|k| !KEYS.contains(&k.as_str())) {
-        return Err(format!("compare: unknown key {k:?}"));
+        return Err(format!("compare: unknown key {:?}", crate::analysis::short(k)));
     }
     let file =
         o.get("file").and_then(Value::as_str).filter(|f| !f.is_empty() && !f.contains('\0')).ok_or("compare: file (text) is required")?.to_owned();
@@ -77,7 +77,7 @@ pub(crate) fn from_json(v: Option<&Value>) -> Result<Option<Pair>, String> {
         Some(r) => {
             let r = r.as_object().ok_or("compare: registration is an object or null")?;
             if let Some(k) = r.keys().find(|k| !REGISTRATION_KEYS.contains(&k.as_str())) {
-                return Err(format!("compare: registration: unknown key {k:?}"));
+                return Err(format!("compare: registration: unknown key {:?}", crate::analysis::short(k)));
             }
             #[allow(clippy::cast_possible_truncation)]
             let n = |k: &str| {
@@ -104,20 +104,28 @@ impl Session {
         Some(doc.path.parent().map(Path::to_path_buf).unwrap_or_default())
     }
 
-    /// The file compared as a kept pair names it.
-    fn pair_name(&self) -> Option<String> {
-        let path = self.compared_path()?;
-        let dir = self.shown_dir()?;
-        Some(match self.files {
-            crate::folder::Files::Memory(..) => file_name(path),
+    /// The file compared as a kept pair names it; refused when its path isn't text (it couldn't be found again).
+    fn pair_name(&self) -> Result<String, String> {
+        let path = self.compared_path().ok_or("no file is compared")?;
+        let dir = self.shown_dir().ok_or("no file is open")?;
+        // The name saved must be text: one turned lossy would not be found again.
+        let text = |p: &Path| p.to_str().map(str::to_owned);
+        let refused = || format!("{}: a name that isn't text can't be kept (it would not be found again)", file_name(path));
+        match self.files {
+            crate::folder::Files::Memory(..) => text(Path::new(path.file_name().unwrap_or_default())).ok_or_else(refused),
             // Below the file shown's folder as spelled (a `..` in the folder itself and all): the rest of its path.
             crate::folder::Files::Disk(_) => match path.strip_prefix(&dir) {
-                Ok(rest) if !dir.as_os_str().is_empty() && rest.components().all(|c| matches!(c, std::path::Component::Normal(_))) => {
-                    rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
-                }
-                _ => crate::project::written(&dir, path),
+                Ok(rest) if !dir.as_os_str().is_empty() && rest.components().all(|c| matches!(c, std::path::Component::Normal(_))) => rest
+                    .components()
+                    .map(|c| c.as_os_str().to_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+                    .map(|v| v.join("/"))
+                    .ok_or_else(refused),
+                // Relative from the folder (`..` and the path's own parts) or the path itself.
+                _ if text(path).is_some() => Ok(crate::project::written(&dir, path)),
+                _ => Err(refused()),
             },
-        })
+        }
     }
 
     /// The file a kept pair names.
@@ -203,7 +211,7 @@ impl Session {
         }
         let side = self.compared().and_then(|c| c.doc.as_ref()).ok_or("no file is compared")?;
         let (fingerprint, name) = (side.fingerprint, file_name(&side.path));
-        let file = self.pair_name().ok_or("no file is compared")?;
+        let file = self.pair_name()?;
         let pair = Pair { file, fingerprint, registration: self.registration().map(|r| r.transform), difference: self.showing_difference() };
         let doc = self.doc.as_mut().ok_or("no file is open")?;
         doc.pair = Some(pair);
@@ -215,27 +223,47 @@ impl Session {
     /// what to add to the status (empty without one). One that can't be opened, or holds another image than the one
     /// kept, leaves the comparison open as it was.
     pub(crate) fn open_kept_pair(&mut self) -> String {
+        self.kept_note = None;
         if self.is_compared {
             return String::new();
         }
-        let Some(p) = self.doc.as_ref().and_then(|d| d.pair.clone()) else { return String::new() };
+        let (said, warn) = self.open_kept_pair_said();
+        if warn {
+            self.kept_note = said.strip_prefix("; ").map(str::to_owned);
+        }
+        said
+    }
+
+    /// What became of the pair the analysis applied last (as the file opened, or by hand) keeps when it wasn't
+    /// compared, or was but its own analysis was refused: `None` otherwise. Told after an analysis applied; one
+    /// refused leaves it as it was.
+    pub fn kept_pair_note(&self) -> Option<&str> {
+        self.kept_note.as_deref()
+    }
+
+    /// What to add to the status, and whether it is a warning (not compared, or compared without its own analysis).
+    fn open_kept_pair_said(&mut self) -> (String, bool) {
+        let Some(p) = self.doc.as_ref().and_then(|d| d.pair.clone()) else { return (String::new(), false) };
         let name = short_name(&p.file);
         if self.is_pair_file(&p) {
             self.take_up_kept_pair();
-            return format!("; compared with {name}, as kept");
+            return (format!("; compared with {name}, as kept"), false);
         }
-        let Some(path) = self.pair_path(&p) else { return String::new() };
+        let Some(path) = self.pair_path(&p) else { return (String::new(), false) };
         // Opened as compare.open does, and checked against the image kept before it is put beside the file shown.
         let (side, opened) = match self.open_side(&path) {
             Ok(s) => s,
-            Err(e) => return format!("; the file kept to compare, {name}, not opened: {e}"),
+            Err(e) => return (format!("; the file kept to compare, {name}, not opened: {e}"), true),
         };
-        if side.doc.as_ref().is_none_or(|d| d.fingerprint != p.fingerprint) {
-            return format!("; the file kept to compare, {name}, holds another image than the one kept (changed since?): not compared");
-        }
+        let Some(side_name) = side.doc.as_ref().filter(|d| d.fingerprint == p.fingerprint).map(|d| file_name(&d.path)) else {
+            return (format!("; the file kept to compare, {name}, holds another image than the one kept (changed since?): not compared"), true);
+        };
+        // What opening it said beyond that it opened (its own analysis applied, or refused) is said too; refused, warned of.
+        let refused = matches!(side.sidecar_state(), crate::analysis::SidecarState::Refused(_));
+        let rest = opened.strip_prefix(&format!("Opened {side_name}")).unwrap_or("").to_owned();
         match self.install_compared(side, &opened) {
-            Ok(_) => format!("; compared with {name}, as kept"),
-            Err(e) => format!("; the file kept to compare, {name}, not opened: {e}"),
+            Ok(_) => (format!("; compared with {name}, as kept{rest}"), refused),
+            Err(e) => (format!("; the file kept to compare, {name}, not opened: {e}"), true),
         }
     }
 

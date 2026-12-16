@@ -1625,3 +1625,26 @@ fn a_file_compared_is_read_within_the_root_and_inspected() {
     run(&mut s, "compare.close", json!({})).unwrap();
     assert_eq!(tool_json(&mut s, "inspect", json!({}))["compared"], Value::Null);
 }
+
+/// A pair kept that names a file outside the read root is not opened, and named only as the analysis names it.
+#[test]
+fn a_pair_kept_outside_the_read_root_is_neither_opened_nor_told_where_it_is() {
+    let (d, mut s) = setup("kept-outside");
+    std::fs::copy(d.0.join("in/t.png"), d.0.join("in/after.png")).unwrap();
+    std::fs::copy(d.0.join("in/t.png"), d.0.join("outside.png")).unwrap();
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    run(&mut s, "compare.open", json!({ "path": "after.png" })).unwrap();
+    run(&mut s, "compare.keep", json!({ "on": true })).unwrap();
+    assert_eq!(tool_json(&mut s, "inspect", json!({}))["kept_comparison"]["file"], "after.png");
+    // Saved by hand (the write root is elsewhere) naming the file outside, the same image.
+    let side = d.0.join("in/t.png.planck.json");
+    let mut v = s.session().analysis_json().unwrap();
+    v["compare"]["file"] = json!("../outside.png");
+    std::fs::write(&side, v.to_string()).unwrap();
+    run(&mut s, "compare.close", json!({})).unwrap();
+    let said = run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    assert!(said.contains("may read") && s.session().compared().is_none(), "{said}");
+    let kept = &tool_json(&mut s, "inspect", json!({}))["kept_comparison"];
+    assert_eq!(kept["file"], "../outside.png");
+    assert_eq!(kept["open"], false);
+}

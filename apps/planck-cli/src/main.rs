@@ -1431,6 +1431,7 @@ fn load_with(path: &Path, params: &Params, strict: bool) -> Result<Session, Stri
         }
     }
     s.open(path, false).map_err(|e| e.to_string())?;
+    kept_pair_warning(&s);
     if let Some(p) = &params.saved.project
         && s.project().is_none()
     {
@@ -1448,7 +1449,7 @@ fn load_with(path: &Path, params: &Params, strict: bool) -> Result<Session, Stri
     }
     if let Some(a) = &params.saved.analysis {
         match s.apply_analysis_file(a) {
-            Ok(_) => {}
+            Ok(_) => kept_pair_warning(&s),
             Err(e) if !strict => eprintln!("warning: {e}"),
             Err(e) => return Err(e),
         }
@@ -1457,6 +1458,14 @@ fn load_with(path: &Path, params: &Params, strict: bool) -> Result<Session, Stri
     s.set_read_sidecars(!params.saved.no_analysis);
     params.apply(&mut s)?;
     Ok(s)
+}
+
+/// What became of the pair an analysis keeps (`compare.keep`), said on stderr when it wasn't compared as kept or
+/// opening it said more: an export without the comparison's columns is then told apart from one with them.
+fn kept_pair_warning(s: &Session) {
+    if let Some(note) = s.kept_pair_note() {
+        eprintln!("warning: {note}");
+    }
 }
 
 /// The open thermogram and its working measurements.

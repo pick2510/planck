@@ -6220,4 +6220,13 @@ fn a_file_compared_is_kept_with_the_analysis_from_the_compare_menu() {
     // Its measurement read on the file compared: 2 K warmer there.
     let (before, after) = (h.state().session().readings()[0].0.unwrap(), h.state().session().compared_readings().unwrap()[0].unwrap());
     assert!((after.mean - before.mean - 2.0).abs() < 1e-3, "{before:?} → {after:?}");
+    // Closed, it stays kept, and is forgotten from the same menu.
+    h.state_mut().command("compare.close", &serde_json::Value::Null).unwrap();
+    h.run_steps(2);
+    assert!(h.state().session().kept_pair().is_some());
+    h.get_by_label("Compare…").click();
+    h.run_steps(2);
+    h.get_by_label("Forget the pair kept (b.tif)").click();
+    h.run_steps(2);
+    assert!(h.state().session().kept_pair().is_none());
 }

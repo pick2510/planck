@@ -101,13 +101,18 @@ a pair is part of the analysis: its registration changed, or the difference show
 comparison not kept is not saved, so browsing with one open changes no file's analysis.
 
 - A file whose analysis keeps a pair opens it in place of the comparison open; a file without one leaves it as it is.
-- Closed, a pair stays kept as it was; **Keep with the analysis** unticked (`on: false`) keeps none.
+- Closed, a pair stays kept as it was; **Keep with the analysis** unticked (`on: false`) keeps none. A pair kept
+  that isn't the one open (closed, its file gone, or another compared since) is forgotten with **Forget the pair
+  kept** in the same menu.
 - A kept file that is gone, or now holds another image under its name, is not compared, and the status says so; the
-  comparison open stays as it was, the rest of the analysis is applied, and the pair stays kept until it is unticked.
+  comparison open stays as it was, the rest of the analysis is applied, and the pair stays kept until it is forgotten.
+  The command line says so on stderr as a warning, so a measurements export without the comparison's columns is
+  told apart from one with them. What opening the kept file said (its own analysis refused, say) is said too.
 - The kept file compared again by hand (Compare…, a thumbnail's menu) is taken up as kept, with its registration and
   difference as kept.
 - The file compared's own kept pair, if it has one, is not opened beside it.
-- The pair is named relative to the file shown's folder, so a folder moved with both files still finds it.
+- The pair is named relative to the file shown's folder, so a folder moved with both files still finds it. A file
+  whose name isn't text (on Linux, bytes that aren't UTF-8) can be compared but not kept: it couldn't be found again.
 
 ## Leaving
 

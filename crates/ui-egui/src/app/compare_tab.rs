@@ -285,6 +285,19 @@ impl App {
                 close = true;
             }
         }
+        // A pair kept that isn't the one open (its file gone, say, or another compared since): forgotten on its own.
+        if !self.session.comparison_kept()
+            && let Some(p) = self.session.kept_pair()
+        {
+            let name = p.file.rsplit('/').next().unwrap_or(&p.file).to_owned();
+            if ui
+                .button(format!("Forget the pair kept ({name})"))
+                .on_hover_text("No longer saved with the file shown's analysis, nor compared again when it opens")
+                .clicked()
+            {
+                keep = Some(false);
+            }
+        }
         if let Some(on) = keep {
             self.run("compare.keep", &json!({ "on": on }));
         } else if let Some(i) = chosen {

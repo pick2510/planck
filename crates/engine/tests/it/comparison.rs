@@ -305,6 +305,7 @@ fn images_with_nothing_to_register_by_are_said_so_and_compared_as_they_are() {
 #[test]
 fn a_pair_kept_is_saved_with_the_analysis_and_compared_again_when_the_file_opens() {
     let dir = temp_dir("compare-keep");
+    let _cleanup = Cleanup(dir.clone());
     scene(&dir.join("a.tif"), 0.0, 0.0);
     // The same scene 6 px to the right and 2 K warmer.
     scene(&dir.join("b.tif"), 6.0, 2.0);
@@ -362,6 +363,7 @@ fn a_pair_kept_is_saved_with_the_analysis_and_compared_again_when_the_file_opens
 #[test]
 fn a_pair_kept_whose_file_is_gone_or_changed_is_not_compared_and_stays_kept() {
     let dir = temp_dir("compare-keep-gone");
+    let _cleanup = Cleanup(dir.clone());
     scene(&dir.join("a.tif"), 0.0, 0.0);
     scene(&dir.join("b.tif"), 0.0, 1.0);
     let mut s = opened(&dir.join("a.tif"));
@@ -380,11 +382,92 @@ fn a_pair_kept_whose_file_is_gone_or_changed_is_not_compared_and_stays_kept() {
     let msg = s.open(&dir.join("a.tif"), true).unwrap();
     assert!(msg.contains("not opened"), "{msg}");
     assert!(s.compared().is_none() && s.kept_pair().is_some() && !s.unsaved());
+    // Kept to be told (the command line's warning).
+    assert!(s.kept_pair_note().is_some_and(|n| n.contains("not opened")), "{:?}", s.kept_pair_note());
+}
+
+#[test]
+fn a_pair_kept_whose_own_analysis_is_refused_says_so_as_it_opens() {
+    let dir = temp_dir("compare-keep-refused");
+    let _cleanup = Cleanup(dir.clone());
+    scene(&dir.join("a.tif"), 0.0, 0.0);
+    scene(&dir.join("b.tif"), 0.0, 1.0);
+    let mut s = opened(&dir.join("a.tif"));
+    s.run("compare.open", &json!({ "path": dir.join("b.tif") })).unwrap();
+    s.run("compare.keep", &json!({ "on": true })).unwrap();
+    s.run("analysis.save", &Value::Null).unwrap();
+    let s = opened(&dir.join("a.tif"));
+    assert!(s.comparison_kept() && s.kept_pair_note().is_none());
+    // The file compared with an analysis of its own, applied: nothing to warn of.
+    let mut b = opened(&dir.join("b.tif"));
+    b.run("measure.add", &json!({ "items": [{ "shape": "5,5,10,10", "name": "Own" }] })).unwrap();
+    b.run("analysis.save", &Value::Null).unwrap();
+    let s = opened(&dir.join("a.tif"));
+    assert!(s.comparison_kept() && s.kept_pair_note().is_none(), "{:?}", s.kept_pair_note());
+    // The file compared's own analysis can't be applied: compared still, and said so.
+    std::fs::write(planck_engine::analysis::sidecar_path(&dir.join("b.tif")), "not json").unwrap();
+    let mut s = Session::default();
+    let msg = s.open(&dir.join("a.tif"), true).unwrap();
+    assert!(s.comparison_kept(), "{msg}");
+    let note = s.kept_pair_note().unwrap_or_default().to_owned();
+    assert!(note.contains("as kept") && note.contains("b.tif.planck.json") && msg.contains(&note), "{note} / {msg}");
+}
+
+#[test]
+fn a_kept_pairs_unknown_keys_are_refused_briefly() {
+    let dir = temp_dir("compare-keep-long-key");
+    let _cleanup = Cleanup(dir.clone());
+    scene(&dir.join("a.tif"), 0.0, 0.0);
+    let mut s = opened(&dir.join("a.tif"));
+    s.run("analysis.save", &Value::Null).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(planck_engine::analysis::sidecar_path(&dir.join("a.tif"))).unwrap()).unwrap();
+    let long = "k".repeat(100_000);
+    let fp = "fnv1a64:0000000000000001";
+    for compare in
+        [json!({ "file": "b.tif", "fingerprint": fp, &long: 1 }), json!({ "file": "b.tif", "fingerprint": fp, "registration": { &long: 1 } })]
+    {
+        let mut v = saved.clone();
+        v["compare"] = compare;
+        let text = v.to_string();
+        let e = s.apply_analysis(&text).unwrap_err();
+        assert!(e.contains("unknown key") && e.len() < 400, "{}", &e[..e.len().min(200)]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_whose_name_isnt_text_is_compared_but_not_kept() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = temp_dir("compare-keep-bytes");
+    let _cleanup = Cleanup(dir.clone());
+    scene(&dir.join("a.tif"), 0.0, 0.0);
+    let odd = dir.join(std::ffi::OsStr::from_bytes(b"after-\xff.tif"));
+    scene(&dir.join("b.tif"), 0.0, 1.0);
+    // (A file system that refuses such names, as macOS's does, has nothing to keep.)
+    if std::fs::rename(dir.join("b.tif"), &odd).is_err() && cfg!(target_os = "macos") {
+        return;
+    }
+    let mut s = opened(&dir.join("a.tif"));
+    s.run("compare.open", &json!({ "index": s.folder().iter().position(|p| *p == odd).unwrap() })).unwrap();
+    assert!(s.compared().is_some());
+    let e = s.run("compare.keep", &json!({ "on": true })).unwrap_err();
+    assert!(e.contains("isn't text"), "{e}");
+    assert!(s.kept_pair().is_none());
+    // A folder whose name isn't text, both files in it: the name kept is text, so it is kept.
+    let folder = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    std::fs::create_dir_all(&folder).unwrap();
+    scene(&folder.join("a.tif"), 0.0, 0.0);
+    scene(&folder.join("b.tif"), 0.0, 1.0);
+    let mut s = opened(&folder.join("a.tif"));
+    s.run("compare.open", &json!({ "index": s.folder().iter().position(|p| p.ends_with("b.tif")).unwrap() })).unwrap();
+    s.run("compare.keep", &json!({ "on": true })).unwrap();
+    assert_eq!(s.kept_pair().unwrap().file, "b.tif");
 }
 
 #[test]
 fn two_files_keeping_each_other_open_once() {
     let dir = temp_dir("compare-keep-mutual");
+    let _cleanup = Cleanup(dir.clone());
     scene(&dir.join("a.tif"), 0.0, 0.0);
     scene(&dir.join("b.tif"), 0.0, 1.0);
     for (shown, other) in [("a.tif", "b.tif"), ("b.tif", "a.tif")] {
@@ -403,6 +486,7 @@ fn two_files_keeping_each_other_open_once() {
 #[test]
 fn a_pair_kept_is_taken_up_however_it_comes_to_be_compared() {
     let dir = temp_dir("compare-keep-again");
+    let _cleanup = Cleanup(dir.clone());
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     scene(&dir.join("a.tif"), 0.0, 0.0);
     scene(&dir.join("b.tif"), 6.0, 2.0);
@@ -440,6 +524,7 @@ fn a_pair_kept_is_taken_up_however_it_comes_to_be_compared() {
 #[test]
 fn an_analysis_applied_by_hand_keeps_its_own_pair_not_the_one_open() {
     let dir = temp_dir("compare-keep-apply");
+    let _cleanup = Cleanup(dir.clone());
     scene(&dir.join("a.tif"), 0.0, 0.0);
     scene(&dir.join("c.tif"), 6.0, 2.0);
     scene(&dir.join("d.tif"), 0.0, 1.0);

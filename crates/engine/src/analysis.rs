@@ -1206,6 +1206,7 @@ impl Session {
     /// The open file's sidecar applied as it opens (when there is one and sidecars are read): what to add to the
     /// status.
     pub(crate) fn apply_sidecar_on_open(&mut self) -> String {
+        self.kept_note = None;
         let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) else { return String::new() };
         self.project_refused = None;
         // In a project: its analysis for the file, not the sidecar beside it.

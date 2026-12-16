@@ -700,7 +700,8 @@ fn inspect(s: &Session, server_root: &std::path::Path) -> Result<Vec<Value>, Str
         // The comparison its analysis keeps (compare.keep), open or not: the file it names (from the read root, as
         // the others), how it lies over the file shown and whether the difference shows; `null` without one.
         "kept_comparison": s.kept_pair().map_or(Value::Null, |p| json!({
-            "file": s.kept_pair_path().map_or_else(|| json!(p.file), |path| json!(from_root(&path))),
+            // From the read root when it lies there; else as the analysis names it (nothing outside the root told).
+            "file": s.kept_pair_path().and_then(|path| path.strip_prefix(server_root).ok().filter(|r| r.components().all(|c| matches!(c, std::path::Component::Normal(_)))).map(|r| r.to_string_lossy().into_owned())).unwrap_or_else(|| p.file.clone()),
             "registration": p.registration.map_or(Value::Null, |t| json!({ "dx": t.dx, "dy": t.dy, "angle": t.angle_deg, "scale": t.scale })),
             "difference": p.difference,
             "open": s.comparison_kept(),

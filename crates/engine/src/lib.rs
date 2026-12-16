@@ -502,6 +502,8 @@ pub struct Session {
     is_compared: bool,
     /// The file shown and the comparison (their generations) for which the comparison is the pair the analysis keeps.
     kept_for: Option<(u64, u64)>,
+    /// What became of the pair the analysis last applied keeps, when not compared as kept or opening it said more.
+    kept_note: Option<String>,
     /// The difference's colour span as last composed (kelvin either way).
     difference_span: Option<f32>,
     /// Which opening the last panorama stitched opened as ([`Session::stitch_opened`]).
@@ -575,6 +577,7 @@ impl Session {
             compared_readings: std::cell::RefCell::default(),
             is_compared: false,
             kept_for: None,
+            kept_note: None,
             difference_span: None,
             stitch_opened: None,
             stitches_begun: 0,
