@@ -115,6 +115,8 @@ files. The report opened from the View tab. On macOS, a signed and notarized uni
   analysis project remembers the log (`sensors`) and loads it again when opened. Older planck versions refuse an
   analysis with `climate.from` and a project with `sensors`. Only files that carry a capture time (FLIR's
   radiometric JPEGs) can take a climate from a log.
+- Changes a default: an analysis whose climate came from a log (`climate.from`), or a project that names a sensor log
+  (`sensors`), is refused by older planck versions.
 - Leaving an analysis project (Close project, or opening a file it doesn't list) puts away the sensor log it named.
   A climate set through `Session::set_climate` moves a range that follows the climate, as `climate.set` does.
 

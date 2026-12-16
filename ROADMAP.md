@@ -26,7 +26,7 @@ that isn't available, or experimental validation.
   scale found on their edges, or given), their difference mapped and saved, and the shown file's measurements read
   on both with their change; the pair kept with the analysis.
 - **Panoramas:** frames shot from one standpoint, with any camera, stitched into one image whose pixels are still
-  measured temperatures; lens distortion corrected, the field of view refined from a full circle, how much the
+  measured temperatures; lens distortion corrected when given or estimated from the overlaps, the field of view refined from a full circle, how much the
   frames disagree reported, and the seams shown.
 - **Measurements:** spots, boxes, ellipses, polygons, lines and polylines drawn with the tool pane's tools, moved
   and renamed; regions found by temperature (a magic wand, hot and cold spots); each region's statistics and histogram; temperature differences
