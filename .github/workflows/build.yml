@@ -84,20 +84,34 @@ jobs:
           path: planck-*-windows-x86_64.zip
 
   macos:
-    name: macOS app (Apple Silicon)
+    name: macOS app (universal)
     needs: check
-    runs-on: macos-15
+    # An Intel machine builds for both Apple Silicon and Intel: GitHub's Apple Silicon machines are often too few to
+    # get one at all, and the universal app runs on either kind of Mac.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --workspace
+      - name: Build for Apple Silicon and Intel, joined into universal programs
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release -p planck -p planck-cli --target "$target"
+          done
+          mkdir -p target/universal
+          for bin in planck planck-cli; do
+            lipo -create -output "target/universal/$bin" \
+              "target/aarch64-apple-darwin/release/$bin" "target/x86_64-apple-darwin/release/$bin"
+            lipo -verify_arch "target/universal/$bin" arm64 x86_64
+          done
       - name: Bundle
         run: |
           version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
           app=planck.app/Contents
           mkdir -p "$app/MacOS" "$app/Resources" planck.iconset
-          cp target/release/planck target/release/planck-cli "$app/MacOS/"
+          cp target/universal/planck target/universal/planck-cli "$app/MacOS/"
           sed "s/VERSION/$version/g" packaging/macos/Info.plist > "$app/Info.plist"
           for s in 16 32 128 256 512; do
             sips -z $s $s assets/icon/planck.png --out "planck.iconset/icon_${s}x${s}.png" >/dev/null
@@ -121,7 +135,7 @@ jobs:
       - name: Unsigned zip
         if: env.sign != 'true'
         # macOS asks to confirm the first start (right-click ▸ Open).
-        run: ditto -c -k --keepParent planck.app "planck-$version-macos-arm64.zip"
+        run: ditto -c -k --keepParent planck.app "planck-$version-macos-universal.zip"
       - name: Sign, notarize and staple the app and its disk image
         if: env.sign == 'true'
         env:
@@ -174,7 +188,7 @@ jobs:
           notarize "$RUNNER_TEMP/planck.zip"
           xcrun stapler staple planck.app
           # The disk image: the app beside a link to Applications, signed, notarized and stapled in turn.
-          dmg="planck-$version-macos-arm64.dmg"
+          dmg="planck-$version-macos-universal.dmg"
           mkdir dmg && cp -R planck.app dmg/ && ln -s /Applications dmg/Applications
           # (hdiutil now and then finds the volume busy on a runner: tried again.)
           for attempt in 1 2 3 4 5; do
@@ -200,8 +214,8 @@ jobs:
         with:
           name: macos
           path: |
-            planck-*-macos-arm64.zip
-            planck-*-macos-arm64.dmg
+            planck-*-macos-universal.zip
+            planck-*-macos-universal.dmg
           if-no-files-found: error
 
   web:
