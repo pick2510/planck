@@ -411,6 +411,9 @@ fn a_pair_kept_whose_own_analysis_is_refused_says_so_as_it_opens() {
     assert!(s.comparison_kept(), "{msg}");
     let note = s.kept_pair_note().unwrap_or_default().to_owned();
     assert!(note.contains("as kept") && note.contains("b.tif.planck.json") && msg.contains(&note), "{note} / {msg}");
+    // Applied again with it compared already: said again.
+    s.apply_analysis_file(&planck_engine::analysis::sidecar_path(&dir.join("a.tif"))).unwrap();
+    assert!(s.comparison_kept() && s.kept_pair_note().is_some_and(|n| n.contains("not applied")), "{:?}", s.kept_pair_note());
 }
 
 #[test]

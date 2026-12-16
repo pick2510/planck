@@ -128,13 +128,16 @@ impl Session {
         }
     }
 
-    /// The file a kept pair names.
+    /// The file a kept pair names; `None` without a file shown, or when a read guard refuses the way the
+    /// analysis names it (checked as named, before `..` and links are resolved: a route out of the folders allowed
+    /// and back in is refused, as `compare.open` refuses it).
     fn pair_path(&self, p: &Pair) -> Option<PathBuf> {
         let dir = self.shown_dir()?;
-        Some(match self.files {
-            crate::folder::Files::Memory(..) => dir.join(&p.file),
-            crate::folder::Files::Disk(_) => crate::project::key(&dir.join(&p.file)),
-        })
+        let named = dir.join(&p.file);
+        match &self.files {
+            crate::folder::Files::Memory(..) => Some(named),
+            crate::folder::Files::Disk(guard) => crate::folder::admitted(guard, &named).then(|| crate::project::key(&named)),
+        }
     }
 
     /// The file the analysis's kept pair names, as found from the file shown's folder (`None` without one).
@@ -247,9 +250,17 @@ impl Session {
         let name = short_name(&p.file);
         if self.is_pair_file(&p) {
             self.take_up_kept_pair();
-            return (format!("; compared with {name}, as kept"), false);
+            // Compared already: its own analysis refused then is said again.
+            return match self.compared().map(Session::sidecar_state) {
+                Some(crate::analysis::SidecarState::Refused(why)) => {
+                    (format!("; compared with {name}, as kept; its own analysis not applied: {why}"), true)
+                }
+                _ => (format!("; compared with {name}, as kept"), false),
+            };
         }
-        let Some(path) = self.pair_path(&p) else { return (String::new(), false) };
+        let Some(path) = self.pair_path(&p) else {
+            return (format!("; the file kept to compare, {name}, not opened: {}", crate::folder::refused(Path::new(&p.file))), true);
+        };
         // Opened as compare.open does, and checked against the image kept before it is put beside the file shown.
         let (side, opened) = match self.open_side(&path) {
             Ok(s) => s,

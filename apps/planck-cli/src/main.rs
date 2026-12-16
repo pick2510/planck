@@ -1447,6 +1447,8 @@ fn load_with(path: &Path, params: &Params, strict: bool) -> Result<Session, Stri
         }
         eprintln!("warning: {side} not applied: {why}");
     }
+    // --analysis stands for this file's own only: a pair it keeps opens with the file compared's own analysis.
+    s.set_read_sidecars(!params.saved.no_analysis);
     if let Some(a) = &params.saved.analysis {
         match s.apply_analysis_file(a) {
             Ok(_) => kept_pair_warning(&s),
@@ -1454,8 +1456,6 @@ fn load_with(path: &Path, params: &Params, strict: bool) -> Result<Session, Stri
             Err(e) => return Err(e),
         }
     }
-    // --analysis names this file's: files opened later (`run`'s file.open) take their own.
-    s.set_read_sidecars(!params.saved.no_analysis);
     params.apply(&mut s)?;
     Ok(s)
 }

@@ -1687,6 +1687,14 @@ fn a_pair_kept_that_cant_be_compared_is_warned_of() {
     // Compared as kept, its analysis applied: nothing to warn of.
     let o = cli(&["inspect", &file]);
     assert!(o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("warning"), "{}", String::from_utf8_lossy(&o.stderr));
+    // Its analysis given by --analysis: the file compared still takes its own (refused here, so warned of).
+    let given = dir().join(format!("given-{}.json", Path::new(&file).file_name().unwrap().to_string_lossy()));
+    std::fs::copy(format!("{file}.planck.json"), &given).unwrap();
+    std::fs::write(format!("{other}.planck.json"), "not json").unwrap();
+    let o = cli(&["inspect", &file, "--analysis", given.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && err.contains("warning:") && err.contains("not applied"), "{err}");
+    let _ = std::fs::remove_file(&given);
     // Its file gone: the export goes ahead, warned that the comparison is missing.
     std::fs::remove_file(&other).unwrap();
     let _ = std::fs::remove_file(format!("{other}.planck.json"));

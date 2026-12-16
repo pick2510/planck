@@ -1647,4 +1647,11 @@ fn a_pair_kept_outside_the_read_root_is_neither_opened_nor_told_where_it_is() {
     let kept = &tool_json(&mut s, "inspect", json!({}))["kept_comparison"];
     assert_eq!(kept["file"], "../outside.png");
     assert_eq!(kept["open"], false);
+    // A way out of the read root and back in is refused as named, as compare.open refuses it.
+    assert!(run(&mut s, "compare.open", json!({ "path": "../out/../in/after.png" })).is_err());
+    v["compare"]["file"] = json!("../out/../in/after.png");
+    std::fs::write(&side, v.to_string()).unwrap();
+    let said = run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    assert!(said.contains("may read") && s.session().compared().is_none(), "{said}");
+    assert_eq!(tool_json(&mut s, "inspect", json!({}))["kept_comparison"]["file"], "../out/../in/after.png");
 }
