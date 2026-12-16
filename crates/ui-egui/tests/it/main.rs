@@ -6194,3 +6194,39 @@ fn a_file_compared_is_registered_and_its_difference_shown_from_the_ribbon() {
     // Shown as they are again: the patches' edges disagree.
     assert!(h.state().session().compared_difference().unwrap().stats.unwrap().sd > d.sd);
 }
+
+#[test]
+fn a_file_compared_is_kept_with_the_analysis_from_the_compare_menu() {
+    let tif = |base: f32| {
+        #[allow(clippy::cast_precision_loss)]
+        let celsius = (0..40 * 30).map(|i| base + (i % 40) as f32 * 0.1).collect();
+        planck_thermogram::plain::tiff_bytes(&planck_thermogram::Thermogram::new(40, 30, celsius, planck_thermogram::SourceFormat::Tiff).unwrap())
+            .unwrap()
+    };
+    let mut h = harness(Start { browser: true, ..Start::default() });
+    h.state_mut().open_files(vec![("a.tif".to_owned(), tif(10.0)), ("b.tif".to_owned(), tif(12.0))]);
+    settle(&mut h);
+    h.state_mut().command("measure.add", &json!({ "items": [{ "shape": "5,5,10,10", "name": "Wall" }] })).unwrap();
+    h.state_mut().command("compare.open", &json!({ "index": 1 })).unwrap();
+    h.get_by_role_and_label(Role::Tab, "View").click();
+    h.run_steps(2);
+    assert!(!h.state().session().comparison_kept());
+    h.get_by_label("Compare…").click();
+    h.run_steps(2);
+    h.get_by_label("Keep with the analysis").click();
+    h.run_steps(2);
+    assert!(h.state().session().comparison_kept(), "kept from the menu");
+    assert_eq!(h.state().session().kept_pair().unwrap().file, "b.tif");
+    // Its measurement read on the file compared: 2 K warmer there.
+    let (before, after) = (h.state().session().readings()[0].0.unwrap(), h.state().session().compared_readings().unwrap()[0].unwrap());
+    assert!((after.mean - before.mean - 2.0).abs() < 1e-3, "{before:?} → {after:?}");
+    // Closed, it stays kept, and is forgotten from the same menu.
+    h.state_mut().command("compare.close", &serde_json::Value::Null).unwrap();
+    h.run_steps(2);
+    assert!(h.state().session().kept_pair().is_some());
+    h.get_by_label("Compare…").click();
+    h.run_steps(2);
+    h.get_by_label("Forget the pair kept (b.tif)").click();
+    h.run_steps(2);
+    assert!(h.state().session().kept_pair().is_none());
+}

@@ -326,7 +326,7 @@ impl Session {
 }
 
 /// `path` as a project in `dir` writes it: relative to `dir` with `/` where it can be, else as it is.
-fn written(dir: &Path, path: &Path) -> String {
+pub(crate) fn written(dir: &Path, path: &Path) -> String {
     // Read back from a folder reached through a link, `..` climbs from where the link points: a relative path that
     // then names another file is written absolute.
     // (Only a path that climbs: one below the folder stays in it.)

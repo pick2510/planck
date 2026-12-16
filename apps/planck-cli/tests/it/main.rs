@@ -1674,3 +1674,32 @@ fn stitch_writes_a_panorama_and_reports_it() {
     let message = v[0]["message"].as_str().unwrap();
     assert!(message.starts_with("Stitching 3 frames…\nStitched 3 of 3 frames into r.tif"), "{message}");
 }
+
+#[test]
+fn a_pair_kept_that_cant_be_compared_is_warned_of() {
+    let (file, other) = (thermal_png(), thermal_png());
+    let compare = format!(r#"compare.open={{"path":{}}}"#, serde_json::to_string(&other).unwrap());
+    let o = cli(&["run", &file, "--cmd", &compare, "--cmd", r#"compare.keep={"on":true}"#, "--cmd", "analysis.save"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // The file compared with an analysis of its own.
+    let o = cli(&["run", &other, "--cmd", r#"measure.add={"items":[{"shape":"1,1","name":"Own"}]}"#, "--cmd", "analysis.save"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // Compared as kept, its analysis applied: nothing to warn of.
+    let o = cli(&["inspect", &file]);
+    assert!(o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("warning"), "{}", String::from_utf8_lossy(&o.stderr));
+    // Its analysis given by --analysis: the file compared still takes its own (refused here, so warned of).
+    let given = dir().join(format!("given-{}.json", Path::new(&file).file_name().unwrap().to_string_lossy()));
+    std::fs::copy(format!("{file}.planck.json"), &given).unwrap();
+    std::fs::write(format!("{other}.planck.json"), "not json").unwrap();
+    let o = cli(&["inspect", &file, "--analysis", given.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && err.contains("warning:") && err.contains("not applied"), "{err}");
+    let _ = std::fs::remove_file(&given);
+    // Its file gone: the export goes ahead, warned that the comparison is missing.
+    std::fs::remove_file(&other).unwrap();
+    let _ = std::fs::remove_file(format!("{other}.planck.json"));
+    let o = cli(&["inspect", &file]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && err.starts_with("warning: the file kept to compare") && err.contains("not opened"), "{err}");
+    let _ = std::fs::remove_file(format!("{file}.planck.json"));
+}

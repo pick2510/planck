@@ -77,6 +77,7 @@ pub(crate) struct Snapshot {
     notes: String,
     report: Option<crate::report::Layout>,
     emissivity: Option<std::sync::Arc<crate::emissivity::Emissivities>>,
+    pair: Option<crate::pair::Pair>,
 }
 
 /// A number as JSON, as short as the f32 it is (0.1, not 0.10000000149011612); it reads back as the same f32.
@@ -332,7 +333,12 @@ pub mod keys {
         ("report", REPORT),
         ("report block", REPORT_BLOCK),
         ("emissivity image", EMISSIVITY_IMAGE),
+        ("compare", COMPARE),
+        ("compare registration", COMPARE_REGISTRATION),
     ];
+    /// `compare`: the comparison kept with it ([`crate::pair`]), and its registration.
+    pub const COMPARE: &[&str] = crate::pair::KEYS;
+    pub const COMPARE_REGISTRATION: &[&str] = crate::pair::REGISTRATION_KEYS;
     /// The analysis itself.
     pub const ANALYSIS: &[&str] = &[
         "planck",
@@ -353,6 +359,7 @@ pub mod keys {
         "notes",
         "report",
         "emissivityImage",
+        "compare",
     ];
     /// `file`: the thermogram it was made on.
     pub const FILE: &[&str] = &["name", "width", "height", "fingerprint"];
@@ -418,6 +425,7 @@ struct Parsed {
     notes: String,
     report: Option<crate::report::Layout>,
     emissivity: Option<std::sync::Arc<crate::emissivity::Emissivities>>,
+    pair: Option<crate::pair::Pair>,
 }
 
 impl Session {
@@ -522,6 +530,10 @@ impl Session {
         if let Some(e) = &doc.emissivity {
             let image = if whole { crate::emissivity::to_json(e) } else { json!({ "name": e.name, "id": e.id.to_string() }) };
             core.insert("emissivityImage".to_owned(), image);
+        }
+        // Only when one is kept: an analysis without stays as an older planck reads it.
+        if let Some(p) = self.kept_pair() {
+            core.insert("compare".to_owned(), crate::pair::to_json(&p));
         }
         core.insert(
             "alignment".to_owned(),
@@ -719,6 +731,9 @@ impl Session {
             }
             return Err(e);
         }
+        // A pair it keeps, compared now (what became of it goes to the status), before the analysis is taken as
+        // saved: as kept, it is part of it.
+        let pair = self.open_kept_pair();
         let after = self.snapshot();
         if let Some(doc) = self.doc.as_mut()
             && let Some(after) = after
@@ -734,13 +749,13 @@ impl Session {
             doc.analysis_from = None;
         }
         self.mark_saved();
-        Ok(String::new())
+        Ok(pair)
     }
 
     /// Reads a sidecar file and applies it ([`Session::apply_analysis`]).
     pub fn apply_analysis_file(&mut self, path: &Path) -> Result<String, String> {
         let text = read_capped(path)?.ok_or_else(|| format!("{} does not exist", file_name(path)))?;
-        self.apply_analysis(&text).map_err(|e| format!("{}: {e}", file_name(path)))?;
+        let pair = self.apply_analysis(&text).map_err(|e| format!("{}: {e}", file_name(path)))?;
         // The file's own sidecar, applied by hand: read now, so a plain save may write over it.
         if let Some(doc) = self.doc.as_mut() {
             if planck_thermogram::same_file(path, &sidecar_path(&doc.path)) {
@@ -750,7 +765,7 @@ impl Session {
                 doc.analysis_from = Some(file_name(path));
             }
         }
-        Ok(format!("Applied the analysis from {}{}", file_name(path), self.uncertainty_note()))
+        Ok(format!("Applied the analysis from {}{}{pair}", file_name(path), self.uncertainty_note()))
     }
 
     /// Back to the file's own measurements, parameters, colour scale and alignment, as they were before its
@@ -848,6 +863,7 @@ impl Session {
             notes: doc.notes.clone(),
             report: doc.report.clone(),
             emissivity: doc.emissivity.clone(),
+            pair: self.kept_pair(),
         })
     }
 
@@ -888,7 +904,10 @@ impl Session {
             doc.notes = s.notes;
             doc.report = s.report;
             doc.emissivity = s.emissivity;
+            doc.pair = s.pair;
         }
+        // The pair as restored: whether the comparison open is it, with its registration.
+        self.take_up_kept_pair();
         if recompute && let Some(r) = s.radiometry {
             let (auto, climate) = (self.view.auto_range, self.view.climate_range);
             self.apply_radiometry(r);
@@ -1088,6 +1107,7 @@ impl Session {
         let notes = crate::report::notes_from_json(o.get("notes"))?;
         let report = crate::report::layout_from_json(o.get("report"))?;
         let emissivity = crate::emissivity::from_json(self, o.get("emissivityImage"))?;
+        let pair = crate::pair::from_json(o.get("compare"))?;
         Ok(Parsed {
             measurements,
             params,
@@ -1109,6 +1129,7 @@ impl Session {
             notes,
             report,
             emissivity,
+            pair,
         })
     }
 
@@ -1172,7 +1193,10 @@ impl Session {
             doc.notes = p.notes;
             doc.report = p.report;
             doc.emissivity = p.emissivity;
+            doc.pair = p.pair;
         }
+        // Whether the comparison open is the pair it keeps is told again as it opens (open_kept_pair).
+        self.kept_for = None;
         self.invalidate();
         // Its measurements' local parameters make the picture: a range following the image follows that.
         self.follow_picture();
@@ -1182,6 +1206,7 @@ impl Session {
     /// The open file's sidecar applied as it opens (when there is one and sidecars are read): what to add to the
     /// status.
     pub(crate) fn apply_sidecar_on_open(&mut self) -> String {
+        self.kept_note = None;
         let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) else { return String::new() };
         self.project_refused = None;
         // In a project: its analysis for the file, not the sidecar beside it.
@@ -1189,7 +1214,7 @@ impl Session {
             let (state, msg) = match analysis.map(|a| a.to_string()) {
                 None => (SidecarState::None, String::new()),
                 Some(text) => match self.apply_analysis(&text) {
-                    Ok(_) => (SidecarState::Applied, format!("; analysis from the project {project}")),
+                    Ok(pair) => (SidecarState::Applied, format!("; analysis from the project {project}{pair}")),
                     Err(e) => {
                         self.project_refused = Some((path.clone(), e.clone()));
                         (SidecarState::Refused(e.clone()), format!("; the project's analysis not applied: {e}"))
@@ -1232,7 +1257,7 @@ impl Session {
         let (state, msg) = match text {
             Ok(None) => (SidecarState::None, String::new()),
             Ok(Some(text)) => match self.apply_analysis(&text) {
-                Ok(_) => (SidecarState::Applied, format!("; analysis from {}", file_name(&side))),
+                Ok(pair) => (SidecarState::Applied, format!("; analysis from {}{pair}", file_name(&side))),
                 Err(e) => (SidecarState::Refused(e.clone()), format!("; {} not applied: {e}", file_name(&side))),
             },
             Err(e) => (SidecarState::Refused(e.clone()), format!("; {e}")),

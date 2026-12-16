@@ -2,11 +2,12 @@
 //! show the same place: zooming or moving one moves the other, matched by where it lies in each thermal image (a
 //! fraction of its width and height), and the pointer over one is marked on the other, with both temperatures there.
 //! The colours are the shown file's; the range covers both images while it follows them. The file compared is read
-//! only, with its own measurements; the file shown is changed on its own tab.
+//! only: the file shown's measurements are drawn on it, read there with their change; the file shown is changed on
+//! its own tab.
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use planck_thermogram::compose::{Composite, ThermalMap};
-use planck_thermogram::measure::{Measurement, Shape};
+use planck_thermogram::measure::{self, Measurement, Shape};
 use planck_thermogram::register::{Mapping, Transform};
 use serde_json::json;
 
@@ -149,6 +150,17 @@ fn turned(m: &Measurement) -> Measurement {
     Measurement { shape, ..m.clone() }
 }
 
+/// A measurement's name on the file compared, with its change there from the file shown: of the statistic its label
+/// shows first (a line's maximum, another's mean): "Bx1  Δmean +1.25 K".
+fn change_label(m: &Measurement, before: Option<measure::Reading>, after: Option<measure::Reading>, unit: planck_thermogram::Unit) -> String {
+    let line = matches!(m.shape, Shape::Line { .. } | Shape::Polyline { .. });
+    let (stat, of): (&str, fn(&measure::Reading) -> f32) = if line { ("max", |r| r.max) } else { ("mean", |r| r.mean) };
+    match before.zip(after) {
+        Some((b, a)) => format!("{}  Δ{stat} {}", m.display_label(), signed(of(&a) - of(&b), unit)),
+        None => m.display_label(),
+    }
+}
+
 /// A temperature difference in the unit's degrees, signed: "+1.25 K".
 fn signed(kelvin: f32, unit: planck_thermogram::Unit) -> String {
     format!("{:+.2} {}", unit.span_from_celsius(kelvin), super::span_symbol(unit))
@@ -243,7 +255,7 @@ impl App {
             .filter(|(_, p)| Some(*p) != shown.as_ref())
             .map(|(i, p)| (i, planck_engine::file_name(p), Some(p) == compared.as_ref()))
             .collect();
-        let (mut chosen, mut other, mut close) = (None, false, false);
+        let (mut chosen, mut other, mut close, mut keep) = (None, false, false, None);
         if files.is_empty() {
             ui.label(egui::RichText::new("The folder holds no other thermogram").color(theme::tokens(ui.ctx()).muted));
         } else {
@@ -259,10 +271,36 @@ impl App {
         if ui.button("Other file…").clicked() {
             other = true;
         }
-        if compared.is_some() && ui.button("Close the comparison").clicked() {
-            close = true;
+        if compared.is_some() {
+            // Saved with the analysis, and compared again when the file opens.
+            let mut kept = self.session.comparison_kept();
+            if ui
+                .checkbox(&mut kept, "Keep with the analysis")
+                .on_hover_text("Saved with the file shown's analysis, with its registration and difference, and compared again when it opens")
+                .changed()
+            {
+                keep = Some(kept);
+            }
+            if ui.button("Close the comparison").clicked() {
+                close = true;
+            }
         }
-        if let Some(i) = chosen {
+        // A pair kept that isn't the one open (its file gone, say, or another compared since): forgotten on its own.
+        if !self.session.comparison_kept()
+            && let Some(p) = self.session.kept_pair()
+        {
+            let name = p.file.rsplit('/').next().unwrap_or(&p.file).to_owned();
+            if ui
+                .button(format!("Forget the pair kept ({name})"))
+                .on_hover_text("No longer saved with the file shown's analysis, nor compared again when it opens")
+                .clicked()
+            {
+                keep = Some(false);
+            }
+        }
+        if let Some(on) = keep {
+            self.run("compare.keep", &json!({ "on": on }));
+        } else if let Some(i) = chosen {
             self.run("compare.open", &json!({ "index": i }));
         } else if other {
             self.compare_dialog();
@@ -542,11 +580,22 @@ impl App {
             };
             let map = if through.is_some() { right.1 } else { side.map };
             let shown = |x: f32, y: f32| map.is_none_or(|m| m.contains_thermal(x, y));
-            let readings = s.readings();
-            for (i, m) in d.measurements.iter().enumerate() {
-                let reading = readings.get(i).and_then(|r| r.0);
-                let m = if through.is_some() { turned(m) } else { m.clone() };
-                super::draw_measurement(&clip, &m, &m.display_label(), reading, unit, &to_screen, &shown, side.room, false);
+            if n == 0 {
+                let readings = s.readings();
+                for (i, m) in d.measurements.iter().enumerate() {
+                    let reading = readings.get(i).and_then(|r| r.0);
+                    super::draw_measurement(&clip, m, &m.display_label(), reading, unit, &to_screen, &shown, side.room, false);
+                }
+            } else {
+                // The file shown's measurements, laid onto the file compared and read there, each with its change.
+                let before = self.session.readings();
+                let after = self.session.compared_readings().unwrap_or_else(|| Vec::new().into());
+                for (i, m) in self.session.carried_measurements().iter().enumerate() {
+                    let reading = after.get(i).copied().flatten();
+                    let name = change_label(m, before.get(i).and_then(|r| r.0), reading, unit);
+                    let m = if through.is_some() { turned(m) } else { m.clone() };
+                    super::draw_measurement(&clip, &m, &name, reading, unit, &to_screen, &shown, side.room, false);
+                }
             }
             // The caption: the file, and the temperature under the pointer (here or on the other side).
             let name = planck_engine::file_name(&d.path);

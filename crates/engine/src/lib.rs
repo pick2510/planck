@@ -16,6 +16,7 @@ pub mod emissivity;
 pub mod folder;
 pub mod formulas;
 pub mod masks;
+pub mod pair;
 pub mod prefs;
 pub mod project;
 pub mod provenance;
@@ -177,6 +178,8 @@ pub struct Doc {
     /// The emissivity image ([`emissivity`]): one emissivity per pixel, under the mask and the measurements' local
     /// parameters (none to start with).
     pub emissivity: Option<Arc<emissivity::Emissivities>>,
+    /// The comparison kept with the analysis ([`pair`]): saved with it and opened again with it.
+    pub pair: Option<pair::Pair>,
     pub stored_geometry: Option<Geometry>,
     /// The temperatures' uncertainties from the session's [`Uncertainties`], if any are given.
     pub propagation: Option<Propagation>,
@@ -231,6 +234,7 @@ impl Doc {
             report: None,
             analysis_from: None,
             emissivity: None,
+            pair: None,
             stored_geometry,
             propagation: None,
             uncertainty_problem: None,
@@ -491,6 +495,15 @@ pub struct Session {
     difference: std::cell::RefCell<Option<(comparison::DifferenceKey, Arc<planck_thermogram::register::Difference>)>>,
     /// The Compare tab shows the difference in place of the file compared: the comparison it was asked for.
     show_difference: Option<u64>,
+    /// The file shown's measurements read on the file compared ([`Session::compared_readings`]).
+    compared_readings: std::cell::RefCell<Option<(pair::ComparedReadingsKey, pair::ComparedReadings)>>,
+    /// The session of a file compared (read only): a pair its analysis keeps is not opened (it would compare on and
+    /// on, two files keeping each other back and forth).
+    is_compared: bool,
+    /// The file shown and the comparison (their generations) for which the comparison is the pair the analysis keeps.
+    kept_for: Option<(u64, u64)>,
+    /// What became of the pair the analysis last applied keeps, when not compared as kept or opening it said more.
+    kept_note: Option<String>,
     /// The difference's colour span as last composed (kelvin either way).
     difference_span: Option<f32>,
     /// Which opening the last panorama stitched opened as ([`Session::stitch_opened`]).
@@ -561,6 +574,10 @@ impl Session {
             registered: None,
             difference: std::cell::RefCell::default(),
             show_difference: None,
+            compared_readings: std::cell::RefCell::default(),
+            is_compared: false,
+            kept_for: None,
+            kept_note: None,
             difference_span: None,
             stitch_opened: None,
             stitches_begun: 0,
@@ -847,13 +864,13 @@ impl Session {
                 return Err(format!("{} is too large", file_name(name)));
             }
             let text = std::str::from_utf8(data).map_err(|_| format!("{}: not a planck analysis (not UTF-8 text)", file_name(name)))?;
-            self.apply_analysis(text).map_err(|e| format!("{}: {e}", file_name(name)))?;
+            let pair = self.apply_analysis(text).map_err(|e| format!("{}: {e}", file_name(name)))?;
             // Named as given, whatever its name: bytes are not the sidecar on disk, which keeps its state (and the
             // protection a sidecar not read has against a plain save).
             if let Some(doc) = self.doc.as_mut() {
                 doc.analysis_from = Some(file_name(name));
             }
-            return Ok(format!("Applied the analysis from {}{}", file_name(name), self.uncertainty_note()));
+            return Ok(format!("Applied the analysis from {}{}{pair}", file_name(name), self.uncertainty_note()));
         }
         let names: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
         let sidecars = analysis::Given::new(sidecars, &names);
@@ -1639,9 +1656,17 @@ impl Session {
         {
             return Arc::clone(r);
         }
+        let readings: Readings = self.read_set(&doc.measurements).into();
+        *cache = ReadingsCache { key: Some(key), readings: Some(Arc::clone(&readings)) };
+        readings
+    }
+
+    /// The readings of measurements `ms` on the open file, each as [`Session::readings`] reads its own: with their
+    /// local parameters, and their uncertainties when propagated (none without a file).
+    pub(crate) fn read_set(&self, ms: &[Measurement]) -> Vec<(Option<measure::Reading>, Option<ReadingBudget>)> {
+        let Some(doc) = self.doc.as_ref() else { return Vec::new() };
         // Those with the same local parameters read from one recomputed image, worked out once in a pass however many
         // other sets there are (taken in order, a pass over more sets than are kept would work out each again).
-        let ms = &doc.measurements;
         let keys: Vec<Option<String>> = ms.iter().map(|m| m.parameters.filter(|p| !p.is_empty()).map(|p| format!("{p:?}"))).collect();
         let mut out: Vec<Option<_>> = vec![None; ms.len()];
         for (i, m) in ms.iter().enumerate() {
@@ -1669,9 +1694,7 @@ impl Session {
                 }
             }
         }
-        let readings: Readings = out.into_iter().map(Option::unwrap_or_default).collect();
-        *cache = ReadingsCache { key: Some(key), readings: Some(Arc::clone(&readings)) };
-        readings
+        out.into_iter().map(Option::unwrap_or_default).collect()
     }
 
     /// The thermogram measurement `m` reads: the image recomputed with its local parameters, kept for the next

@@ -245,7 +245,8 @@ individual thermograms.
   read on both (`docs/compare.md`)
 - [x] Synchronised zooming and panning (places matched by content once registered, else by their fraction of each image)
 - [x] Common temperature scaling across images: one range over both while it follows the images
-- [ ] Before and after comparison
+- [x] Before and after comparison: the file shown's measurements read on both with their change, and the pair kept
+  with the analysis, opened again with it (`docs/compare.md`)
 - [x] Thermal image registration: shift, turn and scale found on the images' edges, or given by hand (`docs/compare.md`).
   Follow-ups:
   - [ ] perspective and lens distortion

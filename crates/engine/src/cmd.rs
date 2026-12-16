@@ -605,6 +605,16 @@ static COMMANDS: &[CommandSpec] = &[
     spec("compare.difference", "Show the difference", "View › Compare", "on: boolean", &["on"], need_compared, |s, p| {
         s.show_difference(flag(p, "on")?.ok_or("on is required")?)
     }),
+    spec(
+        "compare.keep",
+        "Keep with the analysis",
+        "View › Compare",
+        "on: boolean (true: the comparison open is saved with the analysis, with its registration and difference, and \
+         compared again when the file opens; false: none is kept)",
+        &["on"],
+        need_file,
+        |s, p| s.keep_comparison(flag(p, "on")?.ok_or("on is required")?),
+    ),
     key(spec("file.stopSearch", "Stop searching", "Home › File", "", &[], need_search, |s, _| Ok(s.stop_search().unwrap_or_default())), "Escape"),
     spec("view.mode", "Show", "Home › View", "mode: \"thermal\" | \"overlay\" | \"visible\"", &["mode"], always, |s, p| {
         let m = text(p, "mode")?.ok_or("mode is required")?;

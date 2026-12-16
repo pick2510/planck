@@ -12,9 +12,9 @@ of a building, two cameras on one scene. Both show the same place, in the same c
   counts; in a browser only the index, as no path names a file there), and `compare.close`. `ui.compare` shows the
   tab, or the thermal image's.
 
-The file compared opens as it would on its own: with its sidecar's parameters, measurements and emissivity mask
-where it has one (an open project's analysis of it is not used). It is read only there: its measurements are shown
-with their readings, and nothing of it is changed or saved. To work on it, open it.
+The file compared opens as it would on its own: with its sidecar's parameters and emissivity mask where it has one
+(an open project's analysis of it is not used). It is read only there: nothing of it is changed or saved. To work on
+it, open it.
 
 ## What the tab shows
 
@@ -32,6 +32,13 @@ with their readings, and nothing of it is changed or saved. To work on it, open 
   not the same spot; registered, they match by content (below).
 - **The pointer on both.** Over one picture, the same place is marked on the other, and each half's caption gives the
   temperature of its pixel there.
+- **The file shown's measurements on both.** Each measurement of the file shown is laid onto the file compared, at the
+  same place of the object once registered (else the same fraction of each image), and read there as that file reads
+  its own: its parameters, emissivity mask and emissivity image, the measurement's local parameters on top. Its label
+  there gives its change, the file compared less the file shown, of the statistic it shows first: a line's maximum,
+  another's mean (`Bx1  Δmean +1.25 K`). Turned by a registration, a box or an ellipse is read as the polygon it
+  becomes (an ellipse as 72 points around). The file compared's own measurements, from its sidecar, are not drawn
+  here.
 
 ## Registering
 
@@ -51,7 +58,8 @@ object, the pointer and its measurements follow it, and the status bar says what
   (degrees clockwise) and scaled (larger above 1); **Find** searches again, **None** goes back to the
   images as they are (`compare.registration` with `dx`, `dy`, `angle`, `scale`, those not given as they were; with
   none of them, none).
-- A registration belongs to the pair: another file shown or compared drops it. It is not saved.
+- A registration belongs to the pair: another file shown or compared drops it. It is saved only with a pair kept
+  (below).
 - Not corrected: lens distortion, perspective (a camera that moved sideways in front of a deep scene), and an object
   that moved or changed shape. The images should show the same object from nearly the same place.
 
@@ -68,6 +76,43 @@ Both files' temperatures are as each reads them (their own parameters, local one
 holds any difference in their parameters. **Export › Difference map…** (`export.difference`) writes it as a 32-bit float
 TIFF in kelvin, marked as planck's temperature difference map (never opened as temperatures), or as CSV text, one
 image row per line.
+
+## Reading the change
+
+The measurements' export (**Export › Measurements…**, `export.measurements`), while a file is compared, also gives
+each measurement read on it and its change. In CSV: `compared_pixels`, `compared_min_celsius`,
+`compared_max_celsius`, `compared_mean_celsius`, `compared_median_celsius`, then `change_min_k`, `change_max_k`,
+`change_mean_k`, `change_median_k` (the file compared less the file shown), empty where it reads no pixel there. In
+JSON: `compared` names the file and its registration, and each measurement has `compared`, its reading there with
+its `change`. MCP's `inspect` gives the same under `compared.shown_measurements`.
+
+The change is in kelvin and holds whatever differs between the files: the object, and also their parameters. Make them
+alike first (an emissivity known for the surface, the same reflected temperature) to read the object's change. A
+region drawn right up to an edge of what it measures may take in the other side of that edge on the file compared,
+where the registration is off by a pixel or the object's outline differs: draw it a little inside to read the surface
+alone.
+
+## Keeping a pair
+
+A before and after pair is kept with the file shown's analysis: **Keep with the analysis** in the Compare… menu
+(`compare.keep` with `on`). The analysis, saved as usual (its sidecar, or the open project), then names the file
+compared, its registration and whether the difference shows, and opening the file compares it again as it was. Kept,
+a pair is part of the analysis: its registration changed, or the difference shown or hidden, is a change to save. A
+comparison not kept is not saved, so browsing with one open changes no file's analysis.
+
+- A file whose analysis keeps a pair opens it in place of the comparison open; a file without one leaves it as it is.
+- Closed, a pair stays kept as it was; **Keep with the analysis** unticked (`on: false`) keeps none. A pair kept
+  that isn't the one open (closed, its file gone, or another compared since) is forgotten with **Forget the pair
+  kept** in the same menu.
+- A kept file that is gone, or now holds another image under its name, is not compared, and the status says so; the
+  comparison open stays as it was, the rest of the analysis is applied, and the pair stays kept until it is forgotten.
+  The command line says so on stderr as a warning, so a measurements export without the comparison's columns is
+  told apart from one with them. What opening the kept file said (its own analysis refused, say) is said too.
+- The kept file compared again by hand (Compare…, a thumbnail's menu) is taken up as kept, with its registration and
+  difference as kept.
+- The file compared's own kept pair, if it has one, is not opened beside it.
+- The pair is named relative to the file shown's folder, so a folder moved with both files still finds it. A file
+  whose name isn't text (on Linux, bytes that aren't UTF-8) can be compared but not kept: it couldn't be found again.
 
 ## Leaving
 

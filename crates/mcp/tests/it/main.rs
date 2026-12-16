@@ -919,6 +919,11 @@ fn inspect_shows_everything_an_analysis_can_hold() {
     run(&mut s, "scale.isotherm", json!({ "from": 20, "to": 30 })).unwrap();
     run(&mut s, "scale.transparent", json!({ "below": 10, "above": 40 })).unwrap();
     run(&mut s, "scale.breaks", json!({ "breaks": [15, 25] })).unwrap();
+    // A comparison kept, registered by hand.
+    std::fs::copy(&file, d.0.join("in/flir-after.jpg")).unwrap();
+    run(&mut s, "compare.open", json!({ "path": "flir-after.jpg" })).unwrap();
+    run(&mut s, "compare.registration", json!({ "dx": 1, "dy": 0, "angle": 0, "scale": 1 })).unwrap();
+    run(&mut s, "compare.keep", json!({ "on": true })).unwrap();
     let report = tool_json(&mut s, "inspect", json!({}));
     assert!(report["metadata"]["radiometry"].is_object(), "the premise: a file with parameters: {}", report["metadata"]);
     assert_eq!(report["alignment_stored"], true, "the premise: a photo whose alignment is saved");
@@ -960,6 +965,27 @@ fn inspect_shows_everything_an_analysis_can_hold() {
                 ("notes", Ok("/notes")),
                 ("report", Ok("/report")),
                 ("emissivityImage", Ok("/emissivity_image")),
+                ("compare", Ok("/kept_comparison")),
+            ],
+        ),
+        (
+            "compare",
+            keys::COMPARE,
+            &[
+                ("file", Ok("/kept_comparison/file")),
+                ("fingerprint", Err("ties the pair to the file compared's data, for the reader only")),
+                ("registration", Ok("/kept_comparison/registration")),
+                ("difference", Ok("/kept_comparison/difference")),
+            ],
+        ),
+        (
+            "compare registration",
+            keys::COMPARE_REGISTRATION,
+            &[
+                ("dx", Ok("/kept_comparison/registration/dx")),
+                ("dy", Ok("/kept_comparison/registration/dy")),
+                ("angle", Ok("/kept_comparison/registration/angle")),
+                ("scale", Ok("/kept_comparison/registration/scale")),
             ],
         ),
         (
@@ -1598,4 +1624,34 @@ fn a_file_compared_is_read_within_the_root_and_inspected() {
     assert_eq!(tool_json(&mut s, "inspect", json!({}))["compared"]["difference"]["median"], 20.0, "kept while nothing changed");
     run(&mut s, "compare.close", json!({})).unwrap();
     assert_eq!(tool_json(&mut s, "inspect", json!({}))["compared"], Value::Null);
+}
+
+/// A pair kept that names a file outside the read root is not opened, and named only as the analysis names it.
+#[test]
+fn a_pair_kept_outside_the_read_root_is_neither_opened_nor_told_where_it_is() {
+    let (d, mut s) = setup("kept-outside");
+    std::fs::copy(d.0.join("in/t.png"), d.0.join("in/after.png")).unwrap();
+    std::fs::copy(d.0.join("in/t.png"), d.0.join("outside.png")).unwrap();
+    run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    run(&mut s, "compare.open", json!({ "path": "after.png" })).unwrap();
+    run(&mut s, "compare.keep", json!({ "on": true })).unwrap();
+    assert_eq!(tool_json(&mut s, "inspect", json!({}))["kept_comparison"]["file"], "after.png");
+    // Saved by hand (the write root is elsewhere) naming the file outside, the same image.
+    let side = d.0.join("in/t.png.planck.json");
+    let mut v = s.session().analysis_json().unwrap();
+    v["compare"]["file"] = json!("../outside.png");
+    std::fs::write(&side, v.to_string()).unwrap();
+    run(&mut s, "compare.close", json!({})).unwrap();
+    let said = run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    assert!(said.contains("may read") && s.session().compared().is_none(), "{said}");
+    let kept = &tool_json(&mut s, "inspect", json!({}))["kept_comparison"];
+    assert_eq!(kept["file"], "../outside.png");
+    assert_eq!(kept["open"], false);
+    // A way out of the read root and back in is refused as named, as compare.open refuses it.
+    assert!(run(&mut s, "compare.open", json!({ "path": "../out/../in/after.png" })).is_err());
+    v["compare"]["file"] = json!("../out/../in/after.png");
+    std::fs::write(&side, v.to_string()).unwrap();
+    let said = run(&mut s, "file.open", json!({ "path": "t.png" })).unwrap();
+    assert!(said.contains("may read") && s.session().compared().is_none(), "{said}");
+    assert_eq!(tool_json(&mut s, "inspect", json!({}))["kept_comparison"]["file"], "../out/../in/after.png");
 }

@@ -34,7 +34,8 @@ the folder strip](docs/images/main.png)
 - **Reports:** a page laid out on the Report tab from the image, photo, tables, plots, parameters and notes, saved
   as PDF, PNG or JPEG ([report](docs/report.md)).
 - **Comparison:** two thermograms side by side in one colour scale, zoomed and moved together, the temperature
-  under the pointer read on both; registered on their content, and their difference pixel by pixel shown and saved
+  under the pointer read on both; registered on their content, their difference pixel by pixel shown and saved, the
+  measurements read on both with their change, and a before and after pair kept with the analysis
   ([comparing](docs/compare.md)).
 - **Saved analyses and projects:** measurements, parameters and colour scale kept in a sidecar beside the thermogram,
   or several thermograms' in one project ([analysis](docs/analysis.md)).
