@@ -2,6 +2,124 @@
 
 ## Unreleased
 
+## 0.5.0 (2026-12-16)
+
+Two thermograms compared on a Compare tab in one colour scale: one registered onto the other, the difference mapped,
+and the shown file's measurements read on both with their change, the pair kept with the analysis. Radiometric
+panoramas stitched from frames shot from one standpoint, with any camera: lens distortion corrected, the field of
+view refined from a full circle, the seams shown, and a window to stitch them from the viewer. The inside and
+outside climate taken from a data logger's CSV. testo 881 files read, and the photo overlaid on testo 883 and 881
+files. The report opened from the View tab. On macOS, a signed and notarized universal disk image.
+
+- macOS: releases come as a disk image (`planck-<version>-macos-universal.dmg`) whose app is signed with a Developer ID, notarized by Apple and stapled, so it opens without the "unidentified developer" warning, offline too. Builds that are not releases (pull requests, pushes to main) still make an unsigned zip; a run started by hand signs as a release does.
+- macOS: the app is universal, so it runs on Intel Macs as well as Apple Silicon ones. It is built on an Intel machine, since GitHub often has no Apple Silicon machine free.
+- Changes a default: a release's macOS download is a signed universal disk image (`-macos-universal.dmg`) in place of the unsigned Apple Silicon zip (`-macos-arm64.zip`).
+- Before and after comparison (`docs/compare.md`):
+  - While a file is compared, each of the file shown's measurements is laid onto it through the registration and read there, with its change. The Compare tab labels it, the measurements export adds `compared_…` and `change_…` columns in CSV and a `compared` reading in JSON, and MCP's `inspect` gives it under `compared.shown_measurements`.
+  - **Keep with the analysis** (Compare… menu, `compare.keep`) saves the pair in the file shown's analysis, with its registration and whether the difference shows. Opening the file compares it again (new analysis key `compare`; MCP `inspect` gives `kept_comparison`).
+  - A kept file that is gone, or that holds another image, is not compared, and the status says so. The command line warns of it on stderr. **Forget the pair kept** (Compare… menu) forgets a pair that isn't the one open.
+  - A file whose name isn't text can be compared but not kept.
+- Changes a default: while a file is compared, the Compare tab's right half draws the file shown's measurements, read there with their change, in place of the file compared's own. The measurements export gains the comparison's columns and fields. An analysis that keeps a pair is refused by older versions of planck, which don't know its `compare` key.
+- Registration and difference maps on the Compare tab (`docs/compare.md`): Register (`compare.register`) finds the
+  shift, turn and scale that lay the file compared over the file shown, on the direction of their edges; Adjust…
+  (`compare.registration`) gives or clears one by hand. Registered, the file compared is drawn turned onto the file
+  shown and places match by content. Difference (`compare.difference`) shows the file compared less the file shown
+  at each pixel, blue to red about no change, with its median and 90 % range; Export › Difference map… (`export.difference`)
+  writes it as a marked 32-bit float TIFF in kelvin or as CSV. MCP's `inspect` reports both under `compared`. New
+  library module `planck_thermogram::register`; `plain::Map::Difference`.
+- Changes a default: while a file is compared, the View tab's Compare group has Register, Adjust… and Difference, and
+  the Export tab a Difference map group; a TIFF
+  marked as planck's temperature difference map is refused as temperatures, as the other maps are.
+- A Compare tab shows the file shown beside another thermogram: View › Compare… (the folder's other files, or any
+  file) or a thumbnail's menu (Compare with the shown file); commands `compare.open` (a path, or the folder's index)
+  and `compare.close`, `ui.compare`. Both share one colour scale, zoom and move together, and the pointer over one is
+  marked on the other with both temperatures. The file compared opens with its own sidecar and stays read only
+  (`docs/compare.md`).
+- Changes a default: while a file is compared, the range that follows the image covers both files (also on the
+  thermal image's tab and in its exports); the View tab has a Compare group; a thumbnail's right-click opens a menu.
+- The report is opened from the View tab (View › Report), no longer from Export; the mouse wheel over the report zooms
+  the page about the pointer (up to eight times fitting the tab), a drag beside it or with the middle button moves it,
+  and Fit, Zoom in, Zoom out and 1:1 zoom the page while its tab shows.
+- Changes a default: the Report button moved from the Export tab to the View tab (labelled Report); while the report's
+  tab shows, the wheel over it zooms the page (it did nothing before), a drag beside the page or with the middle button
+  moves it, and Fit, Zoom in, Zoom out and 1:1 (and their keys F, +, −, 1) act on the page instead of the hidden
+  picture; the status bar's zoom is the page's then; the report commands' place is View › Report.
+- Stitching corrects lens distortion, given (`planck-cli stitch --distortion`, `stitch.run`'s `distortion`) or
+  estimated from the frames' overlaps (`--estimate-distortion`, `estimateDistortion`, the panorama window's Lens:
+  Correct its distortion), and reports it (`distortion`, `distortion_fit`).
+- Changes a default: none for existing calls (no distortion unless given or estimated); the stitching report has
+  `distortion` (0 unless corrected) and `distortion_fit` (null unless estimated), and `stitch::Options` has
+  `distortion` and `estimate_distortion`.
+- Stitching refines the field of view from a full circle when asked (`planck-cli stitch --refine-fov`, the command
+  `stitch.run`'s `refineFov`, the panorama window's Refine it from a full circle): starting from the one given or the
+  files', it finds the one at which the frames' turns round the circle add up to 360°, and reports it
+  (`fov_refined`). For files that don't record their field of view, an estimate given is enough.
+- Changes a default: the stitching report has `fov_refined` (null unless refined), and `stitch::Options` has
+  `refine_fov` (false by default).
+- A panorama shows its seams: its TIFF keeps which frame measured each pixel (a second page), the Image card's Seams
+  (`ui.seams`) draws where the frames meet, and the reading under the pointer names the pixel's frame; over MCP,
+  `inspect` lists the frames (`panorama_frames`) and `temperature_at` names a pixel's (`panorama_frame`).
+- Changes a default: a panorama's TIFF has a second page (one byte a pixel; programs reading one page still get the
+  temperatures alone); panoramas saved before have none, and open without seams.
+- The panorama window shows a small picture of each file, and This burst ticks the open file and the files beside it
+  each shot within 90 s of the one before: by the capture times the files record, else (on the desktop) by when the
+  files were written, never one kind of time against the other; at most 64 frames. The engine's thumbnails
+  (`Thumb::Ready`) tell when their file was shot (`shot`).
+- Changes a default: `App::strip_loading` is also true while the panorama window waits for thumbnails, so what waits
+  for it (`ui_shot`'s settle) waits for the window's pictures too.
+- The viewer stitches panoramas: Export › Panorama… (also in the File menu) opens a window picking the frames among
+  the open file's folder (in the browser, the files given together), with the field of view where their files don't
+  record it and the least overlap. Stitch… saves the panorama where the system's dialog says and stitches it in the
+  background, with Stop, and the window shows what stitching found (size, span, frames placed and left out, notes).
+  In the browser it is stitched at once, downloaded as `FIRST-panorama.tif` and added to the files given, where it
+  opens.
+- Changes a default: the commands `stitch.run` and `stitch.stop` say they are found at Export › Panorama, not
+  `planck-cli › stitch`; the window's own command is `ui.stitch`.
+- Changes a default: a stitching begun clears what the one before said (`Session::stitch_news`), so a stitching
+  stopped no longer shows an earlier one's error; `Session::stitches_begun` counts the stitchings begun.
+- Stitch… never writes the panorama over a file the save dialog didn't ask about: a name given without an
+  extension gets `.tif`, and is refused when a file of that name exists already.
+- planck stitches panoramas: frames shot from one standpoint, with any camera, joined into one image whose pixels
+  are still temperatures, each as the frame whose centre is nearest measured it (`planck-cli stitch`, the command
+  `stitch.run`, `docs/stitching.md`). It needs the frames' field of view (from the file, or given) and an overlap
+  between them. How much overlapping frames disagree is reported, and frames it cannot join are left out and named.
+  The panorama is saved as a TIFF of temperatures that records its frames, which planck opens as a thermogram
+  (without a field of view, so no sizes are measured on it; its temperatures exported as a TIFF keep the record).
+- planck reads the older Testo BMT layout that the testo 881 writes: a BMP preview followed by tagged records,
+  with the temperatures as 32-bit floats in °C and a 640 × 480 photo. Pixels the camera marks as outside its
+  measuring range have no temperature, and a note says how many there are. The files store no photo alignment, so
+  planck places the thermal image as fitted on testo 881 files with one lens (the photo 1.03 times as wide; the files
+  don't name their lens) for the Overlay view and the photo's edges, and checks it for parallax as for FLIR files; a
+  note says so. The camera's emissivity and reflected temperature aren't read. Folder browsing offers these files
+  when they are named `.bmt`.
+- An analysis is no longer saved over a file that starts as a BMP does (as an older BMT does), like over other
+  thermograms and images; nor is an export written over an older BMT, under any name.
+  Changes a default: an analysis is refused over any file that starts as a BMP does, whatever its name and
+  whatever `replace` says; before, an ordinary BMP there was replaced.
+- testo 883 files get the Overlay view and the photo's edges (those whose photo can be read and is 4:3 and whose
+  lens's field of view is recorded and between 1° and 120°, as the camera writes them). Their files store no photo
+  alignment, so planck places the thermal image as fitted on testo 883 files (with the 30° lens the photo is 1.94
+  times as wide; with another lens the ratio follows its field of view) and checks it for parallax as for FLIR
+  files; a note says so. Other Testo models of this layout still have none. An analysis saved for a testo 883 file now keeps its
+  alignment (`alignment`), which older planck versions refuse for that file. The status bar and `align.check` say
+  "Alignment kept" instead of "Camera alignment kept".
+
+  Changes a default: on testo 883 files the Overlay view, edges and the automatic parallax check are available, so
+  an Overlay view or edges chosen for the session now apply to them too, and the parallax check runs for them.
+- Sensor logs (roadmap P2, #67): a data logger's CSV of the inside air (temperature and humidity) and the outside
+  air gives each thermogram its climate at its capture time, linear between the readings around it if they are at
+  most 30 minutes apart (changeable), with a clock offset for a logger that runs behind or ahead (Load sensor log… on
+  the Climate card, or `climate.loadLog`, its columns named by header or number; Take climate, `climate.fromLog`;
+  `climate.removeLog`). A file with a climate of its own keeps it. The climate taken is saved with the analysis, with
+  `climate`'s new `from` naming the log, and the report says it came from there instead of "given by hand"; an
+  analysis project remembers the log (`sensors`) and loads it again when opened. Older planck versions refuse an
+  analysis with `climate.from` and a project with `sensors`. Only files that carry a capture time (FLIR's
+  radiometric JPEGs) can take a climate from a log.
+- Changes a default: an analysis whose climate came from a log (`climate.from`), or a project that names a sensor log
+  (`sensors`), is refused by older planck versions.
+- Leaving an analysis project (Close project, or opening a file it doesn't list) puts away the sensor log it named.
+  A climate set through `Session::set_climate` moves a range that follows the climate, as `climate.set` does.
+
 ## 0.4.0 (2026-12-10)
 
 A tool pane with tools that stay chosen and cursors drawn for them; the report as a tab beside the thermal image,

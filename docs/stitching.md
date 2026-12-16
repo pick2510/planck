@@ -178,4 +178,4 @@ only pixels, which planck can't tell from a camera's: don't measure sizes on tho
 - **Lens distortion** isn't corrected unless given or estimated: lines bend a little at the frames' edges, and
   frames meet a pixel or two apart there. Estimating needs overlaps with edges towards the frames' corners.
 - **A flat facade walked along** (a mosaic) is not a panorama: the camera moves. Not supported yet.
-- **The field of view** is taken as given; a wrong one shows as frames that fit their neighbours but not the loop.
+- **The field of view** is taken as given unless refined from a full circle (`--refine-fov`); a wrong one shows as frames that fit their neighbours but not the loop.

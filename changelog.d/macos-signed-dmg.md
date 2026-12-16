@@ -1,3 +1,0 @@
-- macOS: releases come as a disk image (`planck-<version>-macos-universal.dmg`) whose app is signed with a Developer ID, notarized by Apple and stapled, so it opens without the "unidentified developer" warning, offline too. Builds that are not releases (pull requests, pushes to main) still make an unsigned zip; a run started by hand signs as a release does.
-- macOS: the app is universal, so it runs on Intel Macs as well as Apple Silicon ones. It is built on an Intel machine, since GitHub often has no Apple Silicon machine free.
-- Changes a default: a release's macOS download is a signed universal disk image (`-macos-universal.dmg`) in place of the unsigned Apple Silicon zip (`-macos-arm64.zip`).
