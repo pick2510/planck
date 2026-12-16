@@ -22,6 +22,12 @@ that isn't available, or experimental validation.
   is checked against is in [docs/validation.md](docs/validation.md). No camera model is physically validated.
 - **Views:** thermal, the visible photo, and the photo with the thermal image inset, with automatic parallax
   correction, fine-tuning by hand and the photo's edges blended in; the hottest and coldest pixels marked.
+- **Comparison:** two thermograms side by side in one colour scale, one registered onto the other (shift, turn and
+  scale found on their edges, or given), their difference mapped and saved, and the shown file's measurements read
+  on both with their change; the pair kept with the analysis.
+- **Panoramas:** frames shot from one standpoint, with any camera, stitched into one image whose pixels are still
+  measured temperatures; lens distortion corrected, the field of view refined from a full circle, how much the
+  frames disagree reported, and the seams shown.
 - **Measurements:** spots, boxes, ellipses, polygons, lines and polylines drawn with the tool pane's tools, moved
   and renamed; regions found by temperature (a magic wand, hot and cold spots); each region's statistics and histogram; temperature differences
   between measurements; custom formulas over them; alarm thresholds; each measurement's length or area on the object;
@@ -41,8 +47,9 @@ that isn't available, or experimental validation.
   templates.
 - **Folders:** a strip of the folder's thermograms as thumbnails, to browse them.
 - **Export:** the view as PNG or JPEG, the temperatures as single-band TIFF, 16-bit PNG or CSV, their uncertainty
-  map as TIFF, the surface humidity and fRsi as TIFF or CSV, the measurements' statistics as CSV or JSON, and the
-  report page as PNG, JPEG or PDF.
+  map as TIFF, the surface humidity and fRsi as TIFF or CSV, a comparison's difference map as TIFF or CSV, the
+  measurements' statistics (with their change on a file compared) as CSV or JSON, and the report page as PNG, JPEG
+  or PDF.
 - **Colour scale:** palettes, and the range set on the ribbon or by dragging the inspector's colour bar; isotherms,
   transparency below and above limits, and discrete colours.
 - **Copy and paste:** measurements, measurement parameters and the range copied from one image to another; readings
