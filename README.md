@@ -82,8 +82,8 @@ that don't. Details: [formats](docs/formats.md), [validation](docs/validation.md
 ## Install
 
 Download a build from [Releases](https://github.com/pick2510/planck/releases): an AppImage for Linux (it can update
-itself with AppImageUpdate), a zip for Windows, an app for macOS (Apple Silicon; unsigned, so right-click ▸ Open the
-first time), and a zip of the web app to host yourself. Or build it:
+itself with AppImageUpdate), a zip for Windows, a disk image for macOS (Apple Silicon and Intel; signed with a
+Developer ID and notarized by Apple, so it opens without a warning: drag planck into Applications), and a zip of the web app to host yourself. Or build it:
 
 ```sh
 cargo run --release -p planck -- path/to/thermogram.jpg
