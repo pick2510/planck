@@ -444,7 +444,7 @@ fn plot(
     let (lo, hi, mean) =
         values.iter().fold((f32::INFINITY, f32::NEG_INFINITY, 0.0f64), |(lo, hi, sum), v| (lo.min(*v), hi.max(*v), sum + f64::from(*v)));
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-    let mean = (!values.is_empty()).then(|| (mean / values.len() as f64) as f32);
+    let mean = (!values.is_empty()).then_some((mean / values.len() as f64) as f32);
     let sym = unit.symbol();
     let (header, warning) = summary(name, mean.map(|m| (hi, lo, m)), sym, length, full_length, complete);
     // Wrapped to the plot's width, so a long name keeps the statistics in view (and in a saved picture).

@@ -279,7 +279,7 @@ impl Measurement {
                 below += usize::from(v <= c);
             }
         });
-        (all > 0).then(|| 100.0 * below as f64 / all as f64)
+        (all > 0).then_some(100.0 * below as f64 / all as f64)
     }
 
     /// Calls `f` with each pixel the measurement reads, in order; a line's or polyline's pixels once per sample

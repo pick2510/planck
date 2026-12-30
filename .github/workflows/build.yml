@@ -18,7 +18,7 @@ jobs:
     name: Checks (Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -37,7 +37,7 @@ jobs:
     # Oldest supported runner: the AppImage then runs on older glibc too.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --workspace
@@ -57,7 +57,7 @@ jobs:
           ls -la planck-*.AppImage*
           # The self-update data must be there, or AppImageUpdate cannot find new releases.
           test -s "planck-${version}-x86_64.AppImage.zsync"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: planck-*.AppImage*
@@ -67,7 +67,7 @@ jobs:
     needs: check
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --workspace
@@ -78,7 +78,7 @@ jobs:
           New-Item -ItemType Directory planck | Out-Null
           Copy-Item target/release/planck.exe, target/release/planck-cli.exe, README.md, LICENSE-MIT, LICENSE-APACHE planck/
           Compress-Archive -Path planck -DestinationPath "planck-$version-windows-x86_64.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: planck-*-windows-x86_64.zip
@@ -90,7 +90,7 @@ jobs:
     # get one at all, and the universal app runs on either kind of Mac.
     runs-on: macos-15-intel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -210,7 +210,7 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/cert.p12"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: |
@@ -223,7 +223,7 @@ jobs:
     needs: check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown, wasm32-wasip1
@@ -231,7 +231,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Node runs the WASI programs (node:wasi, preview1). Not 22: a WASI program there is killed at exit and loses
       # the end of its output.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - run: cargo clippy -p planck-web -p planck-ui-egui --target wasm32-unknown-unknown -- -D warnings
@@ -254,12 +254,12 @@ jobs:
         run: |
           version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
           (cd dist/web && zip -qr "../../planck-${version}-web.zip" .)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: web
           path: planck-*-web.zip
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: dist/web
 
@@ -280,7 +280,7 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
   release:
     name: Publish release
@@ -290,17 +290,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The tag names the version the files carry: v0.1.0 for version = "0.1.0" in Cargo.toml.
       - name: Check the tag against Cargo.toml
         run: |
           version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
           test "${GITHUB_REF_NAME}" = "v${version}" || { echo "tag ${GITHUB_REF_NAME} is not v${version} (Cargo.toml)"; exit 1; }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           generate_release_notes: true

@@ -462,7 +462,7 @@ impl Quat {
     fn normalised(self) -> Option<Quat> {
         let [w, x, y, z] = self.0;
         let n = (w * w + x * x + y * y + z * z).sqrt();
-        (n > 1e-12 && n.is_finite()).then(|| Quat([w / n, x / n, y / n, z / n]))
+        (n > 1e-12 && n.is_finite()).then_some(Quat([w / n, x / n, y / n, z / n]))
     }
     fn to_m3(self) -> M3 {
         let [w, x, y, z] = self.0;

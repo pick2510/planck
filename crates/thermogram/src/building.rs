@@ -88,7 +88,7 @@ impl Building {
     /// temperature that isn't finite.
     pub fn frsi(&self, surface_c: f64) -> Option<f64> {
         let e = self.outside_c?;
-        surface_c.is_finite().then(|| (surface_c - e) / (self.climate.air_c - e))
+        surface_c.is_finite().then_some((surface_c - e) / (self.climate.air_c - e))
     }
 
     /// The surface temperature at the humidity limit (the dew point at 100 %); `None` outside the formula's range.
