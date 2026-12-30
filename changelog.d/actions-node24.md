@@ -1,0 +1,1 @@
+- The build workflow uses the current releases of its GitHub actions, which run on Node.js 24. Changes no default.
